@@ -1,9 +1,9 @@
 // Rank only the heads that have already passed the caller's scope and validity checks.
 import { normalizeLabel } from './personal.ts'
-import type { KeywordHit } from './search-index.ts'
+import { vectorDocument, type KeywordHit } from './search-index.ts'
 import { encoderId, queryLanguages, type Encoder } from './encoder.ts'
 import type { MemoryStore, Rule } from './store.ts'
-import { document, language, newSearchTrace, VectorIndex, type SearchRow, type SearchTrace } from './vector-index.ts'
+import { newSearchTrace, VectorIndex, type SearchRow, type SearchTrace } from './vector-index.ts'
 export { newSearchTrace, type SearchTrace } from './vector-index.ts'
 
 export type SearchMode = 'hybrid' | 'keyword' | 'semantic'
@@ -140,7 +140,7 @@ export class Retrieval {
     const semantic = new Map<string, number>()
     if (mode !== 'keyword') {
       const languages = this.vectors.languages
-      const docs = languages.length ? rows.map(row => ({ ...row, text: document(row.rule) })) : []
+      const docs = languages.length ? rows.map(row => ({ ...row, ...vectorDocument(row.rule) })) : []
       const coverage = new Set<SearchTrace['coverage']>()
       const queries = queryVariants(q, options).flatMap(wording => queryLanguages(wording).map(lang => ({ wording, lang })))
       if (!queries.length) coverage.add('unavailable')
@@ -149,7 +149,7 @@ export class Retrieval {
           coverage.add('unavailable')
           continue
         }
-        if (!docs.some(doc => language(doc.text) === lang)) continue
+        if (!docs.some(doc => doc.lang === lang)) continue
         try {
           const scores = await this.vectors.scores(wording, docs, trace, lang)
           for (const [id, score] of scores) semantic.set(id, Math.max(score, semantic.get(id) ?? -Infinity))

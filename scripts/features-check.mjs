@@ -114,6 +114,21 @@ export function verifyFeatures({ run, sql, repoA, repoB }) {
     'English local model did not rank the related episode first',
   )
   console.log('✓ 英文语义改述排名第一，关键词对照无命中。')
+  const action = 'Keep the shipping checklist in the release handbook.'
+  let previous
+  for (const path of ['guide.md', '指南.md']) {
+    writeFileSync(join(repoA, path), action)
+    const [receipt] = named(repoA, ['fact ' + JSON.stringify({
+      action, anchors: [{ path }], ...(previous && { replace: previous.id + '@' + previous.rev }),
+    })], intro.session)
+    const current = receipt.entries[0]
+    if (previous) assert.deepEqual(current, { id: previous.id, rev: previous.rev + 1 })
+    run(repoA, '等待后台索引。', { waitVectorIds: [current.id] })
+    const [results] = named(repoA, ['search --semantic ' + action])
+    assert.ok(results.some(r => r.id === current.id && r.rev === current.rev), path)
+    previous = current
+  }
+  console.log('✓ 英文事实的文件依据从 guide.md 改为 指南.md 后，纯英文语义检索仍命中最新版本。')
   const before = named(repoA, ['export agents ' + ruleRef.id + '@1'], intro.session)[0]
   assert.equal(before.status, 'preview')
   assert.equal(existsSync(join(repoA, 'AGENTS.md')), false)

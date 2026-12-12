@@ -6,16 +6,25 @@ import type { DraftItem, Ref } from './store.ts'
 
 import { searchWords } from './search-words.ts'
 
-export function document(rule: DraftItem) {
+export function document(rule: DraftItem, fields: 'all' | 'content' = 'all') {
   const detail = rule.knowledge as {
     anchors?: { path: string; symbol?: string }[]
     steps?: { diagnose: string; repair: string; verify: string }
     trigger?: { text?: string }
   } | undefined
-  return [rule.action, rule.statement !== rule.action && rule.statement, rule.when, rule.exceptions, ...rule.paths, rule.subject, rule.semanticTopic,
-    ...(rule.keywords ?? []), ...(detail?.anchors ?? []).map(a => a.path + ' ' + (a.symbol ?? '')),
+  const paths = fields === 'all' ? rule.paths : []
+  const anchors = fields === 'all' ? detail?.anchors ?? [] : []
+  return [rule.action, rule.statement !== rule.action && rule.statement, rule.when, rule.exceptions, ...paths, rule.subject, rule.semanticTopic,
+    ...(rule.keywords ?? []), ...anchors.map(a => a.path + ' ' + (a.symbol ?? '')),
     detail?.steps?.diagnose, detail?.steps?.repair, detail?.steps?.verify, detail?.trigger?.text,
   ].filter(Boolean).join(' ').slice(0, 8192)
+}
+
+// Keep paths and symbols in the indexed text without letting a file rename switch encoders.
+export function vectorDocument(rule: DraftItem) {
+  const text = document(rule)
+  const lang = language(rule.paths.length || rule.knowledge ? document(rule, 'content') : text)
+  return { text, lang }
 }
 
 // Encode complete ICU words as single FTS tokens, including punctuation inside word-like tokens.
@@ -37,13 +46,13 @@ function indexLabels(db: DatabaseSync, domain: string, rid: number | bigint, rul
 // Each derived row belongs to the stable primary key of its source revision.
 export function indexRevision(db: DatabaseSync, domain: string, rid: number | bigint, rule: DraftItem) {
   indexLabels(db, domain, rid, rule)
-  const content = document(rule)
+  const { text: content, lang } = vectorDocument(rule)
   const text = normalizeLabel(content)
   const labels = rule.sensitive || rule.usage !== 'on_demand' ? '' :
     normalizeLabel([rule.semanticTopic, ...(rule.keywords ?? [])].filter(Boolean).join(' '))
   db.prepare('INSERT INTO memory_fts(rowid,words,chars,labels) VALUES(?,?,?,?)')
     .run(rid, indexWords(text).join(' '), characters(text), indexWords(labels).join(' '))
-  db.prepare('INSERT INTO memory_vector_jobs(rid,language) VALUES(?,?)').run(rid, language(content))
+  db.prepare('INSERT INTO memory_vector_jobs(rid,language) VALUES(?,?)').run(rid, lang)
 }
 
 export function promptRole(rule: DraftItem) {
@@ -138,16 +147,28 @@ export class SearchIndex {
   }
 
   syncVectorFormat() {
-    // Changing the encoder or passage layout requeues current revisions, including completed jobs.
-    const version = [encoderId('en'), encoderId('zh'), 'passages-v1'].join('|')
-    if (!this.db.prepare('SELECT 1 FROM memory_vector_format WHERE version=?').get(version)) {
-      this.db.exec('DELETE FROM memory_vector_format')
-      const heads = this.db.prepare("SELECT r.rid,r.payload FROM heads h JOIN revisions r USING(domain,id,rev) WHERE r.state='confirmed'")
-      const enqueue = this.db.prepare('INSERT OR IGNORE INTO memory_vector_jobs(rid,language) VALUES(?,?)')
-      for (const row of heads.iterate())
-        enqueue.run(row.rid, language(document(JSON.parse(String(row.payload)))))
-      this.db.prepare('INSERT INTO memory_vector_format VALUES(?)').run(version)
+    const models = [encoderId('en'), encoderId('zh')].join('|')
+    const version = models + '|passages-v2'
+    const previous = this.db.prepare('SELECT version FROM memory_vector_format').get()?.version
+    if (previous === version) return
+
+    // v1 included file metadata in language detection. With the same models and passage
+    // layout we can reuse every head whose language stayed the same.
+    const upgradingV1 = previous === models + '|passages-v1'
+    const heads = this.db.prepare(`SELECT r.rid,r.domain,r.id,r.rev,r.payload FROM heads h
+      CROSS JOIN revisions r USING(domain,id,rev) WHERE r.state='confirmed'`)
+    const discard = this.db.prepare('DELETE FROM memory_vectors WHERE domain=? AND id=? AND rev=? AND model GLOB ?')
+    const enqueue = this.db.prepare(`INSERT INTO memory_vector_jobs(rid,language) VALUES(?,?)
+      ON CONFLICT(rid) DO UPDATE SET language=excluded.language, available=0`)
+    for (const row of heads.iterate()) {
+      const { text, lang } = vectorDocument(JSON.parse(String(row.payload)))
+      const oldLang = language(text)
+      if (oldLang !== lang) discard.run(row.domain, row.id, row.rev, encoderId(oldLang) + '/passage-*')
+      else if (upgradingV1) continue
+      enqueue.run(row.rid, lang)
     }
+    this.db.exec('DELETE FROM memory_vector_format')
+    this.db.prepare('INSERT INTO memory_vector_format VALUES(?)').run(version)
   }
 
   matches(domains: string[], query: string, topic: string, filter?: 'review_topics'): KeywordHit[] {

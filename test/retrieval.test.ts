@@ -318,6 +318,89 @@ test('a query only takes the semantic path for documents sharing its own detecte
   )
 })
 
+test('changing an English fact to a Chinese file anchor keeps English semantic recall', async t => {
+  const store = fixture(t)
+  const action = 'Keep the shipping checklist in the release handbook.'
+  const fact = (path: string) => ({
+    kind: 'fact' as const, action, paths: [path], knowledge: { anchors: [{ path }] },
+  })
+  const { encoder, calls } = stub(() => vec(0.9))
+  const retrieval = new Retrieval(store, encoder)
+  const first = insert(store, fact('guide.md'))
+  await retrieval.vectors.indexRule(row(first))
+  const source: Source = { storeId: 's', sessionId: 'sess', turnId: 'edit', seq: ++seq, origin: 'manual' }
+  const next = store.commitManual(domain, 'sess', source, { ...first, ...fact('指南.md') }, first).entries[0]
+  const rows = store.searchHeads(domain).map(row)
+  assert.equal(store.nextVectorJob('en')?.rev, next.rev)
+  assert.equal(store.nextVectorJob('zh'), undefined)
+  await retrieval.vectors.indexRule(rows[0])
+  assert.deepEqual(calls.map(call => call.lang), ['en', 'en'])
+  assert.deepEqual([...store.headVectors(domain, next.id, next.rev).keys()], [encoderId('en') + '/passage-0'])
+  const trace = newSearchTrace()
+  const hits = await retrieval.search(rows, action, 'semantic', {}, trace)
+  assert.deepEqual(hits.map(r => [r.id, r.rev]), [[first.id, 2]])
+  assert.equal(trace.coverage, 'complete')
+  assert.equal((await retrieval.search(rows, '指南.md', 'keyword'))[0]?.rev, next.rev)
+  assert.equal((await retrieval.search(rows, 'delivery instructions', 'hybrid'))[0]?.rev, next.rev)
+})
+
+test('Chinese anchor symbols stay searchable without selecting the Chinese model', async t => {
+  const store = fixture(t)
+  const rule = insert(store, {
+    kind: 'fact', action: 'Check the release gate.', paths: ['gate.ts'],
+    knowledge: { anchors: [{ path: 'gate.ts', symbol: '发版' }] },
+  })
+  const { encoder, calls } = stub(() => vec(0.9))
+  const retrieval = new Retrieval(store, encoder)
+  await retrieval.vectors.indexRule(row(rule))
+  assert.equal(calls[0].lang, 'en')
+  assert.match(calls[0].texts[0], /gate\.ts 发版/u)
+  assert.equal(store.keywordMatches([domain], '发版')[0]?.id, rule.id)
+})
+
+test('upgrading reassigns completed and pending path-misclassified vectors only once', async t => {
+  const profile = mkdtempSync(join(tmpdir(), 'memory-vector-language-'))
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const old = new MemoryStore(profile)
+  const done = insert(old, { action: 'Read the release checklist', paths: ['文档/guide.md'] })
+  const pending = insert(old, { action: 'Review shipping dates', paths: ['日期.md'] })
+  const unchanged = insert(old, { action: 'make verify', when: '发布前', paths: ['build.md'] })
+  const zhKey = encoderId('zh') + '/passage-0'
+  for (const r of [done, unchanged]) {
+    old.cacheVector(domain, r.id, r.rev, zhKey, 'previous', vec(1))
+    old.finishVectorJob(domain, r.id, r.rev)
+  }
+  old.close()
+  const db = new DatabaseSync(join(profile, 'memory-bond', 'memory.sqlite'))
+  try {
+    db.prepare('UPDATE memory_vector_format SET version=?').run([encoderId('en'), encoderId('zh'), 'passages-v1'].join('|'))
+    db.exec("UPDATE memory_vector_jobs SET language='zh', available=9999999999999")
+  } finally { db.close() }
+
+  const upgraded = new MemoryStore(profile)
+  const { encoder } = stub(() => vec(0.9))
+  const retrieval = new Retrieval(upgraded, { ...encoder, languages: ['en'] })
+  try {
+    assert.deepEqual(upgraded.vectorProgress(['en']), { pending: 2, total: 2 })
+    assert.deepEqual(upgraded.vectorProgress(['zh']), { pending: 0, total: 1 })
+    assert.equal(upgraded.headVectors(domain, done.id, done.rev).size, 0)
+    assert.ok(upgraded.headVectors(domain, unchanged.id, unchanged.rev).has(zhKey))
+    const trace = newSearchTrace()
+    await retrieval.search([row(done)], done.action, 'semantic', {}, trace)
+    assert.equal(trace.coverage, 'missing')
+    for (const r of [done, pending]) {
+      assert.equal(upgraded.nextVectorJob('en')?.id, r.id)
+      await retrieval.vectors.indexRule(row(r))
+    }
+  } finally { retrieval.close(); upgraded.close() }
+  const reopened = new MemoryStore(profile)
+  try {
+    assert.equal(reopened.nextVectorJob(), undefined)
+    assert.deepEqual(reopened.vectorProgress(['en']), { pending: 0, total: 2 })
+    assert.equal(reopened.keywordMatches([domain], '文档')[0]?.id, done.id)
+  } finally { reopened.close() }
+})
+
 test('a mixed-script query can retrieve from an English index even when it also contains Chinese', async (t) => {
   const store = fixture(t)
   const en = insert(store, { action: 'investigate payment gateway outage via rollback runbook marker-en' })
