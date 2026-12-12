@@ -16,7 +16,32 @@ Depending on the change, you can also run these checks.
 - `npm run verify:models` checks keyword search alone, with one embedding model and with both the English and Chinese models installed.
 - `npm run verify:dsh -- --worktrees` uses a temporary DeepSeek Harness profile, Git and Make to check when a project agreement applies. For example, a saved `make integration` rule applies in a worktree that defines the target and is flagged for review in a worktree that lacks it.
 
-The worktree check defaults to the macOS desktop app. For a standalone DeepSeek Harness installation, set `DSH_CLI` to its executable and `DSH_INSTALL_DIR` to the host package root.
+### Check DSH 0.2 and 0.3
+
+The host checks default to the macOS desktop app. For standalone DSH, set `DSH_CLI` to the executable and `DSH_INSTALL_DIR` to its package root. The following commands use Node.js 24.22.3, install both hosts in temporary directories and test the same tarball on each. The feature checks use scripted conversations and the local English and Chinese embedding models.
+
+```sh
+(
+  set -e
+  hosts=$(mktemp -d)
+  trap 'rm -rf "$hosts"' EXIT
+  bundle="$hosts/$(npm pack --silent --pack-destination "$hosts")"
+  for version in 0.2.2-rc.5 0.3.0-rc.1; do
+    prefix="$hosts/$version"
+    npm install --global --prefix "$prefix" pnpm@11.28.5 "@deepseek-ai/dsh@$version"
+    export DSH_CLI="$prefix/bin/dsh"
+    export DSH_INSTALL_DIR="$prefix/lib/node_modules/@deepseek-ai/dsh"
+    export DSH_EXPECT_VERSION="$version"
+    npm run verify:install -- "$bundle"
+    npm run verify:features
+  done
+  npm run verify:host-upgrade -- "$hosts/0.2.2-rc.5/lib/node_modules/@deepseek-ai/dsh" "$bundle"
+)
+```
+
+The last check installs the plugin on DSH 0.2, saves and corrects a memory, then opens that profile on 0.3. It verifies session resumption, revision history, the original quotation and project isolation, then restores the 0.2 snapshot into an empty store.
+
+To run the browser check as well, set `CHROME_BIN` to your Chrome executable and add `DSH_MEMORY_VERIFY_CHAT_SOURCE=1 npm run verify:web -- "$bundle"` inside the loop. On every push and pull request, CI runs these checks on the pinned versions and tests installation on the minimum supported version (`0.2.2-rc.3`) and npm `latest`. Scheduled and manual runs also test `next` and `alpha`.
 
 ## Install from source
 

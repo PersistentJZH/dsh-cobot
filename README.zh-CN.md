@@ -45,7 +45,11 @@ dsh plugin --profile desktop add dsh-memory-bond --registry=https://registry.npm
 2. 选择 **npm 官方源**，在 **包名或地址** 中输入 `dsh-memory-bond`。
 3. 点击 **安装**，然后点击 **立即启用**。如有提示，重启应用。
 
-Memory Bond 适用于 DeepSeek Harness `>=0.2.2-rc.3 <0.3.0-0`。各版本的变更见[更新日志](./CHANGELOG.md)。
+### 支持的版本与升级步骤
+
+Memory Bond 声明的 DeepSeek Harness 版本范围为 `^0.2.2-rc.3 || ^0.3.0-alpha.1`。CI 固定验证 `0.2.2-rc.5` 和 `0.3.0-rc.1`，使用 Web 界面时推荐这两个版本。过渡版 `0.2.3-alpha.4` 可以使用命令行，但缺少记忆面板所需的浏览器登录身份信息。各版本的变更见[更新日志](./CHANGELOG.md)。
+
+从 DSH 0.2 升级到 0.3 时，先在原来的配置中把 Memory Bond 更新到兼容版本。你可以在每个项目中运行 `/project-memory backup` 备份项目记忆，再运行一次 `/project-memory backup personal` 备份全局记忆。升级 DSH 后，沿用原配置，打开之前的项目对话，运行 `/project-memory status` 核对记忆。已有记忆、修订记录和快照都会保留，无需手动转换数据或跳过版本检查。
 
 <a id="可选语言模型"></a>
 <a id="可选的语义检索"></a>

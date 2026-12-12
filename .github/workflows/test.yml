@@ -32,9 +32,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Test the minimum supported DSH version and latest on every change.
-        # Both next and alpha track DSH 0.3, outside the current engines.dsh range.
-        channel: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["latest","0.2.2-rc.3","next","alpha"]' || '["latest","0.2.2-rc.3"]') }}
+        # Check the minimum and latest on every change, and pin both release lines
+        # so moving npm tags cannot silently drop 0.2 or 0.3 coverage.
+        host: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["latest","0.2.2-rc.3","0.2.2-rc.5","0.3.0-rc.1","next","alpha"]' || '["latest","0.2.2-rc.3","0.2.2-rc.5","0.3.0-rc.1"]') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -45,16 +45,34 @@ jobs:
       - run: npm ci
       - run: npm pack --pack-destination "$RUNNER_TEMP"
       - name: Install the standalone DSH host
-        run: npm install --global --no-audit --no-fund pnpm@11.28.5 "@deepseek-ai/dsh@${{ matrix.channel }}"
-      - name: Verify a fresh DSH profile from the tarball
+        env:
+          DSH_VERSION: ${{ matrix.host }}
         run: |
-          export DSH_CLI="$(command -v dsh)"
-          export DSH_INSTALL_DIR="$(npm root --global)/@deepseek-ai/dsh"
-          export DSH_EXPECT_VERSION="$(node -p "require(process.env.DSH_INSTALL_DIR + '/package.json').version")"
-          npm run verify:install -- "$RUNNER_TEMP"/dsh-memory-bond-*.tgz
+          npm install --global --no-audit --no-fund pnpm@11.28.5 "@deepseek-ai/dsh@$DSH_VERSION"
+          root="$(npm root --global)/@deepseek-ai/dsh"
+          version="$(node -p 'require(process.argv[1]).version' "$root/package.json")"
+          if [[ "$DSH_VERSION" == 0.* ]]; then test "$version" = "$DSH_VERSION"; fi
+          echo "DSH_CLI=$(command -v dsh)" >> "$GITHUB_ENV"
+          echo "DSH_INSTALL_DIR=$root" >> "$GITHUB_ENV"
+          echo "DSH_EXPECT_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Verify a fresh DSH profile from the tarball
+        run: npm run verify:install -- "$RUNNER_TEMP"/dsh-memory-bond-*.tgz
+      - name: Check keyword and semantic recall on both supported hosts
+        if: matrix.host == '0.2.2-rc.5' || matrix.host == '0.3.0-rc.1'
+        run: npm run verify:features
+      - name: Follow a memory citation to its original message in the browser
+        if: matrix.host == '0.2.2-rc.5' || matrix.host == '0.3.0-rc.1'
+        env:
+          DSH_MEMORY_VERIFY_CHAT_SOURCE: '1'
+        run: CHROME_BIN="$(command -v google-chrome)" npm run verify:web -- "$RUNNER_TEMP"/dsh-memory-bond-*.tgz
+      - name: Upgrade the same profile from DSH 0.2 and restore its snapshot
+        if: matrix.host == '0.3.0-rc.1'
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/previous" --no-audit --no-fund @deepseek-ai/dsh@0.2.2-rc.5
+          npm run verify:host-upgrade -- "$RUNNER_TEMP/previous/lib/node_modules/@deepseek-ai/dsh" "$RUNNER_TEMP"/dsh-memory-bond-*.tgz
 
       - name: Upgrade memory and restore a snapshot from the stable npm package
-        if: matrix.channel == 'latest'
+        if: matrix.host == 'latest'
         run: node scripts/verify-release-upgrade.mjs "$RUNNER_TEMP"/dsh-memory-bond-*.tgz
 
   report:
