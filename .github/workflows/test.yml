@@ -32,9 +32,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The plugin does not support the DSH 0.3 line yet, so the alpha channel
-        # runs on a schedule as a canary instead of gating every pull request.
-        channel: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["latest","next","alpha"]' || '["latest","next"]') }}
+        # Test the minimum supported DSH version and latest on every change.
+        # Both next and alpha track DSH 0.3, outside the current engines.dsh range.
+        channel: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["latest","0.2.2-rc.3","next","alpha"]' || '["latest","0.2.2-rc.3"]') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
