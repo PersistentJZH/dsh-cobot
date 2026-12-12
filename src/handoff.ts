@@ -605,11 +605,14 @@ export function handoffDispatcher(memory: ProjectMemory, sdk?: ReviewSdk) {
         if (sent === undefined) return {submitted:false}
         confirmed = sent
       } else if (ticket.digest !== hash || !isDeepStrictEqual(ticket.agreements, refs)) throw new StoreError('handoff_changed')
+      // The user can send while the acknowledgement is in flight. A late
+      // confirmation can repair attribution, never authorize a subsequent paste.
+      const pending = !submittedOnly && !events.some(e => e.seq >= firstSeq && e.type === 'user/message' && e.data.source?.kind === 'user')
       store.confirmInput(domain.id, agent.id, stream, firstSeq, card.id, confirmed, ticket.agreements, () => {
         if (memory.store.enabledGeneration() !== generation) throw new StoreError('unavailable')
         if (!submittedOnly && (ticket.projectGeneration !== project.generation || !stillCurrent()))
           throw new StoreError('handoff_changed')
-      })
+      }, pending ? {generation, projectGeneration:project.generation} : undefined)
       notifyUI(memory.ctx, agent.id)
       return submittedOnly ? {id:card.id, submitted:true} : {id:card.id}
     }

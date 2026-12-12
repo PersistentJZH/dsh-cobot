@@ -11,7 +11,7 @@ import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { handoffAgreement } from './handoff.ts'
 import { handoffBlocks, refusesAutomaticMemory, skipsAutomaticMemory, skipsUserMemory, submittedHandoffCards } from './automatic.ts'
-import { digest, outsideCheckout, resolveDomainCached, type AccessDomain } from './domain.ts'
+import { outsideCheckout, resolveDomainCached, type AccessDomain } from './domain.ts'
 import {
   MemoryStore,
   canLimitToProject,
@@ -219,10 +219,10 @@ export class ProjectMemory {
   }
 
   // DSH assembles the first request before appending the user message. Keep
-  // bounded search terms and a fingerprint of the card, never the draft.
+  // bounded search terms and approved revision IDs, never the draft.
   private readonly claimedTasks = new WeakMap<Agent, {
     turn: number; terms: string[]; matcher?: ReturnType<typeof taskMatcher>; domain: string; cwd: string; generation: number
-    handoff?: { digest: string; chars: number; seq: number; projectGeneration: number }
+    handoff?: ReturnType<MemoryStore['handoffs']['claimInput']>
   }>()
   captureTask(agent: Agent, message: Message, turn: number) {
     if (message.source?.kind !== 'user') return
@@ -239,9 +239,10 @@ export class ProjectMemory {
       if (block && (!message.role || message.role === 'user') && this.isOwner(agent) && domain.id !== this.personal.id) {
         const state = this.projectMemoryState(agent, domain)
         if (state.mode !== 'temporary') {
-          const card = full.slice(block.start, block.end)
-          handoff = { digest: digest(card), chars: card.length, seq: agent.session.snapshotEvents().length,
-            projectGeneration: state.generation }
+          const events = agent.session.snapshotEvents()
+          const previous = events.findLast(e => e.type === 'user/message' && e.data.source?.kind === 'user')
+          handoff = this.store.handoffs.claimInput(domain.id, agent.id, this.storeId(agent.session),
+            full.slice(block.start, block.end), generation, state.generation, previous?.seq ?? -1, events.length)
         }
       }
       this.claimedTasks.set(agent, { turn, terms, matcher: taskMatcher(text, terms), domain: domain.id, cwd: domain.cwd, generation, handoff })
@@ -988,11 +989,11 @@ export class ProjectMemory {
     // A confirmed card is an explicit request for these revisions in this
     // turn only. Revalidate the source, card and current heads on every step.
     const card = task?.handoff
-    if (card && card.projectGeneration === projectGeneration && this.isOwner(agent)) {
-      const used = this.store.handoffs.received(d.id, agent.id, this.storeId(agent.session), card.seq, card)
-      if (used && this.ctx.get('remoteAccess')?.allows({kind:'session', id:used.source}) !== false) {
+    if (card && card.projectGeneration === projectGeneration && this.isOwner(agent) && card.stream === this.storeId(agent.session)) {
+      const source = this.store.handoffs.source(d.id, card.id)
+      if (source && this.ctx.get('remoteAccess')?.allows({kind:'session', id:source}) !== false) {
         const selected = new Map<string, Rule>()
-        for (const ref of used.agreements) {
+        for (const ref of card.agreements) {
           const rule = handoffAgreement(this, d, ref, language)?.rule
           if (rule) selected.set(rule.id, rule)
         }

@@ -12,8 +12,11 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
   function pendingInput(key) {
     if (!unconfirmedInputs.has(key)) {
       try {
-        const confirmation = JSON.parse(sessionStorage.getItem(key))
-        if (confirmation) unconfirmedInputs.set(key, {confirmation})
+        const saved = JSON.parse(sessionStorage.getItem(key))
+        if (saved) {
+          const {rejected, ...confirmation} = saved
+          unconfirmedInputs.set(key, {confirmation, rejected})
+        }
       } catch { /* Storage may be unavailable in an embedded client. */ }
     }
     return unconfirmedInputs.get(key)
@@ -22,7 +25,7 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
     if (applied) unconfirmedInputs.set(key, applied)
     else unconfirmedInputs.delete(key)
     try {
-      if (applied) sessionStorage.setItem(key, JSON.stringify(applied.confirmation))
+      if (applied) sessionStorage.setItem(key, JSON.stringify({...applied.confirmation, rejected:applied.rejected}))
       else sessionStorage.removeItem(key)
     } catch { /* The current client still has its in-memory copy. */ }
   }
@@ -305,7 +308,7 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
       setDetail(value)
       return value
     }
-    async function fillComposer(value, signal) {
+    async function fillComposer(value, signal, autoLoad = false) {
       const binding = ctx.sessions.binding(sessionId)
       if (!binding) throw Object.assign(Error(), {code:'unavailable'})
       const input = ctx.conversation.input
@@ -314,9 +317,11 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
       let applied = pendingInput(key)
       const composerText = value.composerText ?? value.text
       const inComposer = applied && (!applied.text || applied.text === composerText) && state.getSnapshot().draft.includes(composerText)
-      if (applied && !inComposer) {
-        // The user may already have sent the card and started a different draft.
-        // Recover the first message before attempting another initialization.
+      const renew = inComposer && applied.rejected
+      if (renew && autoLoad) throw Object.assign(Error(), {code:'handoff_draft_unconfirmed'})
+      if (applied && (!inComposer || renew)) {
+        // Check the original submission window before replacing its proof,
+        // even when the same card is back in the composer.
         let recovery
         try { recovery = await rpc('confirm', {...applied.confirmation, submittedOnly:true}, signal) }
         catch (error) {
@@ -329,23 +334,36 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
           return
         }
       }
-      if (!inComposer) {
+      if (!inComposer || renew) {
         const selection = {id:value.card.id, position:value.position, acceptDiff:value.mismatch}
         const {text, firstSeq, ticket} = await rpc('input', selection, signal)
-        if (signal.aborted) return
-        if (input.requestDraftInitialization(binding, {prompt:text, whenDraftExists:'keep'}) !== 'applied')
-          throw Object.assign(Error(), {code:'handoff_draft_busy'})
-        applied = {text, binding, revision:state.getSnapshot().draftRev, confirmation:{...selection, firstSeq, ticket}}
+        if (signal.aborted || pendingInput(key) !== applied || ctx.sessions.binding(sessionId) !== binding) return
+        const confirmation = {...selection, firstSeq, ticket}
+        if (renew) {
+          // Renew only the proof. The user owns this draft, including any edits and attachments.
+          if (ticket.digest !== applied.confirmation.ticket.digest || text !== composerText || !state.getSnapshot().draft.includes(text))
+            throw Object.assign(Error(), {code:'handoff_draft_unconfirmed'})
+          applied = {text, confirmation}
+        } else {
+          if (input.requestDraftInitialization(binding, {prompt:text, whenDraftExists:'keep'}) !== 'applied')
+            throw Object.assign(Error(), {code:'handoff_draft_busy'})
+          applied = {text, binding, revision:state.getSnapshot().draftRev, confirmation}
+        }
         retainInput(key, applied)
       }
       applied.confirming = (applied.confirming || 0) + 1
       try {
         await rpc('confirm', applied.confirmation)
       } catch (error) {
+        // A lost response may still have committed. Only an explicit rejection
+        // permits a fresh ticket on the user's next load attempt.
+        if (error.code === 'handoff_changed' && pendingInput(key) === applied) {
+          applied.rejected = true
+          retainInput(key, applied)
+        }
         if (applied.confirming === 1 && ctx.sessions.binding(sessionId) === binding && pendingInput(key) === applied) {
           const now = state.getSnapshot()
-          // Only retire the exact draft we installed. A changed draft can retry its
-          // original acknowledgement without replacing the user's text or attachments.
+          // Only retire the exact draft we installed.
           const untouched = binding === applied.binding && now.draftRev === applied.revision &&
             now.draft === applied.text && !now.attachmentIds.length
           const retired = untouched && input.requestDraftInitialization(binding, {prompt:'', whenDraftExists:'replace'}) === 'applied'
@@ -369,7 +387,7 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
         } else {
           setDetail(null)
           const value = await readCard(id, signal)
-          if (autoLoad && value && !value.mismatch && !readOnly) await fillComposer(value, signal)
+          if (autoLoad && value && !value.mismatch && !readOnly) await fillComposer(value, signal, true)
         }
       })
     }

@@ -32,6 +32,13 @@ export const handoffSchema = `
     digest TEXT NOT NULL, chars INTEGER NOT NULL, agreements TEXT NOT NULL, id TEXT NOT NULL,
     PRIMARY KEY(domain,session,stream,first_seq,digest),
     FOREIGN KEY(domain,id) REFERENCES handoff_cards(domain,id)
+  );
+  CREATE TABLE IF NOT EXISTS handoff_card_approvals (
+    domain TEXT NOT NULL, session TEXT NOT NULL, stream TEXT NOT NULL, first_seq INTEGER NOT NULL,
+    digest TEXT NOT NULL, id TEXT NOT NULL, agreements TEXT NOT NULL, generation INTEGER NOT NULL,
+    project_generation INTEGER NOT NULL, claimed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(domain,session,stream),
+    FOREIGN KEY(domain,id) REFERENCES handoff_cards(domain,id) ON DELETE CASCADE
   );`
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
@@ -87,22 +94,43 @@ export class HandoffStore {
     return createHmac('sha256', key).update(JSON.stringify([scope, digest, refs])).digest('hex')
   }
   confirmInput(domain: string, session: string, stream: string, firstSeq: number, id: string, text: string, agreements: Ref[],
-    authorize: () => void) {
+    authorize: () => void, approval?: {generation:number; projectGeneration:number}) {
     this.transaction(() => {
       authorize()
+      const digest = hash(text), refs = JSON.stringify(agreements)
       const inserted = this.db.prepare(`INSERT INTO handoff_card_inputs(domain,session,stream,first_seq,digest,chars,agreements,id)
         SELECT domain,?,?,?,?,?,?,id FROM handoff_cards WHERE domain=? AND id=? AND archived=0
         ON CONFLICT(domain,session,stream,first_seq,digest) DO UPDATE SET id=excluded.id,agreements=excluded.agreements`)
-        .run(session, stream, firstSeq, hash(text), text.length, JSON.stringify(agreements), domain, id)
+        .run(session, stream, firstSeq, digest, text.length, refs, domain, id)
       if (!inserted.changes) throw new StoreError('not_found')
+      // History repairs never authorize delivery. Only the current composer can
+      // issue a one-use approval, and retrying a consumed ticket cannot renew it.
+      if (approval) this.db.prepare(`INSERT INTO handoff_card_approvals
+        (domain,session,stream,first_seq,digest,id,agreements,generation,project_generation)
+        VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(domain,session,stream) DO UPDATE SET
+          first_seq=excluded.first_seq,digest=excluded.digest,id=excluded.id,agreements=excluded.agreements,
+          generation=excluded.generation,project_generation=excluded.project_generation,claimed=0
+        WHERE excluded.first_seq>first_seq OR (excluded.first_seq=first_seq AND claimed=0)`)
+        .run(domain, session, stream, firstSeq, digest, id, refs, approval.generation, approval.projectGeneration)
     })
   }
-  received(domain: string, session: string, stream: string, seq: number, text: string | {digest:string; chars:number}) {
-    const {digest, chars} = typeof text === 'string' ? {digest:hash(text), chars:text.length} : text
+  claimInput(domain: string, session: string, stream: string, text: string, generation: number, projectGeneration: number,
+    lastUserSeq: number, nextSeq: number) {
+    const row = this.db.prepare(`UPDATE handoff_card_approvals SET claimed=1
+      WHERE domain=? AND session=? AND stream=? AND digest=? AND generation=? AND project_generation=?
+        AND first_seq>? AND first_seq<=? AND claimed=0 RETURNING id,agreements`)
+      .get(domain, session, stream, hash(text), generation, projectGeneration, lastUserSeq, nextSeq)
+    if (row) return {id:String(row.id), stream, projectGeneration, agreements:JSON.parse(String(row.agreements)) as Ref[]}
+  }
+  source(domain: string, id: string) {
+    const row = this.db.prepare('SELECT source FROM handoff_cards WHERE domain=? AND id=? AND archived=0').get(domain, id)
+    if (row) return String(row.source)
+  }
+  received(domain: string, session: string, stream: string, seq: number, text: string) {
     const row = this.db.prepare(`SELECT h.id,h.source,json_extract(h.card,'$.notes.goal') AS goal,i.agreements
       FROM handoff_card_inputs i JOIN handoff_cards h USING(domain,id)
       WHERE i.domain=? AND i.session=? AND i.stream=? AND i.first_seq<=? AND i.chars=? AND i.digest=?
-      ORDER BY i.first_seq DESC LIMIT 1`).get(domain, session, stream, seq, chars, digest)
+      ORDER BY i.first_seq DESC LIMIT 1`).get(domain, session, stream, seq, text.length, hash(text))
     if (row) return {id:String(row.id), source:String(row.source), goal:String(row.goal),
       agreements:JSON.parse(String(row.agreements)) as Ref[]}
   }

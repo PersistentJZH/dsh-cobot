@@ -76,7 +76,8 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
       const packet = route.request().postDataJSON()
       attempt.started.resolve({request:route.request(), payload:packet.payload})
       await attempt.release.promise
-      await route.continue({postData:JSON.stringify({...packet,payload:{...packet.payload,ticket:'invalid'}})})
+      if (attempt === first) return route.continue({postData:JSON.stringify({...packet,payload:{...packet.payload,id:'invalid'}})})
+      await route.continue()
     }
     await page.route(confirm,intercept)
     let original
@@ -103,34 +104,65 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
         selection.removeAllRanges(); selection.addRange(range)
       })
       await page.keyboard.insertText(addition)
+      // The second request still holds a genuine, now stale ticket. Going back
+      // to the same mode must not make that ticket valid again.
+      await selectMode('temporary')
+      await selectMode('all')
       second.release.resolve()
       await (await retry.request.response()).finished()
     } finally {
       first.release.resolve(); second.release.resolve()
       await page.unroute(confirm,intercept)
     }
-    assert.ok((await editor.innerText()).includes(addition.trim()),'a failed acknowledgement preserves later edits')
+    const edited = await editor.innerText()
+    assert.ok(edited.includes(addition.trim()),'a failed acknowledgement preserves later edits')
     await saved.click()
     await pick(goal)
+    const writes = []
+    const track = req => { if (/\/handoff-(input|confirm)$/.test(req.url())) writes.push(req.url().split('-').at(-1)) }
+    let recovery, renewed
+    const disconnect = async route => {
+      const {payload} = route.request().postDataJSON()
+      if (payload.submittedOnly) {
+        recovery = payload
+        return route.continue()
+      }
+      renewed = payload
+      await route.abort('internetdisconnected')
+    }
+    await page.route(confirm, disconnect)
+    page.on('request',track)
+    try {
+      await click('loadDiff')
+      await dialog.getByText(t('error.handoff_draft_unconfirmed'), {exact:false}).waitFor()
+    } finally {
+      page.off('request',track)
+      await page.unroute(confirm, disconnect)
+    }
+    assert.deepEqual(writes, ['confirm','input','confirm'], 'check for a sent card before renewing a rejected ticket')
+    assert.deepEqual(recovery.ticket, original.ticket)
+    assert.equal(recovery.firstSeq, original.firstSeq)
+    assert.ok(renewed.ticket.projectGeneration > original.ticket.projectGeneration)
+    assert.equal(renewed.ticket.digest, original.ticket.digest)
+    assert.equal(await editor.innerText(), edited, 'renewing a rejected ticket leaves the edited draft intact')
+    writes.length = 0
     const sent = Promise.withResolvers()
     await page.route(confirm, async route => { await sent.promise; await route.abort('internetdisconnected') }, {times:1})
     const retried = page.waitForRequest(confirm)
     const disconnected = page.waitForEvent('requestfailed', req => req.url().endsWith('/handoff-confirm'))
-    const writes = []
-    const track = req => { if (/\/handoff-(input|confirm)$/.test(req.url())) writes.push(req.url().split('-').at(-1)) }
     page.on('request',track)
     try {
       await click('loadDiff')
       const retry = (await retried).postDataJSON().payload
-      assert.deepEqual(retry.ticket,original.ticket)
-      assert.equal(retry.firstSeq,original.firstSeq)
+      assert.deepEqual(retry.ticket,renewed.ticket)
+      assert.equal(retry.firstSeq,renewed.firstSeq)
       await click('close')
       await selectMode('temporary')
       assert.ok((await editor.innerText()).includes(addition.trim()))
       await sendCard()
     } finally { sent.resolve(); page.off('request',track) }
     await disconnected
-    assert.deepEqual(writes,['confirm'],'an edited draft retries its original confirmation')
+    assert.deepEqual(writes,['confirm'],'a network error retries the same confirmation')
 
     await page.reload({waitUntil:'domcontentloaded'})
     await page.getByText('Resumed from verified handoff.', {exact:true}).waitFor()
@@ -147,8 +179,8 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
       await click('loadDiff')
       const repair = (await repairing).postDataJSON().payload
       assert.equal(repair.submittedOnly,true)
-      assert.deepEqual(repair.ticket,original.ticket)
-      assert.equal(repair.firstSeq,original.firstSeq)
+      assert.deepEqual(repair.ticket,renewed.ticket)
+      assert.equal(repair.firstSeq,renewed.firstSeq)
       await dialog.waitFor({state:'detached'})
     } finally { page.off('request',track) }
     assert.deepEqual(writes,['confirm'],'repairing a sent card never initializes a second draft')
@@ -265,6 +297,13 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
   assert.ok(await dialog.getByRole('checkbox').first().isChecked(), 'returning from the chat restores reviewed selections')
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {configurable:true,
     value:{writeText:async text => {window.testHandoffClipboard = text}}}))
+  await dialog.getByText(t('handoff.agreementDelivery'), {exact:true}).waitFor()
+  await agreement.getByRole('checkbox').uncheck()
+  await click('copy')
+  await dialog.getByRole('button', {name:t('handoff.copied')}).waitFor()
+  assert.doesNotMatch(await page.evaluate(() => window.testHandoffClipboard), /Selected project agreement|附带的项目约定/,
+    'available agreements stay out of the copy until selected')
+  await agreement.getByRole('checkbox').check()
   await click('copy')
   await dialog.getByRole('button', {name:t('handoff.copied')}).waitFor()
   const exported = await page.evaluate(() => window.testHandoffClipboard)

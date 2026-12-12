@@ -269,21 +269,24 @@ export function buildIndex<T extends IndexRule>(
   let lines = [...new Set(revokedIds)].sort().map((id) => '[' + id + '] ' + copy.withdrawn)
   if (!fits(lines)) lines = [copy.invalid]
   const groups = new Map<string, T[]>()
+  // An explicit handoff must not promote the rest of the family with it.
+  const handoffGroups = new Map<string, T[]>()
   for (const row of rows) {
     if (lazy.has(row)) continue
-    const group = groups.get(row.familyId)
+    const families = selected?.get(row.id) === row ? handoffGroups : groups
+    const group = families.get(row.familyId)
     if (group) {
       // Removing a variant can change its family's priority or make it fit.
       recheck?.add(group[0])
       recheck?.add(row)
       group.push(row)
     }
-    else groups.set(row.familyId, [row])
+    else families.set(row.familyId, [row])
   }
   const task = currentTask?.()
   const matcher = task?.pattern
   let proactiveCount = 0
-  const ordered = [...groups]
+  const ordered = [...handoffGroups, ...groups]
     .filter(([, group]) => {
       if (currentTask && !group.some(row => selected?.get(row.id) === row || appliesToTask(row, task?.words))) {
         overflow.push(...group)
