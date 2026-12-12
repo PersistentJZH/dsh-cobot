@@ -10,6 +10,7 @@ import { handoffSchema } from '../src/handoff-store.ts'
 import type { Agent, Host, HostEvent, Session } from '../src/host.ts'
 import type { SubmittedAnswer } from '../src/question-answers.ts'
 import { ProjectMemory } from '../src/service.ts'
+import { manualItem } from '../src/policy.ts'
 import { MemoryStore } from '../src/store.ts'
 import { tempDirectory } from './temp-directory.ts'
 
@@ -96,6 +97,33 @@ function fixture(t: TestContext, summarize?: (input: SummaryInput, kind: string)
     dispatch('handoff-'+method,agent,input,new AbortController().signal)
   return {profile,repo,other,subdir,session,call,memory,access,git}
 }
+
+test('project recall pause omits linked agreements from new drafts and saved handoffs without losing the notes', async t => {
+  const f = fixture(t), source = f.session('source'), next = f.session('next')
+  const d = f.memory.rootDomain(source.agent)
+  const stream = f.memory.storeId(source.agent.session)
+  source.turn(1, 'Review exports', 'Next step: check the release notes.')
+  const [ref] = f.memory.store.commitManual(d.id, source.agent.id,
+    {sessionId:source.agent.id, turnId:'1', storeId:stream, seq:1, origin:'manual'},
+    manualItem(d, {action:'Use release template Cedar', when:'', paths:[], exceptions:'', user_quote:'',
+      conflicts_with_repo_guidance:false})).entries
+  f.memory.store.recordDelivery(d.id, source.agent.id, [ref], {store:stream, turn:'1', step:1, retry:0})
+  const draft = await f.call('draft', source.agent)
+  assert.equal(draft.agreements?.[0].id, ref.id)
+  const notes = {goal:'Review exports', next:'Check the release notes.', progress:[], blocker:''}
+  const id = draft.id
+  await f.call('save', source.agent, {id, basis:draft.basis, notes, checkSeqs:[], agreements:[ref]})
+  for (const mode of ['global','off'] as const) {
+    f.memory.store.setProjectMemoryMode(d.id, mode)
+    assert.deepEqual((await f.call('draft', source.agent)).agreements, [])
+    const card = await f.call('read', next.agent, {id})
+    assert.match(card.text!, /Check the release notes/)
+    assert.doesNotMatch(card.text!, /Cedar/)
+    assert.deepEqual(card.agreements, [])
+  }
+  f.memory.store.setProjectMemoryMode(d.id, 'all')
+  assert.match((await f.call('read', next.agent, {id})).text!, /Cedar/)
+})
 
 test('a draft uses observed commands across local turns, excludes other projects and inherited history, and saves only after review', async t => {
   const f=fixture(t), origin=f.session('origin'), target=f.session('target'), foreign=f.session('foreign',f.other)

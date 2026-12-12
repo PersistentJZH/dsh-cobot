@@ -396,6 +396,23 @@ test('global history exposes an old quotation under its own version and reauthor
   assert.deepEqual(await memory.manage(reader, 'source', { ...historical, rev: latest.rev }), { status: 'not_found' })
 })
 
+test('the settings editor can replace a generated legacy sentence with its raw value while project recall is paused', async t => {
+  const { memory, d, agent, source } = fixture(t)
+  const action = '简单一点的就行'
+  const [ref] = memory.store.commitManual(memory.personal.id, agent.id, source, {
+    action, subject:'self', kind:'preference', semanticTopic:'表达风格', slot:semanticSlot('global', '表达风格', 'self'),
+    usage:'on_demand', when:'', exceptions:'', user_quote:'', paths:[], conflicts_with_repo_guidance:false,
+  }).entries
+  memory.store.setProjectMemoryMode(d.id, 'off')
+  const changes = {action, when:'', exceptions:'', locale:'zh' as const}
+  const result = await memory.manage(agent, 'revise', {...ref, ...changes})
+  assert.equal(result.status, 'saved')
+  const replacement = memory.store.read(memory.personal.id, ref.id)!
+  assert.equal(replacement.statement, action)
+  assert.equal((await memory.manage(agent, 'revise', {...ref, rev:replacement.rev, ...changes})).status, 'duplicate')
+  assert.equal(memory.index(agent, d, true).text, '')
+})
+
 test('an edited project statement keeps the verified quotation on its original revision', async t => {
   const { memory, agent, session, events, d, cwd, b } = fixture(t)
   const quote = '项目发布说明的标题简短。'
@@ -518,6 +535,32 @@ test('host read-only policy, delegated input and whole-message opt-out cannot cr
   }
   assert.deepEqual(memory.view(agent).rules, [])
   assert.deepEqual(memory.view(agent).proposals, [])
+})
+
+test('project mode filters before budgeting, respects subagent scope and rechecks concurrent policy changes', t => {
+  const {memory, agent, d, cwd, b, source, item} = fixture(t)
+  const peer = new MemoryStore(memory.profile)
+  t.after(() => peer.close())
+  const project = memory.store.commitManual(d.id, agent.id, source, {...item, when:'', action:'project hint'}).entries[0]
+  const personal = memory.store.commitManual(memory.personal.id, agent.id, {...source, seq:2}, {...item, when:'', action:'personal hint'}).entries[0]
+  const child = {id:'child', session:{...agent.session, id:'child', header:{...agent.session.header, origin:'subagent'}}}
+  assert.deepEqual(memory.index(child, d).included.map(r => r.id), [project.id])
+  peer.setProjectMemoryMode(d.id, 'global')
+  assert.deepEqual(memory.index(child, d).included, [])
+  assert.deepEqual(memory.index(agent, d).included.map(r => r.id), [personal.id])
+  const fn = memory.store.indexHeads.bind(memory.store)
+  t.mock.method(memory.store, 'indexHeads', (id: string) => {
+    const rows = fn(id)
+    peer.setProjectMemoryMode(d.id, 'off')
+    return rows
+  }, {times:1})
+  assert.equal(memory.index(agent, d, true).text, '')
+  cwd.value = b
+  assert.match(memory.index(agent, memory.domain(agent)!, true).text, /personal hint/)
+  cwd.value = d.cwd
+  assert.equal(memory.index(agent, d, true).text, '')
+  peer.setProjectMemoryMode(d.id, 'all')
+  assert.match(memory.index(agent, d, true).text, /project hint/)
 })
 
 test('loss of session access while search is ranking prevents result publication', async (t) => {

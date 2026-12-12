@@ -315,6 +315,14 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
     }
     // The DSH settings shell shares its root store between the sidebar and shortcut.
     let requestedReview
+    function memorySettingsOpener() {
+      const shell = (ctx.slots.entriesOfSlot?.('sidebar.settings') || ctx.slots.entries('sidebar.settings'))[0]
+      const openSection = shell?.store?.create?.()?.actions?.openSection
+      return openSection && (review => {
+        requestedReview = review
+        openSection(section)
+      })
+    }
     function Inbox({ ctl, sessionId }) {
       const view = useSyncExternalStore(ctl.subscribe, ctl.getSnapshot)
       if (!view.ready) return null
@@ -322,14 +330,121 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
       if (!pending.length) return null
       const count = pending.reduce((total, p) => total + p.count, 0)
       const message = t(count === 1 ? 'review.hintOne' : 'review.hintMany', { count })
-      const shell = (ctx.slots.entriesOfSlot?.('sidebar.settings') || ctx.slots.entries('sidebar.settings'))[0]
-      const openSection = shell?.store?.create?.()?.actions?.openSection
-      return openSection ? h('button', { type: 'button', 'data-memory-inbox': true, className: 'dpm-review-hint',
-        onClick: () => {
-          requestedReview = { sessionId, root: view.context.root, projectKey: view.context.projectKey, id: pending[0].id }
-          openSection(section)
-        } }, message, ' · ', h('span', null, t('review.hintOpen'))) :
+      const openSettings = memorySettingsOpener()
+      return openSettings ? h('button', { type: 'button', 'data-memory-inbox': true, className: 'dpm-review-hint',
+        onClick: () => openSettings({ sessionId, root: view.context.root, projectKey: view.context.projectKey, id: pending[0].id }),
+      }, message, ' · ', h('span', null, t('review.hintOpen'))) :
         h('span', { className: 'dpm-review-hint' }, message, ' · ', t('review.hintPath'))
+    }
+    const projectModes = ['all', 'global', 'off']
+    function projectModeDisabled({ memoryEnabled, context }) {
+      return !memoryEnabled || context.readOnly || context.projectMemoryReadOnly
+    }
+    async function changeProjectMode(ctl, view, next) {
+      const { context } = view
+      if (projectModeDisabled(view) || (context.projectMemoryMode ?? 'all') === next) return
+      try {
+        const updated = await ctl.call('set-project-memory-mode', { mode: next, expectedContext: context })
+        // Never publish a response into a different project or over a newer observation.
+        ctl.refreshIfObserved(ctl.getSnapshot() === view
+          ? { ...view, context: { ...context, projectMemoryMode: updated.projectMemoryMode } } : undefined)
+      } catch (error) {
+        ctl.refreshIfObserved()
+        throw error
+      }
+    }
+    function registerMemoryMenu(host, openHandoff) {
+      function menuIcon(name, render) {
+        const key = section + '.' + name
+        host.slots.inject('contextMenu.icon', () => host.slots.register({ name: 'contextMenu.icon', key }, render))
+        return { key }
+      }
+      const logo = menuIcon('logo', () => h(MemoryBondLogo, { size: 16 }))
+      const handoff = menuIcon('handoff', () => backupIcon('handoff', 16))
+      const manage = menuIcon('manage', () => backupIcon('settings', 16))
+      // DSH supplies the focusable menu item. Keep the indicator non-interactive.
+      function modeIndicator(selected) {
+        return h('span', {
+          role: 'img', title: t('projectMode.menuScope'), style: { display: 'inline-flex' },
+          'aria-label': selected ? t('projectMode.current') : t('projectMode.menuScope'),
+          'data-project-memory-current': selected || undefined,
+        }, h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', 'aria-hidden': true, focusable: false },
+          h('circle', { cx: 8, cy: 8, r: 6, fill: 'none', stroke: 'currentColor', strokeWidth: 1.25,
+            opacity: selected ? 1 : 0.5 }),
+          selected && h('circle', { cx: 8, cy: 8, r: 3, fill: 'currentColor' })))
+      }
+      const selected = menuIcon('current', () => modeIndicator(true))
+      const unselected = menuIcon('choice', () => modeIndicator(false))
+      function sessionController(sessionId) {
+        const session = host.sessions.list.getSnapshot().byId[sessionId]
+        return session && session.origin !== 'subagent' ? controllerFor(sessionId) : null
+      }
+      host.effect(() => host.contextMenus.register({
+        id: section, target: 'sessionHeader', order: 350,
+        observe: ({ sessionId }) => [host.locale, host.sessions.list, sessionController(sessionId)].filter(Boolean),
+        resolve: ({ sessionId }) => {
+          const ctl = sessionController(sessionId)
+          if (!ctl) return []
+          const children = [{ id: 'handoff', label: t('handoff.menu'), icon: handoff, run: () => openHandoff(sessionId) }]
+          const view = ctl.getSnapshot()
+          if (view.ready && view.context?.projectKey) {
+            const current = view.context.projectMemoryMode ?? 'all'
+            for (const mode of projectModes) children.push({
+              id: mode, label: t('projectMode.menu.' + mode), disabled: projectModeDisabled(view),
+              separatorBefore: mode === projectModes[0], icon: mode === current ? selected : unselected,
+              run: () => changeProjectMode(ctl, view, mode), failureLabel: t('projectMode.failed'),
+            })
+          }
+          const openSettings = memorySettingsOpener()
+          if (openSettings) children.push({
+            id: 'manage', label: t('projectMode.menu.manage'), icon: manage, separatorBefore: true, run: () => openSettings(),
+          })
+          return [{ id: 'memory', label: 'Memory Bond', icon: logo, children }]
+        },
+      }))
+    }
+    function ProjectMemoryNotice({ ctl, sessionId }) {
+      const view = useSyncExternalStore(ctl.subscribe, ctl.getSnapshot)
+      const context = view.context
+      if (!view.ready || !view.memoryEnabled || !context?.projectKey ||
+          !['global', 'off'].includes(context.projectMemoryMode)) return null
+      return h(ProjectMemoryMode, { key: JSON.stringify([sessionId, context.projectKey, context.cwd]), ctl, view, dock: true })
+    }
+    function ProjectMemoryMode({ ctl, view, dock }) {
+      const { context, memoryEnabled } = view
+      const mode = context.projectMemoryMode ?? 'all'
+      const [saving, setSaving] = useState(false)
+      const [error, setError] = useState(null)
+      const disabled = projectModeDisabled(view)
+      async function change(next) {
+        if (disabled || saving || mode === next) return
+        setSaving(true)
+        setError(null)
+        try {
+          await changeProjectMode(ctl, view, next)
+        } catch (e) {
+          setError(t('settings.saveFailed', { setting: t('projectMode.title'), reason: uiError(e) }))
+        } finally { setSaving(false) }
+      }
+      if (dock) return h('div', { className: 'dpm-project-notice', 'data-project-memory-notice': mode },
+        h('div', { role: 'status' }, h(MemoryBondLogo, { size: 16 }),
+          h('span', { title: t('projectMode.description.' + mode) }, t('projectMode.notice.' + mode)),
+          !disabled && h('button', { type: 'button', 'data-project-memory-restore': true, disabled: saving,
+            title: t('projectMode.restoreHint'), onClick: () => change('all') },
+            t(saving ? 'settings.saving' : 'projectMode.restore'))),
+        error && h('div', { role: 'alert' }, error))
+      return h('div', { className: 'dpm-project-mode' },
+        h('div', { className: 'dpm-project-choice' },
+          h('span', { className: 'dpm-setting-title' }, t('projectMode.title')),
+          h('div', { role: 'group', 'aria-label': t('projectMode.title'), 'aria-busy': saving },
+            projectModes.map(value => h('button', { type: 'button', key: value,
+              'data-project-memory-mode': value, 'aria-pressed': mode === value, disabled: disabled || saving,
+              onClick: () => change(value) }, t('projectMode.' + value))))),
+        h('p', { className: 'dpm-setting-desc', role: 'status' },
+          t(!memoryEnabled ? 'projectMode.disabled' : saving ? 'settings.saving' : 'projectMode.description.' + mode)),
+        memoryEnabled && context.projectMemoryReadOnly && !context.readOnly &&
+          h('p', { className: 'dpm-setting-desc' }, t('settings.readOnly')),
+        error && h('p', { role: 'alert' }, error))
     }
     function topicLabel(topic) {
       return topic
@@ -350,6 +465,33 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
         button.dpm-review-hint {border:0;background:none;padding:4px 6px;border-radius:4px;cursor:pointer}
         .dpm-review-hint span {text-decoration:underline;text-underline-offset:3px}
         .dpm-review-hint:focus-visible {outline:2px solid currentColor}
+        .dpm-project-notice {
+          --notice-line:var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 12%,transparent));
+          inline-size:fit-content;max-inline-size:min(100%,36rem);min-inline-size:0;margin-inline:auto;
+          color:var(--dsw-alias-label-secondary,CanvasText);font:inherit;font-size:12px;line-height:1.5;overflow-wrap:anywhere;
+          -webkit-app-region:no-drag;
+        }
+        .dpm-project-notice [role=status] {
+          display:flex;align-items:center;justify-content:center;gap:6px;box-sizing:border-box;
+          inline-size:fit-content;max-inline-size:100%;min-block-size:30px;margin-inline:auto;
+          padding:2px 10px;border:var(--dsh-hairline-width,1px) solid var(--notice-line);border-radius:16px;
+          background:var(--dsw-alias-bg-module-platform,color-mix(in srgb,CanvasText 4%,Canvas));
+        }
+        .dpm-project-notice svg {flex:none}
+        .dpm-project-notice button {
+          position:relative;flex:none;margin-inline:3px -6px;padding:3px 7px;
+          color:var(--dsw-alias-label-primary,CanvasText);font:inherit;font-weight:500;
+          border:0;border-radius:12px;background:none;cursor:pointer;
+        }
+        .dpm-project-notice button::before {
+          content:"";position:absolute;inset-inline-start:-2px;inset-block:25%;width:1px;background:var(--notice-line);
+        }
+        .dpm-project-notice button:enabled:hover {
+          background:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,CanvasText 7%,transparent));
+        }
+        .dpm-project-notice button:focus-visible {outline:2px solid currentColor}
+        .dpm-project-notice button:disabled {opacity:.5;cursor:progress}
+        .dpm-project-notice [role=alert] {margin-block-start:4px;text-align:center}
         .dpm-turn-panel {
           --turn-ink: var(--dsw-alias-label-primary, CanvasText);
           --turn-muted: var(--dsw-alias-label-secondary, GrayText);
@@ -684,6 +826,8 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
       return h('span', { className: 'dpm-icon dpm-icon-' + name, 'aria-hidden': true })
     }
     const backupPaths = {
+      handoff: 'M4 19v-4a7 7 0 0 1 7-7h9m-5-5 5 5-5 5',
+      settings: 'M10 1.8h4L14.5 4l2.6 1.5 2.2-.7 2 3.5-1.7 1.6v4.2l1.7 1.6-2 3.5-2.2-.7-2.6 1.5-.5 2.2h-4L9.5 20l-2.6-1.5-2.2.7-2-3.5 1.7-1.6V9.9L2.7 8.3l2-3.5 2.2.7L9.5 4Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0',
       history: 'M3.5 10a8.5 8.5 0 1 1 .6 6 M3 4v6h6 M12 7v5l3 2',
       calendar: 'M5 5h14a1 1 0 0 1 1 1v14H4V6a1 1 0 0 1 1-1z M4 10h16 M8 3v4 M16 3v4 M8 14h3 M8 17h6',
       folder: 'M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
@@ -847,6 +991,29 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
       }
       .dpm-records-toolbar .dpm-picker {flex:none;max-width:min(38%, 16rem)}
       .dpm-records-count {flex:none;color:var(--dpm-muted);font-size:12px;line-height:18px;font-variant-numeric:tabular-nums}
+      .dpm-project-mode {padding:12px 16px;border-bottom:var(--dpm-divider)}
+      .dpm-project-choice {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+      .dpm-project-choice [role=group] {
+        display:flex;gap:2px;min-width:0;max-width:100%;padding:3px;
+        background:var(--dpm-soft);border-radius:var(--dpm-radius-sm)
+      }
+      .dpm-project-choice button {
+        min-width:0;flex:auto;padding:4px 9px;min-height:30px;background:none;border-radius:5px;
+        color:var(--dsw-alias-label-secondary,var(--dpm-ink));overflow-wrap:anywhere
+      }
+      .dpm-manager .dpm-project-choice button[aria-pressed=true] {
+        background:var(--dpm-surface);color:var(--dpm-primary);font-weight:550;box-shadow:0 1px 4px rgb(0 0 0 / .1)
+      }
+      .dpm-project-mode .dpm-setting-desc {margin-top:7px;color:var(--dsw-alias-label-secondary,var(--dpm-muted))}
+      @container (max-width:520px) {
+        .dpm-project-choice [role=group] {width:100%}
+        .dpm-project-choice button {padding-inline:4px}
+      }
+      @container (max-width:310px) {
+        .dpm-project-mode {padding-inline:10px}
+        .dpm-project-choice button {font-size:12px;padding-inline:2px}
+      }
+      @media (forced-colors:active) { .dpm-project-choice button[aria-pressed=true] {text-decoration:underline} }
       .dpm-manage {padding-inline:16px}
       .dpm-records-card > :is([role=alert],[role=status]) {margin:12px 16px}
       .dpm-manage > p[role=status], .dpm-list > p[role=alert] {padding-block:10px}
@@ -1617,7 +1784,7 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
         try {
           const answer = await perform(op, { id: rule.id, rev: panel?.rev ?? rule.rev,
             ...(op === 'limit-to-project' && { projectKey: destination?.key }),
-            ...(op === 'revise' ? { action: edited, when: conditions.when, exceptions: conditions.exceptions } : {}),
+            ...(op === 'revise' ? { action: edited, when: conditions.when, exceptions: conditions.exceptions, locale: t('language') } : {}),
             ...(op === 'usage' ? { usage: rule.usage === 'proactive' ? 'on_demand' : 'proactive' } : {}) })
           if (row.contains(document.activeElement) || document.activeElement === document.body)
             nextFocus?.focus({ preventScroll: true })
@@ -1642,7 +1809,8 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
       const title = (withheld ? rule.action : memoryStatement(rule, t('language'))) ||
         t(rule.scope === 'profile' ? 'withheld.profile' : 'withheld.project', { kind: kind || t('memory') })
       const detail = { ...rule, ...source?.result }
-      const usageLabel = onDemand ? (rule.kind === 'fact' ? '' : t('usage.onDemand')) : t('usage.proactive')
+      const paused = scope === 'project' && rule.kind !== 'guard' && ['global', 'off'].includes(renewal.projectMemoryMode)
+      const usageLabel = paused ? t('projectMode.paused') : onDemand ? (rule.kind === 'fact' ? '' : t('usage.onDemand')) : t('usage.proactive')
       const meta = withheld ? rule.reasonText || t('reason.unavailable') : [kind, usageLabel,
         rule.pinned && !onDemand ? t('pinned') : ''].filter(Boolean).join(' · ')
       const actions = [
@@ -1703,7 +1871,7 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
                 rule.time != null && h('p', { className: 'dpm-muted' }, new Date(rule.time).toLocaleString(t('language')))) :
                 h(RuleDetail, { data: detail, statement: title, ctl, onRead: updateSource, focusTarget: disclosure,
                   sourceError: source?.error, sourceLoading: !source }),
-              h(UsageSummary, { rule, memoryEnabled, withheld, ctl,
+              h(UsageSummary, { rule, memoryEnabled: memoryEnabled && !paused, withheld, ctl,
                 sourceRevisions: !withheld ? source?.result?.sourceRevisions : undefined })),
           (stale || error) && h('p', { role: 'alert' }, stale ? t('error.conflict') : error)))
     }
@@ -1914,7 +2082,7 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
             const result = { ...owner, ...window, lease: data.lease, total: owner.pendingOnly ? 0 : data.total,
               rows: data.result.rules, invalid: data.result.needs_review, pending,
               suggestions: owner.pendingOnly ? [] : data.suggestions, reviewRules: data.reviewRules,
-              readOnly: data.readOnly, memoryEnabled: data.memoryEnabled }
+              readOnly: data.readOnly, memoryEnabled: data.memoryEnabled, projectMemoryMode: data.context?.projectMemoryMode }
             received.set(owner.key, result)
             return result
           } catch (e) {
@@ -2241,6 +2409,7 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
             !query && searchable && h('kbd', { className: 'dpm-kbd', 'aria-hidden': true }, shortcutKey),
             query && h('button', { className: 'dpm-clear-search', type: 'button', 'aria-label': t('search.clear'),
               onClick: clearSearch }, memoryIcon('close')))),
+        searchable && scope === 'project' && context.projectKey && h(ProjectMemoryMode, { key: 'mode-' + listKey, ctl, view: live }),
         content)
     }
     const personalProject = { sessionId: '', projectKey: 'profile:personal', root: '' }
@@ -3318,8 +3487,14 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
     }
     registerAnswerCitations(ctx, t, controllerFor, openSource, sourceLinkState, subscribeSourceLinks)
     const inject = sessionId => ({ ctl: controllerFor(sessionId), sessionId })
-    ctx.inject(['contextMenus', 'conversation'], host =>
-      registerHandoffs(host, React, controllerFor, t, uiError, sourceLinkState, subscribeSourceLinks, backupIcon, MemoryBondLogo, ActionDialog, handoffStyles))
+    ctx.inject(['contextMenus', 'conversation'], host => {
+      const openHandoff = registerHandoffs(host, React, controllerFor, t, uiError, sourceLinkState, subscribeSourceLinks,
+        backupIcon, MemoryBondLogo, ActionDialog, handoffStyles)
+      registerMemoryMenu(host, openHandoff)
+    })
+    ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+      name: 'conversation.input.dock', id: 'dsh-memory-bond/project-mode', order: 30, inject, locale: section,
+    }, ProjectMemoryNotice))
     for (const [name, id, component] of [
       ['conversation.chat.turnTail', 'dsh-memory-bond/review', Tail],
       ['conversation.session.header.utilities', 'dsh-memory-bond/inbox', Inbox],

@@ -45,7 +45,10 @@ function fixture(t: TestContext) {
       guard: (fn: any) => {
         guard = fn
       },
-      register: () => {},
+      register: (tool: any, options: any) => {
+        hooks.set(tool.name, tool.execute)
+        hooks.set(tool.name + ':visible', options.when)
+      },
     },
     logger: { warn: (message: string) => warnings.push(message) },
   } as unknown as Host
@@ -496,6 +499,59 @@ test('pausing memory suspends project knowledge hooks and invalidates outstandin
   assert.equal(await hooks.get('tools/post-execute')!(ongoing, result(1), async () => accepted), accepted)
   assert.equal((await pre(3)).messages.length, 2)
   assert.match(guard(bash('make old', 'resumed'))!, /新的构建流程/)
+})
+
+test('project read modes suppress tickets without disabling command restrictions or episode tracking', async t => {
+  let peer: MemoryStore
+  t.after(() => peer?.close())
+  const { agent, memory, d, create, guard, bash, hooks, result, a, b, cwd } = fixture(t)
+  peer = new MemoryStore(memory.profile)
+  const reference = create('reference', {
+    action: '查阅构建手册', source: 'https://example.com/build', trigger: { text: '构建问题', command: 'make check' },
+  })
+  const restriction = create('guard', { action: '请使用新的构建流程', match: { command: 'make old' }, confirm: true })
+  const episode = create('episode', { action: '验证命令失败', failure: { command: 'make check' } })
+  const enter = { kind: 'enter', messages: [{ source: { kind: 'user' }, content: [{ type: 'text', text: '构建问题' }] }] }
+  const pre = () => hooks.get('agent/pre-step')!({ agent, turn: 1, step: 1 }, async () => enter)
+  const accepted = { kind: 'accept' }
+  const post = (exec: ReturnType<typeof bash>) => hooks.get('tools/post-execute')!(exec, result(1), async () => accepted)
+  const visible = () => hooks.get('project_memory_ticket:visible')!({ agent })
+  const redeem = async (ticket: string) => JSON.parse(await hooks.get('project_memory_ticket')!(
+    { ticket }, { agent, callId: 'redeem' })).items
+  for (const mode of ['global', 'off'] as const) {
+    assert.equal(visible(), true)
+    const ticket = (await pre()).messages[1].content[0].text.match(/k-[\da-f-]{36}/u)[0]
+    assert.equal((await redeem(ticket))[0].id, reference.id)
+    const running = bash('make check', 'running-' + mode)
+    guard(running)
+    peer.setProjectMemoryMode(d.id, mode)
+    assert.equal(visible(), false)
+    assert.deepEqual(await redeem(ticket), [])
+    assert.equal(await pre(), enter)
+    const denied = guard(bash('make old', 'denied-' + mode))
+    assert.ok(denied && !denied.includes(restriction.id) && !denied.includes('新的构建流程'))
+    const failed = bash('make check', 'failed-' + mode)
+    guard(failed)
+    assert.equal(await post(failed), accepted)
+    hooks.get('tools/result')!(failed, result(1))
+    assert.equal(memory.store.episodeStats(d.id, episode.id).count, 1)
+    cwd.value = b
+    assert.equal(visible(), true)
+    cwd.value = a
+    peer.setProjectMemoryMode(d.id, 'all')
+    assert.deepEqual(await redeem(ticket), [])
+    assert.equal(await post(running), accepted)
+  }
+  assert.equal((await pre()).messages.length, 2)
+  assert.match(guard(bash('make old', 'resumed'))!, /新的构建流程/)
+})
+
+test('a project read pause keeps native evidence available for new experience proposals', async t => {
+  const f = experience(t)
+  f.memory.store.setProjectMemoryMode(f.d.id, 'off')
+  await f.finish()
+  const { proposalId } = f.propose()
+  assert.equal(f.memory.store.proposal(f.d.id, f.agent.id, proposalId)?.source.toolResult?.command, 'make verify')
 })
 
 test('verified runbook requires successful native values and unchanged predeclared stages and anchors', async (t) => {

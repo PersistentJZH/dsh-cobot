@@ -93,7 +93,7 @@ function buildApplyHost(t: TestContext, agent: Agent, cwd: string, get: (name: s
   const warnings: string[] = []
   const provided: Record<string, unknown> = {}
   const contexts = new Map<string, (ctx: { agent?: Agent }) => string>()
-  const sections = new Map<string, () => string>()
+  const sections = new Map<string, (ctx?: { agent: Agent }) => string>()
   type TestTool = { name: string; execute: (args: object, exec: Execution) => Promise<string> }
   const tools = new Map<string, TestTool & { when: (step?: { agent: Agent }) => boolean }>()
   const listeners = new Map<string, ((...args: unknown[]) => unknown)[]>()
@@ -345,6 +345,85 @@ test('search() resolves the domain multiple times per call (before, internally, 
     count() <= 2,
     `expected at most 2 real git spawns across 5 search() calls (4+ domain() resolutions each), got ${count()}`,
   )
+})
+
+test('project recall modes constrain prompts, searches, exact reads and source lookups across sessions without pausing writes', async t => {
+  const { profile, repo } = workspace()
+  const anchor = stubHostModules()
+  const session: Session = { id: 'root', header: { createdAt: 1 }, inheritedEventCount: 0, snapshotEvents: () => [] }
+  const agent = { id: session.id, session }
+  const { host, contexts, sections, tools } = buildApplyHost(t, agent, repo, name =>
+    name === 'profileContext' ? { dir: profile, installAnchor: anchor } : undefined)
+  apply(host, { promptLanguage: 'en' })
+  const manager = new ProjectMemory(host, profile, {}, () => 0)
+  t.after(() => manager.store.close())
+  const domain = manager.rootDomain(agent)
+  const save = (d: AccessDomain, action: string, seq: number) => manager.store.commitManual(d.id, agent.id,
+    { sessionId: agent.id, storeId: 'store', seq, turnId: '1', origin: 'manual' },
+    manualItem(d, { action, when: '', exceptions: '', paths: [], user_quote: '', conflicts_with_repo_guidance: false })).entries[0]
+  const project = save(domain, 'blueberry local', 1)
+  const global = save(manager.personal, 'blueberry personal', 2)
+  const prompt = () => contexts.get(indexName)!({ agent })
+  const instructions = () => sections.get('project-memory:instructions')!({ agent })
+  const invoke = async (name: string, args: object) => JSON.parse(await tools.get(name)!.execute(args, {
+    agent, name, arguments: args, callId: name,
+  }))
+  const search = (query = 'blueberry', scope?: string) => invoke('project_memory_search', { query, mode: 'keyword', scope })
+  const set = (mode: 'all' | 'global' | 'off') => manager.store.setProjectMemoryMode(domain.id, mode)
+  const actions = ['project_memory_search', 'project_memory_read', 'project_memory_source', 'project_memory_ticket']
+  assert.ok(prompt().includes(project.id) && prompt().includes(global.id))
+  const pending = [search(), invoke('project_memory_read', project), invoke('project_memory_source', global)]
+  set('off')
+  set('all')
+  for (const result of await Promise.all(pending)) assert.equal(result.status, 'memory_disabled')
+  set('global')
+  assert.ok(prompt().includes(global.id) && !prompt().includes(project.id))
+  assert.ok(instructions().includes(prompts.en.globalOnly))
+  assert.deepEqual((await search()).rules.map((r: {id:string}) => r.id), [global.id])
+  assert.deepEqual((await search(project.id)).rules, [])
+  assert.deepEqual((await search('blueberry', 'project')).rules, [])
+  assert.equal((await invoke('project_memory_read', global)).action, 'blueberry personal')
+  assert.equal((await invoke('project_memory_source', global)).id, global.id)
+  for (const name of ['project_memory_read','project_memory_source'])
+    assert.equal((await invoke(name, project)).status, 'not_found')
+  set('off')
+  assert.equal(prompt(), '')
+  assert.equal(instructions(), prompts.en.recallPaused)
+  assert.ok(tools.get('project_memory_propose')!.when({ agent }))
+  for (const name of actions) assert.equal(tools.get(name)!.when({ agent }), false)
+  assert.equal((await search()).status, 'memory_disabled')
+  assert.equal((await invoke('project_memory_read', global)).status, 'memory_disabled')
+  assert.equal((await invoke('project_memory_source', project)).status, 'memory_disabled')
+  const later = save(domain, 'blueberry later', 3)
+  assert.equal(prompt(), '')
+  assert.equal((await manager.read(agent, project.id)).action, 'blueberry local')
+  assert.equal((await manager.search(agent, 'blueberry', 'keyword')).length, 3)
+  assert.deepEqual(manager.index(agent, domain).overflow, [])
+  set('all')
+  assert.ok(actions.every(name => tools.get(name)!.when({ agent })))
+  assert.ok(prompt().includes(later.id) && prompt().includes(global.id))
+  assert.equal((await search()).rules.length, 3)
+})
+
+test('a transient Git failure in a paused repository cannot fall back to personal recall', t => {
+  const {profile, repo, domain} = workspace()
+  const session: Session = { id:'root', header:{createdAt:1}, inheritedEventCount:0, snapshotEvents:() => [] }
+  const agent = {id:session.id, session}
+  const {host} = buildApplyHost(t, agent, repo, () => undefined)
+  const memory = new ProjectMemory(host, profile, {}, () => 0)
+  t.after(() => memory.store.close())
+  const project = domain(repo)
+  memory.store.setProjectMemoryMode(project.id, 'off')
+  memory.store.commitManual(memory.personal.id, agent.id,
+    {sessionId:agent.id, storeId:'store', seq:1, turnId:'1', origin:'manual'},
+    manualItem(memory.personal, {action:'personal preference', when:'', exceptions:'', paths:[], user_quote:'', conflicts_with_repo_guidance:false}))
+  observeGit(t, true)
+  const unresolved = memory.domain(agent)!
+  assert.equal(unresolved.id, memory.personal.id)
+  assert.equal(memory.index(agent, unresolved, true).text, '')
+  assert.equal(memory.index(agent, memory.domain(agent)!, true).text, '')
+  host.workingDirectory.get = () => profile
+  assert.match(memory.index(agent, memory.domain(agent)!, true).text, /personal preference/)
 })
 
 test('pausing disables assistant tools and index, including outstanding reads, while settings can still manage records', async t => {

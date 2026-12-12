@@ -34,6 +34,7 @@ export interface Source {
 }
 
 export type MemoryUsage = 'proactive' | 'on_demand'
+export type ProjectMemoryMode = 'all' | 'global' | 'off'
 
 export interface DraftItem {
   subject?: string
@@ -459,6 +460,10 @@ export class MemoryStore {
           CREATE INDEX IF NOT EXISTS proposal_review_source ON proposals(domain,json_extract(source,'$.storeId'),
             json_extract(source,'$.sessionId')) WHERE id NOT GLOB 'auto-*';
           CREATE INDEX IF NOT EXISTS evidence_session ON evidence(domain,json_extract(source,'$.sessionId'));
+          CREATE TABLE IF NOT EXISTS project_memory_modes (
+            domain TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK(mode IN ('all','global','off')),
+            generation INTEGER NOT NULL
+          ) WITHOUT ROWID;
           CREATE INDEX IF NOT EXISTS audit_request ON audit(
           domain,session,json_extract(meta,'$.store'),json_extract(meta,'$.turn'),json_extract(meta,'$.step')
         ) WHERE ${requestEvents}`)
@@ -535,6 +540,29 @@ export class MemoryStore {
     if (typeof enabled !== 'boolean') throw new StoreError('invalid_input')
     const changed = this.maintenance.setConsent(enabled)
     if (changed && !enabled) this.onMemoryDisabled?.()
+  }
+
+  projectMemoryState(domain: string): { mode: ProjectMemoryMode; generation: number } {
+    const row = this.db.prepare('SELECT mode,generation FROM project_memory_modes WHERE domain=?').get(domain)
+    return row ? { mode: row.mode as ProjectMemoryMode, generation: Number(row.generation) } : { mode: 'all', generation: 0 }
+  }
+
+  projectMemoryMode(domain: string): ProjectMemoryMode {
+    return this.projectMemoryState(domain).mode
+  }
+
+  // A read-policy change invalidates in-flight lookups, even after a quick pause/resume.
+  // It must not advance the write consent generation or invalidate pending reviews.
+  setProjectMemoryMode(domain: string, mode: ProjectMemoryMode, expected?: ProjectMemoryMode): void {
+    if (typeof domain !== 'string' || !domain.trim() || domain === 'profile:personal') throw new StoreError('invalid_scope')
+    if (mode !== 'all' && mode !== 'global' && mode !== 'off') throw new StoreError('invalid_input')
+    this.tx(() => {
+      const current = this.projectMemoryMode(domain)
+      if (current === mode) return
+      if (expected !== undefined && expected !== current) throw new StoreError('conflict')
+      this.db.prepare(`INSERT INTO project_memory_modes(domain,mode,generation) VALUES(?,?,1)
+        ON CONFLICT(domain) DO UPDATE SET mode=excluded.mode, generation=generation+1`).run(domain, mode)
+    })
   }
 
   private tx<T>(work: () => T): T {
@@ -1705,7 +1733,7 @@ export class MemoryStore {
       // the writer's transaction (including rollback) without growing the profile database.
       this.db.exec('CREATE TEMP TABLE IF NOT EXISTS ui_domain_changes(domain TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID')
       for (const table of ['heads', 'revisions', 'evidence', 'proposals', 'deliveries', 'consolidation_pairs',
-        'memory_domains', 'portable_lineage', 'portable_projects']) {
+        'memory_domains', 'project_memory_modes', 'portable_lineage', 'portable_projects']) {
         for (const operation of ['INSERT', 'UPDATE', 'DELETE']) {
           const row = operation === 'DELETE' ? 'OLD' : 'NEW'
           this.db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ui_${table}_${operation} AFTER ${operation} ON main.${table}

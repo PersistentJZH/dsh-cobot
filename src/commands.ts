@@ -92,6 +92,7 @@ async function run(memory: ProjectMemory, agent: Agent, input: string, commandId
     const { rules: status, proposals, needs_review } = memory.view(agent)
     return {
       memoryEnabled: memory.store.memoryEnabled(),
+      ...(d.id !== memory.personal.id && { projectMemoryMode: memory.store.projectMemoryMode(d.id) }),
       hostIssues,
       embeddingLanguages: memory.retrieval.vectors.languages,
       rules: status,

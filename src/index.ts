@@ -18,6 +18,7 @@ import { registerCommands, parseRef } from './commands.ts'
 import { registerUI } from './ui.ts'
 import { handoffDispatcher } from './handoff.ts'
 import { StoreError } from './store.ts'
+import type { AccessDomain } from './domain.ts'
 import { registerConditionalTool } from './host.ts'
 import type { Agent, Execution, Host, HostEvent, PluginConfig, RecordEvent, Session } from './host.ts'
 
@@ -170,7 +171,14 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
     interpolate: false,
     text: ({ agent }: { agent?: Agent } = {}) => {
       const copy = prompts[memory.promptLanguage(agent)]
-      return memory.assistantGeneration() === undefined ? copy.disabled : copy.system
+      if (memory.assistantGeneration() === undefined) return copy.disabled
+      if (!agent) return copy.system
+      try {
+        const domain = memory.domain(agent)
+        const mode = domain && memory.projectMemoryMode(agent, domain)
+        if (mode === 'global') return copy.system + ' ' + copy.globalOnly
+        return mode === 'all' ? copy.system : copy.recallPaused
+      } catch { return copy.recallPaused }
     },
   })
   ctx.systemPrompt.context({
@@ -201,7 +209,7 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
     try {
       const domain = memory.domain(agent)
       if (domain && previous === searchContext(agent, domain, generation) &&
-        memory.scopes(agent, domain).every(scope => !memory.store.hasCurrent(scope.id))) return false
+        memory.recallScopes(agent, domain).every(scope => !memory.store.hasCurrent(scope.id))) return false
     } catch {
       // Leave ordinary search/error handling available when the probe cannot establish emptiness.
     }
@@ -232,6 +240,29 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
       return generation !== undefined && (!available || (agent ? available(agent, generation) : visibleWithoutAgent))
     })
   }
+  // Visibility alone cannot revoke a tool frozen for an earlier step. Recheck the
+  // concrete project and its independent read generation after every async lookup.
+  function recallTool(name: string, contract: object,
+    run: (args: Input, agent: Agent, call: string, generation: number, domain: AccessDomain, globalOnly: boolean) => unknown,
+    available?: (agent: Agent, generation: number) => boolean) {
+    tool(name, contract, async (args, agent, call, generation) => {
+      const domain = memory.domain(agent)
+      if (!domain) return { status: 'unavailable' }
+      const state = memory.projectMemoryState(agent, domain)
+      if (state.mode === 'off') return { status: 'memory_disabled' }
+      const result = await run(args, agent, call, generation, domain, state.mode === 'global')
+      const current = memory.domain(agent)
+      if (!current || current.id !== domain.id || current.root !== domain.root || current.cwd !== domain.cwd)
+        return { status: 'unavailable' }
+      const live = memory.projectMemoryState(agent, current)
+      return live.mode === state.mode && live.generation === state.generation ? result : { status: 'memory_disabled' }
+    }, (agent, generation) => {
+      try {
+        const domain = memory.domain(agent)
+        return !!domain && memory.projectMemoryMode(agent, domain) !== 'off' && (!available || available(agent, generation))
+      } catch { return false }
+    })
+  }
   const toolLanguage = memory.promptLanguage()
   const toolCopy = prompts[toolLanguage]
   tool('project_memory_propose', proposalContract(toolLanguage), async (args, agent, call, generation, signal) => {
@@ -252,7 +283,7 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
   (agent, generation) => {
     try { return !!memory.experienceSource(agent, generation) } catch { return false }
   }, false)
-  tool(
+  recallTool(
     'project_memory_search',
     {
       description: toolCopy.search,
@@ -263,20 +294,19 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
         ['query'],
       ),
     },
-    async (args, agent, call, generation) => {
+    async (args, agent, call, generation, d, globalOnly) => {
       const timing = timingFor(agent.session, call)
       timing.start = performance.now()
       const trace = timing.trace = newSearchTrace()
       try {
-        const d = memory.domain(agent)
-        if (!d) return { rules: [] }
         const context = searchContext(agent, d, generation)
         const { subject, topic, scope, limit = 6 } = args
         if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 40)
           throw new StoreError('invalid_input')
         if (scope !== undefined && scope !== 'global' && scope !== 'project') throw new StoreError('invalid_input')
+        if (globalOnly && scope === 'project') return { rules: [] }
         const rules = await memory.search(agent, args.query as string, args.mode as SearchMode,
-          { subject, topic, scope: scope === 'global' ? 'profile' : scope, alternateQuery: args.alternateQuery } as SearchOptions, trace)
+          { subject, topic, scope: globalOnly || scope === 'global' ? 'profile' : scope, alternateQuery: args.alternateQuery } as SearchOptions, trace)
         if (memory.assistantGeneration() !== generation || memory.domain(agent)?.id !== d.id) return { rules: [] }
         if (trace.conditionCandidates?.length) {
           // Present the competing group before applying the output limit. An unrelated hit
@@ -325,7 +355,7 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
     const source = name === 'project_memory_source'
     const contract = { description, parameters: parameters({ id: string, rev: { type: 'integer' },
       ...(source && { intent: {type:'string', enum:['user_requested_provenance']} }) }, ['id']) }
-    tool(name, contract, async (args, agent, call, generation) => {
+    recallTool(name, contract, async (args, agent, call, generation, initial, globalOnly) => {
       const ref = typeof args.id === 'string' && parseRef(args.id)
       if (
         !ref ||
@@ -335,21 +365,19 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
             (ref.rev !== undefined && ref.rev !== args.rev)))
       )
         return { status: 'not_found' }
-      const initial = memory.domain(agent)
-      if (!initial) return { status: 'not_found' }
       const explicit = source && args.intent === 'user_requested_provenance'
       const row = await memory.read(
         agent,
         ref.id,
         ref.rev ?? (args.rev as number | undefined),
-        source, explicit,
+        source, explicit, globalOnly,
       )
       if (memory.assistantGeneration() !== generation) return { status: 'memory_disabled' }
       const d = memory.domain(agent)
       if (!d || d.id !== initial.id) return { status: 'not_found' }
       const result = 'scope' in row ? modelRule(row, memory.promptLanguage(agent)) : row
       if ('id' in row && row.id !== undefined) {
-        const owner = memory.owner(agent, d, row.id)
+        const owner = globalOnly ? memory.personal : memory.owner(agent, d, row.id)
         const current = owner && memory.current(owner, row.id, row.rev)
         if (!current || !memory.canPublishEvidence(current, row)) return { status: 'not_found' }
         if (!source && 'action' in row) expanded(agent, d, call, [row])

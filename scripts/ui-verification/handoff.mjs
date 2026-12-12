@@ -17,6 +17,7 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
   const editor = page.locator('[data-composer-input][contenteditable=true]')
   const click = key => dialog.getByRole('button', {name:t('handoff.' + key), exact:true}).click()
   const field = key => dialog.getByRole('textbox', {name:t('handoff.' + key), exact:true})
+  const product = page.getByRole('menuitem', {name:'Memory Bond', exact:true})
   const entry = page.getByRole('menuitem', {name:t('handoff.menu')})
   const progress = dialog.getByRole('region', {name:t('handoff.progress')})
   const confirmation = page.getByRole('dialog', {name:t('handoff.deleteTitle'), exact:true})
@@ -32,9 +33,9 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
       const paths = image => Array.from(image.querySelectorAll('path'), path => path.getAttribute('d')).join(' ')
       return paths(el) === paths(new DOMParser().parseFromString(asset, 'image/svg+xml')) &&
         el.getAttribute('aria-hidden') === 'true'
-    }, logoAsset), 'handoff uses the project logo')
+    }, logoAsset), 'the product menu and handoff dialog use the project logo')
   }
-  async function openFromMenu() { await menu(); await entry.click() }
+  async function openFromMenu() { await menu(); await product.hover(); await entry.click() }
   async function expand(key) {
     const summary = dialog.locator('summary').filter({hasText:t('handoff.' + key)})
     if (!await summary.evaluate(el => el.parentElement.open)) await summary.click()
@@ -161,13 +162,15 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
   await click('close')
   await beginTask()
   await menu()
-  await entry.waitFor()
-  const glyph = entry.locator('svg')
+  await product.waitFor()
+  const glyph = product.locator('svg').first()
   await verifyLogo(glyph)
   const iconBox = await glyph.boundingBox()
   const neighborBox = await page.getByRole('menuitem').first().locator('svg').first().boundingBox()
   assert.ok(iconBox && neighborBox && Math.abs((iconBox.x + iconBox.width/2) - (neighborBox.x + neighborBox.width/2)) < 2,
-    'handoff icon aligns with native menu icons')
+    'the Memory Bond logo aligns with native menu icons')
+  await product.hover()
+  await entry.waitFor()
   await screenshot(page.getByRole('menu').filter({has:entry}).first(), 'handoff-menu')
   await entry.click()
   await dialog.getByRole('heading', {name:secondGoal}).waitFor()

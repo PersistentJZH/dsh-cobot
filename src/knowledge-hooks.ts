@@ -22,6 +22,7 @@ import type { Ref, Rule } from './store.ts'
 type Lookup = (agent: Agent, domain: AccessDomain, call: string, rows: (Ref & { action: string })[]) => void
 interface Ticket {
   generation: number
+  projectGeneration: number
   scope: string
   root: string
   cwd: string
@@ -32,6 +33,11 @@ interface Ticket {
 const active = new WeakMap<ProjectMemory, WeakMap<Agent, Map<string, Ticket>>>()
 const ttl = 5 * 60_000
 
+function ticketGeneration(memory: ProjectMemory, agent: Agent, domain: AccessDomain) {
+  const state = memory.projectMemoryState(agent, domain)
+  return state.mode === 'all' ? state.generation : undefined
+}
+
 function table(memory: ProjectMemory, agent: Agent) {
   let agents = active.get(memory)
   if (!agents) active.set(memory, (agents = new WeakMap()))
@@ -41,19 +47,21 @@ function table(memory: ProjectMemory, agent: Agent) {
   return table
 }
 
-function issue(memory: ProjectMemory, agent: Agent, d: AccessDomain, position: string, rows: Rule[]) {
+function issue(memory: ProjectMemory, agent: Agent, d: AccessDomain, projectGeneration: number, position: string, rows: Rule[]) {
   const generation = memory.assistantGeneration()
-  if (!rows.length || generation === undefined) return
+  if (!rows.length || generation === undefined || ticketGeneration(memory, agent, d) !== projectGeneration) return
   const entries = table(memory, agent)
   if (
     [...entries.values()].some(
-      (t) => t.generation === generation && t.position === position && t.scope === d.id && t.root === d.root && t.cwd === d.cwd,
+      (t) => t.generation === generation && t.projectGeneration === projectGeneration &&
+        t.position === position && t.scope === d.id && t.root === d.root && t.cwd === d.cwd,
     )
   )
     return
   const ticket = 'k-' + randomUUID()
   entries.set(ticket, {
     generation,
+    projectGeneration,
     scope: d.id,
     root: d.root,
     cwd: d.cwd,
@@ -88,7 +96,8 @@ export function readTicket(
   const d = memory.domain(agent)
   const grant =
     typeof key === 'string' && /^k-[a-f\d-]{36}$/iu.test(key) ? table(memory, agent).get(key) : undefined
-  if (!grant || grant.generation !== generation || !d || d.id !== grant.scope || d.root !== grant.root || d.cwd !== grant.cwd)
+  if (!grant || grant.generation !== generation || !d || d.id !== grant.scope || d.root !== grant.root || d.cwd !== grant.cwd ||
+      ticketGeneration(memory, agent, d) !== grant.projectGeneration)
     return { items: [] }
   // No await between the final authorization and projection. Another host action may change cwd
   // or withdraw a head while the async tool caller is suspended.
@@ -114,6 +123,7 @@ export function readTicket(
       },
     ]
   })
+  if (ticketGeneration(memory, agent, d) !== grant.projectGeneration) return { items: [] }
   if (call && lookup)
     lookup(
       agent,
@@ -127,6 +137,7 @@ export function readTicket(
 
 interface Invocation {
   generation: number
+  ticketGeneration?: number
   d: AccessDomain
   command: string
   cwd: string
@@ -256,6 +267,8 @@ export function registerKnowledge(ctx: Host, memory: ProjectMemory, lookup?: Loo
   ctx.tools.guard((exec) => {
     const item = invocation(memory, exec)
     if (!item || !exec.agent) return
+    // Keep explicit command restrictions and experience tracking active during a read pause.
+    item.ticketGeneration = ticketGeneration(memory, exec.agent, item.d)
     let calls = attempts.get(exec.agent)
     if (!calls) attempts.set(exec.agent, (calls = new Map()))
     calls.set(exec.callId, item)
@@ -289,10 +302,13 @@ export function registerKnowledge(ctx: Host, memory: ProjectMemory, lookup?: Loo
           item.episodes.push({ id: row.id, rev: row.rev })
         if (!guardMatches(row, item, anchors)) continue
         const record = { id: row.id, rev: row.rev, call: exec.callId }
-        const reason = prompts[memory.promptLanguage(exec.agent)].guard + ' [' + row.id + '@' + row.rev + '] ' + row.action
+        const label = prompts[memory.promptLanguage(exec.agent)].guard
+        const disclose = item.ticketGeneration !== undefined && ticketGeneration(memory, exec.agent, item.d) === item.ticketGeneration
+        const reason = disclose ? label + ' [' + row.id + '@' + row.rev + '] ' + row.action : label
         try {
           memory.store.audit(item.d.id, exec.agent.id, 'guard_block', record)
-          receipts?.blocked(exec.agent, item.d, exec.callId, { id: row.id, rev: row.rev }, reason)
+          if (disclose)
+            receipts?.blocked(exec.agent, item.d, exec.callId, { id: row.id, rev: row.rev }, reason)
         } catch (error) {
           // Receipt persistence cannot turn a denial into permission to dispatch.
           ctx.logger.warn('项目记忆无法记录本次守卫回执：' + String(error))
@@ -332,8 +348,9 @@ export function registerKnowledge(ctx: Host, memory: ProjectMemory, lookup?: Loo
       if (!item) return decision
       const code = exitStatus(result, item)
       item.rawExit = code
-      if (code === undefined || code === 0) return decision
+      if (code === undefined || code === 0 || item.ticketGeneration === undefined) return decision
       try {
+        if (ticketGeneration(memory, exec.agent, item.d) !== item.ticketGeneration) return decision
         const anchors: AnchorCache = new Map()
         const rows = memory.store.commandCandidates(item.d.id, item.command, item.workdir, 'failure').filter((row) => {
           if (!isKnowledge(row) || ['episode', 'guard'].includes(row.kind)) return false
@@ -344,7 +361,7 @@ export function registerKnowledge(ctx: Host, memory: ProjectMemory, lookup?: Loo
             knowledgeValid(item.d, row, anchors).ok
           )
         })
-        const message = issue(memory, exec.agent, item.d, 'post:' + exec.callId, rows)
+        const message = issue(memory, exec.agent, item.d, item.ticketGeneration, 'post:' + exec.callId, rows)
         return message
           ? { ...decision, additionalContexts: [...(decision.additionalContexts ?? []), message] }
           : decision
@@ -427,6 +444,8 @@ export function registerKnowledge(ctx: Host, memory: ProjectMemory, lookup?: Loo
       const d = memory.domain(agent)
       if (!d || d.id === memory.personal.id) return decision
       try {
+        const projectGeneration = ticketGeneration(memory, agent, d)
+        if (projectGeneration === undefined) return decision
         const anchors: AnchorCache = new Map()
         const rows = memory.store.messageCandidates(d.id, direct).filter((row) => {
           if (!isKnowledge(row) || ['episode', 'guard'].includes(row.kind)) return false
@@ -437,7 +456,7 @@ export function registerKnowledge(ctx: Host, memory: ProjectMemory, lookup?: Loo
             knowledgeValid(d, row, anchors).ok
           )
         })
-        const hint = issue(memory, agent, d, 'pre:' + turn + '/' + step, rows)
+        const hint = issue(memory, agent, d, projectGeneration, 'pre:' + turn + '/' + step, rows)
         return hint ? { ...decision, messages: [...decision.messages, hint] } : decision
       } catch (error) {
         // This listener only ever adds an informational hint: a store failure
@@ -463,5 +482,12 @@ export function registerKnowledge(ctx: Host, memory: ProjectMemory, lookup?: Loo
         exec.agent ? readTicket(memory, exec.agent, args.ticket, exec.callId, lookup) : { items: [] },
       )
     },
-  }, () => memory.assistantGeneration() !== undefined)
+  }, agent => {
+    if (memory.assistantGeneration() === undefined) return false
+    if (!agent) return true
+    try {
+      const domain = memory.domain(agent)
+      return !!domain && domain.id !== memory.personal.id && ticketGeneration(memory, agent, domain) !== undefined
+    } catch { return false }
+  })
 }

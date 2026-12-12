@@ -29,6 +29,40 @@ function accept(store: MemoryStore,p: Proposal) {
   return store.review(domain,session,p.id,p.revision,p.digest,p.items.map((_,index) => ({index})))
 }
 
+test('project read modes persist per domain and invalidate stale reads without changing write consent or pending reviews', t => {
+  const {store,profile} = setup(t)
+  const other = new MemoryStore(profile)
+  t.after(() => other.close())
+  const pending = store.propose(domain, session, source, [rc])
+  const consent = store.enabledGeneration()
+  const stamp = store.uiChangeStamp([domain])
+  const otherStamp = store.uiChangeStamp(['another'])
+  assert.deepEqual(store.projectMemoryState(domain), {mode:'all',generation:0})
+  assert.throws(() => store.setProjectMemoryMode('profile:personal','off'), hasCode('invalid_scope'))
+  assert.throws(() => store.setProjectMemoryMode('', 'global'), hasCode('invalid_scope'))
+  assert.throws(() => store.setProjectMemoryMode(domain,'invalid' as never), hasCode('invalid_input'))
+  store.setProjectMemoryMode(domain,'global')
+  assert.notEqual(store.uiChangeStamp([domain]), stamp)
+  assert.equal(store.uiChangeStamp(['another']), otherStamp)
+  assert.deepEqual(other.projectMemoryState(domain), {mode:'global',generation:1})
+  other.setProjectMemoryMode(domain,'global')
+  assert.equal(store.projectMemoryState(domain).generation, 1)
+  assert.throws(() => store.setProjectMemoryMode(domain,'off','all'), hasCode('conflict'))
+  other.setProjectMemoryMode(domain,'off','global')
+  assert.equal(store.projectMemoryMode('another'), 'all')
+  assert.equal(store.enabledGeneration(), consent)
+  const [ref] = accept(store,pending).entries
+  assert.equal(store.read(domain,ref.id)?.action, rc.action)
+  const reopened = new MemoryStore(profile)
+  t.after(() => reopened.close())
+  assert.deepEqual(reopened.projectMemoryState(domain), {mode:'off',generation:2})
+  reopened.setMemoryEnabled(false)
+  reopened.setMemoryEnabled(true)
+  assert.equal(store.projectMemoryMode(domain), 'off')
+  reopened.setProjectMemoryMode(domain,'all')
+  assert.deepEqual(store.projectMemoryState(domain), {mode:'all',generation:3})
+})
+
 test('paused memory preserves pending decisions, allows rejection and edits, and discards stale automatic workers', t => {
   const { store, profile } = setup(t)
   const other = new MemoryStore(profile)
@@ -49,7 +83,7 @@ test('paused memory preserves pending decisions, allows rejection and edits, and
   assert.equal(other.list(domain).length, 1)
 })
 
-test('opening an existing v4 profile enables one-time feedback for its saved memories', t => {
+test('opening an existing v4 profile enables one-time feedback and keeps project recall on by default', t => {
   const profile = tempDirectory('dsh-memory-upgrade-')
   const observed = { ...source, origin: 'user' as const }
   const item = { ...rc, evidence: { seq: source.seq, start: 0, end: rc.user_quote.length } }
@@ -59,11 +93,14 @@ test('opening an existing v4 profile enables one-time feedback for its saved mem
 
   const previous = new DatabaseSync(join(profile, 'memory-bond', 'memory.sqlite'))
   assert.equal(previous.prepare('PRAGMA user_version').get()?.user_version, 4)
-  previous.exec('DROP TABLE one_time_spans')
+  previous.exec('DROP TABLE one_time_spans; DROP TABLE project_memory_modes')
   previous.close()
 
   const upgraded = new MemoryStore(profile)
   t.after(() => upgraded.close())
+  assert.deepEqual(upgraded.projectMemoryState(domain), { mode: 'all', generation: 0 })
+  upgraded.setProjectMemoryMode(domain, 'off')
+  assert.equal(upgraded.projectMemoryMode(domain), 'off')
   assert.equal(upgraded.read(domain, ref.id)?.action, item.action)
   assert.equal(upgraded.undoAutomatic(domain, session, ref, observed.storeId).status, 'revoked')
   assert.equal(upgraded.saveAutomatic(domain, session, observed, [item]).state, 'stale')

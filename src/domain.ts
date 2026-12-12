@@ -127,6 +127,13 @@ function gitBoundary(cwd: string): string[] {
   return watch
 }
 
+// A failed Git probe must not turn a paused project into a global-only chat.
+export function outsideCheckout(cwd: string): boolean {
+  if (!isAbsolute(cwd)) return false
+  const real = realpathSync(cwd)
+  return statSync(real).isDirectory() && !gitBoundary(real).slice(1).some(marker => existsSync(marker))
+}
+
 /**
  * Cached resolveDomain(): re-validated on every call via a stat-only walk of exactly the
  * boundary a new/removed repository or worktree would touch (no process spawn), so a real cd,

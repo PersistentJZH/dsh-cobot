@@ -424,6 +424,25 @@ test('failed rewordings of one claim stop spending model calls while another cla
   assert.equal(f.calls.length, 5)
 })
 
+test('paused recall still accepts automatic writes but does not expose the value through save or duplicate receipts', async t => {
+  const quote = 'My name is Ada.'
+  const item = name(quote, 'Ada')
+  const f = fixture(t, () => [{index:0, decision:'create', kind:'fact', topic:item.topic, owner:'speaker', action:'Ada'}])
+  const project = f.memory.rootDomain(f.agent)
+  f.memory.store.setProjectMemoryMode(project.id, 'off')
+  await f.say(quote)
+  for (const status of ['saved', 'duplicate']) {
+    const receipt = await f.submit([item])
+    assert.equal(receipt.status, status)
+    assert.deepEqual(receipt.confirmedIndices, [0])
+    assert.deepEqual(receipt.results[0].stored, {scope:'global', protected:true})
+    assert.doesNotMatch(JSON.stringify(receipt), /Ada/)
+  }
+  assert.equal(f.memory.store.list(f.memory.personal.id)[0].action, 'Ada')
+  f.memory.store.setProjectMemoryMode(project.id, 'global')
+  assert.equal((await f.submit([item])).results[0].stored.action, 'Ada')
+})
+
 test('a successful receipt still replays after further failed comparisons of the same evidence', async t => {
   const quote = 'My name is Ada.'
   const item = name(quote, 'Ada')

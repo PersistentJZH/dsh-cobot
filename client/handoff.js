@@ -49,16 +49,6 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
     document.head.appendChild(style)
     return () => style.remove()
   })
-  const menuKey = 'dsh-memory-bond.handoff'
-  ctx.slots.inject('contextMenu.icon', () => ctx.slots.register({name:'contextMenu.icon', key:menuKey}, () => h(MemoryBondLogo, {size:16})))
-  ctx.effect(() => ctx.contextMenus.register({
-    id:menuKey, target:'sessionHeader', order:350, observe:() => [ctx.locale, ctx.sessions.list],
-    resolve:({sessionId}) => {
-      const session = ctx.sessions.list.getSnapshot().byId[sessionId]
-      if (!session || session.origin === 'subagent') return []
-      return [{id:'handoff', label:word('menu'), icon:{key:menuKey}, run:() => open({sessionId, page:'draft'})}]
-    },
-  }))
   for (const [name, id, view] of [
     ['conversation.input.dock', 'dsh-memory-bond/handoff-dialog', Surface],
     ['conversation.hero.options', 'dsh-memory-bond/handoff-picker', ResumeHint],
@@ -549,4 +539,5 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
     observer.observe(document.body,{childList:true,subtree:true})
     setTimeout(() => observer.disconnect(),1800)
   }
+  return sessionId => open({sessionId, page:'draft'})
 }

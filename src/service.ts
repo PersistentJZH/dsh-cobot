@@ -1,4 +1,5 @@
 import { reviewedContext } from './retention.ts'
+import { memoryStatement } from './memory-statement.ts'
 import { type PromptLanguage, prompts } from './prompt-copy.ts'
 import { indexLimits, taskMatcher, taskTerms } from './index-policy.ts'
 import { Retrieval, newSearchTrace, recordConditionCandidates, structuredConditionCandidates, type RankedRow, type SearchMode, type SearchOptions, type SearchTrace } from './retrieval.ts'
@@ -9,7 +10,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { refusesAutomaticMemory, skipsAutomaticMemory, skipsUserMemory, submittedHandoffCards } from './automatic.ts'
-import { resolveDomainCached, type AccessDomain } from './domain.ts'
+import { outsideCheckout, resolveDomainCached, type AccessDomain } from './domain.ts'
 import {
   MemoryStore,
   canLimitToProject,
@@ -18,6 +19,7 @@ import {
   StoreError,
   type DraftItem,
   type Proposal,
+  type ProjectMemoryMode,
   type Ref,
   type Rule,
   type Source,
@@ -273,6 +275,30 @@ export class ProjectMemory {
   }
   scopes(agent: Agent, d: AccessDomain) {
     return d.id !== this.personal.id && this.isOwner(agent) ? [d, this.personal] : [d]
+  }
+  // Recall is a subset of the scopes the user can manage. Never use this preference
+  // to change write consent, access to the settings UI, or a subagent's permissions.
+  projectMemoryState(agent: Agent, d: AccessDomain): { mode: ProjectMemoryMode; generation: number } {
+    try {
+      if (d.id === this.personal.id)
+        return { mode: outsideCheckout(this.ctx.workingDirectory.get(agent.session)) ? 'all' : 'off', generation: 0 }
+      const state = this.store.projectMemoryState(d.id)
+      if (agent.session.header.origin === 'subagent') {
+        const root = this.ctx.get('subagents')?.rootOf(agent)
+        if (root && this.domain(root)?.id !== d.id) return { mode: 'off', generation: -1 }
+      }
+      if (state.mode === 'global' && !this.isOwner(agent)) return { ...state, mode: 'off' }
+      return state
+    } catch (error) {
+      this.ctx.logger.warn('无法读取项目记忆设置，本步暂停使用记忆：' + String(error))
+      return { mode: 'off', generation: -1 }
+    }
+  }
+  projectMemoryMode(agent: Agent, d: AccessDomain) {
+    return this.projectMemoryState(agent, d).mode
+  }
+  recallScopes(agent: Agent, d: AccessDomain, mode = this.projectMemoryMode(agent, d)) {
+    return mode === 'off' ? [] : this.scopes(agent, d).filter(s => mode === 'all' || s.id === this.personal.id)
   }
   owner(agent: Agent, d: AccessDomain, id: string) {
     return this.scopes(agent, d).find((s) => this.store.read(s.id, id) || this.store.history(s.id, id).length)
@@ -616,7 +642,7 @@ export class ProjectMemory {
         return result
       }
       case 'revise':
-        return this.reviseManagedRule(agent, owner, old, args.action, args.when, args.exceptions)
+        return this.reviseManagedRule(agent, owner, old, args.action, args.when, args.exceptions, args.locale)
       case 'undo': {
         if (args.reason !== undefined && args.reason !== 'one_time') throw new StoreError('invalid_item')
         const result = this.undoAutomaticSave(agent, owner, old, args.reason === 'one_time')
@@ -788,7 +814,7 @@ export class ProjectMemory {
     }
   }
   private reviseManagedRule(agent: Agent, owner: AccessDomain, old: Rule, input: unknown,
-    whenInput?: unknown, exceptionsInput?: unknown) {
+    whenInput?: unknown, exceptionsInput?: unknown, locale?: PromptLanguage) {
     if (typeof input !== 'string' || !input.trim() || input.length > 4096)
       throw new StoreError('invalid_item')
     const action = input.trim()
@@ -807,8 +833,9 @@ export class ProjectMemory {
     }
     const when = condition(whenInput, old.when)
     const exceptions = condition(exceptionsInput, old.exceptions)
-    // The command line was the editable body before reviewed statements existed.
-    const previous = old.statement ?? old.action
+    // Older rows show a generated sentence in the editor. Explicitly replacing
+    // that sentence with the original fragment still counts as an edit.
+    const previous = old.statement ?? (locale ? memoryStatement(publicRule(old), locale) : old.action)
     if (action === previous && when === old.when && exceptions === old.exceptions)
       return { status: 'duplicate', entries: [ref] }
     // Wording that the old condition used may not survive as a different saved
@@ -910,12 +937,21 @@ export class ProjectMemory {
     if (!promptOnly) {
       const { text, included } = this.index(agent, d, true)
       const shown = new Set(included.map(row => row.id))
-      const overflow = this.scopes(agent, d).flatMap(scope =>
+      const overflow = this.recallScopes(agent, d).flatMap(scope =>
         [...this.store.indexHeads(scope.id), ...this.store.onDemandHeads(scope.id)]
           .filter(row => !shown.has(row.id) && this.validity(scope, row).ok))
       return { text, included, overflow }
     }
-    const scopes = this.scopes(agent, d)
+    const state = this.projectMemoryState(agent, d)
+    const scopes = this.recallScopes(agent, d, state.mode)
+    if (!scopes.length) return buildIndex<Rule>([], [])
+    const prompt = this.promptIndex(agent, d, scopes, generation, cache)
+    // A second host sharing the SQLite profile can change the policy while
+    // validating files, even on a cache hit.
+    const current = this.projectMemoryState(agent, d)
+    return current.generation === state.generation && current.mode === state.mode ? prompt : buildIndex<Rule>([], [])
+  }
+  private promptIndex(agent: Agent, d: AccessDomain, scopes: AccessDomain[], generation: number, cache: boolean) {
     const task = this.activeTask(agent, d, generation)
     const eligible = (rule: Rule) => this.validity(rule.domainId === this.personal.id ? this.personal : d, rule).ok
     // An unrelated on-demand head has no prompt role. Only inspect the bounded, task-matched shortlist.
@@ -1654,9 +1690,9 @@ export class ProjectMemory {
       return false
     }
   }
-  async read(agent: Agent, id: string, rev?: number, expand = false, requestedSource = false) {
+  async read(agent: Agent, id: string, rev?: number, expand = false, requestedSource = false, globalOnly = false) {
     const active = this.domain(agent)
-    const d = active && this.owner(agent, active, id)
+    const d = active && (globalOnly ? this.scopes(agent, active).find(s => s.id === this.personal.id) : this.owner(agent, active, id))
     const rule = d && this.current(d, id, rev)
     if (!d || !rule) return { status: 'not_found' }
     if (!expand) return publicRule(rule)

@@ -167,6 +167,8 @@ function readEvidence(memory: ProjectMemory, agent: Agent, domain: AccessDomain,
   const events = agent.session.snapshotEvents()
   const exchanges: Excerpt[][] = [], checks: Checkpoint[] = []
   const answers = new Map<number, number>()
+  // Manual task notes remain available. Only look up project agreements when allowed.
+  const attach = memory.projectMemoryMode(agent, domain) === 'all'
   const stream = memory.storeId(agent.session)
   for (const span of projectTurns(memory, agent, domain, events).reverse()) {
     let exchange: Excerpt[] = []
@@ -180,7 +182,7 @@ function readEvidence(memory: ProjectMemory, agent: Agent, domain: AccessDomain,
       const user = !!form || e.type === 'user/message' && e.data.source?.kind === 'user'
       const assistant = e.type === 'assistant/message' && e.data.message?.role === 'assistant'
       if (!user && !assistant) continue
-      if (assistant && typeof e.data.step === 'number' && answers.size < 24 && !answers.has(span.turn)) answers.set(span.turn, e.data.step)
+      if (attach && assistant && typeof e.data.step === 'number' && answers.size < 24 && !answers.has(span.turn)) answers.set(span.turn, e.data.step)
       if (form) {
         const answers = form.form.map(answer => answer.custom ? {...answer, custom:excerptText(answer.custom)} : answer)
         const text = answers.flatMap(answer => [
@@ -556,7 +558,7 @@ export function handoffDispatcher(memory: ProjectMemory, sdk?: ReviewSdk) {
       if (input.checkSeq !== undefined && !check) throw new StoreError('not_found')
       return { sessionId: card.session, turn: check?.turn ?? agreement?.turn ?? card.anchor?.turn }
     }
-    const agreements = card.agreements.flatMap(ref => {
+    const agreements = memory.projectMemoryMode(agent, domain) !== 'all' ? [] : card.agreements.flatMap(ref => {
       const text = agreementText(memory, domain, ref, language)
       return text ? [{...ref, text}] : []
     })

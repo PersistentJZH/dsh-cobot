@@ -228,10 +228,13 @@ function storedFields(rule: Rule, scope: SemanticCandidate['scope']) {
 
 // Read the exact committed head. A concurrent replacement or withdrawal can leave a
 // genuine write receipt whose contents are no longer current.
-function storedOutcome(memory: ProjectMemory, owner: AccessDomain, outcome: Committed): Outcome {
+function storedOutcome(memory: ProjectMemory, owner: AccessDomain, outcome: Committed, disclose: boolean): Outcome {
   try {
     const rule = memory.current(owner, outcome.id, outcome.rev)
-    if (rule) return { ...outcome, stored: storedFields(rule, owner.id === memory.personal.id ? 'global' : 'project') }
+    // A duplicate can point at an older, more detailed value. Confirm the
+    // operation without using a write receipt as another way to recall it.
+    const scope = owner.id === memory.personal.id ? 'global' : 'project'
+    if (rule) return { ...outcome, stored: disclose ? storedFields(rule, scope) : { scope, protected: true } }
   } catch (error) {
     memory.ctx.logger.warn('记忆已提交，暂时无法核对该版本的回执正文：' + String(error))
   }
@@ -317,9 +320,10 @@ export async function reviewProposals(memory: ProjectMemory, agent: Agent, input
     if (receipts.size) {
       try { live() } catch { return unavailable() }
       const visible = memory.scopes(agent, domain)
+      const recall = memory.recallScopes(agent, domain)
       for (const [index, {owner, receipt}] of receipts) {
         if (!visible.some(scope => scope.id === owner.id)) return unavailable()
-        outcomes[index] = storedOutcome(memory, owner, receipt)
+        outcomes[index] = storedOutcome(memory, owner, receipt, recall.some(scope => scope.id === owner.id))
       }
     }
     return result(outcomes, reviewRequests)
@@ -579,7 +583,6 @@ export async function reviewProposals(memory: ProjectMemory, agent: Agent, input
       stable.map(([index]) => selectionEvidence.get(index)))
     for (const outcome of committed.results) if (outcome.status !== 'skipped') successful.add(stable[outcome.index][0])
     try { live() } catch { return finish(false) }
-    const visible = new Set(memory.scopes(agent, domain).map(scope => scope.id))
     for (const { index, ...outcome } of committed.results) {
       const [original, row] = stable[index]
       if (outcome.status === 'skipped') {
@@ -587,8 +590,7 @@ export async function reviewProposals(memory: ProjectMemory, agent: Agent, input
         continue
       }
       const owner = row.scope === 'global' ? memory.personal : domain
-      if (!visible.has(owner.id)) return finish(false)
-      outcomes[original] = storedOutcome(memory, owner, outcome)
+      receipts.set(original, {owner, receipt: outcome})
       remember(cache.committed, operations.get(original)!, {row, selection: selectionEvidence.get(original)})
     }
   }
