@@ -254,7 +254,8 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
     const {page} = location
     const isDraft = page === 'draft', isCard = page === 'card'
     const readOnly = context.readOnly === true
-    const exclusive = busy === 'action'
+    const confirming = busy === 'confirm'
+    const exclusive = busy === 'action' || confirming
     function rpc(method, args, signal) {
       return controller.call('handoff-' + method, {...args, language:t('language'), expectedContext:context}, signal)
     }
@@ -315,6 +316,21 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
       const state = input.for(binding.ctx).state
       const key = 'dsh-memory-bond:handoff-input:' + JSON.stringify([context.projectKey, sessionId, value.card.id])
       let applied = pendingInput(key)
+      async function confirmInput(proof) {
+        const selected = proof.ticket?.agreements?.length > 0
+        if (selected) setBusy('confirm')
+        // Acknowledgements can arrive after the dialog closes. Keep the request
+        // alive so a sent card can still report missing agreement receipts.
+        try { return await rpc('confirm', proof) }
+        finally { if (selected && !signal.aborted) setBusy(pending.current.kind) }
+      }
+      function finish(result) {
+        const current = pendingInput(key) === applied
+        if (current) retainInput(key, null)
+        if (!signal.aborted) close()
+        if (current && result?.submitted && result.receiptOnly && result.omitted > 0)
+          ctx.contextMenus.notify(word('sentUnconfirmed', {count:result.omitted}))
+      }
       const composerText = value.composerText ?? value.text
       const inComposer = applied && (!applied.text || applied.text === composerText) && state.getSnapshot().draft.includes(composerText)
       const renew = inComposer && applied.rejected
@@ -323,7 +339,7 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
         // Check the original submission window before replacing its proof,
         // even when the same card is back in the composer.
         let recovery
-        try { recovery = await rpc('confirm', {...applied.confirmation, submittedOnly:true}, signal) }
+        try { recovery = await confirmInput({...applied.confirmation, submittedOnly:true}) }
         catch (error) {
           if (error.code !== 'handoff_changed') throw error
           // Older tickets cannot prove their original profile generation after
@@ -333,14 +349,15 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
             throw error
           }
         }
-        if (recovery?.submitted) {
-          if (pendingInput(key) === applied) retainInput(key, null)
-          if (!signal.aborted) close()
-          return
-        }
+        if (recovery?.submitted) return finish(recovery)
         if (signal.aborted || pendingInput(key) !== applied) return
       }
       if (!inComposer || renew) {
+        // Do not issue a new ticket for a draft the host will preserve. The
+        // host's keep check below still protects edits made during the RPC.
+        const current = state.getSnapshot()
+        if (!renew && (current.draft || current.attachmentIds.length))
+          throw Object.assign(Error(), {code:'handoff_draft_busy'})
         const selection = {id:value.card.id, position:value.position, acceptDiff:value.mismatch}
         const {text, firstSeq, ticket} = await rpc('input', selection, signal)
         if (signal.aborted || pendingInput(key) !== applied || ctx.sessions.binding(sessionId) !== binding) return
@@ -358,8 +375,9 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
         retainInput(key, applied)
       }
       applied.confirming = (applied.confirming || 0) + 1
+      let result
       try {
-        await rpc('confirm', applied.confirmation)
+        result = await confirmInput(applied.confirmation)
       } catch (error) {
         // A lost response may still have committed. Only an explicit rejection
         // permits a fresh ticket on the user's next load attempt.
@@ -379,8 +397,7 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
         }
         throw error
       } finally { applied.confirming-- }
-      if (pendingInput(key) === applied) retainInput(key, null)
-      if (!signal.aborted) close()
+      finish(result)
     }
     function visit(nextPage, id, {autoLoad = false, refresh = false} = {}) {
       return run('read', async signal => {
@@ -540,6 +557,7 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
       error && !deleteTarget && h('div', {className:'bh-error', role:'alert'}, uiError(error),
         error.code !== 'handoff_draft_busy' && h('button', {type:'button', className:'bh-btn bh-link',
           onClick:() => visit(page, location.id, {refresh:true})}, t('reload'))),
+      confirming && h('p', {className:'bh-status', role:'status'}, word('confirming')),
       missingNext && h('p', {className:'bh-status', role:'status'}, t('error.handoff_notes_required')),
       readOnly && item && h('p', {className:'bh-status'}, t('error.read_only')),
       item && h('footer', {className:'bh-footer'},

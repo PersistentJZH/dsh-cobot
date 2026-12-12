@@ -1984,6 +1984,9 @@ export class MemoryStore {
     if (outcome === undefined && rows.length === 1 && rows[0].event === 'expand' && rows[0].outcome == null) return 'legacy'
   }
 
+  withinReceiptHistory(time?: number) {
+    return this.historyDays > 0 && (time === undefined || time > Date.now() - this.historyDays * 86_400_000)
+  }
   turnReceipts(domains: string[], session: string, storeId: string, turn: string, throughStep: number,
     topic?: (domain: string, ref: Ref) => string | undefined): RequestReceipt[] {
     if (!domains.length || !Number.isSafeInteger(throughStep) || throughStep < 0 || this.historyDays === 0) return []

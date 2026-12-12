@@ -86,6 +86,7 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
       await click('loadDiff')
       const held = await first.started.promise
       original = held.payload
+      await dialog.getByText(t('handoff.confirming'), {exact:true}).waitFor()
       await click('close')
       await saved.click()
       await pick(goal)
@@ -166,6 +167,15 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
 
     await page.reload({waitUntil:'domcontentloaded'})
     await page.getByText('Resumed from verified handoff.', {exact:true}).waitFor()
+    const pending = page.locator('[data-memory-turn-receipts]').first()
+    await pending.locator('[data-handoff-omitted]').waitFor()
+    assert.equal(await pending.locator('[data-handoff-omitted]').innerText(), t('handoff.omitted', {count:1}))
+    await pending.locator(':scope > summary').click()
+    await pending.locator('[data-handoff-unconfirmed]').waitFor()
+    assert.equal(await pending.locator('[data-handoff-unconfirmed]').innerText(), t('handoff.unconfirmed', {count:1}))
+    assert.equal(await pending.locator('[data-handoff-received]').count(), 0, 'issuing a ticket does not confirm receipt')
+    assert.equal(await pending.getByText(t('turnReceipts.empty'), {exact:true}).count(), 0)
+    await pending.locator(':scope > summary').click()
     await selectMode('all')
     const freshDraft = 'My next question about a different task.'
     await editor.fill(freshDraft)
@@ -181,10 +191,43 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
       assert.equal(repair.submittedOnly,true)
       assert.deepEqual(repair.ticket,renewed.ticket)
       assert.equal(repair.firstSeq,renewed.firstSeq)
+      await page.getByText(t('handoff.sentUnconfirmed', {count:1}), {exact:true}).waitFor()
       await dialog.waitFor({state:'detached'})
     } finally { page.off('request',track) }
     assert.deepEqual(writes,['confirm'],'repairing a sent card never initializes a second draft')
     assert.equal(await editor.innerText(),freshDraft)
+  }
+
+  async function verifyLateConfirmation() {
+    // A normal acknowledgement can also arrive after the user closes the dialog
+    // and sends. It must report the omission without waiting for manual recovery.
+    const confirm = '**/api/project-memory-ui/handoff-confirm'
+    const release = Promise.withResolvers()
+    const alert = page.getByText(t('handoff.sentUnconfirmed', {count:1}), {exact:true})
+    await alert.waitFor({state:'hidden'})
+    await editor.fill('')
+    await openFromMenu()
+    await click('library')
+    await pick(goal)
+    const hold = async route => { await release.promise; await route.continue() }
+    await page.route(confirm, hold, {times:1})
+    try {
+      const sent = page.waitForRequest(confirm)
+      await click('loadDiff')
+      const request = await sent
+      assert.equal(request.postDataJSON().payload.submittedOnly, undefined)
+      await dialog.getByText(t('handoff.confirming'), {exact:true}).waitFor()
+      await click('close')
+      await editor.press('Enter')
+      const turn = page.locator('[data-memory-turn-receipts]').nth(1)
+      await turn.locator('[data-handoff-omitted]').waitFor()
+      release.resolve()
+      await alert.waitFor()
+      assert.equal((await editor.innerText()).trim(), '', 'a late confirmation never resends the draft')
+    } finally {
+      release.resolve()
+      await page.unroute(confirm, hold)
+    }
   }
 
   await openFromMenu()
@@ -395,8 +438,14 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
     await pick(goal)
     assert.match(await dialog.locator('.bh-warning').innerText(), /main.*handoff-verification/)
     await screenshot(dialog, 'handoff-branch')
-    await click('loadDiff')
-    await dialog.getByText(t('error.handoff_draft_busy')).waitFor()
+    const issued = []
+    const captureInputs = request => { if (request.url().endsWith('/handoff-input')) issued.push(request) }
+    page.on('request', captureInputs)
+    try {
+      await click('loadDiff')
+      await dialog.getByText(t('error.handoff_draft_busy')).waitFor()
+    } finally { page.off('request', captureInputs) }
+    assert.equal(issued.length, 0, 'a busy editor does not create a pending handoff')
     await click('close')
     assert.ok((await editor.innerText()).includes(secondGoal))
     await editor.click()
@@ -419,11 +468,13 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
     const unconfirmed = received.getByRole('status')
     if (mode === 'desktop') {
       await version.waitFor()
+      assert.equal(await receipt.locator('[data-handoff-unconfirmed]').count(), 0)
       assert.equal(await unconfirmed.count(), 0, 'a delivered agreement needs no retry notice')
     } else {
       assert.equal(await version.count(), 0, 'repairing an unconfirmed input cannot claim delivery of its agreements')
       assert.equal(await unconfirmed.innerText(), t('handoff.unconfirmed', {count:1}))
       assert.equal(await receipt.getByText(t('turnReceipts.empty'), {exact:true}).count(), 0)
+      await verifyLateConfirmation()
     }
     await openFromMenu()
     await click('library')

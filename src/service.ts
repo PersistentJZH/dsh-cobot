@@ -10,7 +10,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { handoffAgreement } from './handoff.ts'
-import { handoffBlocks, refusesAutomaticMemory, skipsAutomaticMemory, skipsUserMemory, submittedHandoffCards } from './automatic.ts'
+import { handoffBlocks, previousUserSeq, refusesAutomaticMemory, skipsAutomaticMemory, skipsUserMemory, submittedHandoffCards } from './automatic.ts'
 import { outsideCheckout, resolveDomainCached, type AccessDomain } from './domain.ts'
 import {
   MemoryStore,
@@ -241,9 +241,8 @@ export class ProjectMemory {
         const state = this.projectMemoryState(agent, domain)
         if (state.mode !== 'temporary') {
           const events = agent.session.snapshotEvents()
-          const previous = events.findLast(e => e.type === 'user/message' && e.data.source?.kind === 'user')
           handoff = this.store.handoffs.claimInput(domain.id, agent.id, this.storeId(agent.session),
-            full.slice(block.start, block.end), generation, state.generation, previous?.seq ?? -1, events.length)
+            full.slice(block.start, block.end), generation, state.generation, previousUserSeq(events), events.length)
         }
       }
       this.claimedTasks.set(agent, { turn, terms, matcher: taskMatcher(text, terms), domain: domain.id, cwd: domain.cwd, generation, handoff })
@@ -426,9 +425,25 @@ export class ProjectMemory {
       })
     // Preparing a composer draft is not delivery. Match the block in this answer's actual user input.
     let handoff
+    const unconfirmed = new Set<string>()
     for (let i = start + 1; i < answerSeq; i++) {
       const e = events[i]
-      for (const card of submittedHandoffCards(e)) {
+      const cards = submittedHandoffCards(e)
+      if (!cards.length) continue
+      const previous = previousUserSeq(events, i)
+      for (const card of cards) {
+        // An issued draft can only explain the next human submission in this
+        // stream. Unconfirmed inputs expose a count, never a card or its refs.
+        const pending = this.store.handoffs.unconfirmed(domain.id, session.id, store, previous, e.seq, card)
+        if (pending) {
+          if (this.ctx.get('remoteAccess')?.allows({kind:'session', id:pending.source}) !== false) {
+            for (const ref of pending.agreements) {
+              const key = JSON.stringify([domain.id, ref.id, ref.rev])
+              if (!labels.has(key)) unconfirmed.add(key)
+            }
+          }
+          continue
+        }
         const used = this.store.handoffs.received(domain.id, session.id, store, e.seq, card)
         if (!used || this.ctx.get('remoteAccess')?.allows({kind:'session', id:used.source}) === false) continue
         // Confirmation alone is not evidence that a selected body reached the model.
@@ -437,10 +452,14 @@ export class ProjectMemory {
           const key = JSON.stringify([domain.id, ref.id, ref.rev])
           return labels.has(key) ? [{ ...ref, topic: labels.get(key) }] : []
         })
-        handoff = { id: used.id, goal: used.goal, agreements, omitted: selected.size - agreements.length }
+        // A normal, confirmed card should not start asking for a retry when
+        // the user's request history is disabled or has expired.
+        const omitted = this.store.withinReceiptHistory(events[answerSeq].time) ? selected.size - agreements.length : undefined
+        handoff = { id: used.id, goal: used.goal, agreements, omitted }
       }
     }
-    return { ...(handoff && { handoff }), ...(writes && { writes }), requests }
+    return { ...(handoff && { handoff }), ...(unconfirmed.size && { handoffOmitted: unconfirmed.size }),
+      ...(writes && { writes }), requests }
   }
   async answerSources(agent: Agent, answerSeq: number) {
     const domain = this.rootDomain(agent)

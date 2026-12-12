@@ -145,7 +145,7 @@ test('read-only handoffs keep agreements and temporary handoffs keep only the ta
   assert.match((await f.call('read', next.agent, {id})).text!, /Cedar/)
 })
 
-test('only a confirmed card in the receiving turn can request current on-demand agreements', async t => {
+async function selectedHandoff(t: TestContext, usage: 'on_demand' | 'proactive' = 'on_demand') {
   const f = fixture(t), source = f.session('source'), next = f.session('next')
   const {memory} = f, {agent} = next
   const d = memory.rootDomain(agent), stream = memory.storeId(source.agent.session)
@@ -153,7 +153,7 @@ test('only a confirmed card in the receiving turn can request current on-demand 
   const [ref] = memory.store.commitManual(d.id, source.agent.id,
     {sessionId:source.agent.id, turnId:'1', storeId:stream, seq:1, origin:'manual'},
     {...manualItem(d, {action:'Use release template Cedar', when:'', paths:[], exceptions:'', user_quote:'',
-      conflicts_with_repo_guidance:false}), usage:'on_demand'}).entries
+      conflicts_with_repo_guidance:false}), usage}).entries
   memory.store.recordDelivery(d.id, source.agent.id, [ref], {store:stream, turn:'1', step:1, retry:0})
   const {id, basis} = await f.call('draft', source.agent)
   const notes = {goal:'Review exports', next:'Check release notes.', progress:[], blocker:''}
@@ -168,6 +168,127 @@ test('only a confirmed card in the receiving turn can request current on-demand 
     target.append('user/message', message)
     return memory.index(target.agent, d, true).text
   }
+  const answer = (turn: number) => next.append('assistant/message',
+    {turn, step:1, message:{role:'assistant',content:[{type:'text',text:'OK'}]}})
+  return {f, source, memory, agent, d, ref, notes, text:text!, proof:{id, position, firstSeq, ticket}, claim, answer}
+}
+
+for (const submittedOnly of [false, true])
+test(`an unconfirmed submission reports only the omitted count until ${submittedOnly ? 'receipt recovery' : 'late confirmation'}`, async t => {
+  const {f, memory, agent, d, notes, text, proof, claim, answer} = await selectedHandoff(t)
+  const {id} = proof
+  if (submittedOnly) memory.store.setProjectMemoryMode(d.id, 'temporary')
+  const body = 'Start here.\n\n' + text + '\n\nPlease review the results.'
+  assert.doesNotMatch(claim(1, body), /Cedar/)
+  const sent = answer(1)
+  // Only the count is public until the card has been confirmed.
+  const receipt = () => memory.turnReceipts(agent, sent)
+  assert.deepEqual(receipt(), {requests:[], handoffOmitted:1})
+  if (submittedOnly) {
+    await assert.rejects(f.call('confirm', agent, proof), {code:'handoff_changed'})
+    assert.deepEqual(receipt(), {requests:[], handoffOmitted:1})
+    memory.store.setProjectMemoryMode(d.id, 'all')
+  }
+  const repaired = await f.call('confirm', agent, {...proof, submittedOnly})
+  assert.deepEqual(repaired, {id, submitted:true, receiptOnly:true, omitted:1})
+  assert.deepEqual(receipt(), {requests:[], handoff:{id, goal:notes.goal, agreements:[], omitted:1}})
+  assert.doesNotMatch(memory.index(agent, d, true).text, /Cedar/)
+  assert.doesNotMatch(claim(2, body), /Cedar/)
+})
+
+test('an unconfirmed omission requires the exact accessible card and destination, and counts each agreement once', async t => {
+  const {f, memory, agent, source, text, proof, claim, answer} = await selectedHandoff(t)
+  const other = f.session('other')
+  const copied = other.turn(1, text, 'OK')
+  assert.deepEqual(memory.turnReceipts(other.agent, copied), {requests:[]})
+  const target = f.session('second')
+  const before = target.turn(1, text, 'OK')
+  await f.call('input', target.agent, {id:proof.id, position:proof.position})
+  assert.deepEqual(memory.turnReceipts(target.agent, before), {requests:[]})
+  const wrong = text.replace(proof.id!, '84b71243-5920-491d-a557-b977b212a992')
+  assert.notEqual(wrong, text)
+  const first = target.turn(2, wrong, 'OK')
+  const edited = target.turn(3, text.replace('Check release notes.', 'Wait.'), 'OK')
+  assert.deepEqual(memory.turnReceipts(target.agent, first), {requests:[]})
+  assert.deepEqual(memory.turnReceipts(target.agent, edited), {requests:[]})
+  assert.doesNotMatch(claim(1, text + '\n\n' + text), /Cedar/)
+  const sent = answer(1)
+  assert.deepEqual(memory.turnReceipts(agent, sent), {requests:[], handoffOmitted:1})
+  f.access.blocked = source.agent.id
+  assert.deepEqual(memory.turnReceipts(agent, sent), {requests:[]})
+  f.access.blocked = ''
+  await f.call('delete', agent, {id:proof.id})
+  assert.deepEqual(memory.turnReceipts(agent, sent), {requests:[]})
+})
+
+test('renewal after non-message events clears only an unsent selection, including a switch to temporary', async t => {
+  const {f, memory, agent, d, text, proof, claim, answer} = await selectedHandoff(t)
+  claim(1, text)
+  const sent = answer(1)
+  const {id, position} = proof
+  const first = await f.call('input', agent, {id, position})
+  answer(1)
+  memory.store.setProjectMemoryMode(d.id, 'temporary')
+  const renewed = await f.call('input', agent, {id, position})
+  assert.ok(renewed.firstSeq! > first.firstSeq!)
+  assert.equal(renewed.text, text)
+  claim(2, text)
+  assert.deepEqual(memory.turnReceipts(agent, answer(2)), {requests:[]})
+  assert.deepEqual(memory.turnReceipts(agent, sent), {requests:[], handoffOmitted:1})
+})
+
+test('a confirmed handoff does not start prompting for a retry when request history expires', async t => {
+  const {f, memory, agent, d, ref, text, proof, claim, answer} = await selectedHandoff(t)
+  await f.call('confirm', agent, proof)
+  assert.match(claim(1, text), /Cedar/)
+  memory.store.recordDelivery(d.id, agent.id, [ref], {store:memory.storeId(agent.session), turn:'1', step:1, retry:0})
+  const sent = answer(1)
+  const now = Date.now()
+  agent.session.snapshotEvents()[sent].time = now
+  assert.equal(memory.turnReceipts(agent, sent).handoff?.omitted, 0)
+  t.mock.method(Date, 'now', () => now + 91 * 86_400_000)
+  const expired = memory.turnReceipts(agent, sent)
+  assert.deepEqual(expired.requests, [])
+  assert.equal(expired.handoff?.id, proof.id)
+  assert.equal(expired.handoff?.omitted, undefined)
+})
+
+test('a ticket prepared in temporary mode carries no agreements and creates no omission', async t => {
+  const {f, memory, d, proof} = await selectedHandoff(t)
+  memory.store.setProjectMemoryMode(d.id, 'temporary')
+  const target = f.session('temporary')
+  const {id, position} = proof
+  const input = await f.call('input', target.agent, {id, position})
+  assert.deepEqual(input.ticket?.agreements, [])
+  const sent = target.turn(1, input.text!, 'OK')
+  assert.deepEqual(memory.turnReceipts(target.agent, sent), {requests:[]})
+  assert.deepEqual(await f.call('confirm', target.agent, {id, position, ...input, submittedOnly:true}), {id, submitted:true})
+  assert.equal(memory.turnReceipts(target.agent, sent).handoff?.omitted, 0)
+})
+
+for (const early of [true, false])
+test(early ? 'confirmation before submission delivers the agreement without a warning'
+  : 'a body already delivered through ordinary recall never counts as an omitted agreement', async t => {
+  const {f, memory, agent, d, ref, text, proof, claim, answer} = await selectedHandoff(t, early ? 'on_demand' : 'proactive')
+  if (early) assert.deepEqual(await f.call('confirm', agent, proof), {id:proof.id})
+  assert.match(claim(1, text), /Cedar/)
+  memory.store.recordDelivery(d.id, agent.id, [ref], {store:memory.storeId(agent.session), turn:'1', step:1, retry:0})
+  const sent = answer(1)
+  if (!early) {
+    const pending = memory.turnReceipts(agent, sent)
+    assert.equal(pending.handoff, undefined)
+    assert.ok(!('handoffOmitted' in pending))
+    assert.deepEqual(await f.call('confirm', agent, proof), {id:proof.id, submitted:true, receiptOnly:true, omitted:0})
+  }
+  const receipt = memory.turnReceipts(agent, sent)
+  assert.equal(receipt.handoff?.omitted, 0)
+  assert.equal(receipt.handoff?.agreements[0]?.id, ref.id)
+  assert.ok(!('handoffOmitted' in receipt))
+})
+
+test('only a confirmed card in the receiving turn can request current on-demand agreements', async t => {
+  const {f, source, memory, agent, d, ref, notes, text, proof:initial, claim, answer} = await selectedHandoff(t)
+  const {id, position} = initial
   const approve = async () => {
     const input = await f.call('input', agent, {id, position})
     assert.equal(input.text, text)
@@ -177,7 +298,7 @@ test('only a confirmed card in the receiving turn can request current on-demand 
   }
   const edited = 'Start here.\n\n' + text + '\n\nPlease keep my note.'
   assert.doesNotMatch(claim(1, edited), /Cedar/)
-  await f.call('confirm', agent, {id, position, firstSeq, ticket})
+  await f.call('confirm', agent, initial)
   assert.doesNotMatch(claim(2, edited), /Cedar/, 'a late confirmation cannot authorize a new message')
   await approve()
   assert.doesNotMatch(claim(1, edited, f.session('other')), /Cedar/)
@@ -205,8 +326,7 @@ test('only a confirmed card in the receiving turn can request current on-demand 
   await approve()
   memory.store.setProjectMemoryMode(d.id, 'temporary')
   assert.equal(claim(11, edited), '')
-  const answer = next.append('assistant/message', {turn:11, step:1, message:{role:'assistant',content:[{type:'text',text:'OK'}]}})
-  assert.deepEqual(memory.turnReceipts(agent, answer).handoff, {id, goal:notes.goal, agreements:[], omitted:1})
+  assert.deepEqual(memory.turnReceipts(agent, answer(11)).handoff, {id, goal:notes.goal, agreements:[], omitted:1})
   memory.store.setProjectMemoryMode(d.id, 'all')
   assert.doesNotMatch(memory.index(agent, d, true).text, /Cedar/)
   await approve()
@@ -1145,7 +1265,7 @@ test('the turn receipt follows the submitted card and its exact session instead 
   assert.equal(JSON.stringify(target.events),messages)
   const db = new DatabaseSync(join(f.memory.store.directory,'memory.sqlite'), {readOnly:true})
   try {
-    for (const table of ['handoff_cards','handoff_card_inputs','handoff_card_approvals'])
+    for (const table of ['handoff_cards','handoff_card_inputs','handoff_card_approvals','handoff_pending_inputs'])
       assert.equal(db.prepare('SELECT 1 FROM '+table+' WHERE id=?').get(draft.id!), undefined)
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
   } finally { db.close() }

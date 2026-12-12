@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { hasProtectedContent, isHandoffMessage, refusesAutomaticMemory, skipsAutomaticMemory, submittedHandoffCards } from './automatic.ts'
+import { hasProtectedContent, isHandoffMessage, previousUserSeq, refusesAutomaticMemory, skipsAutomaticMemory, submittedHandoffCards } from './automatic.ts'
 import { checkoutOf, digest, projectRelative, resolveDomainCached, type AccessDomain } from './domain.ts'
 import { messageText, type Agent, type HostEvent } from './host.ts'
 import type { Checkpoint, Checkout, HandoffCard, TaskNotes } from './handoff-store.ts'
@@ -480,7 +480,7 @@ interface InputTicket { digest: string; agreements: Ref[]; signature: string; ge
 // A user can add their own text before or after the original card.
 function submittedCard(events: HostEvent[], firstSeq: number, expectedDigest: string) {
   for (let i = firstSeq; i < events.length; i++) {
-    for (const card of submittedHandoffCards(events[i])) if (digest(card) === expectedDigest) return card
+    for (const card of submittedHandoffCards(events[i])) if (digest(card) === expectedDigest) return {card, seq:i}
   }
 }
 
@@ -590,10 +590,11 @@ export function handoffDispatcher(memory: ProjectMemory, sdk?: ReviewSdk) {
       const hash = digest(composerText), refs = agreements.map(({id, rev}) => ({id, rev}))
       if (method === 'handoff-input') {
         const projectGeneration = project.generation
-        const serial = store.issueInput(domain.id, agent.id, stream)
+        const serial = store.issueInput(scope, hash, refs, previousUserSeq(events), () => {
+          if (projectGeneration < 0 || !stillCurrent() || memory.store.enabledGeneration() !== generation)
+            throw new StoreError('handoff_changed')
+        })
         const signature = store.signInput({...scope, projectGeneration, serial}, hash, refs)
-        if (projectGeneration < 0 || !stillCurrent() || memory.store.enabledGeneration() !== generation)
-          throw new StoreError('handoff_changed')
         return {text:composerText, firstSeq, ticket:{digest:hash, agreements:refs, generation, projectGeneration, serial, signature}}
       }
       const ticket = input.ticket as InputTicket | undefined
@@ -604,22 +605,30 @@ export function handoffDispatcher(memory: ProjectMemory, sdk?: ReviewSdk) {
       if (ticket.signature !== store.signInput(signedScope, ticket.digest, ticket.agreements) ||
           (!submittedOnly && (ticket.generation !== generation || !Number.isSafeInteger(ticket.serial))))
         throw new StoreError('handoff_changed')
-      // Recover only an already submitted card, including tickets issued before project generations.
-      let confirmed = composerText
-      if (submittedOnly) {
-        const sent = submittedCard(events, firstSeq, ticket.digest)
-        if (sent === undefined) return {submitted:false}
-        confirmed = sent
-      } else if (ticket.digest !== hash || !isDeepStrictEqual(ticket.agreements, refs)) throw new StoreError('handoff_changed')
-      // The user can send while the acknowledgement is in flight. A late
-      // confirmation can repair attribution, never authorize a subsequent paste.
-      const pending = !submittedOnly && !events.some(e => e.seq >= firstSeq && e.type === 'user/message' && e.data.source?.kind === 'user')
-      store.confirmInput(domain.id, agent.id, stream, firstSeq, card.id, confirmed, ticket.agreements, () => {
+      // A user can send while confirmation is in flight. Only the exact
+      // submission can be attributed, and a late acknowledgement cannot
+      // authorize another message or add bodies to a completed request.
+      const sent = submittedCard(events, firstSeq, ticket.digest)
+      if (submittedOnly && !sent) return {submitted:false}
+      if (!submittedOnly && (ticket.digest !== hash || !isDeepStrictEqual(ticket.agreements, refs) ||
+          (!sent && previousUserSeq(events) >= firstSeq)))
+        throw new StoreError('handoff_changed')
+      store.confirmInput(domain.id, agent.id, stream, firstSeq, card.id, sent?.card ?? composerText, ticket.agreements, () => {
         if (memory.store.enabledGeneration() !== generation) throw new StoreError('unavailable')
         if (!submittedOnly && (ticket.projectGeneration !== project.generation || !stillCurrent()))
           throw new StoreError('handoff_changed')
-      }, pending ? {generation, projectGeneration:project.generation, serial:ticket.serial!} : undefined)
+      }, ticket.serial, sent ? undefined : {generation, projectGeneration:project.generation})
       notifyUI(memory.ctx, agent.id)
+      if (sent && ticket.agreements.length) {
+        const turn = events.findLast(e => e.seq < sent.seq && e.type === 'turn/start')?.data.turn
+        const missing = new Set(ticket.agreements.map(ref => ref.id + '@' + ref.rev))
+        if (turn !== undefined) {
+          const requests = memory.store.turnReceipts([domain.id], agent.id, stream, String(turn), Number.MAX_SAFE_INTEGER)
+          for (const request of requests) for (const entry of request.entries)
+            if (entry.body) missing.delete(entry.id + '@' + entry.rev)
+        }
+        return {id:card.id, submitted:true, receiptOnly:true, omitted:missing.size}
+      }
       return submittedOnly ? {id:card.id, submitted:true} : {id:card.id}
     }
     const text = agreements.length ? handoffText(card, agreements, language, mismatch ? position : undefined) : composerText

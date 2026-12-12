@@ -685,25 +685,32 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
           h('p', { className: 'dpm-request-ref' }, t('turnReceipts.revision'), ' ', h('code', null, item.ref)))
       }))
     }
-    function RequestReceipts({ ctl, answerSeq, view }) {
-      const [reply, setReply] = useState()
-      const [reload, setReload] = useState(0)
-      useEffect(() => {
-        const abort = new AbortController()
-        ctl.call('turn-receipts', { answerSeq }, abort.signal)
-          .then(({ requests, writes, handoff }) => {
-            if (!abort.signal.aborted) setReply({ ctl, answerSeq, view, requests, writes, handoff })
-          })
-          .catch(error => {
-            if (!abort.signal.aborted) setReply({ ctl, answerSeq, view, error })
-          })
-        return () => abort.abort()
-      }, [ctl, answerSeq, view, reload])
-      if (reply?.ctl !== ctl || reply.answerSeq !== answerSeq || reply.view !== view)
-        return h('p', { role: 'status' }, t('turnReceipts.loading'))
+    // The marker only decides which closed panels to check. The server matches
+    // the exact submitted draft and counts selected bodies absent from the request.
+    function hasHandoffMarker(sessionId, start, end) {
+      if (start === undefined || end === undefined) return false
+      const entries = ctx.sessions.binding(sessionId)?.eventSource?.getSnapshot().entries
+      if (!entries) return false
+      let low = 0, high = entries.length
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2)
+        if (entries[mid].event.seq <= start) low = mid + 1
+        else high = mid
+      }
+      for (let i = low; i < entries.length; i++) {
+        const event = entries[i].event
+        if (event.seq >= end) break
+        if (event.type === 'user/message' && event.data.source?.kind === 'user' &&
+            event.data.content?.some(block => block.type === 'text' && block.text?.includes('<!-- dsh-memory-bond:handoff ')))
+          return true
+      }
+      return false
+    }
+    function RequestReceipts({ reply, view, retry }) {
+      if (!reply) return h('p', { role: 'status' }, t('turnReceipts.loading'))
       if (reply.error)
         return h('p', { role: 'alert' }, uiError(reply.error), ' ',
-          h('button', { type: 'button', onClick: () => setReload(i => i + 1) }, t('reload')))
+          h('button', { type: 'button', onClick: retry }, t('reload')))
       const writes = reply.writes
       const omitted = reply.handoff?.omitted ?? 0
       return h(React.Fragment, null,
@@ -711,6 +718,8 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
           h('strong', null, t('handoff.received')), h('div', null, reply.handoff.goal),
           reply.handoff.agreements.map(ref => h('div', {key:ref.id}, ref.topic || ref.id, ' · ', t('turnReceipts.version', {rev:ref.rev}))),
           omitted > 0 && h('p', { role: 'status' }, t('handoff.unconfirmed', { count: omitted }))),
+        reply.handoffOmitted > 0 && h('p', { role: 'status', 'data-handoff-unconfirmed': true },
+          t('handoff.unconfirmed', { count: reply.handoffOmitted })),
         writes && h('section', { 'data-memory-write-attempts': writes.attempts },
           h('strong', null, t('turnReceipts.attempts', { count: writes.attempts })),
           writes.measured > 0 && h('div', null, t('turnReceipts.comparisons', {
@@ -720,10 +729,33 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
             h('li', { key: attempt + '/' + item }, t(item ? 'turnReceipts.failedItem' : 'turnReceipts.failedCall',
               { attempt, item, reason: t('turnReceipts.reason.' + reason) }))))),
         reply.requests.length ? h(ReceiptList, { requests: reply.requests, rules: view.rules })
-          : omitted === 0 && h('p', { role: 'status' }, t('turnReceipts.empty')))
+          : !reply.handoffOmitted && !omitted && h('p', { role: 'status' }, t('turnReceipts.empty')))
     }
-    function TurnReceipts({ ctl, answerSeq, view, saved }) {
+    function TurnReceipts({ ctl, sessionId, startSeq, answerSeq, view, saved }) {
       const [open, setOpen] = useState(false)
+      const [result, setResult] = useState()
+      const [reload, setReload] = useState(0)
+      const checkHandoff = React.useMemo(() => hasHandoffMarker(sessionId, startSeq, answerSeq),
+        [sessionId, startSeq, answerSeq])
+      const version = open ? view : view.version
+      useEffect(() => {
+        if (answerSeq === undefined || (!open && !checkHandoff)) {
+          setResult(undefined)
+          return
+        }
+        const abort = new AbortController()
+        ctl.call('turn-receipts', { answerSeq }, abort.signal)
+          .then(reply => {
+            if (abort.signal.aborted) return
+            const omitted = (reply.handoff?.omitted ?? 0) + (reply.handoffOmitted ?? 0)
+            setResult({ ctl, answerSeq, version, omitted, reply: open ? reply : undefined })
+          })
+          .catch(error => {
+            if (!abort.signal.aborted) setResult({ ctl, answerSeq, version, reply: { error } })
+          })
+        return () => abort.abort()
+      }, [ctl, answerSeq, version, open, checkHandoff, reload])
+      const current = result?.ctl === ctl && result.answerSeq === answerSeq && result.version === version ? result : undefined
       const added = saved.filter(item => item.rev === 1)
       const updated = saved.filter(item => item.rev > 1)
       const counts = [
@@ -733,11 +765,13 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
       return h('details', { className: 'dpm-turn-panel', 'data-memory-turn-receipts': answerSeq ?? '',
         onToggle: e => setOpen(e.currentTarget.open) },
         h('summary', null, h(MemoryBondLogo, { size: 18 }), h('span', null, t('turnReceipts.title')),
-          counts && h('span', { className: 'dpm-turn-counts' }, counts)),
+          counts && h('span', { className: 'dpm-turn-counts' }, counts),
+          !open && current?.omitted > 0 && h('span', { className: 'dpm-turn-counts', role: 'status', 'data-handoff-omitted': true },
+            t('handoff.omitted', { count: current.omitted }))),
         h('div', { className: 'dpm-turn-body' },
           open && answerSeq !== undefined && h(React.Fragment, null,
             h('p', null, t('turnReceipts.description')),
-            h(RequestReceipts, { ctl, answerSeq, view })),
+            h(RequestReceipts, { reply: current?.reply, view, retry: () => setReload(i => i + 1) })),
           saved.length > 0 && h(Saved, { ctl, items: updated.concat(added), open,
             readOnly: view.context?.readOnly, memoryEnabled: view.memoryEnabled })))
     }
@@ -816,7 +850,7 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
       return h('div', { className:'dpm-answer-sources', 'data-memory-answer-sources': answerSeq },
         Array.from(byVersion, ([key, item]) => h(AnswerSource, {key, item, reopen, multiple:byVersion.size > 1})))
     }
-    function Tail({ turn, seq, ctl }) {
+    function Tail({ turn, seq, ctl, sessionId }) {
       const view = useSyncExternalStore(ctl.subscribe, ctl.getSnapshot)
       const tail = React.useRef(null)
       if (!view.ready || !turn.end) return null
@@ -834,7 +868,7 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
       if (!saved.length && !hasAnswer) return null
       return h('div', { ref: tail, 'data-project-memory-turn': turn.turn },
         hasAnswer && view.memoryEnabled && h(AnswerSources, {key:'sources-' + seq, ctl, answerSeq:seq, view, tail}),
-        h(TurnReceipts, { key: seq, ctl, answerSeq: hasAnswer ? seq : undefined, view, saved }))
+        h(TurnReceipts, { key: seq, ctl, sessionId, startSeq: turn.start?.seq, answerSeq: hasAnswer ? seq : undefined, view, saved }))
     }
     // Small monochrome interface glyphs inherit the host palette and text size.
     function memoryIcon(name) {

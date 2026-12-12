@@ -36,6 +36,12 @@ export const handoffSchema = `
   CREATE TABLE IF NOT EXISTS handoff_ticket_order (
     destination TEXT PRIMARY KEY, issued INTEGER NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS handoff_pending_inputs (
+    domain TEXT NOT NULL, session TEXT NOT NULL, stream TEXT NOT NULL, first_seq INTEGER NOT NULL,
+    digest TEXT NOT NULL, id TEXT NOT NULL, serial INTEGER NOT NULL, agreements TEXT NOT NULL,
+    PRIMARY KEY(domain,session,stream,first_seq,digest),
+    FOREIGN KEY(domain,id) REFERENCES handoff_cards(domain,id) ON DELETE CASCADE
+  );
   CREATE TABLE IF NOT EXISTS handoff_card_approvals (
     domain TEXT NOT NULL, session TEXT NOT NULL, stream TEXT NOT NULL, first_seq INTEGER NOT NULL,
     digest TEXT NOT NULL, id TEXT NOT NULL, agreements TEXT NOT NULL, generation INTEGER NOT NULL,
@@ -87,17 +93,40 @@ export class HandoffStore {
       if (!card) return []
       if (!allows(String(card.source))) throw new StoreError('unavailable')
       const inputs = this.db.prepare('DELETE FROM handoff_card_inputs WHERE domain=? AND id=? RETURNING session').all(domain, id)
+      inputs.push(...this.db.prepare('DELETE FROM handoff_pending_inputs WHERE domain=? AND id=? RETURNING session').all(domain, id))
       this.db.prepare('DELETE FROM handoff_cards WHERE domain=? AND id=?').run(domain, id)
       return [...new Set(inputs.map(row => String(row.session)))]
     })
   }
   // Two drafts can be loaded before the next session event. Order their
   // tickets independently of the event cursor and RPC response order.
-  issueInput(domain: string, session: string, stream: string) {
-    const row = this.db.prepare(`INSERT INTO handoff_ticket_order(destination,issued) VALUES(?,1)
-      ON CONFLICT(destination) DO UPDATE SET issued=issued+1 RETURNING issued`)
-      .get(hash(JSON.stringify([domain, session, stream])))
-    return Number(row!.issued)
+  issueInput(scope: {domain:string; session:string; stream:string; firstSeq:number; id:string},
+    digest: string, refs: Ref[], previous: number, authorize: () => void) {
+    const {domain, session, stream, firstSeq, id} = scope
+    return this.transaction(() => {
+      authorize()
+      const row = this.db.prepare(`INSERT INTO handoff_ticket_order(destination,issued) VALUES(?,1)
+        ON CONFLICT(destination) DO UPDATE SET issued=issued+1 RETURNING issued`)
+        .get(hash(JSON.stringify([domain, session, stream])))
+      const serial = Number(row!.issued)
+      // Renewing this exact draft replaces its pending selection, even if
+      // unrelated events advanced the cursor or the new selection is empty.
+      this.db.prepare(`DELETE FROM handoff_pending_inputs
+        WHERE domain=? AND session=? AND stream=? AND digest=? AND first_seq>?`)
+        .run(domain, session, stream, digest, previous)
+      // A ticket can explain an omission, but cannot authorize recall or prove receipt.
+      if (refs.length) this.db.prepare(`INSERT INTO handoff_pending_inputs(domain,session,stream,first_seq,digest,id,serial,agreements)
+        VALUES(?,?,?,?,?,?,?,?)`)
+        .run(domain, session, stream, firstSeq, digest, id, serial, JSON.stringify(refs))
+      return serial
+    })
+  }
+  unconfirmed(domain: string, session: string, stream: string, previous: number, seq: number, text: string) {
+    const row = this.db.prepare(`SELECT h.source,p.agreements FROM handoff_pending_inputs p JOIN handoff_cards h USING(domain,id)
+      WHERE p.domain=? AND p.session=? AND p.stream=? AND p.digest=? AND h.archived=0
+        AND p.first_seq>? AND p.first_seq<=? ORDER BY p.first_seq DESC LIMIT 1`)
+      .get(domain, session, stream, hash(text), previous, seq)
+    if (row) return {source:String(row.source), agreements:JSON.parse(String(row.agreements)) as Ref[]}
   }
   signInput(scope: {domain:string; generation:number; session:string; stream:string; firstSeq:number; id:string;
     projectGeneration?:number; serial?:number}, digest: string, refs: Ref[]) {
@@ -106,13 +135,14 @@ export class HandoffStore {
     return createHmac('sha256', key).update(JSON.stringify([scope, digest, refs])).digest('hex')
   }
   confirmInput(domain: string, session: string, stream: string, firstSeq: number, id: string, text: string, agreements: Ref[],
-    authorize: () => void, approval?: {generation:number; projectGeneration:number; serial:number}) {
+    authorize: () => void, serial: number | undefined, approval?: {generation:number; projectGeneration:number}) {
     this.transaction(() => {
       authorize()
       if (approval) {
+        if (serial === undefined) throw new StoreError('handoff_changed')
         const order = this.db.prepare(`UPDATE handoff_ticket_order SET confirmed=?
           WHERE destination=? AND confirmed<=? AND issued>=?`)
-          .run(approval.serial, hash(JSON.stringify([domain, session, stream])), approval.serial, approval.serial)
+          .run(serial, hash(JSON.stringify([domain, session, stream])), serial, serial)
         if (!order.changes) throw new StoreError('handoff_changed')
       }
       const digest = hash(text), refs = JSON.stringify(agreements)
@@ -121,6 +151,9 @@ export class HandoffStore {
         ON CONFLICT(domain,session,stream,first_seq,digest) DO UPDATE SET id=excluded.id,agreements=excluded.agreements`)
         .run(session, stream, firstSeq, digest, text.length, refs, domain, id)
       if (!inserted.changes) throw new StoreError('not_found')
+      if (serial !== undefined) this.db.prepare(`DELETE FROM handoff_pending_inputs
+        WHERE domain=? AND session=? AND stream=? AND first_seq=? AND digest=? AND serial=?`)
+        .run(domain, session, stream, firstSeq, digest, serial)
       // History repairs never authorize delivery. Only the current composer can
       // issue a one-use approval, and retrying a consumed ticket cannot renew it.
       if (approval) this.db.prepare(`INSERT INTO handoff_card_approvals
