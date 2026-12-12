@@ -10,6 +10,8 @@ Open **Memory Bond** next to the permissions control in the composer. Normal mod
 
 In the Memory Bond menu, choose **Hand off current task** to capture the goal, progress, blockers and next steps in a handoff card. You can edit the card, attach command results and relevant agreements, then load it in a new chat in the same project. If the branch or commit has changed, the plugin prompts you to recheck earlier results.
 
+Selected agreements stay out of the editable draft. When you send an intact card, Memory Bond checks the current mode and agreement versions. Temporary mode skips the agreements. Copying Markdown includes the text of available agreements.
+
 ## Memory sources and revisions
 
 Open **Settings → Memory** to check an entry’s source, revise or withdraw it, or pause saving and recall. Each revision creates a new version. In a chat, open **Memory receipts for this turn** to see what was saved and which versions reached the model.

@@ -411,12 +411,14 @@ export function registerKnowledge(ctx: Host, memory: ProjectMemory, lookup?: Loo
       }
       const occurrence = JSON.stringify([memory.storeId(root.session), root.id])
       const signature = JSON.stringify(['bash', item.command, item.workdir, code])
+      const consent = { generation: item.generation, projectGeneration: item.writeGeneration }
+      const now = Date.now()
       for (const ref of item.episodes) {
         const row = memory.store.read(item.d.id, ref.id, ref.rev)
         if (row && knowledgeValid(item.d, row).ok)
-          memory.store.recordEpisodeFailure(item.d.id, ref.id, ref.rev, signature, occurrence)
+          memory.store.recordEpisodeFailure(item.d.id, ref.id, ref.rev, signature, occurrence, now, consent)
       }
-      memory.store.recurEpisodes(item.d.id, signature, occurrence)
+      memory.store.recurEpisodes(item.d.id, signature, occurrence, now, consent)
       return
     }
     if (!item.revisions.length) return

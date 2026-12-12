@@ -150,6 +150,32 @@ test('unpinning a scanned revision reconsiders both earlier and later heads and 
   } finally { reopened.close() }
 })
 
+test('project mode changes before settlement invalidate duplicate and distinct decisions', t => {
+  const { state, peer, save } = fixture(t)
+  let now = Date.UTC(2026, 11, 3, 12)
+  t.mock.method(Date, 'now', () => now)
+  state.configure({ enabled: true })
+  save('repo', 'one', '项目校验')
+  save('repo', 'two', '支付入口')
+  const pair = state.next('repo')!
+  for (const decision of ['duplicate', 'distinct'] as const) {
+    const lease = state.reserve('repo', pair)!
+    assert.equal(state.current(lease), true)
+    peer.setProjectMemoryMode('repo', 'temporary')
+    peer.setProjectMemoryMode('repo', 'all')
+    assert.equal(state.finish(lease, decision), true)
+    assert.equal(state.status().lastRun?.outcome, 'stale')
+    assert.deepEqual(state.suggestions('repo'), [])
+    now += day
+    assert.deepEqual(state.next('repo'), pair)
+    assert.equal(state.reserve('repo', pair, lease.projectGeneration), undefined)
+  }
+  const fresh = state.reserve('repo', pair)!
+  peer.setProjectMemoryMode('other', 'readonly')
+  assert.equal(state.finish(fresh, 'duplicate'), true)
+  assert.equal(state.suggestions('repo').length, 1)
+})
+
 test('changes to consolidation or memory consent invalidate an in-flight comparison', t => {
   const { peer, store, state, save } = fixture(t)
   let now = Date.UTC(2026, 11, 3, 12)

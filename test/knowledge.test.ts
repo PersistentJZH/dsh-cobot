@@ -663,6 +663,31 @@ test('a verify command shared by two runbooks credits neither from one real run,
   )
 })
 
+test('a project switch after the command check invalidates both episode failure and recurrence writes', async t => {
+  const { memory, d, create, guard, bash, hooks, result } = fixture(t)
+  const peer = new MemoryStore(memory.profile)
+  try {
+    const episode = create('episode', { action: '验证命令失败', failure: { command: 'make check' } })
+    const store = memory.store
+    // Seed a matching signature so either write path alone could count the new occurrence.
+    const signature = JSON.stringify(['bash', 'make check', '.', 1])
+    store.recordEpisodeFailure(d.id, episode.id, episode.rev, signature, 'previous-root')
+    const record = store.recordEpisodeFailure.bind(store)
+    t.mock.method(store, 'recordEpisodeFailure', (...args: Parameters<typeof record>) => {
+      peer.setProjectMemoryMode(d.id, 'readonly')
+      peer.setProjectMemoryMode(d.id, 'all')
+      return record(...args)
+    }, { times: 1 })
+    for (const [id, count] of [['stale', 1], ['fresh', 2]] as const) {
+      const exec = bash('make check', id)
+      guard(exec)
+      await hooks.get('tools/post-execute')!(exec, result(1), async () => ({ kind: 'accept' }))
+      hooks.get('tools/result')!(exec, result(1))
+      assert.equal(store.episodeStats(d.id, episode.id).count, count)
+    }
+  } finally { peer.close() }
+})
+
 test('episode recurrence requires a completed, matching failure, deduplicates a root and outlives only the body', async (t) => {
   const f = fixture(t)
   const now = Date.now(),

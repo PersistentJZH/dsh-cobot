@@ -608,11 +608,9 @@ test('source-session access gates form and scope evidence before and after the t
   assert.equal(JSON.parse(await read('project_memory_read')).action, quote+'\nViolet')
 })
 
-for (const [writerPackage, legacyModule] of [
-  ['dsh-session', 'writer'], ['dsh-session-store', 'empty'], ['dsh-session-store', 'nested'], ['dsh-session-store', 'non-callable'],
-] as const)
-test(`a verified write through ${writerPackage} (legacy module: ${legacyModule}) counts as a delivery without crediting a lookup`, async t => {
-  const { profile, repo } = workspace()
+async function proposalToolFixture(t: TestContext, writerPackage: 'dsh-session' | 'dsh-session-store' = 'dsh-session',
+  legacyModule = 'writer') {
+  const { profile, repo, domain } = workspace()
   const anchor = stubHostModules(writerPackage)
   const packages = join(dirname(anchor), 'node_modules', '@deepseek-ai')
   if (legacyModule === 'nested') {
@@ -648,8 +646,16 @@ test(`a verified write through ${writerPackage} (legacy module: ${legacyModule})
     {scope:'global', kind:'fact', topic:'theme', action:'blue', user_quote:'My theme is blue'},
     {scope:'global', kind:'fact', topic:'badge', action:'violet', user_quote:'My badge is violet', sensitive:true},
   ] }
-  const call = await tools.get(name)!.execute(args, {name, agent, arguments:args, callId:'wrote'})
-  const receipt = JSON.parse(call)
+  const submit = async (callId: string) => JSON.parse(await tools.get(name)!.execute(args, {name, agent, arguments:args, callId}))
+  return { submit, store, agent, listeners, project:domain(repo).id }
+}
+
+for (const [writerPackage, legacyModule] of [
+  ['dsh-session', 'writer'], ['dsh-session-store', 'empty'], ['dsh-session-store', 'nested'], ['dsh-session-store', 'non-callable'],
+] as const)
+test(`a verified write through ${writerPackage} (legacy module: ${legacyModule}) counts as a delivery without crediting a lookup`, async t => {
+  const { submit, store, agent, listeners } = await proposalToolFixture(t, writerPackage, legacyModule)
+  const receipt = await submit('wrote')
   assert.equal(receipt.status, 'saved')
   const [theme, badge] = receipt.results
   assert.equal(theme.stored.action, 'blue')
@@ -663,6 +669,34 @@ test(`a verified write through ${writerPackage} (legacy module: ${legacyModule})
   deliver(receipt.results)
   assert.deepEqual(store.delivered(domain, agent.id), [{id:theme.id, rev:theme.rev}])
   assert.equal(store.usageSignals(domain).find(row => row.id === theme.id)?.opened, 0)
+})
+
+test('the registered proposal tool keeps confirmations private when a peer switches mode during or after validation', async t => {
+  const { submit, store: peer, project } = await proposalToolFixture(t)
+  const current = ProjectMemory.prototype.current
+  let changeMode = () => peer.setProjectMemoryMode(project, 'temporary')
+  t.mock.method(ProjectMemory.prototype, 'current', function (this: ProjectMemory, ...args: Parameters<typeof current>) {
+    const rule = current.apply(this, args)
+    if (rule) changeMode()
+    return rule
+  })
+  for (const status of ['saved', 'duplicate']) {
+    peer.setProjectMemoryMode(project, 'all')
+    const receipt = await submit(status)
+    assert.equal(peer.projectMemoryMode(project), 'temporary')
+    assert.equal(receipt.status, status)
+    assert.deepEqual(receipt.confirmedIndices, [0, 1])
+    assert.equal(receipt.entries.length, 2)
+    for (const {id, rev, stored} of receipt.results) {
+      assert.ok(peer.read('profile:personal', id, rev))
+      assert.deepEqual(stored, {scope:'global', protected:true})
+    }
+    assert.equal(receipt.notice, undefined)
+    assert.doesNotMatch(JSON.stringify(receipt), /blue|theme|badge|violet/)
+    // The second call replays the commit. Switch after reviewProposals has built
+    // its response but before the registered tool gets to publish it.
+    changeMode = () => queueMicrotask(() => peer.setProjectMemoryMode(project, 'temporary'))
+  }
 })
 
 test('turn receipts bind hints, visible bodies, citations and verified Bash results to their request', async t => {

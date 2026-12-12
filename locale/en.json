@@ -46,6 +46,7 @@
     "handoff.noOutput": "No output recorded",
     "handoff.toolError": "Tool error",
     "handoff.agreements": "Project agreements",
+    "handoff.agreementDelivery": "Send the intact card to load agreements under the current mode. Temporary mode skips them. Copy includes the text of available agreements.",
     "handoff.receipt": "Turn {turn} · Version {rev} delivered",
     "handoff.save": "Save only",
     "handoff.saved": "Saved handoff card",

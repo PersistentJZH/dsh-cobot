@@ -35,6 +35,7 @@ export interface Source {
 
 export type MemoryUsage = 'proactive' | 'on_demand'
 export type ProjectMemoryMode = 'all' | 'readonly' | 'temporary'
+export type WriteConsent = { generation: number; projectGeneration: number }
 
 export interface DraftItem {
   subject?: string
@@ -429,6 +430,7 @@ export class MemoryStore {
         transact: (fn) => this.tx(fn),
         list: (domain) => this.list(domain),
         epoch: (domain) => this.epoch(domain),
+        writeConsent: (domain, expected) => this.writeConsent(domain, expected),
         bump: (domain) => this.bump(domain),
         duplicate: (domain, item) => Boolean(this.duplicate(domain, hash(fields(item)))),
         draft: (domain, session, source, items, idem) =>
@@ -513,6 +515,7 @@ export class MemoryStore {
       this.consolidation = new ConsolidationStore(this.db, {
         transaction: fn => this.tx(fn),
         generation: () => this.enabledGeneration(),
+        projectWriteGeneration: domain => this.projectWriteGeneration(domain),
         revoke: (domain, ref, session) => this.revokeCurrent(domain, ref.id, ref.rev, session),
       })
       this.tx(() => this.maintenance.reconcileArchive())
@@ -566,16 +569,29 @@ export class MemoryStore {
 
   // Check the originating project under the same write lock as the memory commit.
   // A preference learned in a project can have the personal profile as its destination.
-  private projectWriteGeneration(domain: string): number {
+  private projectWriteGeneration(domain: string): number | undefined {
     if (domain === 'profile:personal') return 0
     const state = this.projectMemoryState(domain)
-    if (state.mode !== 'all') throw new StoreError('project_memory_read_only')
-    return state.generation
+    return state.mode === 'all' ? state.generation : undefined
+  }
+
+  private requireProjectWrite(domain: string) {
+    const generation = this.projectWriteGeneration(domain)
+    if (generation === undefined) throw new StoreError('project_memory_read_only')
+    return generation
+  }
+
+  private writeConsent(domain: string, expected?: WriteConsent): WriteConsent | undefined {
+    const generation = this.enabledGeneration()
+    const projectGeneration = this.projectWriteGeneration(domain)
+    if (generation === undefined || projectGeneration === undefined) return
+    if (expected && (generation !== expected.generation || projectGeneration !== expected.projectGeneration)) return
+    return { generation, projectGeneration }
   }
 
   private requireNewMemory(domain: string) {
     if (!this.memoryEnabled()) throw new StoreError('memory_disabled')
-    this.projectWriteGeneration(domain)
+    this.requireProjectWrite(domain)
   }
 
   // Invalidate in-flight work even after a quick mode change and reset. Profile
@@ -669,17 +685,18 @@ export class MemoryStore {
     key: string,
     rootOccurrence: string,
     now = Date.now(),
+    expected?: WriteConsent,
   ) {
     return this.tx(() => {
       this.expireEpisodes(domain, now)
-      if (this.projectMemoryMode(domain) !== 'all') return this.episodes.stats(domain, id)
+      if (!this.writeConsent(domain, expected)) return this.episodes.stats(domain, id)
       return this.episodes.record(domain, id, rev, key, rootOccurrence, now)
     })
   }
-  recurEpisodes(domain: string, key: string, rootOccurrence: string, now = Date.now()) {
+  recurEpisodes(domain: string, key: string, rootOccurrence: string, now = Date.now(), expected?: WriteConsent) {
     this.tx(() => {
       this.expireEpisodes(domain, now)
-      if (this.projectMemoryMode(domain) !== 'all') return
+      if (!this.writeConsent(domain, expected)) return
       this.episodes.recur(domain, key, rootOccurrence, now)
     })
   }
@@ -971,7 +988,7 @@ export class MemoryStore {
       if (generation === undefined || (expectedGeneration !== undefined && generation !== expectedGeneration))
         return { state: 'stale', entries: [] }
       if (project && project.id !== domain && domain !== 'profile:personal') throw new StoreError('invalid_scope')
-      const projectGeneration = this.projectWriteGeneration(project?.id ?? domain)
+      const projectGeneration = this.requireProjectWrite(project?.id ?? domain)
       if (project && project.generation !== projectGeneration) return { state: 'stale', entries: [] }
       if (expectedEpoch !== undefined && this.epoch(domain) !== expectedEpoch)
         throw new StoreError('conflict')
@@ -1164,14 +1181,15 @@ export class MemoryStore {
   }
   narrowToProject(project: string, ref: Ref, source: Source, clarification: string,
     span: NonNullable<DraftItem['evidence']>, generation: number, epochs: ReadonlyMap<string, number>,
-    projectConditions: (old: Rule) => Pick<DraftItem, 'guidance' | 'hard'>) {
+    projectConditions: (old: Rule) => Pick<DraftItem, 'guidance' | 'hard'>, projectGeneration: number) {
     const profile = 'profile:personal'
     return this.tx(() => {
       if (!project || project === profile || source.origin !== 'user' || source.seq !== span.seq ||
           !Number.isSafeInteger(span.start) || span.start < 0 || span.end - span.start !== clarification.length || !clarification.trim())
         throw new StoreError('invalid_source')
       if (generation === undefined || this.enabledGeneration() !== generation) throw new StoreError('memory_disabled')
-      this.projectWriteGeneration(project)
+      const current = this.requireProjectWrite(project)
+      if (current !== projectGeneration) throw new StoreError('source_unavailable')
       const replay = this.narrowedProjectRef(project, ref, source, clarification)
       if (replay) return { status: 'duplicate' as const, entries: [replay] }
       if ([profile, project].some(domain => this.epoch(domain) !== epochs.get(domain)))

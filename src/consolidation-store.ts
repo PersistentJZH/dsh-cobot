@@ -17,7 +17,7 @@ export interface ConsolidationItem extends Ref {
   paths: string[]
 }
 export interface ConsolidationPair { left: ConsolidationItem; right: ConsolidationItem }
-export interface ConsolidationLease { domain: string; token: string }
+export interface ConsolidationLease { domain: string; token: string; projectGeneration: number }
 export type ConsolidationOutcome = 'duplicate' | 'distinct' | 'failed' | 'stale'
 
 const dayMs = 86_400_000
@@ -31,6 +31,7 @@ interface Candidate {
 interface Operations {
   transaction<T>(fn: () => T): T
   generation(): number | undefined
+  projectWriteGeneration(domain: string): number | undefined
   revoke(domain: string, ref: Ref, session: string): void
 }
 
@@ -264,7 +265,7 @@ export class ConsolidationStore {
     const now = Date.now()
     if (!this.available(domain, now)) return
     const scanned = this.ops.transaction(() => {
-      if (!this.available(domain, now)) return false
+      if (!this.available(domain, now) || this.ops.projectWriteGeneration(domain) === undefined) return false
       const cutoff = Math.floor(now / dayMs) - 30
       // Decisions belong to immutable revisions. Keep the latest run for the settings screen.
       this.db.prepare(`UPDATE consolidation_pairs SET state='queued',run=NULL
@@ -285,10 +286,13 @@ export class ConsolidationStore {
       return { left: left.item, right: right.item }
     }
   }
-  reserve(domain: string, pair: ConsolidationPair): ConsolidationLease | undefined {
+  reserve(domain: string, pair: ConsolidationPair, expectedProjectGeneration?: number): ConsolidationLease | undefined {
     return this.ops.transaction(() => {
       const now = Date.now()
       if (!this.available(domain, now)) return
+      const projectGeneration = this.ops.projectWriteGeneration(domain)
+      if (projectGeneration === undefined ||
+          (expectedProjectGeneration !== undefined && projectGeneration !== expectedProjectGeneration)) return
       const left = this.byRef(domain, pair.left), right = this.byRef(domain, pair.right)
       if (!left || !right || !comparable(left, right)) return
       const day = Math.floor(now / dayMs)
@@ -299,12 +303,13 @@ export class ConsolidationStore {
       if (!changed.changes) return
       this.db.prepare(`INSERT INTO consolidation_runs(token,domain,day,started,generation,memory_generation)
         VALUES(?,?,?,?,?,?)`).run(token, domain, day, now, this.settings().generation, this.ops.generation()!)
-      return { domain, token }
+      return { domain, token, projectGeneration }
     })
   }
   current(lease: ConsolidationLease): boolean {
     const now = Date.now(), settings = this.settings(), generation = this.ops.generation()
-    if (!settings.enabled || generation === undefined) return false
+    if (!settings.enabled || generation === undefined || lease.projectGeneration === undefined ||
+        this.ops.projectWriteGeneration(lease.domain) !== lease.projectGeneration) return false
     const p = this.db.prepare(`SELECT p.a,p.b FROM consolidation_pairs p JOIN consolidation_runs t ON t.token=p.run
       WHERE p.domain=? AND p.run=? AND p.state='running' AND t.finished IS NULL AND t.started>?
       AND t.generation=? AND t.memory_generation=?`).get(lease.domain, lease.token, now - leaseMs, settings.generation, generation)

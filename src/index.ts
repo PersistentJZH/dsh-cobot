@@ -6,7 +6,7 @@ import { indexLimits } from './policy.ts'
 import { prompts, type PromptLanguage } from './prompt-copy.ts'
 import { memoryStatement } from './memory-statement.ts'
 import { proposalContract, proposalReply } from './propose-contract.ts'
-import { reviewProposals } from './proposal-review.ts'
+import { redactProposalReceipt, reviewProposals } from './proposal-review.ts'
 import { registerMaintenance } from './maintenance.ts'
 import { registerBackupSchedules } from './backup-schedule.ts'
 import { registerKnowledge } from './knowledge.ts'
@@ -218,9 +218,13 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
   }
   // Visibility alone cannot revoke a tool frozen for an earlier step. Recheck
   // both the profile and the originating project when publishing its result.
-  function projectTool(access: 'read' | 'write', name: string, contract: object,
-    run: (args: Input, agent: Agent, call: string, generation: number, domain: AccessDomain, signal?: AbortSignal) => unknown,
-    available?: (agent: Agent, generation: number) => boolean, visibleWithoutAgent = true) {
+  function projectTool<T>(access: 'read' | 'write', name: string, contract: object,
+    run: (args: Input, agent: Agent, call: string, generation: number, domain: AccessDomain, signal?: AbortSignal) => T | Promise<T>,
+    { available, visibleWithoutAgent = true, onModeChange }: {
+      available?: (agent: Agent, generation: number) => boolean
+      visibleWithoutAgent?: boolean
+      onModeChange?: (result: T) => unknown
+    } = {}) {
     const allowed = (mode: ProjectMemoryMode) => access === 'write' ? mode === 'all' : mode !== 'temporary'
     registerConditionalTool(ctx, {
       name,
@@ -243,8 +247,9 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
           if (!current || current.id !== domain.id || current.root !== domain.root || current.cwd !== domain.cwd)
             return reply({ status: 'unavailable' })
           const live = memory.projectMemoryState(agent, current)
-          if (memory.assistantGeneration() !== generation || live.mode !== state.mode || live.generation !== state.generation)
-            return reply({ status: 'memory_disabled' })
+          if (memory.assistantGeneration() !== generation || live.generation < 0) return reply({ status: 'memory_disabled' })
+          if (live.mode !== state.mode || live.generation !== state.generation)
+            return reply(onModeChange?.(result) ?? { status: 'memory_disabled' })
           return reply(result)
         } catch (error) {
           return reply({ status: toolErrorStatus(error) })
@@ -271,14 +276,15 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
     try { wrote(agent, current, call, receipt.results) }
     catch (error) { ctx.logger.warn('未能记录本次记忆回执的投递凭据：' + String(error)) }
     return receipt
+  }, {
+    onModeChange: receipt => 'confirmedIndices' in receipt && receipt.confirmedIndices.length
+      ? redactProposalReceipt(receipt) : undefined,
   })
   projectTool('write', 'project_memory_experience', {
     description: toolCopy.experience,
     parameters: parameters({ callId: string, topic: string, action: string }, ['callId', 'topic', 'action']),
   }, (args, agent, _call, generation) => memory.proposeExperience(agent, args, generation),
-  (agent, generation) => {
-    try { return !!memory.experienceSource(agent, generation) } catch { return false }
-  }, false)
+  { available: (agent, generation) => !!memory.experienceSource(agent, generation), visibleWithoutAgent: false })
   projectTool('read',
     'project_memory_search',
     {
@@ -344,7 +350,7 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
         timing.returned = performance.now()
       }
     },
-    searchAvailable,
+    { available: searchAvailable },
   )
   function readTool(name: 'project_memory_read' | 'project_memory_source', description: string) {
     const source = name === 'project_memory_source'

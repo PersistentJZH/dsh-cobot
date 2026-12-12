@@ -40,9 +40,15 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
     if (!await summary.evaluate(el => el.parentElement.open)) await summary.click()
   }
   async function pick(title) { await dialog.getByRole('button', {name:title, exact:true}).click() }
+  async function selectMode(value) {
+    await product.click()
+    await page.getByRole('menuitemradio', {name:t('projectMode.' + value), exact:true}).click()
+    await page.locator('[data-composer-card]:visible button[data-memory-toolbar="' + value + '"]').waitFor()
+  }
   async function sendCard() {
     const content = await editor.innerText()
     for (const part of [command, goal, next, attempts, 'handoff-verification']) assert.ok(content.includes(part), part)
+    assert.doesNotMatch(content, /Selected project agreement|附带的项目约定/, 'no attached agreement text in the editable draft')
     await editor.press('Enter')
     await page.getByText('Resumed from verified handoff.', {exact:true}).waitFor()
   }
@@ -119,6 +125,7 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
       assert.deepEqual(retry.ticket,original.ticket)
       assert.equal(retry.firstSeq,original.firstSeq)
       await click('close')
+      await selectMode('temporary')
       assert.ok((await editor.innerText()).includes(addition.trim()))
       await sendCard()
     } finally { sent.resolve(); page.off('request',track) }
@@ -127,6 +134,7 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
 
     await page.reload({waitUntil:'domcontentloaded'})
     await page.getByText('Resumed from verified handoff.', {exact:true}).waitFor()
+    await selectMode('all')
     const freshDraft = 'My next question about a different task.'
     await editor.fill(freshDraft)
     await openFromMenu()
@@ -261,6 +269,7 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
   await dialog.getByRole('button', {name:t('handoff.copied')}).waitFor()
   const exported = await page.evaluate(() => window.testHandoffClipboard)
   assert.match(exported, /^# (Task handoff|任务交接)/)
+  assert.match(exported, /Selected project agreement|附带的项目约定/, 'explicit export includes the selected agreement')
   for (const part of [goal, next, blocker, attempts, command, second]) assert.ok(exported.includes(part), part)
   assert.ok(!exported.includes('pwd'))
   assert.ok(!exported.includes(source))
@@ -367,7 +376,9 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
     await receipt.locator(':scope > summary').click()
     const received = receipt.locator('[data-handoff-received]')
     await received.getByText(goal).waitFor()
-    await received.getByText(t('turnReceipts.version', {rev:1}), {exact:false}).waitFor()
+    const version = received.getByText(t('turnReceipts.version', {rev:1}), {exact:false})
+    if (mode === 'desktop') await version.waitFor()
+    else assert.equal(await version.count(), 0, 'repairing an unconfirmed input cannot claim delivery of its agreements')
     await openFromMenu()
     await click('library')
     await pick(goal)

@@ -81,23 +81,28 @@ export class HandoffStore {
       return [...new Set(inputs.map(row => String(row.session)))]
     })
   }
-  signInput(scope: {domain:string; generation:number; session:string; stream:string; firstSeq:number; id:string}, digest: string, refs: Ref[]) {
+  signInput(scope: {domain:string; generation:number; session:string; stream:string; firstSeq:number; id:string; projectGeneration?:number}, digest: string, refs: Ref[]) {
     // A reconnect may start a new dispatcher. Keep its signing key with this profile's receipt ledger.
     const key = this.db.prepare('SELECT secret FROM handoff_receipt_key WHERE id=1').get()!.secret as Uint8Array
     return createHmac('sha256', key).update(JSON.stringify([scope, digest, refs])).digest('hex')
   }
-  confirmInput(domain: string, session: string, stream: string, firstSeq: number, id: string, text: string, agreements: Ref[]) {
-    const inserted = this.db.prepare(`INSERT INTO handoff_card_inputs(domain,session,stream,first_seq,digest,chars,agreements,id)
-      SELECT domain,?,?,?,?,?,?,id FROM handoff_cards WHERE domain=? AND id=? AND archived=0
-      ON CONFLICT(domain,session,stream,first_seq,digest) DO UPDATE SET id=excluded.id,agreements=excluded.agreements`)
-      .run(session, stream, firstSeq, hash(text), text.length, JSON.stringify(agreements), domain, id)
-    if (!inserted.changes) throw new StoreError('not_found')
+  confirmInput(domain: string, session: string, stream: string, firstSeq: number, id: string, text: string, agreements: Ref[],
+    authorize: () => void) {
+    this.transaction(() => {
+      authorize()
+      const inserted = this.db.prepare(`INSERT INTO handoff_card_inputs(domain,session,stream,first_seq,digest,chars,agreements,id)
+        SELECT domain,?,?,?,?,?,?,id FROM handoff_cards WHERE domain=? AND id=? AND archived=0
+        ON CONFLICT(domain,session,stream,first_seq,digest) DO UPDATE SET id=excluded.id,agreements=excluded.agreements`)
+        .run(session, stream, firstSeq, hash(text), text.length, JSON.stringify(agreements), domain, id)
+      if (!inserted.changes) throw new StoreError('not_found')
+    })
   }
-  received(domain: string, session: string, stream: string, seq: number, text: string) {
+  received(domain: string, session: string, stream: string, seq: number, text: string | {digest:string; chars:number}) {
+    const {digest, chars} = typeof text === 'string' ? {digest:hash(text), chars:text.length} : text
     const row = this.db.prepare(`SELECT h.id,h.source,json_extract(h.card,'$.notes.goal') AS goal,i.agreements
       FROM handoff_card_inputs i JOIN handoff_cards h USING(domain,id)
       WHERE i.domain=? AND i.session=? AND i.stream=? AND i.first_seq<=? AND i.chars=? AND i.digest=?
-      ORDER BY i.first_seq DESC LIMIT 1`).get(domain, session, stream, seq, text.length, hash(text))
+      ORDER BY i.first_seq DESC LIMIT 1`).get(domain, session, stream, seq, chars, digest)
     if (row) return {id:String(row.id), source:String(row.source), goal:String(row.goal),
       agreements:JSON.parse(String(row.agreements)) as Ref[]}
   }

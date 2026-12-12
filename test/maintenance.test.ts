@@ -140,6 +140,25 @@ test('two connections share cursor, per-day quota and lease. Expired workers and
   assert.deepEqual(a.inbox(other, recipient), [])
 })
 
+test('a history job loses write authority on a project mode change and releases its lease for a fresh run', t => {
+  const folder = scope(), store = open(t, folder), peer = open(t, folder)
+  queue(store, 1)
+  const job = store.maintenance.claim(d, stream, session, recipient, undefined)!
+  peer.setProjectMemoryMode(d, 'readonly')
+  peer.setProjectMemoryMode(d, 'all')
+  const candidates = [row('release notes', 1)]
+  assert.equal(store.maintenance.complete(job, job.proof, candidates).state, 'stale')
+  assert.deepEqual(store.inbox(d, recipient), [])
+  const now = Date.now()
+  assert.equal(store.maintenance.claim(d, stream, session, recipient, 1, now, undefined, job.consent), undefined)
+  // The rejected worker must not spend the fresh worker's single daily slot.
+  const retry = store.maintenance.claim(d, stream, session, recipient, 1, now)!
+  assert.notEqual(retry.token, job.token)
+  peer.setProjectMemoryMode(other, 'temporary')
+  assert.equal(store.maintenance.complete(retry, retry.proof, candidates).state, 'pending')
+  assert.equal(store.inbox(d, recipient).length, 1)
+})
+
 test('corrections and withdrawals block leased tasks and earlier historical utterances even after reopening', (t) => {
   const folder = scope(),
     store = open(t, folder)

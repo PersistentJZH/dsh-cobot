@@ -312,7 +312,8 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
       const state = input.for(binding.ctx).state
       const key = 'dsh-memory-bond:handoff-input:' + JSON.stringify([context.projectKey, sessionId, value.card.id])
       let applied = pendingInput(key)
-      const inComposer = applied && (!applied.text || applied.text === value.text) && state.getSnapshot().draft.includes(value.text)
+      const composerText = value.composerText ?? value.text
+      const inComposer = applied && (!applied.text || applied.text === composerText) && state.getSnapshot().draft.includes(composerText)
       if (applied && !inComposer) {
         // The user may already have sent the card and started a different draft.
         // Recover the first message before attempting another initialization.
@@ -350,7 +351,7 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
           const retired = untouched && input.requestDraftInitialization(binding, {prompt:'', whenDraftExists:'replace'}) === 'applied'
           if (retired) retainInput(key, null)
           if (!signal.aborted && error.code === 'handoff_changed') await readCard(value.card.id, signal)
-          if (!retired && now.draft.includes(applied.text || value.text)) throw Object.assign(Error(), {code:'handoff_draft_unconfirmed'})
+          if (!retired && now.draft.includes(applied.text || composerText)) throw Object.assign(Error(), {code:'handoff_draft_unconfirmed'})
         }
         throw error
       } finally { applied.confirming-- }
@@ -454,6 +455,7 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
       if (!agreements?.length && !unavailable) return null
       return h(Disclosure, {title:word('agreements'), glyph:'file',
         hint:h('span', {className:'bh-muted'}, word('selected', {count:isDraft ? draft.selected.length : agreements.length}))},
+        agreements?.length > 0 && h('p', {className:'bh-muted'}, word('agreementDelivery')),
         agreements.map(a => {
           const label = word('receipt', {turn:a.turn, rev:a.rev})
           return isDraft ? h('label', {key:a.id, className:'bh-agreement'},

@@ -9,8 +9,9 @@ import { candidateRows, parseCandidate, planSemantic, semanticDraft, targetMisma
 import { isDeepStrictEqual } from 'node:util'
 import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { refusesAutomaticMemory, skipsAutomaticMemory, skipsUserMemory, submittedHandoffCards } from './automatic.ts'
-import { outsideCheckout, resolveDomainCached, type AccessDomain } from './domain.ts'
+import { handoffAgreement } from './handoff.ts'
+import { handoffBlocks, refusesAutomaticMemory, skipsAutomaticMemory, skipsUserMemory, submittedHandoffCards } from './automatic.ts'
+import { digest, outsideCheckout, resolveDomainCached, type AccessDomain } from './domain.ts'
 import {
   MemoryStore,
   canLimitToProject,
@@ -217,18 +218,33 @@ export class ProjectMemory {
     return (agent && this.sessionLanguages.get(agent.session)) ?? this.defaultLanguage
   }
 
-  // DSH assembles the first request before appending the user message. Cache only bounded terms.
-  private readonly claimedTasks = new WeakMap<Agent, { turn: number; terms: string[]; matcher?: ReturnType<typeof taskMatcher>; domain: string; cwd: string; generation: number }>()
+  // DSH assembles the first request before appending the user message. Keep
+  // bounded search terms and a fingerprint of the card, never the draft.
+  private readonly claimedTasks = new WeakMap<Agent, {
+    turn: number; terms: string[]; matcher?: ReturnType<typeof taskMatcher>; domain: string; cwd: string; generation: number
+    handoff?: { digest: string; chars: number; seq: number; projectGeneration: number }
+  }>()
   captureTask(agent: Agent, message: Message, turn: number) {
     if (message.source?.kind !== 'user') return
-    const text = messageText(message).slice(0, 2048)
+    const full = messageText(message)
+    const text = full.slice(0, 2048)
     if (/\p{Script=Han}/u.test(text)) this.sessionLanguages.set(agent.session, 'zh')
     else if (/[a-z]{2}/iu.test(text)) this.sessionLanguages.set(agent.session, 'en')
     const generation = this.assistantGeneration()
     const domain = generation === undefined ? undefined : this.domain(agent)
     if (domain && generation !== undefined) {
       const terms = taskTerms(text)
-      this.claimedTasks.set(agent, { turn, terms, matcher: taskMatcher(text, terms), domain: domain.id, cwd: domain.cwd, generation })
+      const block = handoffBlocks(full).at(-1)
+      let handoff
+      if (block && (!message.role || message.role === 'user') && this.isOwner(agent) && domain.id !== this.personal.id) {
+        const state = this.projectMemoryState(agent, domain)
+        if (state.mode !== 'temporary') {
+          const card = full.slice(block.start, block.end)
+          handoff = { digest: digest(card), chars: card.length, seq: agent.session.snapshotEvents().length,
+            projectGeneration: state.generation }
+        }
+      }
+      this.claimedTasks.set(agent, { turn, terms, matcher: taskMatcher(text, terms), domain: domain.id, cwd: domain.cwd, generation, handoff })
     }
   }
 
@@ -279,10 +295,10 @@ export class ProjectMemory {
   }
   // Project modes restrict assistant access without granting any new scopes or
   // locking the owner out of settings and existing records.
-  projectMemoryState(agent: Agent, d: AccessDomain): { mode: ProjectMemoryMode; generation: number } {
+  projectMemoryState(agent: Agent, d: AccessDomain, cwd?: string): { mode: ProjectMemoryMode; generation: number } {
     try {
       if (d.id === this.personal.id)
-        return { mode: outsideCheckout(this.ctx.workingDirectory.get(agent.session)) ? 'all' : 'temporary', generation: 0 }
+        return { mode: outsideCheckout(cwd ?? this.ctx.workingDirectory.get(agent.session)) ? 'all' : 'temporary', generation: 0 }
       const state = this.store.projectMemoryState(d.id)
       if (agent.session.header.origin === 'subagent') {
         const root = this.ctx.get('subagents')?.rootOf(agent)
@@ -302,8 +318,8 @@ export class ProjectMemory {
   }
   // Keep this generation independent of profile consent. A project toggle must
   // invalidate work in that project only, including saves to the global scope.
-  projectWriteGeneration(agent: Agent, d: AccessDomain) {
-    const state = this.projectMemoryState(agent, d)
+  projectWriteGeneration(agent: Agent, d: AccessDomain, cwd?: string) {
+    const state = this.projectMemoryState(agent, d, cwd)
     return state.mode === 'all' ? state.generation : undefined
   }
   owner(agent: Agent, d: AccessDomain, id: string) {
@@ -362,7 +378,7 @@ export class ProjectMemory {
       d,
       storeId,
       // A null binding also excludes this message from later history imports.
-      this.projectWriteGeneration(owner, d) === undefined ? undefined : this.assistantGeneration(),
+      !cwd || this.projectWriteGeneration(owner, d, cwd) === undefined ? undefined : this.assistantGeneration(),
       this.append,
       () => this.ctx.logger.warn('项目记忆无法保存当前消息的来源或记忆。'),
     )
@@ -396,21 +412,7 @@ export class ProjectMemory {
     const writes = proposalReceipts(events.slice(start + 1, answerSeq), turn, domain.id, store,
       cwd => (resolveDomainCached(this.profile, cwd, this.config.nonGitRoots) ?? this.personal).id === domain.id,
       knownWriteReason)
-    // Preparing a composer draft is not delivery. Match the block in this answer's actual user input.
-    let handoff
-    for (let i = start + 1; i < answerSeq; i++) {
-      const e = events[i]
-      for (const card of submittedHandoffCards(e)) {
-        const used = this.store.handoffs.received(domain.id, session.id, store, e.seq, card)
-        if (!used || this.ctx.get('remoteAccess')?.allows({kind:'session', id:used.source}) === false) continue
-        const agreements = used.agreements.map(ref => {
-          const rule = this.current(domain, ref.id, ref.rev)
-          return { ...ref, topic: rule && !rule.sensitive ? rule.semanticTopic : undefined }
-        })
-        handoff = { id: used.id, goal: used.goal, agreements }
-      }
-    }
-    return { ...(handoff && { handoff }), ...(writes && { writes }), requests: this.store.turnReceipts(scopes.map(scope => scope.id), session.id,
+    const requests = this.store.turnReceipts(scopes.map(scope => scope.id), session.id,
       store, String(turn), step, (domainId, ref) => {
         const key = JSON.stringify([domainId, ref.id, ref.rev])
         if (!labels.has(key)) {
@@ -419,7 +421,23 @@ export class ProjectMemory {
           labels.set(key, rule && !rule.sensitive ? rule.semanticTopic : undefined)
         }
         return labels.get(key)
-      }) }
+      })
+    // Preparing a composer draft is not delivery. Match the block in this answer's actual user input.
+    let handoff
+    for (let i = start + 1; i < answerSeq; i++) {
+      const e = events[i]
+      for (const card of submittedHandoffCards(e)) {
+        const used = this.store.handoffs.received(domain.id, session.id, store, e.seq, card)
+        if (!used || this.ctx.get('remoteAccess')?.allows({kind:'session', id:used.source}) === false) continue
+        // Confirmation alone is not evidence that a selected body reached the model.
+        const agreements = used.agreements.flatMap(ref => {
+          const key = JSON.stringify([domain.id, ref.id, ref.rev])
+          return labels.has(key) ? [{ ...ref, topic: labels.get(key) }] : []
+        })
+        handoff = { id: used.id, goal: used.goal, agreements }
+      }
+    }
+    return { ...(handoff && { handoff }), ...(writes && { writes }), requests }
   }
   async answerSources(agent: Agent, answerSeq: number) {
     const domain = this.rootDomain(agent)
@@ -952,13 +970,14 @@ export class ProjectMemory {
     const state = this.projectMemoryState(agent, d)
     const scopes = this.recallScopes(agent, d, state.mode)
     if (!scopes.length) return buildIndex<Rule>([], [])
-    const prompt = this.promptIndex(agent, d, scopes, generation, cache)
+    const prompt = this.promptIndex(agent, d, scopes, generation, state.generation, cache)
     // A second host sharing the SQLite profile can change the policy while
     // validating files, even on a cache hit.
     const current = this.projectMemoryState(agent, d)
-    return current.generation === state.generation && current.mode === state.mode ? prompt : buildIndex<Rule>([], [])
+    return current.generation === state.generation && current.mode === state.mode && this.assistantGeneration() === generation
+      ? prompt : buildIndex<Rule>([], [])
   }
-  private promptIndex(agent: Agent, d: AccessDomain, scopes: AccessDomain[], generation: number, cache: boolean) {
+  private promptIndex(agent: Agent, d: AccessDomain, scopes: AccessDomain[], generation: number, projectGeneration: number, cache: boolean) {
     const task = this.activeTask(agent, d, generation)
     const eligible = (rule: Rule) => this.validity(rule.domainId === this.personal.id ? this.personal : d, rule).ok
     // An unrelated on-demand head has no prompt role. Only inspect the bounded, task-matched shortlist.
@@ -966,6 +985,24 @@ export class ProjectMemory {
       ? scopes.flatMap(scope => this.store.onDemandCandidates(scope.id, task.terms)).filter(eligible) : []
     const withdrawn = scopes.flatMap(scope => this.withdrawn(agent, scope))
     const language = this.promptLanguage(agent)
+    // A confirmed card is an explicit request for these revisions in this
+    // turn only. Revalidate the source, card and current heads on every step.
+    const card = task?.handoff
+    if (card && card.projectGeneration === projectGeneration && this.isOwner(agent)) {
+      const used = this.store.handoffs.received(d.id, agent.id, this.storeId(agent.session), card.seq, card)
+      if (used && this.ctx.get('remoteAccess')?.allows({kind:'session', id:used.source}) !== false) {
+        const selected = new Map<string, Rule>()
+        for (const ref of used.agreements) {
+          const rule = handoffAgreement(this, d, ref, language)?.rule
+          if (rule) selected.set(rule.id, rule)
+        }
+        if (selected.size) {
+          const active = scopes.flatMap(scope => this.store.indexHeads(scope.id)).filter(eligible)
+          const others = [...active, ...onDemand].filter(row => !selected.has(row.id))
+          return buildIndex([...selected.values(), ...others], withdrawn, this.config, () => task.matcher, language, undefined, selected)
+        }
+      }
+    }
     const build = (active: Rule[], recheck?: Set<Rule>) =>
       buildIndex([...active, ...onDemand], withdrawn, this.config, () => task?.matcher, language, recheck)
     const limits = indexLimits(this.config)
@@ -1092,7 +1129,7 @@ export class ProjectMemory {
     return this.applyProposals(root, agent, domain, turnId, input, { inputSlots, selections, projectGeneration })
   }
   narrowToProject(agent: Agent, ref: Ref, clarification: string, generation: number,
-    epochs: ReadonlyMap<string, number>, candidate: SemanticCandidate) {
+    epochs: ReadonlyMap<string, number>, candidate: SemanticCandidate, projectGeneration: number) {
     const project = this.rootDomain(agent, true)
     if (project.id === this.personal.id || candidate.scope !== 'project') throw new StoreError('invalid_scope')
     if (this.store.enabledGeneration() !== generation) throw new StoreError('memory_disabled')
@@ -1121,7 +1158,7 @@ export class ProjectMemory {
       const existing = this.store.comparisonHeads(project.id, 'action', item.action)
       if (existing.some(rule => !isKnowledge(rule) && sameRule(item, rule)) || this.projectConflict(project.id, item)) throw new StoreError('conflict')
       return { guidance: item.guidance, hard: item.hard }
-    })
+    }, projectGeneration)
     if (result.status === 'duplicate' && !this.current(project, result.entries[0].id, result.entries[0].rev))
       throw new StoreError('source_unavailable')
     if (result.status === 'saved') notifyUI(this.ctx, agent.id)

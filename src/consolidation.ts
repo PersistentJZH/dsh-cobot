@@ -70,7 +70,7 @@ export function registerConsolidation(memory: ProjectMemory, sdk: ReviewSdk,
         source: { kind: 'project-memory-consolidation' }, content: [{ type: 'text', text: modelInput(pair) }],
       })],
     }
-    const lease = store.reserve(job.domain, pair)
+    const lease = store.reserve(job.domain, pair, job.projectGeneration)
     if (!lease) return
     let outcome: ConsolidationOutcome = 'failed'
     let timeout: NodeJS.Timeout | undefined

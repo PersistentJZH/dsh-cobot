@@ -114,7 +114,16 @@ test('read-only handoffs keep agreements and temporary handoffs keep only the ta
   const notes = {goal:'Review exports', next:'Check the release notes.', progress:[], blocker:''}
   const id = draft.id
   await f.call('save', source.agent, {id, basis:draft.basis, notes, checkSeqs:[], agreements:[ref]})
-  assert.match((await f.call('read', next.agent, {id})).text!, /Cedar/)
+  const preview = await f.call('read', next.agent, {id})
+  assert.match(preview.text!, /Cedar/)
+  const prepared = await f.call('input', next.agent, {id, position:preview.position})
+  assert.equal(prepared.text, preview.composerText)
+  assert.doesNotMatch(prepared.text!, /Cedar/)
+  assert.deepEqual(prepared.ticket?.agreements, [ref])
+  await f.call('confirm', next.agent, {id, position:preview.position, firstSeq:prepared.firstSeq, ticket:prepared.ticket})
+  const received = f.memory.store.handoffs.received(d.id, next.agent.id, f.memory.storeId(next.agent.session),
+    prepared.firstSeq!, {digest:prepared.ticket!.digest, chars:prepared.text!.length})
+  assert.deepEqual(received?.agreements, [ref])
   assert.equal((await f.call('source', next.agent, {id, agreementId:ref.id})).turn, 1)
   f.memory.store.setProjectMemoryMode(d.id, 'temporary')
   const manual = await f.call('draft', source.agent)
@@ -134,6 +143,125 @@ test('read-only handoffs keep agreements and temporary handoffs keep only the ta
     {code:'handoff_changed'})
   f.memory.store.setProjectMemoryMode(d.id, 'all')
   assert.match((await f.call('read', next.agent, {id})).text!, /Cedar/)
+})
+
+test('only a confirmed card in the receiving turn can request current on-demand agreements', async t => {
+  const f = fixture(t), source = f.session('source'), next = f.session('next')
+  const {memory} = f, {agent} = next
+  const d = memory.rootDomain(agent), stream = memory.storeId(source.agent.session)
+  source.turn(1, 'Review exports', 'Check release notes.')
+  const [ref] = memory.store.commitManual(d.id, source.agent.id,
+    {sessionId:source.agent.id, turnId:'1', storeId:stream, seq:1, origin:'manual'},
+    {...manualItem(d, {action:'Use release template Cedar', when:'', paths:[], exceptions:'', user_quote:'',
+      conflicts_with_repo_guidance:false}), usage:'on_demand'}).entries
+  memory.store.recordDelivery(d.id, source.agent.id, [ref], {store:stream, turn:'1', step:1, retry:0})
+  const {id, basis} = await f.call('draft', source.agent)
+  const notes = {goal:'Review exports', next:'Check release notes.', progress:[], blocker:''}
+  await f.call('save', source.agent, {id, basis, notes, checkSeqs:[], agreements:[ref, ref]})
+  const {position} = await f.call('read', agent, {id})
+  const {text, firstSeq, ticket} = await f.call('input', agent, {id, position})
+  assert.doesNotMatch(text!, /Cedar/)
+  const claim = (turn: number, body: string, target = next) => {
+    target.append('turn/start', {turn})
+    const message = {role:'user', source:{kind:'user'}, content:[{type:'text', text:body}, {type:'image'}]}
+    memory.captureTask(target.agent, message, turn)
+    target.append('user/message', message)
+    return memory.index(target.agent, d, true).text
+  }
+  const edited = 'Start here.\n\n' + text + '\n\nPlease keep my note.'
+  assert.doesNotMatch(claim(1, edited), /Cedar/)
+  await f.call('confirm', agent, {id, position, firstSeq, ticket})
+  assert.doesNotMatch(claim(1, edited, f.session('other')), /Cedar/)
+  assert.doesNotMatch(claim(2, edited.replace('Check release notes.', 'Wait.')), /Cedar/)
+  assert.match(claim(3, edited), /Cedar/)
+  assert.equal(memory.index(agent, d, true).included.filter(row => row.id === ref.id).length, 1)
+  f.access.blocked = source.agent.id
+  assert.doesNotMatch(memory.index(agent, d, true).text, /Cedar/)
+  f.access.blocked = ''
+  assert.doesNotMatch(claim(4, 'Unrelated follow-up'), /Cedar/)
+  memory.store.setProjectMemoryMode(d.id, 'readonly')
+  assert.match(claim(5, edited), /Cedar/)
+  memory.store.setProjectMemoryMode(d.id, 'temporary')
+  assert.equal(claim(6, edited), '')
+  const answer = next.append('assistant/message', {turn:6, step:1, message:{role:'assistant',content:[{type:'text',text:'OK'}]}})
+  assert.deepEqual(memory.turnReceipts(agent, answer).handoff, {id, goal:notes.goal, agreements:[]})
+  memory.store.setProjectMemoryMode(d.id, 'all')
+  assert.doesNotMatch(memory.index(agent, d, true).text, /Cedar/)
+  assert.match(claim(7, edited), /Cedar/)
+  await f.call('delete', agent, {id})
+  assert.doesNotMatch(memory.index(agent, d, true).text, /Cedar/)
+})
+
+test('a concurrent project mode change drops handoff agreements without losing task notes or command records', async t => {
+  const f = fixture(t), source = f.session('source'), next = f.session('next')
+  const peer = new MemoryStore(f.profile)
+  t.after(() => peer.close())
+  const d = f.memory.rootDomain(source.agent)
+  const stream = f.memory.storeId(source.agent.session)
+  source.turn(1, 'Review exports', 'Check the release notes.')
+  source.append('turn/start', {turn:2})
+  const check = source.bash(2, 'npm test', 'Tests passed')
+  source.append('turn/end', {turn:2})
+  const [ref] = f.memory.store.commitManual(d.id, source.agent.id,
+    {sessionId:source.agent.id, turnId:'1', storeId:stream, seq:1, origin:'manual'},
+    manualItem(d, {action:'Use release template Cedar', when:'', paths:[], exceptions:'', user_quote:'',
+      conflicts_with_repo_guidance:false})).entries
+  f.memory.store.recordDelivery(d.id, source.agent.id, [ref], {store:stream, turn:'1', step:1, retry:0})
+  const {id, basis} = await f.call('draft', source.agent)
+  const notes = {goal:'Review exports', next:'Check the release notes.', progress:[], blocker:''}
+  await f.call('save', source.agent, {id, basis, notes, checkSeqs:[check], agreements:[ref]})
+  const current = f.memory.current.bind(f.memory)
+  t.mock.method(f.memory, 'current', (...args: Parameters<typeof current>) => {
+    const value = current(...args)
+    peer.setProjectMemoryMode(d.id, 'temporary')
+    peer.setProjectMemoryMode(d.id, 'all')
+    return value
+  })
+  const draft = await f.call('draft', source.agent)
+  assert.deepEqual(draft.agreements, [])
+  assert.equal(draft.checks?.[0].seq, check)
+  assert.equal(draft.hasConversation, true)
+  const read = await f.call('read', next.agent, {id})
+  assert.deepEqual(read.agreements, [])
+  assert.deepEqual(read.card?.agreements, [])
+  assert.deepEqual(read.card?.notes, notes)
+  assert.match(read.text!, /Tests passed/)
+  assert.doesNotMatch(read.text!, /Cedar/)
+})
+
+test('handoff confirmation rejects stale project tickets but can recover the exact card already sent', async t => {
+  const f = fixture(t), source = f.session('source'), target = f.session('target')
+  const peer = new MemoryStore(f.profile)
+  t.after(() => peer.close())
+  const project = f.memory.rootDomain(source.agent)
+  const toggle = () => {
+    peer.setProjectMemoryMode(project.id, 'temporary')
+    peer.setProjectMemoryMode(project.id, 'all')
+  }
+  source.turn(1, 'Review exports', 'Check the release notes.')
+  const {id, basis, position} = await f.call('draft', source.agent)
+  const notes = {goal:'Review exports', next:'Check the release notes.', progress:[], blocker:''}
+  await f.call('save', source.agent, {id, basis, notes, agreements:[], checkSeqs:[]})
+  const {firstSeq, ticket, text} = await f.call('input', target.agent, {id, position})
+  const proof = {id, position, firstSeq, ticket}
+  const sent = target.turn(1, text!, 'Received.')
+  toggle()
+  await assert.rejects(f.call('confirm', target.agent, proof), {code:'handoff_changed'})
+  const edited = {...ticket, projectGeneration:peer.projectMemoryState(project.id).generation}
+  await assert.rejects(f.call('confirm', target.agent, {...proof, ticket:edited}), {code:'handoff_changed'})
+  assert.equal(f.memory.turnReceipts(target.agent, sent).handoff, undefined)
+  assert.deepEqual(await f.call('confirm', target.agent, {...proof, submittedOnly:true}), {id, submitted:true})
+  assert.equal(f.memory.turnReceipts(target.agent, sent).handoff?.id, id)
+
+  const fresh = await f.call('input', target.agent, {id, position})
+  const store = f.memory.store.handoffs
+  const confirm = store.confirmInput.bind(store)
+  t.mock.method(store, 'confirmInput', (...args: Parameters<typeof confirm>) => {
+    toggle()
+    return confirm(...args)
+  }, {times:1})
+  await assert.rejects(f.call('confirm', target.agent, {id, position, ...fresh}), {code:'handoff_changed'})
+  assert.deepEqual(await f.call('confirm', target.agent, {id, position, ...fresh, submittedOnly:true}), {submitted:false})
 })
 
 test('a draft uses observed commands across local turns, excludes other projects and inherited history, and saves only after review', async t => {

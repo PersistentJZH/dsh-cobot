@@ -202,6 +202,7 @@ async function runHistory(
   if (generation === undefined) throw new StoreError('memory_disabled')
   const projectGeneration = memory.projectWriteGeneration(agent, d)
   if (projectGeneration === undefined) throw new StoreError('project_memory_read_only')
+  const consent = { generation, projectGeneration }
   const assertDomain = () => {
     if (memory.store.enabledGeneration() !== generation) throw new StoreError('memory_disabled')
     if (memory.rootDomain(agent, true).id !== d.id) throw new StoreError('unavailable')
@@ -252,9 +253,10 @@ async function runHistory(
   while (true) {
     assertDomain()
     const m = memory.store.maintenance
+    const now = Date.now()
     const lease =
-      m.claim(d.id, stream!, id, agent.id, budget) ??
-      (importOnly ? m.claim(d.id, stream!, id, agent.id, undefined, Date.now(), task) : undefined)
+      m.claim(d.id, stream!, id, agent.id, budget, now, undefined, consent) ??
+      (importOnly ? m.claim(d.id, stream!, id, agent.id, undefined, now, task, consent) : undefined)
     if (!lease) break
     const h = await open(memory, id)
     let verified: string | undefined,
@@ -306,6 +308,7 @@ async function runHistory(
       break
     }
     const result = m.complete(lease, verified, candidates)
+    if (result.state === 'stale') break
     if (result.id) proposals.push(result.id)
     processed++
   }

@@ -459,6 +459,26 @@ test('switching away from normal during a foreground comparison invalidates the 
   assert.deepEqual(f.memory.store.list(f.memory.personal.id), [])
 })
 
+test('a project change after commit keeps the verified confirmation even after switching back', async t => {
+  const quote = 'My name is Ada.'
+  const item = name(quote, 'Ada')
+  const f = fixture(t, () => [{index:0, decision:'create', kind:'fact', topic:item.topic, owner:'speaker', action:'Ada'}])
+  const project = f.memory.rootDomain(f.agent)
+  await f.say(quote)
+  t.mock.method(f.memory.ctx, 'emit', () => {
+    f.memory.store.setProjectMemoryMode(project.id, 'readonly')
+    f.memory.store.setProjectMemoryMode(project.id, 'all')
+  })
+  const receipt = await f.submit([item])
+  const [saved] = f.memory.store.list(f.memory.personal.id)
+  assert.equal(saved.action, 'Ada')
+  assert.equal(receipt.status, 'saved')
+  assert.deepEqual(receipt.entries, [{ id: saved.id, rev: saved.rev }])
+  assert.deepEqual(receipt.confirmedIndices, [0])
+  assert.deepEqual(receipt.results[0].stored, {scope:'global', protected:true})
+  assert.doesNotMatch(JSON.stringify(receipt), /Ada/)
+})
+
 test('a mode switch while checking a committed receipt cannot publish its memory contents', async t => {
   const quote = 'My name is Ada.'
   const item = name(quote, 'Ada')
@@ -784,6 +804,30 @@ test('narrowing requires one eligible agreement in the immediately preceding tur
   assert.deepEqual(f.memory.store.list(f.memory.domain(f.agent)!.id), [])
 })
 
+test('switching modes before the scope correction transaction leaves the global agreement intact', async t => {
+  const f = fixture(t, ([row]) => [{index:0, decision:'create', kind:'rule', topic:row.proposal.topic,
+    owner:'speaker', directive:true}], ({previous, excerpt}) => ({decision:'narrow', target:previous.id, quote:excerpt}))
+  const action = '以后交接时列出日期。'
+  await f.say(action)
+  const [original] = (await f.submit([{scope:'global', kind:'rule', topic:'交接日期', action}])).entries
+  const { store, personal } = f.memory
+  const project = f.memory.rootDomain(f.agent)
+  const before = store.read(personal.id, original.id)
+  const move = store.narrowToProject.bind(store)
+  const intercepted = t.mock.method(store, 'narrowToProject', (...args: Parameters<typeof move>) => {
+    store.setProjectMemoryMode(project.id, 'temporary')
+    store.setProjectMemoryMode(project.id, 'all')
+    return move(...args)
+  })
+  await f.say('我指的是这个项目。')
+  const receipt = await f.submit([{scope:'project', replaces:original, action}])
+  assert.equal(intercepted.mock.callCount(), 1)
+  assert.equal(receipt.status, 'skipped')
+  assert.deepEqual(receipt.confirmedIndices, [])
+  assert.deepEqual(store.read(personal.id, original.id), before)
+  assert.deepEqual(store.list(project.id), [])
+})
+
 test('a scope correction and an independent claim in the same batch both commit', async t => {
   const f = fixture(t, ([row]) => [{index:row.index, decision:'create', kind:row.proposal.kind, topic:row.proposal.topic,
     owner:'speaker', ...(row.proposal.kind === 'fact' ? {action:'Lin'} : {directive:true})}],
@@ -1021,7 +1065,7 @@ test('a changed turn or revoked consent prevents a late model answer from commit
 })
 
 test('a write receipt exposes only a still-visible version, including after commit notification', async t => {
-  for (const change of ['retire', 'read failure', 'lose access']) {
+  for (const change of ['retire', 'read failure', 'lose access', 'revoke profile consent', 'policy unavailable']) {
     const f = fixture(t, () => [{ index:0, decision:'create', kind:'fact', topic:'name', owner:'speaker', action:'Oak' }])
     await f.say('My name is Oak.')
     const owner = f.memory.personal.id
@@ -1029,6 +1073,8 @@ test('a write receipt exposes only a still-visible version, including after comm
       const [row] = f.memory.store.list(owner)
       assert.ok(row)
       if (change === 'retire') f.memory.store.revoke(owner, row.id, row.rev)
+      else if (change === 'revoke profile consent') f.memory.store.setMemoryEnabled(false)
+      else if (change === 'policy unavailable') t.mock.method(f.memory.store, 'projectMemoryState', () => { throw Error('unavailable') })
       else if (change === 'read failure') t.mock.method(f.memory, 'current', () => { throw Error('storage_unavailable') })
       else {
         const get = f.memory.ctx.get.bind(f.memory.ctx)
@@ -1037,7 +1083,7 @@ test('a write receipt exposes only a still-visible version, including after comm
     })
     const receipt = await f.submit([{scope:'global', kind:'fact', topic:'name', action:'Oak'}])
     assert.deepEqual(receipt.confirmedIndices, [])
-    if (change !== 'lose access') {
+    if (change === 'retire' || change === 'read failure') {
       assert.equal(receipt.results[0].status, 'saved')
       assert.equal(receipt.results[0].stored, null)
     } else {

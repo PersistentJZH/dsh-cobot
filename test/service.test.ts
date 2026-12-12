@@ -225,6 +225,26 @@ test('a subsequent cwd change in the same published DSH batch cannot authorize a
   assert.equal(memory.sources(agent, 1).length, 0)
 })
 
+for (const startOutside of [true, false]) {
+  test('personal source authority uses the event directory when a batch ' +
+    (startOutside ? 'enters' : 'leaves') + ' an unresolved checkout', async t => {
+    const { b, cwd, memory, events, session } = fixture(t)
+    mkdirSync(join(b, '.git'))
+    session.header.cwd = startOutside ? memory.profile : b
+    cwd.value = startOutside ? b : memory.profile
+    events.push(
+      { seq: 0, type: 'turn/start', data: { turn: 1 } },
+      { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: 'Use short replies' }], source: { kind: 'user' } } },
+      { seq: 2, type: 'working-directory/change', data: { cwd: cwd.value } },
+    )
+    session.currentBatchPublication = events[1]
+    memory.capture(session, events[1])
+    await Promise.resolve()
+    const [event] = sources(session, memory.personal, memory.storeId(session), '1')
+    assert.equal(event.memoryGeneration, startOutside ? memory.assistantGeneration() : null)
+  })
+}
+
 test('clearing a short quote while sessionQuery is reading it cannot re-expose the old quote', async (t) => {
   const { memory, agent, d, source, item, cwd, b } = fixture(t)
   const draft = { ...item, evidence: { seq: source.seq, start: 0, end: item.user_quote.length } }
@@ -751,9 +771,9 @@ test('scope correction rechecks both user turns, project guidance and the eviden
   const correction = await say(clarification)
   const epochs = new Map([[d.id, memory.store.epoch(d.id)], [memory.personal.id, memory.store.epoch(memory.personal.id)]])
   const candidate = projectAgreement(original)
-  const move = () => memory.narrowToProject(agent, ref, clarification, 0, epochs, candidate)
-  assert.throws(() => memory.narrowToProject(agent, ref, 'Invented text', 0, epochs, candidate), {code:'invalid_source'})
-  assert.throws(() => memory.narrowToProject(agent, ref, clarification, 0, epochs, {...candidate, action: 'Unrelated'}), {code:'target_mismatch'})
+  const move = () => memory.narrowToProject(agent, ref, clarification, 0, epochs, candidate, 0)
+  assert.throws(() => memory.narrowToProject(agent, ref, 'Invented text', 0, epochs, candidate, 0), {code:'invalid_source'})
+  assert.throws(() => memory.narrowToProject(agent, ref, clarification, 0, epochs, {...candidate, action: 'Unrelated'}, 0), {code:'target_mismatch'})
   writeFileSync(join(a, 'AGENTS.md'), 'Write complete release notes.')
   assert.throws(move, { code: 'repo_guidance_review_required' })
   assert.ok(memory.store.read(memory.personal.id, ref.id, ref.rev))

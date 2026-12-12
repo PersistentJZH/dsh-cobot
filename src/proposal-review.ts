@@ -248,6 +248,13 @@ function result(outcomes: Outcome[], reviewRequests: ReviewCounts) {
   return { status, confirmedIndices, reviewRequests, entries: [...entries.values()], results: outcomes.map((r, index) => ({ index, ...r })) }
 }
 
+// A mode change can revoke access to saved values, but it cannot undo a
+// committed write. Keep the verified IDs and scopes without exposing the text.
+export function redactProposalReceipt(receipt: ReturnType<typeof result>) {
+  return { ...receipt, results: receipt.results.map(item => item.status === 'skipped' || !item.stored
+    ? item : { ...item, stored: { scope: item.stored.scope, protected: true as const } }) }
+}
+
 /** Normal foreground write entry. The chat proposes claims; one tool-free comparison binds each
  * claim to its actual utterance and offered revisions. Only the synchronous store path commits. */
 export async function reviewProposals(memory: ProjectMemory, agent: Agent, input: unknown, sdk?: ReviewSdk, callerSignal?: AbortSignal) {
@@ -265,15 +272,18 @@ export async function reviewProposals(memory: ProjectMemory, agent: Agent, input
   const store = memory.storeId(root.session)
   const scopes = memory.scopes(agent, domain)
   const epochs = new Map(scopes.map(scope => [scope.id, memory.store.epoch(scope.id)]))
-  const live = () => {
+  const checkAccess = () => {
     signal.throwIfAborted()
     const now = memory.proposalContext(agent)
     const currentRoute = root.model?.current()
     if (now.root !== root || now.domain.id !== domain.id || now.domain.root !== domain.root || now.domain.cwd !== domain.cwd ||
-        memory.projectWriteGeneration(agent, domain) !== projectGeneration ||
         now.turnId !== turnId || memory.storeId(root.session) !== store || memory.assistantGeneration() !== generation ||
         route?.provider !== currentRoute?.provider || route?.model !== currentRoute?.model)
       throw new StoreError('source_unavailable')
+  }
+  const live = () => {
+    checkAccess()
+    if (memory.projectWriteGeneration(agent, domain) !== projectGeneration) throw new StoreError('source_unavailable')
   }
   let cache = remembered.get(agent)
   if (cache?.turn !== turnId) {
@@ -318,22 +328,19 @@ export async function reviewProposals(memory: ProjectMemory, agent: Agent, input
     }
     if (!disclose) return unavailable()
     if (receipts.size) {
-      try { live() } catch { return unavailable() }
+      try { checkAccess() } catch { return unavailable() }
       const visible = memory.scopes(agent, domain)
       for (const [index, {owner, receipt}] of receipts) {
         if (!visible.some(scope => scope.id === owner.id)) return unavailable()
         outcomes[index] = storedOutcome(memory, owner, receipt)
       }
-      // Another host can change the mode while we validate the committed
-      // revisions. Keep their confirmations, but withhold all stored values.
-      if (memory.projectWriteGeneration(agent, domain) !== projectGeneration) {
-        for (const outcome of outcomes) {
-          if (outcome.status !== 'skipped' && outcome.stored)
-            outcome.stored = { scope: outcome.stored.scope, protected: true }
-        }
-      }
+      try { checkAccess() } catch { return unavailable() }
     }
-    return result(outcomes, reviewRequests)
+    const receipt = result(outcomes, reviewRequests)
+    if (!receipts.size) return receipt
+    const state = memory.projectMemoryState(agent, domain)
+    if (state.generation < 0) return unavailable()
+    return state.mode === 'all' && state.generation === projectGeneration ? receipt : redactProposalReceipt(receipt)
   }
   const narrow = async (index: number, ref: Ref, row: SemanticCandidate, event: UserBlock, source: string): Promise<Committed> => {
     live()
@@ -372,7 +379,7 @@ export async function reviewProposals(memory: ProjectMemory, agent: Agent, input
     await prepareProjectGuidance(memory, root, [candidate], sdk, old.source.turnId, signal, generation, authorize,
       () => reviewRequests.repositoryGuidance++)
     authorize()
-    const moved = memory.narrowToProject(root, ref, row.user_quote, generation, epochs, candidate)
+    const moved = memory.narrowToProject(root, ref, row.user_quote, generation, epochs, candidate, projectGeneration)
     return { status: moved.status, ...moved.entries[0] }
   }
   const pending: { comparison: Comparison; key: string; size: number }[] = []
@@ -590,7 +597,7 @@ export async function reviewProposals(memory: ProjectMemory, agent: Agent, input
     const committed = memory.propose(agent, { items: stable.map(([, row]) => row) }, stable.map(([index]) => inputSlots.get(index)!),
       stable.map(([index]) => selectionEvidence.get(index)), projectGeneration)
     for (const outcome of committed.results) if (outcome.status !== 'skipped') successful.add(stable[outcome.index][0])
-    try { live() } catch { return finish(false) }
+    try { checkAccess() } catch { return finish(false) }
     for (const { index, ...outcome } of committed.results) {
       const [original, row] = stable[index]
       if (outcome.status === 'skipped') {

@@ -46,6 +46,7 @@
     "handoff.noOutput": "没有记录命令输出",
     "handoff.toolError": "工具报错",
     "handoff.agreements": "项目约定",
+    "handoff.agreementDelivery": "发送完整交接卡时按当前模式加载约定。临时模式会跳过。复制时会包含可用的约定正文。",
     "handoff.receipt": "第 {turn} 轮 · 第 {rev} 版正文已送达",
     "handoff.save": "仅保存",
     "handoff.saved": "已保存的交接卡",

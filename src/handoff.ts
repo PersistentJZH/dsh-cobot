@@ -62,9 +62,9 @@ function parseNotes(input: unknown, checks: Checkpoint[], replySeqs?: ReadonlySe
   return {goal, next, blocker, progress}
 }
 
-function agreementText(memory: ProjectMemory, domain: AccessDomain, ref: Ref, language: 'zh' | 'en') {
+export function handoffAgreement(memory: ProjectMemory, domain: AccessDomain, ref: Ref, language: 'zh' | 'en') {
   const rule = memory.current(domain, ref.id, ref.rev)
-  if (!rule || rule.sensitive || rule.localException || isPersonalSlot(rule.slot)) return ''
+  if (!rule || rule.sensitive || rule.localException || isPersonalSlot(rule.slot)) return
   const hard = rule.hard as EnrichedItem['hard'] | undefined
   const zh = language === 'zh'
   const text = [rule.when && rule.when + ' →', rule.action,
@@ -74,7 +74,8 @@ function agreementText(memory: ProjectMemory, domain: AccessDomain, ref: Ref, la
     ...(hard?.files ?? []),
     ...(hard?.targets?.map(target => target.path + ' · ' + target.dialect + ' ' + target.name) ?? []),
   ].filter(Boolean).join(' ')
-  return text.length <= maxField ? safeText(text) : ''
+  const value = text.length <= maxField && safeText(text)
+  if (value) return {rule, text:value}
 }
 
 // A turn may visit several directories in this checkout. Once it leaves, only its
@@ -211,10 +212,12 @@ function readEvidence(memory: ProjectMemory, agent: Agent, domain: AccessDomain,
     for (const request of requests) for (const entry of request.entries) {
       const key = entry.id + '@' + entry.rev
       if (!entry.body || agreements.has(key) || agreements.size >= 24) continue
-      const text = agreementText(memory, domain, entry, language)
+      const text = handoffAgreement(memory, domain, entry, language)?.text
       if (text) agreements.set(key, { id: entry.id, rev: entry.rev, text, turn })
     }
   }
+  // Another host can change the mode while we traverse history or validate the references.
+  if (!isDeepStrictEqual(memory.projectMemoryState(agent, domain), project)) agreements.clear()
   return { exchanges:exchanges.reverse(), checks:checks.reverse(), agreements: [...agreements.values()], stream,
     projectGeneration:project.generation }
 }
@@ -471,7 +474,7 @@ export function handoffText(card: HandoffCard, agreements: {text: string; rev: n
   return body + '\n\n<!-- dsh-memory-bond:handoff ' + card.id + ' ' + body.length + ' -->'
 }
 
-interface InputTicket { digest: string; agreements: Ref[]; signature: string }
+interface InputTicket { digest: string; agreements: Ref[]; signature: string; projectGeneration?: number }
 
 // Match only a card actually admitted to this destination after the composer was prepared.
 // A user can add their own text before or after the original card.
@@ -536,6 +539,8 @@ export function handoffDispatcher(memory: ProjectMemory, sdk?: ReviewSdk) {
       const card: HandoffCard = { id: input.id, session: agent.id, stream, position, notes, checks:attached,
         agreements: selected.map(({id, rev, turn}) => ({id, rev, turn})), anchor: anchor ? {seq: anchor.seq, turn: anchor.turn} : null }
       live()
+      if (selected.length && memory.projectMemoryState(agent, domain).generation !== evidence.projectGeneration)
+        throw new StoreError('handoff_changed')
       if (method === 'handoff-preview') {
         return {text: handoffText(card, selected, language)}
       }
@@ -547,6 +552,8 @@ export function handoffDispatcher(memory: ProjectMemory, sdk?: ReviewSdk) {
       for (const session of store.delete(domain.id, input.id, access)) notifyUI(memory.ctx, session)
       return savedCards()
     }
+    const project = memory.projectMemoryState(agent, domain)
+    const stillCurrent = () => isDeepStrictEqual(memory.projectMemoryState(agent, domain), project)
     const card = store.read(domain.id, input.id)
     if (!access(card.session)) throw new StoreError('unavailable')
     if (method === 'handoff-source') {
@@ -554,20 +561,22 @@ export function handoffDispatcher(memory: ProjectMemory, sdk?: ReviewSdk) {
       live()
       if (!origin || !access(card.session) || memory.storeId(origin.session) !== card.stream ||
           memory.domainOf(origin.session)?.id !== domain.id) throw new StoreError('unavailable')
-      const agreement = input.agreementId === undefined || memory.projectMemoryMode(agent, domain) === 'temporary'
+      const agreement = input.agreementId === undefined || project.mode === 'temporary' || !stillCurrent()
         ? undefined : card.agreements.find(ref => ref.id === input.agreementId)
       if (input.agreementId !== undefined && !agreement) throw new StoreError('not_found')
       const check = input.checkSeq === undefined ? undefined : card.checks.find(c => c.seq === input.checkSeq)
       if (input.checkSeq !== undefined && !check) throw new StoreError('not_found')
       return { sessionId: card.session, turn: check?.turn ?? agreement?.turn ?? card.anchor?.turn }
     }
-    const attached = memory.projectMemoryMode(agent, domain) === 'temporary' ? [] : card.agreements
+    const attached = project.mode === 'temporary' ? [] : card.agreements
     const agreements = attached.flatMap(ref => {
-      const text = agreementText(memory, domain, ref, language)
+      const text = handoffAgreement(memory, domain, ref, language)?.text
       return text ? [{...ref, text}] : []
     })
     const mismatch = !isDeepStrictEqual(position, card.position)
-    const text = handoffText(card, agreements, language, mismatch ? position : undefined)
+    // Keep memory text out of editable drafts. The model receives eligible
+    // agreements through the memory context when the user sends the card.
+    const composerText = handoffText(card, [], language, mismatch ? position : undefined)
     if (method === 'handoff-input' || method === 'handoff-confirm') {
       const submittedOnly = method === 'handoff-confirm' && input.submittedOnly === true
       if (!submittedOnly && (!isDeepStrictEqual(position, input.position) || (mismatch && input.acceptDiff !== true)))
@@ -578,22 +587,35 @@ export function handoffDispatcher(memory: ProjectMemory, sdk?: ReviewSdk) {
           firstSeq < agent.session.inheritedEventCount || firstSeq > events.length)
         throw new StoreError('handoff_changed')
       const scope = {domain:domain.id, generation, session:agent.id, stream, firstSeq, id:card.id}
-      const hash = digest(text), refs = agreements.map(({id, rev}) => ({id, rev}))
-      if (method === 'handoff-input') return {text, firstSeq, ticket:{digest:hash, agreements:refs, signature:store.signInput(scope, hash, refs)}}
+      const hash = digest(composerText), refs = agreements.map(({id, rev}) => ({id, rev}))
+      if (method === 'handoff-input') {
+        const projectGeneration = project.generation
+        const signature = store.signInput({...scope, projectGeneration}, hash, refs)
+        if (projectGeneration < 0 || !stillCurrent()) throw new StoreError('handoff_changed')
+        return {text:composerText, firstSeq, ticket:{digest:hash, agreements:refs, projectGeneration, signature}}
+      }
       const ticket = input.ticket as InputTicket | undefined
       if (!ticket || typeof ticket.digest !== 'string' || !Array.isArray(ticket.agreements) ||
-          ticket.signature !== store.signInput(scope, ticket.digest, ticket.agreements)) throw new StoreError('handoff_changed')
-      // An already sent card keeps its original rendering and agreement versions, even after a checkout change.
-      let confirmed = text
+          ticket.signature !== store.signInput({...scope, projectGeneration:ticket.projectGeneration}, ticket.digest, ticket.agreements))
+        throw new StoreError('handoff_changed')
+      // Recover only an already submitted card, including tickets issued before project generations.
+      let confirmed = composerText
       if (submittedOnly) {
         const sent = submittedCard(events, firstSeq, ticket.digest)
         if (sent === undefined) return {submitted:false}
         confirmed = sent
       } else if (ticket.digest !== hash || !isDeepStrictEqual(ticket.agreements, refs)) throw new StoreError('handoff_changed')
-      store.confirmInput(domain.id, agent.id, stream, firstSeq, card.id, confirmed, ticket.agreements)
+      store.confirmInput(domain.id, agent.id, stream, firstSeq, card.id, confirmed, ticket.agreements, () => {
+        if (memory.store.enabledGeneration() !== generation) throw new StoreError('unavailable')
+        if (!submittedOnly && (ticket.projectGeneration !== project.generation || !stillCurrent()))
+          throw new StoreError('handoff_changed')
+      })
       notifyUI(memory.ctx, agent.id)
       return submittedOnly ? {id:card.id, submitted:true} : {id:card.id}
     }
-    return { card: {...card, agreements:attached, checks:card.checks.map(commandRecord)}, position, mismatch, agreements, text }
+    const text = agreements.length ? handoffText(card, agreements, language, mismatch ? position : undefined) : composerText
+    const visible = stillCurrent()
+    return { card: {...card, agreements:visible ? attached : [], checks:card.checks.map(commandRecord)}, position, mismatch,
+      agreements:visible ? agreements : [], text:visible ? text : composerText, composerText }
   }
 }
