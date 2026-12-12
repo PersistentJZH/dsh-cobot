@@ -17,7 +17,7 @@ import { registerConsolidation } from './consolidation.ts'
 import { registerCommands, parseRef } from './commands.ts'
 import { registerUI } from './ui.ts'
 import { handoffDispatcher } from './handoff.ts'
-import { StoreError } from './store.ts'
+import { StoreError, type ProjectMemoryMode } from './store.ts'
 import type { AccessDomain } from './domain.ts'
 import { registerConditionalTool } from './host.ts'
 import type { Agent, Execution, Host, HostEvent, PluginConfig, RecordEvent, Session } from './host.ts'
@@ -176,9 +176,9 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
       try {
         const domain = memory.domain(agent)
         const mode = domain && memory.projectMemoryMode(agent, domain)
-        if (mode === 'global') return copy.system + ' ' + copy.globalOnly
-        return mode === 'all' ? copy.system : copy.recallPaused
-      } catch { return copy.recallPaused }
+        if (mode === 'readonly') return copy.readOnly
+        return mode === 'all' ? copy.system : copy.temporary
+      } catch { return copy.temporary }
     },
   })
   ctx.systemPrompt.context({
@@ -216,8 +216,12 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
     emptySearches.delete(agent)
     return true
   }
-  function tool(name: string, contract: object, run: (args: Input, agent: Agent, call: string, generation: number, signal?: AbortSignal) => unknown,
+  // Visibility alone cannot revoke a tool frozen for an earlier step. Recheck
+  // both the profile and the originating project when publishing its result.
+  function projectTool(access: 'read' | 'write', name: string, contract: object,
+    run: (args: Input, agent: Agent, call: string, generation: number, domain: AccessDomain, signal?: AbortSignal) => unknown,
     available?: (agent: Agent, generation: number) => boolean, visibleWithoutAgent = true) {
+    const allowed = (mode: ProjectMemoryMode) => access === 'write' ? mode === 'all' : mode !== 'temporary'
     registerConditionalTool(ctx, {
       name,
       ...contract,
@@ -225,48 +229,40 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
       async execute(args: Input, exec: Execution) {
         const reply = (value: unknown) => JSON.stringify(name === 'project_memory_propose' && value && typeof value === 'object'
           ? proposalReply(value, memory.promptLanguage(exec.agent)) : value)
-        if (!exec.agent) return reply({ status: 'unavailable' })
+        const agent = exec.agent
+        if (!agent) return reply({ status: 'unavailable' })
         try {
           const generation = memory.assistantGeneration()
           if (generation === undefined) return reply({ status: 'memory_disabled' })
-          const result = await run(args, exec.agent, exec.callId, generation, exec.signal)
-          return reply(memory.assistantGeneration() === generation ? result : { status: 'memory_disabled' })
+          const domain = memory.domain(agent)
+          if (!domain) return reply({ status: 'unavailable' })
+          const state = memory.projectMemoryState(agent, domain)
+          if (!allowed(state.mode)) return reply({ status: 'memory_disabled' })
+          const result = await run(args, agent, exec.callId, generation, domain, exec.signal)
+          const current = memory.domain(agent)
+          if (!current || current.id !== domain.id || current.root !== domain.root || current.cwd !== domain.cwd)
+            return reply({ status: 'unavailable' })
+          const live = memory.projectMemoryState(agent, current)
+          if (memory.assistantGeneration() !== generation || live.mode !== state.mode || live.generation !== state.generation)
+            return reply({ status: 'memory_disabled' })
+          return reply(result)
         } catch (error) {
           return reply({ status: toolErrorStatus(error) })
         }
       },
     }, agent => {
       const generation = memory.assistantGeneration()
-      return generation !== undefined && (!available || (agent ? available(agent, generation) : visibleWithoutAgent))
-    })
-  }
-  // Visibility alone cannot revoke a tool frozen for an earlier step. Recheck the
-  // concrete project and its independent read generation after every async lookup.
-  function recallTool(name: string, contract: object,
-    run: (args: Input, agent: Agent, call: string, generation: number, domain: AccessDomain, globalOnly: boolean) => unknown,
-    available?: (agent: Agent, generation: number) => boolean) {
-    tool(name, contract, async (args, agent, call, generation) => {
-      const domain = memory.domain(agent)
-      if (!domain) return { status: 'unavailable' }
-      const state = memory.projectMemoryState(agent, domain)
-      if (state.mode === 'off') return { status: 'memory_disabled' }
-      const result = await run(args, agent, call, generation, domain, state.mode === 'global')
-      const current = memory.domain(agent)
-      if (!current || current.id !== domain.id || current.root !== domain.root || current.cwd !== domain.cwd)
-        return { status: 'unavailable' }
-      const live = memory.projectMemoryState(agent, current)
-      return live.mode === state.mode && live.generation === state.generation ? result : { status: 'memory_disabled' }
-    }, (agent, generation) => {
+      if (generation === undefined) return false
+      if (!agent) return visibleWithoutAgent
       try {
         const domain = memory.domain(agent)
-        return !!domain && memory.projectMemoryMode(agent, domain) !== 'off' && (!available || available(agent, generation))
+        return !!domain && allowed(memory.projectMemoryMode(agent, domain)) && (!available || available(agent, generation))
       } catch { return false }
     })
   }
   const toolLanguage = memory.promptLanguage()
   const toolCopy = prompts[toolLanguage]
-  tool('project_memory_propose', proposalContract(toolLanguage), async (args, agent, call, generation, signal) => {
-    const initial = memory.domain(agent)
+  projectTool('write', 'project_memory_propose', proposalContract(toolLanguage), async (args, agent, call, generation, initial, signal) => {
     const receipt = await reviewProposals(memory, agent, args, reviewSdk, signal)
     const current = memory.domain(agent)
     if (memory.assistantGeneration() !== generation) return { status: 'memory_disabled' }
@@ -276,14 +272,14 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
     catch (error) { ctx.logger.warn('未能记录本次记忆回执的投递凭据：' + String(error)) }
     return receipt
   })
-  tool('project_memory_experience', {
+  projectTool('write', 'project_memory_experience', {
     description: toolCopy.experience,
     parameters: parameters({ callId: string, topic: string, action: string }, ['callId', 'topic', 'action']),
   }, (args, agent, _call, generation) => memory.proposeExperience(agent, args, generation),
   (agent, generation) => {
     try { return !!memory.experienceSource(agent, generation) } catch { return false }
   }, false)
-  recallTool(
+  projectTool('read',
     'project_memory_search',
     {
       description: toolCopy.search,
@@ -294,7 +290,7 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
         ['query'],
       ),
     },
-    async (args, agent, call, generation, d, globalOnly) => {
+    async (args, agent, call, generation, d) => {
       const timing = timingFor(agent.session, call)
       timing.start = performance.now()
       const trace = timing.trace = newSearchTrace()
@@ -304,9 +300,8 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
         if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 40)
           throw new StoreError('invalid_input')
         if (scope !== undefined && scope !== 'global' && scope !== 'project') throw new StoreError('invalid_input')
-        if (globalOnly && scope === 'project') return { rules: [] }
         const rules = await memory.search(agent, args.query as string, args.mode as SearchMode,
-          { subject, topic, scope: globalOnly || scope === 'global' ? 'profile' : scope, alternateQuery: args.alternateQuery } as SearchOptions, trace)
+          { subject, topic, scope: scope === 'global' ? 'profile' : scope, alternateQuery: args.alternateQuery } as SearchOptions, trace)
         if (memory.assistantGeneration() !== generation || memory.domain(agent)?.id !== d.id) return { rules: [] }
         if (trace.conditionCandidates?.length) {
           // Present the competing group before applying the output limit. An unrelated hit
@@ -355,7 +350,7 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
     const source = name === 'project_memory_source'
     const contract = { description, parameters: parameters({ id: string, rev: { type: 'integer' },
       ...(source && { intent: {type:'string', enum:['user_requested_provenance']} }) }, ['id']) }
-    recallTool(name, contract, async (args, agent, call, generation, initial, globalOnly) => {
+    projectTool('read', name, contract, async (args, agent, call, generation, initial) => {
       const ref = typeof args.id === 'string' && parseRef(args.id)
       if (
         !ref ||
@@ -370,14 +365,14 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
         agent,
         ref.id,
         ref.rev ?? (args.rev as number | undefined),
-        source, explicit, globalOnly,
+        source, explicit,
       )
       if (memory.assistantGeneration() !== generation) return { status: 'memory_disabled' }
       const d = memory.domain(agent)
       if (!d || d.id !== initial.id) return { status: 'not_found' }
       const result = 'scope' in row ? modelRule(row, memory.promptLanguage(agent)) : row
       if ('id' in row && row.id !== undefined) {
-        const owner = globalOnly ? memory.personal : memory.owner(agent, d, row.id)
+        const owner = memory.owner(agent, d, row.id)
         const current = owner && memory.current(owner, row.id, row.rev)
         if (!current || !memory.canPublishEvidence(current, row)) return { status: 'not_found' }
         if (!source && 'action' in row) expanded(agent, d, call, [row])

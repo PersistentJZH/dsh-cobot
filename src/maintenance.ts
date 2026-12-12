@@ -69,10 +69,6 @@ async function open(memory: ProjectMemory, id: string) {
   }
   return h
 }
-function assertDomain(memory: ProjectMemory, agent: Agent, domain: AccessDomain, generation: number) {
-  if (memory.store.enabledGeneration() !== generation) throw new StoreError('memory_disabled')
-  if (memory.rootDomain(agent, true).id !== domain.id) throw new StoreError('unavailable')
-}
 function userMessage(e: HostEvent | undefined, seq: number): e is HostEvent & { type: 'user/message' } {
   return !!e && e.seq === seq && e.type === 'user/message' && e.data.source?.kind === 'user'
 }
@@ -82,7 +78,7 @@ async function enqueue(
   d: AccessDomain,
   id: string,
   background: boolean,
-  generation: number,
+  assertDomain: () => void,
 ) {
   const m = memory.store.maintenance,
     h = await open(memory, id)
@@ -106,7 +102,7 @@ async function enqueue(
         jobs.push({ source, proof: proof(source, current, tag) })
         authorized = true
       }
-      assertDomain(memory, agent, d, generation)
+      assertDomain()
       // Advance a domain's persisted cursor only after positive project authority. An
       // arbitrary foreign session ID leaves no observable job, count, or cursor.
       if (available || authorized) added += m.enqueue(d.id, stream, id, jobs, events.at(-1)!.seq, agent.id)
@@ -172,7 +168,7 @@ async function extract(memory: ProjectMemory, agent: Agent, d: AccessDomain, sou
         call.data.turn !== entry.data.turn || !isNativeProposalResult(entry, call.seq, call.data.callId, call.data.step)) continue
     try {
       const reply = JSON.parse(messageText(message))
-      if (['saved', 'partial', 'duplicate', 'skipped'].includes(reply?.status)) settled.add(message.toolCallId)
+      if (['saved', 'partial', 'duplicate', 'skipped', 'memory_disabled', 'project_memory_read_only'].includes(reply?.status)) settled.add(message.toolCallId)
     } catch { /* An interrupted or unrecognized result is not a completed write. */ }
   }
   const result: DraftItem[] = []
@@ -204,11 +200,18 @@ async function runHistory(
   if (d.id === memory.personal.id) throw new StoreError('project_required')
   const generation = memory.store.enabledGeneration()
   if (generation === undefined) throw new StoreError('memory_disabled')
+  const projectGeneration = memory.projectWriteGeneration(agent, d)
+  if (projectGeneration === undefined) throw new StoreError('project_memory_read_only')
+  const assertDomain = () => {
+    if (memory.store.enabledGeneration() !== generation) throw new StoreError('memory_disabled')
+    if (memory.rootDomain(agent, true).id !== d.id) throw new StoreError('unavailable')
+    if (memory.projectWriteGeneration(agent, d) !== projectGeneration) throw new StoreError('project_memory_read_only')
+  }
   const { ctx } = memory
   const persistence = ctx.get('sessionPersistence')
   if (!persistence?.flush) throw new StoreError('history_unavailable')
   await persistence.flush()
-  assertDomain(memory, agent, d, generation)
+  assertDomain()
   let stream: string,
     added = 0
   let importOnly = false
@@ -218,7 +221,7 @@ async function runHistory(
     try {
       stream = sourceStore(ctx, memory.profile, h.header.createdAt)
       const rows = await importable(h, d, stream, memory.config.nonGitRoots ?? [], time => memory.store.memoryEnabledAt(time))
-      assertDomain(memory, agent, d, generation)
+      assertDomain()
       if (rows.found.size) {
         importOnly = true
         added = memory.store.maintenance.enqueue(
@@ -237,7 +240,7 @@ async function runHistory(
   }
   // Explicit import also processes authoritative live bindings from a mixed log.
   try {
-    const result = await enqueue(memory, agent, d, id, budget !== undefined, generation)
+    const result = await enqueue(memory, agent, d, id, budget !== undefined, assertDomain)
     stream = result.stream
     added += result.added
   } catch (error) {
@@ -247,7 +250,7 @@ async function runHistory(
   let processed = 0
   const proposals: string[] = []
   while (true) {
-    assertDomain(memory, agent, d, generation)
+    assertDomain()
     const m = memory.store.maintenance
     const lease =
       m.claim(d.id, stream!, id, agent.id, budget) ??
@@ -294,11 +297,10 @@ async function runHistory(
     } finally {
       await h.close()
     }
-    if (memory.store.enabledGeneration() !== generation) {
+    try { assertDomain() } catch (error) {
       m.defer(lease)
-      throw new StoreError('memory_disabled')
+      throw error
     }
-    assertDomain(memory, agent, d, generation)
     if (!candidates) {
       m.defer(lease)
       break
@@ -329,7 +331,7 @@ export function registerMaintenance(ctx: Host, memory: ProjectMemory) {
         const d = memory.rootDomain(agent, true)
         if (d.id !== memory.personal.id) await runHistory(memory, agent, d, session.id, budget)
       } catch (error) {
-        if (!closed && !(error instanceof StoreError && ['not_found', 'read_only', 'unavailable', 'project_required', 'memory_disabled'].includes(error.code)))
+        if (!closed && !(error instanceof StoreError && ['not_found', 'read_only', 'unavailable', 'project_required', 'memory_disabled', 'project_memory_read_only'].includes(error.code)))
           ctx.logger.warn('本轮历史整理暂缓；后续持久化检查点可重试。')
       }
     }).finally(() => running.delete(session))

@@ -433,12 +433,40 @@ function historyFixture(t: TestContext) {
     workingDirectory: { get: () => cwd },
     emit: () => {},
   } as unknown as Host
-  const memory = new ProjectMemory(ctx, dir, { nonGitRoots: [cwd] }, () => 0)
+  const memory = new ProjectMemory(ctx, dir, { nonGitRoots: [cwd] }, (_, type, data) => {
+    const seq = events.length
+    events.push({ seq, type, data })
+    return seq
+  })
   t.after(() => memory.store.close())
   const domain = memory.rootDomain(agent, true),
     storeId = memory.storeId(agent.session)
   return { memory, agent, events, domain, storeId }
 }
+
+test('resuming normal mode never imports chats captured in read-only or temporary mode', async t => {
+  const { memory, agent, events, domain } = historyFixture(t)
+  const text = 'Always run the project tests before a release.'
+  for (const [index, mode] of (['readonly', 'temporary'] as const).entries()) {
+    memory.store.setProjectMemoryMode(domain.id, mode)
+    const turn = index + 1
+    events.push({ seq: events.length, type: 'turn/start', data: { turn } })
+    const message = { seq: events.length, type: 'user/message', time: Date.now(),
+      data: { source: { kind: 'user' }, content: [{ type: 'text', text }] } }
+    events.push(message)
+    memory.capture(agent.session, message)
+    await Promise.resolve()
+    assert.equal(events.at(-1)?.data.memoryGeneration, null)
+    events.push({ seq: events.length, type: 'tool/call', data: { turn, name: 'project_memory_propose',
+      arguments: JSON.stringify({ items: [{ scope: 'project', kind: 'rule', topic: 'release', action: text, user_quote: text }] }) } })
+    events.push({ seq: events.length, type: 'turn/end', data: { turn } })
+    await assert.rejects(maintenanceCommand(memory, agent, 'history', session), { code: 'project_memory_read_only' })
+  }
+  memory.store.setProjectMemoryMode(domain.id, 'all')
+  for (const query of [session, 'import ' + session])
+    await assert.rejects(maintenanceCommand(memory, agent, 'history', query), { code: 'not_found' })
+  assert.deepEqual(memory.store.inbox(domain.id, agent.id), [])
+})
 
 test('history and explicit import skip sources captured while memory was disabled', async t => {
   const { memory, agent, events, domain, storeId } = historyFixture(t)

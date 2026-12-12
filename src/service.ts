@@ -184,8 +184,9 @@ export class ProjectMemory {
   experienceSource(agent: Agent, generation: number, callId?: string) {
     if (!this.bashEvidence.hasObservations(agent) || this.assistantGeneration() !== generation) return
     const domain = this.rootDomain(agent, true)
-    if (domain.id === this.personal.id) return
-    const source = this.bashEvidence.source(agent, domain, generation, this.storeId(agent.session), callId)
+    const projectGeneration = this.projectWriteGeneration(agent, domain)
+    if (domain.id === this.personal.id || projectGeneration === undefined) return
+    const source = this.bashEvidence.source(agent, domain, generation, this.storeId(agent.session), projectGeneration, callId)
     if (!source) return
     const {blocks, userGenerations} = boundTurnSources(agent.session, domain, source.storeId, source.turnId)
     if (!userGenerations.has(generation) ||
@@ -276,29 +277,34 @@ export class ProjectMemory {
   scopes(agent: Agent, d: AccessDomain) {
     return d.id !== this.personal.id && this.isOwner(agent) ? [d, this.personal] : [d]
   }
-  // Recall is a subset of the scopes the user can manage. Never use this preference
-  // to change write consent, access to the settings UI, or a subagent's permissions.
+  // Project modes restrict assistant access without granting any new scopes or
+  // locking the owner out of settings and existing records.
   projectMemoryState(agent: Agent, d: AccessDomain): { mode: ProjectMemoryMode; generation: number } {
     try {
       if (d.id === this.personal.id)
-        return { mode: outsideCheckout(this.ctx.workingDirectory.get(agent.session)) ? 'all' : 'off', generation: 0 }
+        return { mode: outsideCheckout(this.ctx.workingDirectory.get(agent.session)) ? 'all' : 'temporary', generation: 0 }
       const state = this.store.projectMemoryState(d.id)
       if (agent.session.header.origin === 'subagent') {
         const root = this.ctx.get('subagents')?.rootOf(agent)
-        if (root && this.domain(root)?.id !== d.id) return { mode: 'off', generation: -1 }
+        if (root && this.domain(root)?.id !== d.id) return { mode: 'temporary', generation: -1 }
       }
-      if (state.mode === 'global' && !this.isOwner(agent)) return { ...state, mode: 'off' }
       return state
     } catch (error) {
       this.ctx.logger.warn('无法读取项目记忆设置，本步暂停使用记忆：' + String(error))
-      return { mode: 'off', generation: -1 }
+      return { mode: 'temporary', generation: -1 }
     }
   }
   projectMemoryMode(agent: Agent, d: AccessDomain) {
     return this.projectMemoryState(agent, d).mode
   }
   recallScopes(agent: Agent, d: AccessDomain, mode = this.projectMemoryMode(agent, d)) {
-    return mode === 'off' ? [] : this.scopes(agent, d).filter(s => mode === 'all' || s.id === this.personal.id)
+    return mode === 'temporary' ? [] : this.scopes(agent, d)
+  }
+  // Keep this generation independent of profile consent. A project toggle must
+  // invalidate work in that project only, including saves to the global scope.
+  projectWriteGeneration(agent: Agent, d: AccessDomain) {
+    const state = this.projectMemoryState(agent, d)
+    return state.mode === 'all' ? state.generation : undefined
   }
   owner(agent: Agent, d: AccessDomain, id: string) {
     return this.scopes(agent, d).find((s) => this.store.read(s.id, id) || this.store.history(s.id, id).length)
@@ -355,7 +361,8 @@ export class ProjectMemory {
       event.seq,
       d,
       storeId,
-      this.store.enabledGeneration(),
+      // A null binding also excludes this message from later history imports.
+      this.projectWriteGeneration(owner, d) === undefined ? undefined : this.assistantGeneration(),
       this.append,
       () => this.ctx.logger.warn('项目记忆无法保存当前消息的来源或记忆。'),
     )
@@ -363,7 +370,7 @@ export class ProjectMemory {
   sources(agent: Agent, turnId: number) {
     const d = this.rootDomain(agent)
     const generation = this.store.enabledGeneration()
-    if (generation === undefined) return []
+    if (generation === undefined || this.projectWriteGeneration(agent, d) === undefined) return []
     return sources(agent.session, d, this.storeId(agent.session), String(turnId)).filter(block => block.memoryGeneration === generation).map(({ text }) => ({
       text,
     }))
@@ -1079,9 +1086,10 @@ export class ProjectMemory {
       throw new StoreError('read_only')
     return { root, domain: d, turnId: latestTurn(root.session) }
   }
-  propose(agent: Agent, input: unknown, inputSlots?: readonly MemorySlot[], selections?: readonly (SelectionEvidence | undefined)[]) {
+  propose(agent: Agent, input: unknown, inputSlots?: readonly MemorySlot[], selections?: readonly (SelectionEvidence | undefined)[],
+    projectGeneration?: number) {
     const { root, domain, turnId } = this.proposalContext(agent)
-    return this.applyProposals(root, agent, domain, turnId, input, { inputSlots, selections })
+    return this.applyProposals(root, agent, domain, turnId, input, { inputSlots, selections, projectGeneration })
   }
   narrowToProject(agent: Agent, ref: Ref, clarification: string, generation: number,
     epochs: ReadonlyMap<string, number>, candidate: SemanticCandidate) {
@@ -1121,14 +1129,15 @@ export class ProjectMemory {
   }
   /** A background decision is bound to the original turn, even if a new one has started. */
   proposeFromTurn(root: Agent, turnId: string, input: unknown, reviewEpochs?: Map<string, number>,
-    selections?: readonly (SelectionEvidence | undefined)[]) {
+    selections?: readonly (SelectionEvidence | undefined)[], projectGeneration?: number) {
     const domain = this.rootDomain(root, true)
-    return this.applyProposals(root, root, domain, turnId, input, { background: true, reviewEpochs, selections })
+    return this.applyProposals(root, root, domain, turnId, input, { background: true, reviewEpochs, selections, projectGeneration })
   }
   proposalSources(root: Agent, agent: Agent, domain: AccessDomain, turnId: string, generation: number | undefined):
     { events: UserSource[]; records: Map<number, HostEvent>; reason?: string } {
     const records = new Map(root.session.snapshotEvents().map(event => [event.seq, event]))
-    if (generation === undefined) return { events: [], records, reason: 'memory_disabled' }
+    if (generation === undefined || this.projectWriteGeneration(agent, domain) === undefined)
+      return { events: [], records, reason: 'memory_disabled' }
     const blocks = sources(root.session, domain, this.storeId(root.session), turnId)
     if (blocks.some(block => block.refused || refusesAutomaticMemory(block.text) ||
       refusesAutomaticMemory(messageText(records.get(block.seq)?.data)))) return { events: [], records, reason: 'opted_out' }
@@ -1139,7 +1148,7 @@ export class ProjectMemory {
     return { events: agent === root ? events : events.map(({formSelections, assistantContext, ...block}) => block), records }
   }
   private applyProposals(root: Agent, agent: Agent, d: AccessDomain, turnId: string, input: unknown,
-    options: { background?: boolean; reviewEpochs?: Map<string, number>; inputSlots?: readonly MemorySlot[]; selections?: readonly (SelectionEvidence | undefined)[] }) {
+    options: { background?: boolean; projectGeneration?: number; reviewEpochs?: Map<string, number>; inputSlots?: readonly MemorySlot[]; selections?: readonly (SelectionEvidence | undefined)[] }) {
     const { background = false, reviewEpochs, inputSlots, selections } = options
     const rows = candidateRows(input)
     if (inputSlots && (inputSlots.length !== rows.length || !inputSlots.every(isSemanticSlot))) throw new StoreError('invalid_input')
@@ -1147,8 +1156,9 @@ export class ProjectMemory {
       status: 'skipped', entries: [] as Ref[], results: rows.map((_, index) => ({ index, status: 'skipped' as const, reason })),
     })
     const generation = this.store.enabledGeneration()
+    const projectGeneration = options.projectGeneration ?? this.projectWriteGeneration(agent, d)
     const { events, records, reason } = this.proposalSources(root, agent, d, turnId, generation)
-    if (reason || generation === undefined) return skipAll(reason ?? 'memory_disabled')
+    if (reason || generation === undefined || projectGeneration === undefined) return skipAll(reason ?? 'memory_disabled')
     const storeId = this.storeId(root.session)
     const groups = new Map<MemorySlot, SourcedCandidate[]>()
     const claimSlots = new Map<string, MemorySlot>()
@@ -1239,7 +1249,7 @@ export class ProjectMemory {
         const overlaps = [...groups].some(([otherSlot, others]) => otherSlot !== slot &&
           others[0].family === group[0].family && !separateContexts(group[0].prepared, others[0].prepared))
         result = overlaps || ambiguousSlots.has(slot) ? { status: 'skipped', reason: 'ambiguous_topic' } :
-          this.applySemantic(root, owner, slot, group, generation, background, reviewEpochs)
+          this.applySemantic(root, owner, slot, group, generation, { id: d.id, generation: projectGeneration }, background, reviewEpochs)
       } catch (error) {
         if (rows.length === 1) throw error
         result = { status: 'skipped', reason: error instanceof StoreError ? error.code : 'write_failed' }
@@ -1261,7 +1271,7 @@ export class ProjectMemory {
   }
 
   private applySemantic(root: Agent, owner: AccessDomain, slot: MemorySlot, group: SourcedCandidate[],
-    generation: number, background: boolean, reviewEpochs?: Map<string, number>): ProposalOutcome {
+    generation: number, project: { id: string; generation: number }, background: boolean, reviewEpochs?: Map<string, number>): ProposalOutcome {
     const epoch = this.store.epoch(owner.id)
     if (reviewEpochs && reviewEpochs.get(owner.id) !== epoch) return { status: 'skipped', reason: 'stale_revision' }
     const items: DraftItem[] = []
@@ -1289,7 +1299,7 @@ export class ProjectMemory {
     }
     try {
       const inputSlots = group.map(candidate => candidate.inputSlot)
-      const result = this.store.saveAutomatic(owner.id, root.id, group[0].source, items, epoch, generation, inputSlots)
+      const result = this.store.saveAutomatic(owner.id, root.id, group[0].source, items, epoch, generation, inputSlots, project)
       if (result.state === 'stale') return { status: 'skipped', reason: 'stale_source' }
       // Each successful automatic batch advances this domain exactly once. Keep the original
       // snapshot for other domains and never absorb a concurrent writer's epoch.
@@ -1315,6 +1325,7 @@ export class ProjectMemory {
     if (!page) throw new StoreError('invalid_command')
     const selection = page[1] as FileSelection
     if (!this.store.memoryEnabled()) throw new StoreError('memory_disabled')
+    if (this.projectWriteGeneration(agent, d) === undefined) throw new StoreError('project_memory_read_only')
     const event = agent.session.snapshotEvents().findLast(e => e.type === 'command/run' &&
       (e.data as { commandId?: string }).commandId === commandId)
     if (!event || !commandId) throw new StoreError('invalid_source')
@@ -1355,6 +1366,7 @@ export class ProjectMemory {
     const d = this.rootDomain(agent, true)
     if (d.id === this.personal.id) throw new StoreError('project_required')
     if (!replace && !this.store.memoryEnabled()) throw new StoreError('memory_disabled')
+    if (!replace && this.projectWriteGeneration(agent, d) === undefined) throw new StoreError('project_memory_read_only')
     const turnId = String(input.turnId),
       storeId = this.storeId(agent.session)
     const generation = this.store.enabledGeneration()
@@ -1690,9 +1702,9 @@ export class ProjectMemory {
       return false
     }
   }
-  async read(agent: Agent, id: string, rev?: number, expand = false, requestedSource = false, globalOnly = false) {
+  async read(agent: Agent, id: string, rev?: number, expand = false, requestedSource = false) {
     const active = this.domain(agent)
-    const d = active && (globalOnly ? this.scopes(agent, active).find(s => s.id === this.personal.id) : this.owner(agent, active, id))
+    const d = active && this.owner(agent, active, id)
     const rule = d && this.current(d, id, rev)
     if (!d || !rule) return { status: 'not_found' }
     if (!expand) return publicRule(rule)

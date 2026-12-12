@@ -256,11 +256,12 @@ export async function reviewProposals(memory: ProjectMemory, agent: Agent, input
   const raw = candidateRows(input)
   const { root, domain, turnId } = memory.proposalContext(agent)
   const generation = memory.assistantGeneration()
+  const projectGeneration = memory.projectWriteGeneration(agent, domain)
   const sources = memory.proposalSources(root, agent, domain, turnId, generation)
   const reviewRequests = { interpretation: 0, repositoryGuidance: 0 }
   const allSkipped = (why: string) => result(raw.map(() => skipped(why)), reviewRequests)
   const unavailable = () => ({ ...result([], reviewRequests), status: 'unavailable' })
-  if (sources.reason || generation === undefined) return allSkipped(sources.reason ?? 'memory_disabled')
+  if (sources.reason || generation === undefined || projectGeneration === undefined) return allSkipped(sources.reason ?? 'memory_disabled')
   const route = root.model?.current()
   const signal = callerSignal ?? new AbortController().signal
   const store = memory.storeId(root.session)
@@ -271,6 +272,7 @@ export async function reviewProposals(memory: ProjectMemory, agent: Agent, input
     const now = memory.proposalContext(agent)
     const currentRoute = root.model?.current()
     if (now.root !== root || now.domain.id !== domain.id || now.domain.root !== domain.root || now.domain.cwd !== domain.cwd ||
+        memory.projectWriteGeneration(agent, domain) !== projectGeneration ||
         now.turnId !== turnId || memory.storeId(root.session) !== store || memory.assistantGeneration() !== generation ||
         route?.provider !== currentRoute?.provider || route?.model !== currentRoute?.model)
       throw new StoreError('source_unavailable')
@@ -546,7 +548,8 @@ export async function reviewProposals(memory: ProjectMemory, agent: Agent, input
     const outcome = outcomes[index]
     return outcome?.status === 'skipped' && (outcome.reason === 'opted_out' || outcome.reason === 'one_time_request')
   })
-  if (excluded.length && memory.assistantGeneration() === generation && !signal.aborted) {
+  if (excluded.length && memory.assistantGeneration() === generation &&
+      memory.projectWriteGeneration(agent, domain) === projectGeneration && !signal.aborted) {
     const current = memory.proposalSources(root, agent, domain, turnId, generation)
     for (const [index, {domain: owner, ...span}] of excluded) if (sourceIsCurrent(originals.get(index), current)) {
       memory.store.turnReviews.noteHandled(owner, { storeId:store, sessionId:root.id, turnId, seq:span.seq }, [span])
@@ -580,7 +583,7 @@ export async function reviewProposals(memory: ProjectMemory, agent: Agent, input
   })
   if (stable.length) {
     const committed = memory.propose(agent, { items: stable.map(([, row]) => row) }, stable.map(([index]) => inputSlots.get(index)!),
-      stable.map(([index]) => selectionEvidence.get(index)))
+      stable.map(([index]) => selectionEvidence.get(index)), projectGeneration)
     for (const outcome of committed.results) if (outcome.status !== 'skipped') successful.add(stable[outcome.index][0])
     try { live() } catch { return finish(false) }
     for (const { index, ...outcome } of committed.results) {

@@ -98,7 +98,7 @@ function fixture(t: TestContext, summarize?: (input: SummaryInput, kind: string)
   return {profile,repo,other,subdir,session,call,memory,access,git}
 }
 
-test('project recall pause omits linked agreements from new drafts and saved handoffs without losing the notes', async t => {
+test('read-only handoffs keep agreements and temporary handoffs keep only the task notes', async t => {
   const f = fixture(t), source = f.session('source'), next = f.session('next')
   const d = f.memory.rootDomain(source.agent)
   const stream = f.memory.storeId(source.agent.session)
@@ -108,19 +108,30 @@ test('project recall pause omits linked agreements from new drafts and saved han
     manualItem(d, {action:'Use release template Cedar', when:'', paths:[], exceptions:'', user_quote:'',
       conflicts_with_repo_guidance:false})).entries
   f.memory.store.recordDelivery(d.id, source.agent.id, [ref], {store:stream, turn:'1', step:1, retry:0})
+  f.memory.store.setProjectMemoryMode(d.id, 'readonly')
   const draft = await f.call('draft', source.agent)
   assert.equal(draft.agreements?.[0].id, ref.id)
   const notes = {goal:'Review exports', next:'Check the release notes.', progress:[], blocker:''}
   const id = draft.id
   await f.call('save', source.agent, {id, basis:draft.basis, notes, checkSeqs:[], agreements:[ref]})
-  for (const mode of ['global','off'] as const) {
-    f.memory.store.setProjectMemoryMode(d.id, mode)
-    assert.deepEqual((await f.call('draft', source.agent)).agreements, [])
-    const card = await f.call('read', next.agent, {id})
-    assert.match(card.text!, /Check the release notes/)
-    assert.doesNotMatch(card.text!, /Cedar/)
-    assert.deepEqual(card.agreements, [])
-  }
+  assert.match((await f.call('read', next.agent, {id})).text!, /Cedar/)
+  assert.equal((await f.call('source', next.agent, {id, agreementId:ref.id})).turn, 1)
+  f.memory.store.setProjectMemoryMode(d.id, 'temporary')
+  const manual = await f.call('draft', source.agent)
+  assert.deepEqual(manual.agreements, [])
+  await f.call('save', source.agent, {id:manual.id, basis:manual.basis, notes, checkSeqs:[], agreements:[]})
+  const card = await f.call('read', next.agent, {id})
+  assert.match(card.text!, /Check the release notes/)
+  assert.doesNotMatch(card.text!, /Cedar/)
+  assert.deepEqual(card.agreements, [])
+  assert.deepEqual(card.card?.agreements, [])
+  await assert.rejects(f.call('source', next.agent, {id, agreementId:ref.id}), {code:'not_found'})
+  const input = await f.call('input', next.agent, {id, position:card.position})
+  assert.doesNotMatch(input.text!, /Cedar/)
+  assert.deepEqual(input.ticket?.agreements, [])
+  f.memory.store.setProjectMemoryMode(d.id, 'readonly')
+  await assert.rejects(f.call('preview', source.agent, {id, basis:draft.basis, notes, checkSeqs:[], agreements:[ref]}),
+    {code:'handoff_changed'})
   f.memory.store.setProjectMemoryMode(d.id, 'all')
   assert.match((await f.call('read', next.agent, {id})).text!, /Cedar/)
 })

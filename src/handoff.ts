@@ -168,7 +168,8 @@ function readEvidence(memory: ProjectMemory, agent: Agent, domain: AccessDomain,
   const exchanges: Excerpt[][] = [], checks: Checkpoint[] = []
   const answers = new Map<number, number>()
   // Manual task notes remain available. Only look up project agreements when allowed.
-  const attach = memory.projectMemoryMode(agent, domain) === 'all'
+  const project = memory.projectMemoryState(agent, domain)
+  const attach = project.mode !== 'temporary'
   const stream = memory.storeId(agent.session)
   for (const span of projectTurns(memory, agent, domain, events).reverse()) {
     let exchange: Excerpt[] = []
@@ -214,7 +215,8 @@ function readEvidence(memory: ProjectMemory, agent: Agent, domain: AccessDomain,
       if (text) agreements.set(key, { id: entry.id, rev: entry.rev, text, turn })
     }
   }
-  return { exchanges:exchanges.reverse(), checks:checks.reverse(), agreements: [...agreements.values()], stream }
+  return { exchanges:exchanges.reverse(), checks:checks.reverse(), agreements: [...agreements.values()], stream,
+    projectGeneration:project.generation }
 }
 
 // A successful tool return alone does not verify the user's intended outcome.
@@ -552,13 +554,15 @@ export function handoffDispatcher(memory: ProjectMemory, sdk?: ReviewSdk) {
       live()
       if (!origin || !access(card.session) || memory.storeId(origin.session) !== card.stream ||
           memory.domainOf(origin.session)?.id !== domain.id) throw new StoreError('unavailable')
-      const agreement = input.agreementId === undefined ? undefined : card.agreements.find(ref => ref.id === input.agreementId)
+      const agreement = input.agreementId === undefined || memory.projectMemoryMode(agent, domain) === 'temporary'
+        ? undefined : card.agreements.find(ref => ref.id === input.agreementId)
       if (input.agreementId !== undefined && !agreement) throw new StoreError('not_found')
       const check = input.checkSeq === undefined ? undefined : card.checks.find(c => c.seq === input.checkSeq)
       if (input.checkSeq !== undefined && !check) throw new StoreError('not_found')
       return { sessionId: card.session, turn: check?.turn ?? agreement?.turn ?? card.anchor?.turn }
     }
-    const agreements = memory.projectMemoryMode(agent, domain) !== 'all' ? [] : card.agreements.flatMap(ref => {
+    const attached = memory.projectMemoryMode(agent, domain) === 'temporary' ? [] : card.agreements
+    const agreements = attached.flatMap(ref => {
       const text = agreementText(memory, domain, ref, language)
       return text ? [{...ref, text}] : []
     })
@@ -590,6 +594,6 @@ export function handoffDispatcher(memory: ProjectMemory, sdk?: ReviewSdk) {
       notifyUI(memory.ctx, agent.id)
       return submittedOnly ? {id:card.id, submitted:true} : {id:card.id}
     }
-    return { card: {...card, checks:card.checks.map(commandRecord)}, position, mismatch, agreements, text }
+    return { card: {...card, agreements:attached, checks:card.checks.map(commandRecord)}, position, mismatch, agreements, text }
   }
 }

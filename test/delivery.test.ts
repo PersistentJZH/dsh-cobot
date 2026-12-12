@@ -347,7 +347,7 @@ test('search() resolves the domain multiple times per call (before, internally, 
   )
 })
 
-test('project recall modes constrain prompts, searches, exact reads and source lookups across sessions without pausing writes', async t => {
+test('project modes control prompt, lookup and write tools across sessions, including frozen calls', async t => {
   const { profile, repo } = workspace()
   const anchor = stubHostModules()
   const session: Session = { id: 'root', header: { createdAt: 1 }, inheritedEventCount: 0, snapshotEvents: () => [] }
@@ -369,43 +369,48 @@ test('project recall modes constrain prompts, searches, exact reads and source l
     agent, name, arguments: args, callId: name,
   }))
   const search = (query = 'blueberry', scope?: string) => invoke('project_memory_search', { query, mode: 'keyword', scope })
-  const set = (mode: 'all' | 'global' | 'off') => manager.store.setProjectMemoryMode(domain.id, mode)
-  const actions = ['project_memory_search', 'project_memory_read', 'project_memory_source', 'project_memory_ticket']
+  const set = (mode: 'all' | 'readonly' | 'temporary') => manager.store.setProjectMemoryMode(domain.id, mode)
+  const reads = ['project_memory_search', 'project_memory_read', 'project_memory_source', 'project_memory_ticket']
+  const writes = ['project_memory_propose', 'project_memory_experience']
   assert.ok(prompt().includes(project.id) && prompt().includes(global.id))
   const pending = [search(), invoke('project_memory_read', project), invoke('project_memory_source', global)]
-  set('off')
+  set('temporary')
   set('all')
   for (const result of await Promise.all(pending)) assert.equal(result.status, 'memory_disabled')
-  set('global')
-  assert.ok(prompt().includes(global.id) && !prompt().includes(project.id))
-  assert.ok(instructions().includes(prompts.en.globalOnly))
-  assert.deepEqual((await search()).rules.map((r: {id:string}) => r.id), [global.id])
-  assert.deepEqual((await search(project.id)).rules, [])
-  assert.deepEqual((await search('blueberry', 'project')).rules, [])
-  assert.equal((await invoke('project_memory_read', global)).action, 'blueberry personal')
-  assert.equal((await invoke('project_memory_source', global)).id, global.id)
-  for (const name of ['project_memory_read','project_memory_source'])
-    assert.equal((await invoke(name, project)).status, 'not_found')
-  set('off')
+  for (const mode of ['readonly', 'temporary'] as const) {
+    set(mode)
+    for (const name of writes) {
+      assert.equal(tools.get(name)!.when({ agent }), false)
+      assert.equal((await invoke(name, {})).status, 'memory_disabled')
+    }
+    assert.doesNotMatch(instructions(), /project_memory_propose/)
+    if (mode === 'readonly') {
+      assert.ok(prompt().includes(global.id) && prompt().includes(project.id))
+      assert.equal(instructions(), prompts.en.readOnly)
+      assert.deepEqual(new Set((await search()).rules.map((r: {id:string}) => r.id)), new Set([project.id,global.id]))
+      assert.deepEqual((await search('blueberry', 'project')).rules.map((r: {id:string}) => r.id), [project.id])
+      assert.equal((await invoke('project_memory_read', global)).action, 'blueberry personal')
+      assert.equal((await invoke('project_memory_source', project)).id, project.id)
+    }
+  }
   assert.equal(prompt(), '')
-  assert.equal(instructions(), prompts.en.recallPaused)
-  assert.ok(tools.get('project_memory_propose')!.when({ agent }))
-  for (const name of actions) assert.equal(tools.get(name)!.when({ agent }), false)
+  assert.equal(instructions(), prompts.en.temporary)
+  for (const name of reads) assert.equal(tools.get(name)!.when({ agent }), false)
   assert.equal((await search()).status, 'memory_disabled')
   assert.equal((await invoke('project_memory_read', global)).status, 'memory_disabled')
   assert.equal((await invoke('project_memory_source', project)).status, 'memory_disabled')
-  const later = save(domain, 'blueberry later', 3)
-  assert.equal(prompt(), '')
+  // The owner's settings view remains available even when assistant recall is disabled.
   assert.equal((await manager.read(agent, project.id)).action, 'blueberry local')
-  assert.equal((await manager.search(agent, 'blueberry', 'keyword')).length, 3)
+  assert.equal((await manager.search(agent, 'blueberry', 'keyword')).length, 2)
   assert.deepEqual(manager.index(agent, domain).overflow, [])
   set('all')
-  assert.ok(actions.every(name => tools.get(name)!.when({ agent })))
-  assert.ok(prompt().includes(later.id) && prompt().includes(global.id))
-  assert.equal((await search()).rules.length, 3)
+  assert.ok([...reads, 'project_memory_propose'].every(name => tools.get(name)!.when({ agent })))
+  assert.equal(instructions(), prompts.en.system)
+  assert.ok(prompt().includes(project.id) && prompt().includes(global.id))
+  assert.equal((await search()).rules.length, 2)
 })
 
-test('a transient Git failure in a paused repository cannot fall back to personal recall', t => {
+test('a transient Git failure in a repository in temporary mode cannot fall back to personal recall', t => {
   const {profile, repo, domain} = workspace()
   const session: Session = { id:'root', header:{createdAt:1}, inheritedEventCount:0, snapshotEvents:() => [] }
   const agent = {id:session.id, session}
@@ -413,7 +418,7 @@ test('a transient Git failure in a paused repository cannot fall back to persona
   const memory = new ProjectMemory(host, profile, {}, () => 0)
   t.after(() => memory.store.close())
   const project = domain(repo)
-  memory.store.setProjectMemoryMode(project.id, 'off')
+  memory.store.setProjectMemoryMode(project.id, 'temporary')
   memory.store.commitManual(memory.personal.id, agent.id,
     {sessionId:agent.id, storeId:'store', seq:1, turnId:'1', origin:'manual'},
     manualItem(memory.personal, {action:'personal preference', when:'', exceptions:'', paths:[], user_quote:'', conflicts_with_repo_guidance:false}))

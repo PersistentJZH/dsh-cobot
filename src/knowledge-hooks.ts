@@ -35,7 +35,7 @@ const ttl = 5 * 60_000
 
 function ticketGeneration(memory: ProjectMemory, agent: Agent, domain: AccessDomain) {
   const state = memory.projectMemoryState(agent, domain)
-  return state.mode === 'all' ? state.generation : undefined
+  return state.mode === 'temporary' ? undefined : state.generation
 }
 
 function table(memory: ProjectMemory, agent: Agent) {
@@ -138,6 +138,7 @@ export function readTicket(
 interface Invocation {
   generation: number
   ticketGeneration?: number
+  writeGeneration?: number
   d: AccessDomain
   command: string
   cwd: string
@@ -267,13 +268,16 @@ export function registerKnowledge(ctx: Host, memory: ProjectMemory, lookup?: Loo
   ctx.tools.guard((exec) => {
     const item = invocation(memory, exec)
     if (!item || !exec.agent) return
-    // Keep explicit command restrictions and experience tracking active during a read pause.
-    item.ticketGeneration = ticketGeneration(memory, exec.agent, item.d)
+    // Explicit command restrictions always apply. Knowledge hints and learning
+    // have separate permissions, bound to the mode at dispatch.
+    const project = memory.projectMemoryState(exec.agent, item.d)
+    if (project.mode !== 'temporary') item.ticketGeneration = project.generation
+    if (project.mode === 'all') item.writeGeneration = project.generation
     let calls = attempts.get(exec.agent)
     if (!calls) attempts.set(exec.agent, (calls = new Map()))
     calls.set(exec.callId, item)
     if (calls.size > 128) calls.delete(calls.keys().next().value!)
-    if (exec.agent.session.header.origin !== 'subagent') {
+    if (item.writeGeneration !== undefined && exec.agent.session.header.origin !== 'subagent') {
       try {
         memory.rootDomain(exec.agent, true)
         const call = originalBashCall(exec.agent, exec.callId)
@@ -283,7 +287,8 @@ export function registerKnowledge(ctx: Host, memory: ProjectMemory, lookup?: Loo
     try {
       const runbookMatches: Invocation['revisions'] = []
       const anchors: AnchorCache = new Map()
-      for (const row of memory.store.commandCandidates(item.d.id, item.command, item.workdir, 'guard')) {
+      const phase = item.writeGeneration === undefined ? 'attempt' : 'guard'
+      for (const row of memory.store.commandCandidates(item.d.id, item.command, item.workdir, phase)) {
         if (!isKnowledge(row)) continue
         if (
           row.kind === 'runbook' &&
@@ -385,11 +390,13 @@ export function registerKnowledge(ctx: Host, memory: ProjectMemory, lookup?: Loo
     } catch (error) {
       ctx.logger.warn('项目记忆无法记录本次执行回执：' + String(error))
     }
+    if (item.writeGeneration === undefined || memory.projectWriteGeneration(exec.agent, item.d) !== item.writeGeneration) return
     if (item.evidence) {
       try {
         const domain = memory.rootDomain(exec.agent, true)
         memory.bashEvidence.observe(exec.agent, exec.callId, {
-          ...item.evidence, domain, generation: item.generation, command: item.command, cwd: item.cwd, workdir: item.workdir, exitCode: code,
+          ...item.evidence, domain, generation: item.generation, projectGeneration: item.writeGeneration,
+          command: item.command, cwd: item.cwd, workdir: item.workdir, exitCode: code,
         })
       } catch { /* A read-only session cannot offer a memory proposal. */ }
     }

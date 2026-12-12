@@ -34,7 +34,7 @@ export interface Source {
 }
 
 export type MemoryUsage = 'proactive' | 'on_demand'
-export type ProjectMemoryMode = 'all' | 'global' | 'off'
+export type ProjectMemoryMode = 'all' | 'readonly' | 'temporary'
 
 export interface DraftItem {
   subject?: string
@@ -273,6 +273,22 @@ const schema = `
   );
   CREATE INDEX audit_memory ON audit(domain,memory,seq);
 `
+// The original v4 project preference used a different CHECK constraint. Rebuild the
+// table under the startup writer lock, even if no project currently uses 'global'.
+function ensureProjectMemoryModes(db: DatabaseSync) {
+  const legacy = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='project_memory_modes' AND sql LIKE ?")
+    .get("%'global'%")
+  if (legacy) db.exec('ALTER TABLE project_memory_modes RENAME TO project_memory_modes_legacy')
+  db.exec(`CREATE TABLE IF NOT EXISTS project_memory_modes (
+    domain TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK(mode IN ('all','readonly','temporary')),
+    generation INTEGER NOT NULL
+  ) WITHOUT ROWID`)
+  if (legacy) db.exec(`INSERT INTO project_memory_modes(domain,mode,generation)
+    SELECT domain, CASE mode WHEN 'global' THEN 'all' WHEN 'off' THEN 'temporary' ELSE mode END, generation+1
+    FROM project_memory_modes_legacy;
+    DROP TABLE project_memory_modes_legacy`)
+}
+
 // CROSS JOIN (not JOIN) is load-bearing: it stops SQLite from ever reordering this join, so every
 // consumer of headQuery stays driven by the live-head-bounded `heads` table rather than by
 // `revisions` -- whose row count only grows with a domain's total history, never shrinks -- without
@@ -460,13 +476,10 @@ export class MemoryStore {
           CREATE INDEX IF NOT EXISTS proposal_review_source ON proposals(domain,json_extract(source,'$.storeId'),
             json_extract(source,'$.sessionId')) WHERE id NOT GLOB 'auto-*';
           CREATE INDEX IF NOT EXISTS evidence_session ON evidence(domain,json_extract(source,'$.sessionId'));
-          CREATE TABLE IF NOT EXISTS project_memory_modes (
-            domain TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK(mode IN ('all','global','off')),
-            generation INTEGER NOT NULL
-          ) WITHOUT ROWID;
           CREATE INDEX IF NOT EXISTS audit_request ON audit(
           domain,session,json_extract(meta,'$.store'),json_extract(meta,'$.turn'),json_extract(meta,'$.step')
         ) WHERE ${requestEvents}`)
+        ensureProjectMemoryModes(this.db)
         this.db.exec(oneTimeSchema)
         this.db.exec(portableSchema)
         this.db.exec(handoffSchema)
@@ -551,11 +564,25 @@ export class MemoryStore {
     return this.projectMemoryState(domain).mode
   }
 
-  // A read-policy change invalidates in-flight lookups, even after a quick pause/resume.
-  // It must not advance the write consent generation or invalidate pending reviews.
+  // Check the originating project under the same write lock as the memory commit.
+  // A preference learned in a project can have the personal profile as its destination.
+  private projectWriteGeneration(domain: string): number {
+    if (domain === 'profile:personal') return 0
+    const state = this.projectMemoryState(domain)
+    if (state.mode !== 'all') throw new StoreError('project_memory_read_only')
+    return state.generation
+  }
+
+  private requireNewMemory(domain: string) {
+    if (!this.memoryEnabled()) throw new StoreError('memory_disabled')
+    this.projectWriteGeneration(domain)
+  }
+
+  // Invalidate in-flight work even after a quick mode change and reset. Profile
+  // consent and pending reviews are independent of this project's generation.
   setProjectMemoryMode(domain: string, mode: ProjectMemoryMode, expected?: ProjectMemoryMode): void {
     if (typeof domain !== 'string' || !domain.trim() || domain === 'profile:personal') throw new StoreError('invalid_scope')
-    if (mode !== 'all' && mode !== 'global' && mode !== 'off') throw new StoreError('invalid_input')
+    if (mode !== 'all' && mode !== 'readonly' && mode !== 'temporary') throw new StoreError('invalid_input')
     this.tx(() => {
       const current = this.projectMemoryMode(domain)
       if (current === mode) return
@@ -645,12 +672,14 @@ export class MemoryStore {
   ) {
     return this.tx(() => {
       this.expireEpisodes(domain, now)
+      if (this.projectMemoryMode(domain) !== 'all') return this.episodes.stats(domain, id)
       return this.episodes.record(domain, id, rev, key, rootOccurrence, now)
     })
   }
   recurEpisodes(domain: string, key: string, rootOccurrence: string, now = Date.now()) {
     this.tx(() => {
       this.expireEpisodes(domain, now)
+      if (this.projectMemoryMode(domain) !== 'all') return
       this.episodes.recur(domain, key, rootOccurrence, now)
     })
   }
@@ -896,8 +925,7 @@ export class MemoryStore {
     idem: string,
     prefix: 'p' | 'auto',
   ) {
-    if (prefix === 'p' && items.some(item => !item.replace) && !this.memoryEnabled())
-      throw new StoreError('memory_disabled')
+    if (prefix === 'p' && items.some(item => !item.replace)) this.requireNewMemory(domain)
     this.db.prepare('INSERT OR IGNORE INTO memory_domains(domain) VALUES(?)').run(domain)
     const id = uid(prefix)
     const epoch = this.epoch(domain)
@@ -930,6 +958,7 @@ export class MemoryStore {
     expectedEpoch?: number,
     expectedGeneration?: number,
     proposedSlots?: readonly MemorySlot[],
+    project?: { id: string; generation: number },
   ): AutomaticResult {
     validateBatch(domain, session, source, items)
     if (proposedSlots && (proposedSlots.length !== items.length || !proposedSlots.every(isMemorySlot)))
@@ -941,6 +970,9 @@ export class MemoryStore {
       const generation = this.enabledGeneration()
       if (generation === undefined || (expectedGeneration !== undefined && generation !== expectedGeneration))
         return { state: 'stale', entries: [] }
+      if (project && project.id !== domain && domain !== 'profile:personal') throw new StoreError('invalid_scope')
+      const projectGeneration = this.projectWriteGeneration(project?.id ?? domain)
+      if (project && project.generation !== projectGeneration) return { state: 'stale', entries: [] }
       if (expectedEpoch !== undefined && this.epoch(domain) !== expectedEpoch)
         throw new StoreError('conflict')
       const profileActions = new Map<MemorySlot, string>()
@@ -1139,6 +1171,7 @@ export class MemoryStore {
           !Number.isSafeInteger(span.start) || span.start < 0 || span.end - span.start !== clarification.length || !clarification.trim())
         throw new StoreError('invalid_source')
       if (generation === undefined || this.enabledGeneration() !== generation) throw new StoreError('memory_disabled')
+      this.projectWriteGeneration(project)
       const replay = this.narrowedProjectRef(project, ref, source, clarification)
       if (replay) return { status: 'duplicate' as const, entries: [replay] }
       if ([profile, project].some(domain => this.epoch(domain) !== epochs.get(domain)))
@@ -1552,8 +1585,7 @@ export class MemoryStore {
     if (!Array.isArray(selections) || selections.length > 32) throw new StoreError('invalid_selection')
     const answer = hash(options?.decision ?? selections)
     if (row.answer === answer && p.receipt) return p.receipt
-    if (!transferringExisting && selections.some(selection => !selection.replace) && !this.memoryEnabled())
-      throw new StoreError('memory_disabled')
+    if (!transferringExisting && selections.some(selection => !selection.replace)) this.requireNewMemory(domain)
     if (p.state !== 'pending' || (selections.length && this.epoch(domain) !== p.epoch))
       throw new StoreError('conflict', '请重新打开收件箱，核对现行条目后再提交。')
     const usedIndexes = new Set<number>()

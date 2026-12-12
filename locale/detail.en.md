@@ -4,9 +4,11 @@ Memory Bond uses the current chat model to identify lasting preferences, facts a
 
 The assistant searches saved memories locally by keyword. An optional Chinese or English embedding model adds semantic search, so it can find related entries even when the wording differs.
 
+Open **Memory Bond** next to the permissions control in the composer. Normal mode reads and saves memories. Read-only mode uses existing memories without saving new ones. Temporary mode does neither. The selection applies to all chats in the project until you change it.
+
 ## Hand off unfinished work
 
-Choose **⋯ → Memory Bond → Hand off current task** in a project chat to capture the goal, progress, blockers and next steps in a handoff card. You can edit the card, attach command results and relevant agreements, then load it in a new chat in the same project. If the branch or commit has changed, the plugin prompts you to recheck earlier results.
+In the Memory Bond menu, choose **Hand off current task** to capture the goal, progress, blockers and next steps in a handoff card. You can edit the card, attach command results and relevant agreements, then load it in a new chat in the same project. If the branch or commit has changed, the plugin prompts you to recheck earlier results.
 
 ## Memory sources and revisions
 

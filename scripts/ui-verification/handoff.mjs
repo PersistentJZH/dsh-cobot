@@ -17,7 +17,7 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
   const editor = page.locator('[data-composer-input][contenteditable=true]')
   const click = key => dialog.getByRole('button', {name:t('handoff.' + key), exact:true}).click()
   const field = key => dialog.getByRole('textbox', {name:t('handoff.' + key), exact:true})
-  const product = page.getByRole('menuitem', {name:'Memory Bond', exact:true})
+  const product = page.locator('[data-composer-card]:visible button[data-memory-toolbar]')
   const entry = page.getByRole('menuitem', {name:t('handoff.menu')})
   const progress = dialog.getByRole('region', {name:t('handoff.progress')})
   const confirmation = page.getByRole('dialog', {name:t('handoff.deleteTitle'), exact:true})
@@ -26,7 +26,6 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
   const evidence = count => progress.locator('.bh-evidence > summary').filter({hasText:t('handoff.evidenceCount', {count})})
   const option = cmd => progress.locator('.bh-option').filter({has:page.getByText(cmd, {exact:true})})
   const include = cmd => option(cmd).locator('label.bh-choice').first().getByRole('checkbox')
-  const menu = () => page.getByRole('button', {name:/^(More actions|更多操作)$/}).first().click()
   const logoAsset = readFileSync(new URL('../../client/memory-icon.svg', import.meta.url), 'utf8')
   async function verifyLogo(svg) {
     assert.ok(await svg.evaluate((el, asset) => {
@@ -35,7 +34,7 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
         el.getAttribute('aria-hidden') === 'true'
     }, logoAsset), 'the product menu and handoff dialog use the project logo')
   }
-  async function openFromMenu() { await menu(); await product.hover(); await entry.click() }
+  async function openFromMenu() { await product.click(); await entry.click() }
   async function expand(key) {
     const summary = dialog.locator('summary').filter({hasText:t('handoff.' + key)})
     if (!await summary.evaluate(el => el.parentElement.open)) await summary.click()
@@ -161,16 +160,11 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
   await dialog.getByText(t('handoff.noTask'), {exact:true}).waitFor()
   await click('close')
   await beginTask()
-  await menu()
-  await product.waitFor()
-  const glyph = product.locator('svg').first()
-  await verifyLogo(glyph)
-  const iconBox = await glyph.boundingBox()
-  const neighborBox = await page.getByRole('menuitem').first().locator('svg').first().boundingBox()
-  assert.ok(iconBox && neighborBox && Math.abs((iconBox.x + iconBox.width/2) - (neighborBox.x + neighborBox.width/2)) < 2,
-    'the Memory Bond logo aligns with native menu icons')
-  await product.hover()
+  await verifyLogo(product.locator('svg').first())
+  assert.equal(await product.locator('[data-memory-toolbar-label]').textContent(), 'Memory Bond')
+  await product.click()
   await entry.waitFor()
+  await entry.locator('svg[aria-hidden=true] path').waitFor()
   await screenshot(page.getByRole('menu').filter({has:entry}).first(), 'handoff-menu')
   await entry.click()
   await dialog.getByRole('heading', {name:secondGoal}).waitFor()

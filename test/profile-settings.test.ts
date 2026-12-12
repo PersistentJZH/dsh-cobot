@@ -89,13 +89,13 @@ test('project mode requires a writable, bound project and refreshes other sessio
   const expectedContext = (await rpc('context', { sessionId: 'root' })).value
   assert.equal(expectedContext.projectMemoryMode, 'all')
   const method = 'set-project-memory-mode'
-  const payload = { sessionId: 'root', expectedContext, mode: 'off' }
+  const payload = { sessionId: 'root', expectedContext, mode: 'temporary' }
   const set = (extra = {}) => rpc(method, { ...payload, ...extra })
   for (const extra of [{ sessionId: undefined }, { expectedContext: undefined }, { scope: 'profile' },
     ...[{ root: '/other' }, { cwd: '/other' }, { projectKey: 'other' }].map(change =>
       ({ expectedContext: { ...expectedContext, ...change } }))])
     assert.equal((await set(extra)).error.code, 'unavailable')
-  for (const mode of [null, false, 'profile', undefined, ['all']])
+  for (const mode of [null, false, 'profile', 'global', 'off', undefined, ['all']])
     assert.equal((await set({ mode })).error.code, 'invalid_input')
   assert.equal((await set({ projectKey: 'other' })).error.code, 'invalid_input')
   for (const key of ['allowed', 'sessionAllowed'] as const) {
@@ -116,17 +116,17 @@ test('project mode requires a writable, bound project and refreshes other sessio
   assert.equal(sibling.context.projectMemoryMode, 'all')
   assert.ok(sibling.lease)
   const waiting = rpc('view', { sessionId: 'sibling', version: sibling.version, lease: sibling.lease })
-  assert.deepEqual(await set(), { ok: true, value: { projectMemoryMode: 'off' } })
+  assert.deepEqual(await set(), { ok: true, value: { projectMemoryMode: 'temporary' } })
   const updated = (await waiting).value
-  assert.equal(updated.context.projectMemoryMode, 'off')
+  assert.equal(updated.context.projectMemoryMode, 'temporary')
   assert.notEqual(updated.lease, sibling.lease)
   assert.notEqual(updated.version, sibling.version)
   assert.equal(updated.memoryEnabled, true)
-  assert.equal((await set({ mode: 'global' })).error.code, 'conflict')
-  assert.equal((await set({ mode: 'global', expectedContext: { ...expectedContext, projectMemoryMode: 'off' } })).ok, true)
+  assert.equal((await set({ mode: 'readonly' })).error.code, 'conflict')
+  assert.equal((await set({ mode: 'readonly', expectedContext: { ...expectedContext, projectMemoryMode: 'temporary' } })).ok, true)
   project.id = 'another'
   assert.equal((await rpc('view', { sessionId: 'root' })).value.context.projectMemoryMode, 'all')
-  assert.equal(store.projectMemoryMode('local'), 'global')
+  assert.equal(store.projectMemoryMode('local'), 'readonly')
   access.peer = { id: 'api', principal: { kind: 'owner' } }
   assert.equal((await post(method, payload)).status, 403)
 })
@@ -337,10 +337,10 @@ test('scoped pages renew without rebuilding, reauthorize every request and inval
   write(other, 'p', 3)
   const external = (await req(50, 5, changed.lease)).value
   assert.notEqual(external.lease, changed.lease)
-  other.setProjectMemoryMode('p', 'off')
+  other.setProjectMemoryMode('p', 'temporary')
   const paused = (await req(50, 5, external.lease)).value
   assert.notEqual(paused.lease, external.lease)
-  assert.equal(paused.context.projectMemoryMode, 'off')
+  assert.equal(paused.context.projectMemoryMode, 'temporary')
   assert.deepEqual((await req(0, 2, paused.lease)).value.result.rules, rules.slice(0, 2))
   assert.equal((await req(0, 51)).error.code, 'invalid_input')
   canReuse = false
@@ -362,7 +362,7 @@ test('the scoped manager returns one list projection and only the review choices
   let hasPending = true
   const { post } = browserFixture({
     domainOf: () => project,
-    store: { memoryEnabled: () => false, projectMemoryMode: () => 'global', inbox: (key: string, session: string) => {
+    store: { memoryEnabled: () => false, projectMemoryMode: () => 'readonly', inbox: (key: string, session: string) => {
       assert.deepEqual([key, session], [project.id, 'root'])
       return hasPending ? [pending] : []
     } },
@@ -374,7 +374,7 @@ test('the scoped manager returns one list projection and only the review choices
   const request = async (op: string, scope?: string) => (await (await post('manage', {
     sessionId: 'root', op, scope, args: { query: 'fact' }, details: true, expectedContext,
   })).json()).result
-  const context = { ...expectedContext, readOnly: false, projectMemoryMode: 'global', projectMemoryReadOnly: false }
+  const context = { ...expectedContext, readOnly: false, projectMemoryMode: 'readonly', projectMemoryReadOnly: false }
   assert.deepEqual((await (await post('context')).json()).result.value, context)
   const directoryEntry = async () => (await (await post('context', { sessionId: 'root', includePending: true })).json()).result.value
   assert.deepEqual(await directoryEntry(), { ...context, hasPending: true })

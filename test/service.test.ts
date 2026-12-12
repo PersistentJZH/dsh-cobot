@@ -104,6 +104,24 @@ test('chat suggests only this conversation’s pending items and keeps imported 
   assert.deepEqual(memory.view(agent, 'chat').conversationCards, [])
 })
 
+test('project mode gates manual additions in the originating project only', t => {
+  const { memory, d, agent, item, events, cwd, b } = fixture(t)
+  const commandId = 'remember-0'
+  events.push({ seq: 0, type: 'command/run', data: { commandId } })
+  const remember = () => memory.manual(agent, { turnId: 1, userAuthored: true, items: [ruleFields(item.action, item.action)] }, commandId)
+  for (const mode of ['readonly', 'temporary'] as const) {
+    memory.store.setProjectMemoryMode(d.id, mode)
+    assert.throws(remember, { code: 'project_memory_read_only' })
+    assert.throws(() => memory.fileImport(agent, 'all', commandId), { code: 'project_memory_read_only' })
+  }
+  assert.deepEqual(memory.store.list(d.id), [])
+  cwd.value = b
+  assert.equal(remember().status, 'saved')
+  cwd.value = d.cwd
+  memory.store.setProjectMemoryMode(d.id, 'all')
+  assert.equal(remember().status, 'saved')
+})
+
 test('remember checks conflict and duplicate candidates without loading the project inventory', t => {
   const { memory, d, agent, source, item, events } = fixture(t)
   memory.store.setMemoryEnabled(true)
@@ -403,7 +421,7 @@ test('the settings editor can replace a generated legacy sentence with its raw v
     action, subject:'self', kind:'preference', semanticTopic:'表达风格', slot:semanticSlot('global', '表达风格', 'self'),
     usage:'on_demand', when:'', exceptions:'', user_quote:'', paths:[], conflicts_with_repo_guidance:false,
   }).entries
-  memory.store.setProjectMemoryMode(d.id, 'off')
+  memory.store.setProjectMemoryMode(d.id, 'temporary')
   const changes = {action, when:'', exceptions:'', locale:'zh' as const}
   const result = await memory.manage(agent, 'revise', {...ref, ...changes})
   assert.equal(result.status, 'saved')
@@ -537,7 +555,7 @@ test('host read-only policy, delegated input and whole-message opt-out cannot cr
   assert.deepEqual(memory.view(agent).proposals, [])
 })
 
-test('project mode filters before budgeting, respects subagent scope and rechecks concurrent policy changes', t => {
+test('project modes respect subagent scope and recheck concurrent policy changes', t => {
   const {memory, agent, d, cwd, b, source, item} = fixture(t)
   const peer = new MemoryStore(memory.profile)
   try {
@@ -545,16 +563,17 @@ test('project mode filters before budgeting, respects subagent scope and recheck
     const personal = memory.store.commitManual(memory.personal.id, agent.id, {...source, seq:2}, {...item, when:'', action:'personal hint'}).entries[0]
     const child = {id:'child', session:{...agent.session, id:'child', header:{...agent.session.header, origin:'subagent'}}}
     assert.deepEqual(memory.index(child, d).included.map(r => r.id), [project.id])
-    peer.setProjectMemoryMode(d.id, 'global')
-    assert.deepEqual(memory.index(child, d).included, [])
-    assert.deepEqual(memory.index(agent, d).included.map(r => r.id), [personal.id])
+    peer.setProjectMemoryMode(d.id, 'readonly')
+    assert.deepEqual(memory.index(child, d).included.map(r => r.id), [project.id])
+    assert.deepEqual(new Set(memory.index(agent, d).included.map(r => r.id)), new Set([personal.id, project.id]))
     const fn = memory.store.indexHeads.bind(memory.store)
     t.mock.method(memory.store, 'indexHeads', (id: string) => {
       const rows = fn(id)
-      peer.setProjectMemoryMode(d.id, 'off')
+      peer.setProjectMemoryMode(d.id, 'temporary')
       return rows
     }, {times:1})
     assert.equal(memory.index(agent, d, true).text, '')
+    assert.deepEqual(memory.index(child, d).included, [])
     cwd.value = b
     assert.match(memory.index(agent, memory.domain(agent)!, true).text, /personal hint/)
     cwd.value = d.cwd

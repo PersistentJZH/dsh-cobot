@@ -424,23 +424,39 @@ test('failed rewordings of one claim stop spending model calls while another cla
   assert.equal(f.calls.length, 5)
 })
 
-test('paused recall still accepts automatic writes but does not expose the value through save or duplicate receipts', async t => {
+test('read-only and temporary projects skip global and project writes and do not backfill after resuming', async t => {
   const quote = 'My name is Ada.'
   const item = name(quote, 'Ada')
   const f = fixture(t, () => [{index:0, decision:'create', kind:'fact', topic:item.topic, owner:'speaker', action:'Ada'}])
   const project = f.memory.rootDomain(f.agent)
-  f.memory.store.setProjectMemoryMode(project.id, 'off')
-  await f.say(quote)
-  for (const status of ['saved', 'duplicate']) {
-    const receipt = await f.submit([item])
-    assert.equal(receipt.status, status)
-    assert.deepEqual(receipt.confirmedIndices, [0])
-    assert.deepEqual(receipt.results[0].stored, {scope:'global', protected:true})
-    assert.doesNotMatch(JSON.stringify(receipt), /Ada/)
+  for (const mode of ['readonly', 'temporary'] as const) {
+    f.memory.store.setProjectMemoryMode(project.id, mode)
+    await f.say(quote)
+    const items = [item, {...item, scope:'project'}]
+    assert.deepEqual((await f.submit(items)).confirmedIndices, [])
+    f.memory.store.setProjectMemoryMode(project.id, 'all')
+    assert.deepEqual((await f.submit(items)).confirmedIndices, [])
   }
-  assert.equal(f.memory.store.list(f.memory.personal.id)[0].action, 'Ada')
-  f.memory.store.setProjectMemoryMode(project.id, 'global')
+  assert.deepEqual(f.calls, [])
+  assert.deepEqual(f.memory.store.list(f.memory.personal.id), [])
+  assert.deepEqual(f.memory.store.list(project.id), [])
+  await f.say(quote)
   assert.equal((await f.submit([item])).results[0].stored.action, 'Ada')
+})
+
+test('switching away from normal during a foreground comparison invalidates the pending global write', async t => {
+  const quote = 'My name is Ada.'
+  const item = name(quote, 'Ada')
+  const f = fixture(t, () => {
+    const project = f.memory.rootDomain(f.agent)
+    f.memory.store.setProjectMemoryMode(project.id, 'readonly')
+    f.memory.store.setProjectMemoryMode(project.id, 'all')
+    return [{index:0, decision:'create', kind:'fact', topic:item.topic, owner:'speaker', action:'Ada'}]
+  })
+  await f.say(quote)
+  assert.deepEqual((await f.submit([item])).confirmedIndices, [])
+  assert.equal(f.calls.length, 1)
+  assert.deepEqual(f.memory.store.list(f.memory.personal.id), [])
 })
 
 test('a successful receipt still replays after further failed comparisons of the same evidence', async t => {

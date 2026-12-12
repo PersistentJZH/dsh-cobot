@@ -271,18 +271,32 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
           commands: { present: get('present').split(/\s+/u).filter(Boolean), absent: get('absent').split(/\s+/u).filter(Boolean) } } } : {}) }
       })
     }
-    function Card({ ctl, proposal, rules, memoryEnabled, scope, projectName, query, readOnly, announce }) {
+    function Card({ ctl, proposal, rules, memoryEnabled, projectMemoryMode, scope, projectName, query, readOnly, announce }) {
       const batch = proposal.items.length > 1
       const [seenRevision, setSeenRevision] = useState(proposal.revision)
       const changed = seenRevision !== proposal.revision
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState(null)
+      // A review can update existing memories, create new ones, or do both in a batch.
+      const [selection, setSelection] = useState(null)
+      const addsMemory = selection?.digest === proposal.digest ? selection.addsMemory :
+        proposal.items.some(item => !reviewBlocked(item) && !item.replace)
+      const saveBlocked = addsMemory && (!memoryEnabled || projectMemoryMode !== 'all')
+      function trackSelection(event) {
+        if (event.target.name !== 'selected' && !event.target.name.endsWith('-relationship')) return
+        const data = new FormData(event.currentTarget)
+        const addsMemory = data.getAll('selected').some(index => {
+          const relation = data.get(index + '-relationship')
+          return relation === 'coexist' || (!relation && !proposal.items[index].replace)
+        })
+        setSelection({ digest: proposal.digest, addsMemory })
+      }
       async function submit(event) {
         event.preventDefault()
         const form = event.currentTarget
         const reject = event.nativeEvent.submitter?.value === 'reject'
         const selections = reject ? [] : reviewRows(new FormData(form), proposal.items)
-        if (!reject && changed) return
+        if (!reject && (changed || saveBlocked)) return
         if (!reject && selections.length === 0) { setError({ message: t('review.empty') }); return }
         if (busy || readOnly) return
         setBusy(true)
@@ -297,18 +311,18 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
           setError({ message: uiError(e), code })
         } finally { setBusy(false); ctl.refresh() }
       }
-      return h('form', { onSubmit: submit, tabIndex: -1, 'aria-label': t('review.title'), 'data-memory-card': proposal.id },
+      return h('form', { onSubmit: submit, onChange: trackSelection, tabIndex: -1, 'aria-label': t('review.title'), 'data-memory-card': proposal.id },
         batch && h('div', { className: 'dpm-review-batch' },
           h('p', { className: 'dpm-meta' }, h(ScopeLabel, { scope, projectName })),
           h('p', null, t('review.batchHint'))),
-        memoryEnabled === false && h('p', { role: 'note' }, t('review.enable')),
+        saveBlocked && h('p', { role: 'note' }, t(memoryEnabled ? 'error.project_memory_read_only' : 'review.enable')),
         changed && h('p', { role: 'alert' }, t('review.changed'), ' ',
           h('button', { type: 'button', onClick: () => setSeenRevision(proposal.revision) }, t('review.checked'))),
         proposal.items.map((item, index) => h(Row, { key: proposal.digest + ':' + index, index, item,
           rules, source: proposal.source, batch, scope, projectName, query, readOnly: readOnly || busy, error })),
         error && h('p', { role: 'alert' }, error.message),
         h('footer', { className: 'dpm-actions dpm-review-actions' },
-          h('button', { type: 'submit', value: 'accept', disabled: readOnly || busy || changed || proposal.items.every(reviewBlocked) },
+          h('button', { type: 'submit', value: 'accept', disabled: readOnly || busy || changed || saveBlocked || proposal.items.every(reviewBlocked) },
             t(batch ? 'review.confirmBatch' : 'review.confirm')),
           h('button', { type: 'submit', formNoValidate: true, value: 'reject', disabled: readOnly || busy },
             t(batch ? 'review.rejectBatch' : 'review.reject'))))
@@ -336,7 +350,7 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
       }, message, ' · ', h('span', null, t('review.hintOpen'))) :
         h('span', { className: 'dpm-review-hint' }, message, ' · ', t('review.hintPath'))
     }
-    const projectModes = ['all', 'global', 'off']
+    const projectModes = ['all', 'readonly', 'temporary']
     function projectModeDisabled({ memoryEnabled, context }) {
       return !memoryEnabled || context.readOnly || context.projectMemoryReadOnly
     }
@@ -353,64 +367,54 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
         throw error
       }
     }
-    function registerMemoryMenu(host, openHandoff) {
-      function menuIcon(name, render) {
-        const key = section + '.' + name
-        host.slots.inject('contextMenu.icon', () => host.slots.register({ name: 'contextMenu.icon', key }, render))
-        return { key }
-      }
-      const logo = menuIcon('logo', () => h(MemoryBondLogo, { size: 16 }))
-      const handoff = menuIcon('handoff', () => backupIcon('handoff', 16))
-      const manage = menuIcon('manage', () => backupIcon('settings', 16))
-      // DSH supplies the focusable menu item. Keep the indicator non-interactive.
-      function modeIndicator(selected) {
-        return h('span', {
-          role: 'img', title: t('projectMode.menuScope'), style: { display: 'inline-flex' },
-          'aria-label': selected ? t('projectMode.current') : t('projectMode.menuScope'),
-          'data-project-memory-current': selected || undefined,
-        }, h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', 'aria-hidden': true, focusable: false },
-          h('circle', { cx: 8, cy: 8, r: 6, fill: 'none', stroke: 'currentColor', strokeWidth: 1.25,
-            opacity: selected ? 1 : 0.5 }),
-          selected && h('circle', { cx: 8, cy: 8, r: 3, fill: 'currentColor' })))
-      }
-      const selected = menuIcon('current', () => modeIndicator(true))
-      const unselected = menuIcon('choice', () => modeIndicator(false))
-      function sessionController(sessionId) {
-        const session = host.sessions.list.getSnapshot().byId[sessionId]
-        return session && session.origin !== 'subagent' ? controllerFor(sessionId) : null
-      }
-      host.effect(() => host.contextMenus.register({
-        id: section, target: 'sessionHeader', order: 350,
-        observe: ({ sessionId }) => [host.locale, host.sessions.list, sessionController(sessionId)].filter(Boolean),
-        resolve: ({ sessionId }) => {
-          const ctl = sessionController(sessionId)
-          if (!ctl) return []
-          const children = [{ id: 'handoff', label: t('handoff.menu'), icon: handoff, run: () => openHandoff(sessionId) }]
-          const view = ctl.getSnapshot()
-          if (view.ready && view.context?.projectKey) {
-            const current = view.context.projectMemoryMode ?? 'all'
-            for (const mode of projectModes) children.push({
-              id: mode, label: t('projectMode.menu.' + mode), disabled: projectModeDisabled(view),
-              separatorBefore: mode === projectModes[0], icon: mode === current ? selected : unselected,
-              run: () => changeProjectMode(ctl, view, mode), failureLabel: t('projectMode.failed'),
-            })
-          }
-          const openSettings = memorySettingsOpener()
-          if (openSettings) children.push({
-            id: 'manage', label: t('projectMode.menu.manage'), icon: manage, separatorBefore: true, run: () => openSettings(),
-          })
-          return [{ id: 'memory', label: 'Memory Bond', icon: logo, children }]
-        },
-      }))
+    function modeIndicator(selected) {
+      return h('span', {
+        'aria-hidden': true, 'data-project-memory-current': selected || undefined,
+      }, h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', focusable: false },
+        h('circle', { cx: 8, cy: 8, r: 6, fill: 'none', stroke: 'currentColor', strokeWidth: 1.25,
+          opacity: selected ? 1 : 0.5 }),
+        selected && h('circle', { cx: 8, cy: 8, r: 3, fill: 'currentColor' })))
     }
-    function ProjectMemoryNotice({ ctl, sessionId }) {
+    function MemoryToolbar({ ctl, sessionId, openHandoff, notify }) {
       const view = useSyncExternalStore(ctl.subscribe, ctl.getSnapshot)
-      const context = view.context
-      if (!view.ready || !view.memoryEnabled || !context?.projectKey ||
-          !['global', 'off'].includes(context.projectMemoryMode)) return null
-      return h(ProjectMemoryMode, { key: JSON.stringify([sessionId, context.projectKey, context.cwd]), ctl, view, dock: true })
+      const trigger = React.useRef(null)
+      const [saving, setSaving] = useState(false)
+      const session = ctx.sessions.list.getSnapshot().byId[sessionId]
+      if (!session || session.origin === 'subagent' || !view.ready || !view.context.projectKey) return null
+      const { context, memoryEnabled } = view
+      const mode = context.projectMemoryMode ?? 'all'
+      const state = memoryEnabled ? mode : 'disabled'
+      const label = t('projectMode.toolbar.' + state)
+      const name = 'Memory Bond · ' + (memoryEnabled ? t('projectMode.' + mode) : label)
+      const hint = memoryEnabled ? t('projectMode.description.' + mode) + '\n' + t('projectMode.menuScope')
+        : t('projectMode.toolbar.disabledHint')
+      const actions = [
+        { label: t('handoff.menu'), icon: backupIcon('handoff', 16), run: () => openHandoff(sessionId) },
+      ]
+      async function select(next) {
+        if (saving || mode === next) return
+        setSaving(true)
+        try { await changeProjectMode(ctl, view, next) }
+        catch { notify(t('projectMode.failed')) }
+        finally { setSaving(false) }
+      }
+      for (const value of projectModes) actions.push({
+        label: t('projectMode.' + value), icon: modeIndicator(value === mode),
+        description: t('projectMode.description.' + value), title: t('projectMode.menuScope'),
+        checked: value === mode, disabled: saving || projectModeDisabled(view),
+        separatorBefore: value === projectModes[0], run: () => select(value),
+      })
+      return h(ActionMenu, {
+        key: JSON.stringify([sessionId, context.projectKey, context.cwd]), trigger, actions, above: true,
+        menuClass: 'dpm-toolbar-menu',
+        button: { className: 'dpm-memory-trigger', 'data-memory-toolbar': state, title: name + '\n' + hint,
+          'aria-label': name, 'aria-description': hint, 'aria-busy': saving },
+      },
+        h(MemoryBondLogo, { size: 16 }),
+        h('span', { 'data-memory-toolbar-label': true }, label),
+        h('span', { className: 'dpm-memory-chevron', 'aria-hidden': true }, backupIcon('chevron', 14)))
     }
-    function ProjectMemoryMode({ ctl, view, dock }) {
+    function ProjectMemoryMode({ ctl, view }) {
       const { context, memoryEnabled } = view
       const mode = context.projectMemoryMode ?? 'all'
       const [saving, setSaving] = useState(false)
@@ -426,13 +430,6 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
           setError(t('settings.saveFailed', { setting: t('projectMode.title'), reason: uiError(e) }))
         } finally { setSaving(false) }
       }
-      if (dock) return h('div', { className: 'dpm-project-notice', 'data-project-memory-notice': mode },
-        h('div', { role: 'status' }, h(MemoryBondLogo, { size: 16 }),
-          h('span', { title: t('projectMode.description.' + mode) }, t('projectMode.notice.' + mode)),
-          !disabled && h('button', { type: 'button', 'data-project-memory-restore': true, disabled: saving,
-            title: t('projectMode.restoreHint'), onClick: () => change('all') },
-            t(saving ? 'settings.saving' : 'projectMode.restore'))),
-        error && h('div', { role: 'alert' }, error))
       return h('div', { className: 'dpm-project-mode' },
         h('div', { className: 'dpm-project-choice' },
           h('span', { className: 'dpm-setting-title' }, t('projectMode.title')),
@@ -441,7 +438,8 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
               'data-project-memory-mode': value, 'aria-pressed': mode === value, disabled: disabled || saving,
               onClick: () => change(value) }, t('projectMode.' + value))))),
         h('p', { className: 'dpm-setting-desc', role: 'status' },
-          t(!memoryEnabled ? 'projectMode.disabled' : saving ? 'settings.saving' : 'projectMode.description.' + mode)),
+          !memoryEnabled ? t('projectMode.disabled') : saving ? t('settings.saving') :
+            [t('projectMode.description.' + mode), t('projectMode.menuScope')].join(' · ')),
         memoryEnabled && context.projectMemoryReadOnly && !context.readOnly &&
           h('p', { className: 'dpm-setting-desc' }, t('settings.readOnly')),
         error && h('p', { role: 'alert' }, error))
@@ -465,33 +463,51 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
         button.dpm-review-hint {border:0;background:none;padding:4px 6px;border-radius:4px;cursor:pointer}
         .dpm-review-hint span {text-decoration:underline;text-underline-offset:3px}
         .dpm-review-hint:focus-visible {outline:2px solid currentColor}
-        .dpm-project-notice {
-          --notice-line:var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 12%,transparent));
-          inline-size:fit-content;max-inline-size:min(100%,36rem);min-inline-size:0;margin-inline:auto;
-          color:var(--dsw-alias-label-secondary,CanvasText);font:inherit;font-size:12px;line-height:1.5;overflow-wrap:anywhere;
-          -webkit-app-region:no-drag;
+        .dpm-memory-trigger {
+          display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;box-sizing:border-box;
+          height:28px;padding:0 4px 0 8px;border:0;border-radius:var(--dsw-radius-sm,8px);
+          background:transparent;color:var(--dsw-alias-label-secondary,CanvasText);font:inherit;
+          font-size:13px;line-height:20px;font-weight:500;white-space:nowrap;cursor:pointer;-webkit-app-region:no-drag;
         }
-        .dpm-project-notice [role=status] {
-          display:flex;align-items:center;justify-content:center;gap:6px;box-sizing:border-box;
-          inline-size:fit-content;max-inline-size:100%;min-block-size:30px;margin-inline:auto;
-          padding:2px 10px;border:var(--dsh-hairline-width,1px) solid var(--notice-line);border-radius:16px;
-          background:var(--dsw-alias-bg-module-platform,color-mix(in srgb,CanvasText 4%,Canvas));
-        }
-        .dpm-project-notice svg {flex:none}
-        .dpm-project-notice button {
-          position:relative;flex:none;margin-inline:3px -6px;padding:3px 7px;
-          color:var(--dsw-alias-label-primary,CanvasText);font:inherit;font-weight:500;
-          border:0;border-radius:12px;background:none;cursor:pointer;
-        }
-        .dpm-project-notice button::before {
-          content:"";position:absolute;inset-inline-start:-2px;inset-block:25%;width:1px;background:var(--notice-line);
-        }
-        .dpm-project-notice button:enabled:hover {
+        .dpm-memory-trigger:hover,.dpm-memory-trigger[aria-expanded=true],.dpm-toolbar-menu button:enabled:hover,
+        .dpm-toolbar-menu button:focus-visible {
           background:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,CanvasText 7%,transparent));
         }
-        .dpm-project-notice button:focus-visible {outline:2px solid currentColor}
-        .dpm-project-notice button:disabled {opacity:.5;cursor:progress}
-        .dpm-project-notice [role=alert] {margin-block-start:4px;text-align:center}
+        .dpm-memory-trigger:focus-visible,.dpm-toolbar-menu button:focus-visible {
+          outline:2px solid var(--dsw-focus-ring-color,currentColor);outline-offset:-2px;
+        }
+        .dpm-memory-chevron {
+          display:inline-flex;transform:rotate(90deg);color:var(--dsw-alias-label-caption,GrayText);
+        }
+        .dpm-memory-trigger[aria-expanded=true] .dpm-memory-chevron {transform:rotate(-90deg)}
+        @container (max-width:460px) {
+          .dpm-memory-trigger {width:28px;padding:0}
+          .dpm-memory-trigger [data-memory-toolbar-label],.dpm-memory-chevron {display:none}
+        }
+        .dpm-toolbar-menu {
+          --memory-divider:var(--dsh-hairline-width,1px) solid var(--dsw-alias-border-l2,color-mix(in srgb,CanvasText 12%,transparent));
+          position:fixed;inset:auto;margin:0;box-sizing:border-box;inline-size:max-content;
+          min-inline-size:min(10.25rem,calc(100vw - 16px));max-inline-size:calc(100vw - 16px);max-block-size:80vh;overflow:auto;
+          padding:4px;border:var(--memory-divider);border-radius:var(--dsw-radius-md,12px);
+          box-shadow:0 4px 24px rgb(0 0 0 / .10),0 1px 4px rgb(0 0 0 / .04);
+          background:var(--dsw-alias-bg-layer-2,Canvas);color:var(--dsw-alias-label-primary,CanvasText);
+          font:inherit;font-size:13px;line-height:20px;-webkit-app-region:no-drag;
+        }
+        @supports (position-area:block-start span-inline-end) {
+          .dpm-toolbar-menu {position-area:block-start span-inline-end;justify-self:start;margin-block:6px;
+            max-block-size:min(80vh,calc(100% - 12px));position-try-fallbacks:flip-inline,flip-block,flip-block flip-inline}
+        }
+        .dpm-toolbar-menu button {
+          display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-height:34px;
+          padding:6px 10px;border:0;border-radius:var(--dsw-radius-sm,8px);background:transparent;
+          color:inherit;font:inherit;text-align:start;cursor:pointer;
+        }
+        .dpm-toolbar-menu button:disabled {color:var(--dsw-alias-label-dimmed,GrayText);cursor:default}
+        .dpm-toolbar-menu button>span {display:inline-flex;flex-direction:column}
+        .dpm-toolbar-menu small {font-size:12px;line-height:17px}
+        .dpm-toolbar-menu button:enabled small {color:var(--dsw-alias-label-secondary,GrayText)}
+        .dpm-toolbar-menu svg {flex:none}
+        .dpm-toolbar-menu hr {margin:3px 8px;border:0;border-block-start:var(--memory-divider)}
         .dpm-turn-panel {
           --turn-ink: var(--dsw-alias-label-primary, CanvasText);
           --turn-muted: var(--dsw-alias-label-secondary, GrayText);
@@ -826,8 +842,7 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
       return h('span', { className: 'dpm-icon dpm-icon-' + name, 'aria-hidden': true })
     }
     const backupPaths = {
-      handoff: 'M4 19v-4a7 7 0 0 1 7-7h9m-5-5 5 5-5 5',
-      settings: 'M10 1.8h4L14.5 4l2.6 1.5 2.2-.7 2 3.5-1.7 1.6v4.2l1.7 1.6-2 3.5-2.2-.7-2.6 1.5-.5 2.2h-4L9.5 20l-2.6-1.5-2.2.7-2-3.5 1.7-1.6V9.9L2.7 8.3l2-3.5 2.2.7L9.5 4Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0',
+      handoff: 'M3 7h18m-4-4 4 4-4 4 M21 17H3m4-4-4 4 4 4',
       history: 'M3.5 10a8.5 8.5 0 1 1 .6 6 M3 4v6h6 M12 7v5l3 2',
       calendar: 'M5 5h14a1 1 0 0 1 1 1v14H4V6a1 1 0 0 1 1-1z M4 10h16 M8 3v4 M16 3v4 M8 14h3 M8 17h6',
       folder: 'M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
@@ -1611,12 +1626,13 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
           open && sourceRevisions?.map(sourceRev => h(VersionSource, { key: rule.rev + '/' + sourceRev,
             ctl, rule, sourceRev, single: sourceRevisions.length === 1, usageToggle: toggle }))))
     }
-    function RowMenu({ disabled, actions, trigger }) {
+    // Both menus use a top-layer popover, outside the scroll and clipping of their parents.
+    function ActionMenu({ actions, trigger, button, children, menuClass, above = false }) {
       const id = React.useId()
       const menu = React.useRef(null)
       const openAtEnd = React.useRef(false)
       const [open, setOpen] = useState(false)
-      const items = () => Array.from(menu.current.querySelectorAll('[role=menuitem]:enabled'))
+      const items = () => Array.from(menu.current.querySelectorAll('button:enabled'))
       useEffect(() => {
         const list = menu.current
         function opening(event) {
@@ -1631,15 +1647,18 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
           setOpen(showing)
           if (!showing) return
           const rect = trigger.current.getBoundingClientRect()
-          const below = innerHeight - rect.bottom - 8
+          const spaceBelow = innerHeight - rect.bottom - 8
+          const spaceAbove = rect.top - 8
           if (CSS.supports('position-area:block-end span-inline-start')) {
-            list.style.positionTryOrder = below >= list.scrollHeight + 2 ? 'normal' : 'most-block-size'
+            const available = above ? spaceAbove : spaceBelow
+            list.style.positionTryOrder = available >= list.scrollHeight + 2 ? 'normal' : 'most-block-size'
           } else {
             list.style.maxHeight = ''
-            const above = rect.top - 8
-            const openAbove = below < list.offsetHeight && above > below
-            list.style.maxHeight = Math.max(1, Math.min(list.offsetHeight, openAbove ? above : below)) + 'px'
-            list.style.left = Math.max(4, Math.min(innerWidth - list.offsetWidth - 4, rect.right - list.offsetWidth)) + 'px'
+            const openAbove = above ? spaceAbove >= list.offsetHeight || spaceAbove > spaceBelow
+              : spaceBelow < list.offsetHeight && spaceAbove > spaceBelow
+            list.style.maxHeight = Math.max(1, Math.min(list.offsetHeight, openAbove ? spaceAbove : spaceBelow)) + 'px'
+            const left = above ? rect.left : rect.right - list.offsetWidth
+            list.style.left = Math.max(4, Math.min(innerWidth - list.offsetWidth - 4, left)) + 'px'
             list.style.top = (openAbove ? rect.top - list.offsetHeight - 4 : rect.bottom + 4) + 'px'
           }
         }
@@ -1649,7 +1668,7 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
           list.removeEventListener('beforetoggle', opening)
           list.removeEventListener('toggle', toggled)
         }
-      }, [])
+      }, [above])
       function close() {
         menu.current.hidePopover()
         trigger.current.focus({ preventScroll: true })
@@ -1675,20 +1694,24 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
         event.stopPropagation()
       }
       return h(React.Fragment, null,
-        h('button', { type: 'button', ref: trigger, className: 'dpm-tool dpm-row-menu-trigger', disabled,
-          popoverTarget: id, title: t('more'), 'aria-label': t('more'), 'aria-haspopup': 'menu', 'aria-controls': id,
+        h('button', { type: 'button', ref: trigger, ...button,
+          popoverTarget: id, 'aria-haspopup': 'menu', 'aria-controls': id,
           'aria-expanded': open, onKeyDown: event => {
             if (event.key === 'Escape' && menu.current.matches(':popover-open')) return navigate(event)
             if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
             event.preventDefault()
             openAtEnd.current = event.key === 'ArrowUp'
             if (!menu.current.matches(':popover-open')) trigger.current.click()
-          } }, memoryIcon('more')),
-        h('div', { id, ref: menu, role: 'menu', 'aria-label': t('more'), popover: 'auto', className: 'dpm-row-menu',
-          onKeyDown: navigate }, actions.map(({ label, run, danger }, index) =>
+          } }, children),
+        h('div', { id, ref: menu, role: 'menu', 'aria-label': button['aria-label'], popover: 'auto', className: menuClass,
+          onKeyDown: navigate }, actions.map(({ label, run, danger, separatorBefore, icon, checked, disabled, description, title }, index) =>
           h(React.Fragment, { key: label },
-            danger && index > 0 && !actions[index - 1].danger && h('hr', { role: 'separator' }),
-            h('button', { type: 'button', role: 'menuitem', tabIndex: -1, 'data-destructive': danger || undefined, onClick: () => { close(); run() } }, label)))))
+            (separatorBefore || (danger && index > 0 && !actions[index - 1].danger)) && h('hr', { role: 'separator' }),
+            h('button', { type: 'button', role: checked === undefined ? 'menuitem' : 'menuitemradio',
+              'aria-checked': checked, disabled, tabIndex: -1, 'data-destructive': danger || undefined, title,
+              'aria-label': description && label, 'aria-description': description && description + ' ' + title,
+              onClick: () => { close(); run() } }, icon,
+              description ? h('span', null, label, h('small', null, description)) : label)))))
     }
     function ScopeLabel({ scope, projectName }) {
       const label = scope === 'profile' ? t('scope.rowGlobal')
@@ -1809,7 +1832,7 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
       const title = (withheld ? rule.action : memoryStatement(rule, t('language'))) ||
         t(rule.scope === 'profile' ? 'withheld.profile' : 'withheld.project', { kind: kind || t('memory') })
       const detail = { ...rule, ...source?.result }
-      const paused = scope === 'project' && rule.kind !== 'guard' && ['global', 'off'].includes(renewal.projectMemoryMode)
+      const paused = scope === 'project' && rule.kind !== 'guard' && renewal.projectMemoryMode === 'temporary'
       const usageLabel = paused ? t('projectMode.paused') : onDemand ? (rule.kind === 'fact' ? '' : t('usage.onDemand')) : t('usage.proactive')
       const meta = withheld ? rule.reasonText || t('reason.unavailable') : [kind, usageLabel,
         rule.pinned && !onDemand ? t('pinned') : ''].filter(Boolean).join(' · ')
@@ -1828,7 +1851,9 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
               h('span', { id: detailsId + '-title', className: 'dpm-text' }, highlight(title, query)),
               h('span', { id: detailsId + '-meta', className: 'dpm-meta dpm-scope-meta' },
                 h(ScopeLabel, { scope, projectName }), meta && ' · ', meta))),
-          !readOnly && h(RowMenu, { disabled: busy || Boolean(panel), actions, trigger: menuTrigger })),
+          !readOnly && h(ActionMenu, { actions, trigger: menuTrigger, menuClass: 'dpm-row-menu',
+            button: { className: 'dpm-tool dpm-row-menu-trigger', disabled: busy || Boolean(panel),
+              title: t('more'), 'aria-label': t('more') } }, memoryIcon('more'))),
         expanded && h('div', { id: detailsId, className: 'dpm-row-detail',
           onKeyDown: event => {
             if (!panel || event.key !== 'Escape') return
@@ -2193,7 +2218,7 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
             h('span', { className: 'dpm-spinner', 'aria-hidden': true }), t('loading')),
           h(Section, { title: t('section.pending'), items: pending, count: pending.reduce((n, row) => n + row.item.items.length, 0),
             render: ({ owner, item: proposal }) => h('li', { className: 'dpm-pending', key: owner.key + proposal.id },
-              h(Card, { ctl: owner.ctl, proposal, rules: owner.reviewRules, memoryEnabled: owner.memoryEnabled,
+              h(Card, { ctl: owner.ctl, proposal, rules: owner.reviewRules, memoryEnabled: owner.memoryEnabled, projectMemoryMode: owner.projectMemoryMode,
                 scope: owner.scope, projectName: owner.projectName, query: text, readOnly: owner.readOnly, announce })) }),
           h(Section, { label: t('scope.' + name), items: rows, render: entry => renderRule(entry) }),
           h(Section, { title: t('section.duplicates'), items: suggestions, render: ({ owner, item: pair }) => h(SuggestionRow, {
@@ -3490,11 +3515,11 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
     ctx.inject(['contextMenus', 'conversation'], host => {
       const openHandoff = registerHandoffs(host, React, controllerFor, t, uiError, sourceLinkState, subscribeSourceLinks,
         backupIcon, MemoryBondLogo, ActionDialog, handoffStyles)
-      registerMemoryMenu(host, openHandoff)
+      host.slots.inject('conversation.input.left', () => host.slots.register({
+        name: 'conversation.input.left', id: 'dsh-memory-bond/toolbar', order: 30, locale: section,
+        inject: sessionId => ({ ...inject(sessionId), openHandoff, notify: text => host.contextMenus.notify(text) }),
+      }, MemoryToolbar))
     })
-    ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
-      name: 'conversation.input.dock', id: 'dsh-memory-bond/project-mode', order: 30, inject, locale: section,
-    }, ProjectMemoryNotice))
     for (const [name, id, component] of [
       ['conversation.chat.turnTail', 'dsh-memory-bond/review', Tail],
       ['conversation.session.header.utilities', 'dsh-memory-bond/inbox', Inbox],

@@ -29,7 +29,7 @@ function accept(store: MemoryStore,p: Proposal) {
   return store.review(domain,session,p.id,p.revision,p.digest,p.items.map((_,index) => ({index})))
 }
 
-test('project read modes persist per domain and invalidate stale reads without changing write consent or pending reviews', t => {
+test('project modes persist independently and leave profile consent and pending reviews intact', t => {
   const {store,profile} = setup(t)
   const other = new MemoryStore(profile)
   t.after(() => other.close())
@@ -38,29 +38,61 @@ test('project read modes persist per domain and invalidate stale reads without c
   const stamp = store.uiChangeStamp([domain])
   const otherStamp = store.uiChangeStamp(['another'])
   assert.deepEqual(store.projectMemoryState(domain), {mode:'all',generation:0})
-  assert.throws(() => store.setProjectMemoryMode('profile:personal','off'), hasCode('invalid_scope'))
-  assert.throws(() => store.setProjectMemoryMode('', 'global'), hasCode('invalid_scope'))
-  assert.throws(() => store.setProjectMemoryMode(domain,'invalid' as never), hasCode('invalid_input'))
-  store.setProjectMemoryMode(domain,'global')
+  assert.throws(() => store.setProjectMemoryMode('profile:personal','temporary'), hasCode('invalid_scope'))
+  assert.throws(() => store.setProjectMemoryMode('', 'readonly'), hasCode('invalid_scope'))
+  for (const mode of ['invalid', 'global', 'off'])
+    assert.throws(() => store.setProjectMemoryMode(domain,mode as never), hasCode('invalid_input'))
+  store.setProjectMemoryMode(domain,'readonly')
   assert.notEqual(store.uiChangeStamp([domain]), stamp)
   assert.equal(store.uiChangeStamp(['another']), otherStamp)
-  assert.deepEqual(other.projectMemoryState(domain), {mode:'global',generation:1})
-  other.setProjectMemoryMode(domain,'global')
+  assert.deepEqual(other.projectMemoryState(domain), {mode:'readonly',generation:1})
+  other.setProjectMemoryMode(domain,'readonly')
   assert.equal(store.projectMemoryState(domain).generation, 1)
-  assert.throws(() => store.setProjectMemoryMode(domain,'off','all'), hasCode('conflict'))
-  other.setProjectMemoryMode(domain,'off','global')
+  assert.throws(() => store.setProjectMemoryMode(domain,'temporary','all'), hasCode('conflict'))
+  other.setProjectMemoryMode(domain,'temporary','readonly')
   assert.equal(store.projectMemoryMode('another'), 'all')
   assert.equal(store.enabledGeneration(), consent)
-  const [ref] = accept(store,pending).entries
-  assert.equal(store.read(domain,ref.id)?.action, rc.action)
+  assert.throws(() => accept(store,pending), hasCode('project_memory_read_only'))
+  assert.equal(store.proposal(domain, session, pending.id)?.state, 'pending')
   const reopened = new MemoryStore(profile)
   t.after(() => reopened.close())
-  assert.deepEqual(reopened.projectMemoryState(domain), {mode:'off',generation:2})
+  assert.deepEqual(reopened.projectMemoryState(domain), {mode:'temporary',generation:2})
   reopened.setMemoryEnabled(false)
   reopened.setMemoryEnabled(true)
-  assert.equal(store.projectMemoryMode(domain), 'off')
+  assert.equal(store.projectMemoryMode(domain), 'temporary')
   reopened.setProjectMemoryMode(domain,'all')
   assert.deepEqual(store.projectMemoryState(domain), {mode:'all',generation:3})
+  const [ref] = accept(store,pending).entries
+  assert.equal(store.read(domain,ref.id)?.action, rc.action)
+})
+
+test('project mode is checked at commit for new memories and late profile preference workers', t => {
+  const { store, profile } = setup(t)
+  const peer = new MemoryStore(profile)
+  t.after(() => peer.close())
+  const pending = store.propose(domain, session, source, [night])
+  const manual = { ...source, origin: 'manual' as const }
+  const [existing] = store.commitManual(domain, session, manual, rc).entries
+  const project = { id: domain, generation: store.projectMemoryState(domain).generation }
+  const savePreference = () => store.saveAutomatic('profile:personal', session, manual, [night],
+    undefined, undefined, undefined, project)
+  for (const mode of ['readonly', 'temporary'] as const) {
+    peer.setProjectMemoryMode(domain, mode)
+    assert.throws(() => store.commitManual(domain, session, manual, night), hasCode('project_memory_read_only'))
+    assert.throws(() => store.propose(domain, session, { ...source, seq: 8 }, [night]), hasCode('project_memory_read_only'))
+    assert.throws(() => store.saveAutomatic(domain, session, manual, [night]), hasCode('project_memory_read_only'))
+    assert.throws(savePreference, hasCode('project_memory_read_only'))
+  }
+  assert.equal(store.review(domain, session, pending.id, pending.revision, pending.digest, []).state, 'rejected')
+  const edited = store.commitManual(domain, session, manual, { ...rc, action: 'edit existing' }, existing)
+  assert.equal(edited.entries[0].id, existing.id)
+  assert.equal(store.list(domain).length, 1)
+  assert.equal(store.saveAutomatic('another', session, manual, [night]).state, 'saved')
+  peer.setProjectMemoryMode(domain, 'all')
+  assert.equal(savePreference().state, 'stale')
+  assert.deepEqual(store.list('profile:personal'), [])
+  project.generation = store.projectMemoryState(domain).generation
+  assert.equal(savePreference().state, 'saved')
 })
 
 test('paused memory preserves pending decisions, allows rejection and edits, and discards stale automatic workers', t => {
@@ -83,7 +115,7 @@ test('paused memory preserves pending decisions, allows rejection and edits, and
   assert.equal(other.list(domain).length, 1)
 })
 
-test('opening an existing v4 profile enables one-time feedback and keeps project recall on by default', t => {
+test('opening an existing v4 profile enables one-time feedback and uses normal mode by default', t => {
   const profile = tempDirectory('dsh-memory-upgrade-')
   const observed = { ...source, origin: 'user' as const }
   const item = { ...rc, evidence: { seq: source.seq, start: 0, end: rc.user_quote.length } }
@@ -99,11 +131,41 @@ test('opening an existing v4 profile enables one-time feedback and keeps project
   const upgraded = new MemoryStore(profile)
   t.after(() => upgraded.close())
   assert.deepEqual(upgraded.projectMemoryState(domain), { mode: 'all', generation: 0 })
-  upgraded.setProjectMemoryMode(domain, 'off')
-  assert.equal(upgraded.projectMemoryMode(domain), 'off')
+  upgraded.setProjectMemoryMode(domain, 'temporary')
+  assert.equal(upgraded.projectMemoryMode(domain), 'temporary')
   assert.equal(upgraded.read(domain, ref.id)?.action, item.action)
   assert.equal(upgraded.undoAutomatic(domain, session, ref, observed.storeId).status, 'revoked')
+  upgraded.setProjectMemoryMode(domain, 'all')
   assert.equal(upgraded.saveAutomatic(domain, session, observed, [item]).state, 'stale')
+})
+
+test('legacy project settings migrate once, preserving memories and keeping paused projects private', t => {
+  const profile = tempDirectory('dsh-memory-modes-upgrade-')
+  const original = new MemoryStore(profile)
+  const [ref] = accept(original, original.propose(domain, session, source, [rc])).entries
+  original.close()
+  const previous = new DatabaseSync(join(profile, 'memory-bond', 'memory.sqlite'))
+  try {
+    previous.exec(`DROP TABLE project_memory_modes;
+      CREATE TABLE project_memory_modes (
+        domain TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK(mode IN ('all','global','off')),
+        generation INTEGER NOT NULL
+      ) WITHOUT ROWID;
+      INSERT INTO project_memory_modes VALUES ('aurora','global',1),('paused','off',3),('normal','all',2)`)
+  } finally {
+    previous.close()
+  }
+  const upgraded = new MemoryStore(profile)
+  t.after(() => upgraded.close())
+  assert.deepEqual(upgraded.projectMemoryState(domain), { mode: 'all', generation: 2 })
+  assert.deepEqual(upgraded.projectMemoryState('paused'), { mode: 'temporary', generation: 4 })
+  assert.deepEqual(upgraded.projectMemoryState('normal'), { mode: 'all', generation: 3 })
+  assert.equal(upgraded.read(domain, ref.id)?.action, rc.action)
+  upgraded.setProjectMemoryMode(domain, 'readonly')
+  const reopened = new MemoryStore(profile)
+  t.after(() => reopened.close())
+  assert.deepEqual(reopened.projectMemoryState(domain), { mode: 'readonly', generation: 3 })
+  assert.deepEqual(reopened.projectMemoryState('paused'), { mode: 'temporary', generation: 4 })
 })
 
 test('one-time feedback blocks overlapping evidence across reviews and scopes, leaving other clauses and later choices eligible', t => {
