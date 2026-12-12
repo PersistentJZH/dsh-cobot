@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { digest } from './domain.ts'
 import type { ImportFile } from './file-import.ts'
-import { StoreError, type DraftItem, type Proposal, type Ref, type Rule, type Source } from './store.ts'
+import { StoreError, type DraftItem, type Proposal, type Ref, type Rule, type Source, type WriteConsent } from './store.ts'
 
 export const fileImportSchema = `
   CREATE TABLE file_import_batches (
@@ -18,6 +18,7 @@ export const fileImportSchema = `
 `
 interface Operations {
   tx<T>(fn: () => T): T
+  requireNewMemory(domain: string, expected?: WriteConsent): void
   expire(domain: string): void
   list(domain: string): Rule[]
   create(domain: string, session: string, source: Source, item: DraftItem, idem: string): Proposal
@@ -50,9 +51,11 @@ export class FileImportStore {
         proposals: (JSON.parse(String(row.summary)) as BatchSummary).proposals.length, undone: row.undo !== null }))
   }
   stage(domain: string, source: Source, selection: string, files: Record<string, string>, skipped: number,
-    entries: {file: ImportFile; item: DraftItem}[], next?: string, staleImports = new Set<string>()): BatchSummary {
+    entries: {file: ImportFile; item: DraftItem}[], next?: string, staleImports = new Set<string>(),
+    expected?: WriteConsent): BatchSummary {
     const request = digest(JSON.stringify([source.storeId, source.sessionId, source.seq, selection]))
     return this.operations.tx(() => {
+      this.operations.requireNewMemory(domain, expected)
       const previous = this.db.prepare('SELECT summary FROM file_import_batches WHERE domain=? AND request=?').get(domain, request)
       if (previous) return JSON.parse(String(previous.summary))
       this.operations.expire(domain)

@@ -69,6 +69,7 @@
     "handoff.empty": "暂无已保存的交接卡。",
     "handoff.loading": "正在读取交接卡…",
     "handoff.received": "本轮输入中载入的交接卡",
+    "handoff.unconfirmed": "有 {count} 条所选约定的正文尚未确认送达模型。如需使用，请在正常或只读模式下重新载入完整交接卡，等待确认后再发送。",
     "handoff.projectRequired": "请在项目会话中交接任务。",
     "error.handoff_changed": "记忆模式、会话依据或代码位置已变化，请刷新并核对交接卡。",
     "error.handoff_notes_required": "交接卡需要任务目标和待完成的下一步。",

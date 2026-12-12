@@ -33,6 +33,9 @@ export const handoffSchema = `
     PRIMARY KEY(domain,session,stream,first_seq,digest),
     FOREIGN KEY(domain,id) REFERENCES handoff_cards(domain,id)
   );
+  CREATE TABLE IF NOT EXISTS handoff_ticket_order (
+    destination TEXT PRIMARY KEY, issued INTEGER NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0
+  );
   CREATE TABLE IF NOT EXISTS handoff_card_approvals (
     domain TEXT NOT NULL, session TEXT NOT NULL, stream TEXT NOT NULL, first_seq INTEGER NOT NULL,
     digest TEXT NOT NULL, id TEXT NOT NULL, agreements TEXT NOT NULL, generation INTEGER NOT NULL,
@@ -88,15 +91,30 @@ export class HandoffStore {
       return [...new Set(inputs.map(row => String(row.session)))]
     })
   }
-  signInput(scope: {domain:string; generation:number; session:string; stream:string; firstSeq:number; id:string; projectGeneration?:number}, digest: string, refs: Ref[]) {
+  // Two drafts can be loaded before the next session event. Order their
+  // tickets independently of the event cursor and RPC response order.
+  issueInput(domain: string, session: string, stream: string) {
+    const row = this.db.prepare(`INSERT INTO handoff_ticket_order(destination,issued) VALUES(?,1)
+      ON CONFLICT(destination) DO UPDATE SET issued=issued+1 RETURNING issued`)
+      .get(hash(JSON.stringify([domain, session, stream])))
+    return Number(row!.issued)
+  }
+  signInput(scope: {domain:string; generation:number; session:string; stream:string; firstSeq:number; id:string;
+    projectGeneration?:number; serial?:number}, digest: string, refs: Ref[]) {
     // A reconnect may start a new dispatcher. Keep its signing key with this profile's receipt ledger.
     const key = this.db.prepare('SELECT secret FROM handoff_receipt_key WHERE id=1').get()!.secret as Uint8Array
     return createHmac('sha256', key).update(JSON.stringify([scope, digest, refs])).digest('hex')
   }
   confirmInput(domain: string, session: string, stream: string, firstSeq: number, id: string, text: string, agreements: Ref[],
-    authorize: () => void, approval?: {generation:number; projectGeneration:number}) {
+    authorize: () => void, approval?: {generation:number; projectGeneration:number; serial:number}) {
     this.transaction(() => {
       authorize()
+      if (approval) {
+        const order = this.db.prepare(`UPDATE handoff_ticket_order SET confirmed=?
+          WHERE destination=? AND confirmed<=? AND issued>=?`)
+          .run(approval.serial, hash(JSON.stringify([domain, session, stream])), approval.serial, approval.serial)
+        if (!order.changes) throw new StoreError('handoff_changed')
+      }
       const digest = hash(text), refs = JSON.stringify(agreements)
       const inserted = this.db.prepare(`INSERT INTO handoff_card_inputs(domain,session,stream,first_seq,digest,chars,agreements,id)
         SELECT domain,?,?,?,?,?,?,id FROM handoff_cards WHERE domain=? AND id=? AND archived=0

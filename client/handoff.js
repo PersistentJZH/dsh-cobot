@@ -318,21 +318,27 @@ export function registerHandoffs(ctx, React, controllerFor, t, uiError, sourceLi
       const composerText = value.composerText ?? value.text
       const inComposer = applied && (!applied.text || applied.text === composerText) && state.getSnapshot().draft.includes(composerText)
       const renew = inComposer && applied.rejected
-      if (renew && autoLoad) throw Object.assign(Error(), {code:'handoff_draft_unconfirmed'})
+      if (autoLoad && applied?.rejected) throw Object.assign(Error(), {code:'handoff_draft_unconfirmed'})
       if (applied && (!inComposer || renew)) {
         // Check the original submission window before replacing its proof,
         // even when the same card is back in the composer.
         let recovery
         try { recovery = await rpc('confirm', {...applied.confirmation, submittedOnly:true}, signal) }
         catch (error) {
-          if (error.code === 'handoff_changed' && pendingInput(key) === applied) retainInput(key, null)
-          throw error
+          if (error.code !== 'handoff_changed') throw error
+          // Older tickets cannot prove their original profile generation after
+          // consent changes. An explicit retry can still confirm the intact draft.
+          if (!renew || applied.confirmation.ticket.generation !== undefined) {
+            if (pendingInput(key) === applied) retainInput(key, null)
+            throw error
+          }
         }
-        if (recovery.submitted) {
+        if (recovery?.submitted) {
           if (pendingInput(key) === applied) retainInput(key, null)
           if (!signal.aborted) close()
           return
         }
+        if (signal.aborted || pendingInput(key) !== applied) return
       }
       if (!inComposer || renew) {
         const selection = {id:value.card.id, position:value.position, acceptDiff:value.mismatch}

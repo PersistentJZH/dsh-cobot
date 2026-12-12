@@ -150,7 +150,7 @@ test('unpinning a scanned revision reconsiders both earlier and later heads and 
   } finally { reopened.close() }
 })
 
-test('project mode changes before settlement invalidate duplicate and distinct decisions', t => {
+test('project mode changes invalidate decisions and allow retry after the shared hourly limit', t => {
   const { state, peer, save } = fixture(t)
   let now = Date.UTC(2026, 11, 3, 12)
   t.mock.method(Date, 'now', () => now)
@@ -162,12 +162,20 @@ test('project mode changes before settlement invalidate duplicate and distinct d
     const lease = state.reserve('repo', pair)!
     assert.equal(state.current(lease), true)
     peer.setProjectMemoryMode('repo', 'temporary')
-    peer.setProjectMemoryMode('repo', 'all')
+    if (decision === 'duplicate') peer.setProjectMemoryMode('repo', 'all')
     assert.equal(state.finish(lease, decision), true)
     assert.equal(state.status().lastRun?.outcome, 'stale')
     assert.deepEqual(state.suggestions('repo'), [])
-    now += day
-    assert.deepEqual(state.next('repo'), pair)
+    now += hour - 1
+    assert.equal(peer.consolidation.next('repo'), undefined)
+    assert.equal(peer.consolidation.reserve('repo', pair), undefined)
+    ++now
+    if (decision === 'distinct') {
+      assert.equal(peer.consolidation.next('repo'), undefined)
+      assert.equal(peer.consolidation.reserve('repo', pair), undefined)
+      peer.setProjectMemoryMode('repo', 'all')
+    }
+    assert.deepEqual(peer.consolidation.next('repo'), pair)
     assert.equal(state.reserve('repo', pair, lease.projectGeneration), undefined)
   }
   const fresh = state.reserve('repo', pair)!
@@ -193,7 +201,10 @@ test('changes to consolidation or memory consent invalidate an in-flight compari
   assert.equal(state.finish(job, 'duplicate'), true)
   assert.equal(state.status().lastRun!.outcome, 'stale')
   assert.deepEqual(state.suggestions('repo'), [])
-  now += day
+  now += hour
+  assert.equal(state.next('repo'), undefined)
+  assert.equal(state.reserve('repo', first), undefined)
+  now += day - hour
   const retry = state.reserve('repo', state.next('repo')!)!
   store.setMemoryEnabled(false)
   assert.throws(() => peer.consolidation.configure({enabled:false}), {code:'memory_disabled'})

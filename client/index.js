@@ -705,10 +705,12 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
         return h('p', { role: 'alert' }, uiError(reply.error), ' ',
           h('button', { type: 'button', onClick: () => setReload(i => i + 1) }, t('reload')))
       const writes = reply.writes
+      const omitted = reply.handoff?.omitted ?? 0
       return h(React.Fragment, null,
         reply.handoff && h('section', { 'data-handoff-received': reply.handoff.id },
           h('strong', null, t('handoff.received')), h('div', null, reply.handoff.goal),
-          reply.handoff.agreements.map(ref => h('div', {key:ref.id}, ref.topic || ref.id, ' · ', t('turnReceipts.version', {rev:ref.rev})))),
+          reply.handoff.agreements.map(ref => h('div', {key:ref.id}, ref.topic || ref.id, ' · ', t('turnReceipts.version', {rev:ref.rev}))),
+          omitted > 0 && h('p', { role: 'status' }, t('handoff.unconfirmed', { count: omitted }))),
         writes && h('section', { 'data-memory-write-attempts': writes.attempts },
           h('strong', null, t('turnReceipts.attempts', { count: writes.attempts })),
           writes.measured > 0 && h('div', null, t('turnReceipts.comparisons', {
@@ -718,7 +720,7 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
             h('li', { key: attempt + '/' + item }, t(item ? 'turnReceipts.failedItem' : 'turnReceipts.failedCall',
               { attempt, item, reason: t('turnReceipts.reason.' + reason) }))))),
         reply.requests.length ? h(ReceiptList, { requests: reply.requests, rules: view.rules })
-          : h('p', { role: 'status' }, t('turnReceipts.empty')))
+          : omitted === 0 && h('p', { role: 'status' }, t('turnReceipts.empty')))
     }
     function TurnReceipts({ ctl, answerSeq, view, saved }) {
       const [open, setOpen] = useState(false)

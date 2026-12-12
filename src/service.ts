@@ -24,6 +24,7 @@ import {
   type Ref,
   type Rule,
   type Source,
+  type WriteConsent,
 } from './store.ts'
 import {
   type ProposalFields,
@@ -192,7 +193,7 @@ export class ProjectMemory {
     const {blocks, userGenerations} = boundTurnSources(agent.session, domain, source.storeId, source.turnId)
     if (!userGenerations.has(generation) ||
         blocks.some(b => b.refused || refusesAutomaticMemory(b.text))) return
-    return { domain, source }
+    return { domain, source, projectGeneration }
   }
 
   proposeExperience(agent: Agent, args: Record<string, unknown>, generation: number) {
@@ -202,12 +203,12 @@ export class ProjectMemory {
         skipsAutomaticMemory(args.topic + '\n' + args.action)) throw new StoreError('invalid_input')
     const evidence = this.experienceSource(agent, generation, args.callId)
     if (!evidence) throw new StoreError('invalid_source')
-    const { domain, source } = evidence
+    const { domain, source, projectGeneration } = evidence
     const topic = args.topic.trim()
     const draft = manualItem(domain, { action: args.action, when: '', exceptions: '', paths: [], user_quote: '',
       conflicts_with_repo_guidance: false }, loadedGuidance(agent.session, domain, this.ctx))
     const item: DraftItem = { ...draft, kind: 'fact', usage: 'on_demand', slot: semanticSlot('project', topic), semanticTopic: topic }
-    const proposal = this.pending(agent, domain, source, [item])
+    const proposal = this.pending(agent, domain, source, [item], source.turnId, { generation, projectGeneration })
     return { status: proposal.state, proposalId: proposal.id }
   }
   private readonly sessionLanguages = new WeakMap<Session, PromptLanguage>()
@@ -431,11 +432,12 @@ export class ProjectMemory {
         const used = this.store.handoffs.received(domain.id, session.id, store, e.seq, card)
         if (!used || this.ctx.get('remoteAccess')?.allows({kind:'session', id:used.source}) === false) continue
         // Confirmation alone is not evidence that a selected body reached the model.
-        const agreements = used.agreements.flatMap(ref => {
+        const selected = new Map(used.agreements.map(ref => [ref.id, ref]))
+        const agreements = [...selected.values()].flatMap(ref => {
           const key = JSON.stringify([domain.id, ref.id, ref.rev])
           return labels.has(key) ? [{ ...ref, topic: labels.get(key) }] : []
         })
-        handoff = { id: used.id, goal: used.goal, agreements }
+        handoff = { id: used.id, goal: used.goal, agreements, omitted: selected.size - agreements.length }
       }
     }
     return { ...(handoff && { handoff }), ...(writes && { writes }), requests }
@@ -1048,10 +1050,10 @@ export class ProjectMemory {
       this.ctx.logger.warn('项目记忆界面需要重新读取收件箱。')
     }
   }
-  private pending(root: Agent, d: AccessDomain, source: Source, items: DraftItem[], turnId?: string) {
+  private pending(root: Agent, d: AccessDomain, source: Source, items: DraftItem[], turnId?: string, consent?: WriteConsent) {
     const novel = items.filter(item => !this.store.comparisonHeads(d.id, 'action', item.action).some(rule => sameRule(item, rule)))
     if (!novel.length) throw new StoreError('duplicate')
-    const p = this.store.propose(d.id, root.id, source, novel, turnId)
+    const p = this.store.propose(d.id, root.id, source, novel, turnId, consent)
     // A log-only identifier wakes headless observers. Body and approval digest stay in the store.
     this.announce(root, 'proposal', {
       proposalId: p.id,
@@ -1075,6 +1077,7 @@ export class ProjectMemory {
     d: AccessDomain,
     source: Source,
     items: DraftItem[],
+    consent: WriteConsent,
     retry = true,
   ): { status: string; entries: Ref[]; proposal_id?: string } {
     const epoch = this.store.epoch(d.id)
@@ -1088,14 +1091,16 @@ export class ProjectMemory {
     }
     let saved
     try {
-      saved = ready.length ? this.store.saveAutomatic(d.id, root.id, source, ready, epoch) : undefined
+      saved = ready.length ? this.store.saveAutomatic(d.id, root.id, source, ready, epoch, consent.generation,
+        undefined, { id: d.id, generation: consent.projectGeneration }) : undefined
+      if (saved?.state === 'stale') throw new StoreError('source_unavailable')
     } catch (e) {
       if (retry && e instanceof StoreError && e.code === 'conflict')
-        return this.saveOrReview(root, d, source, items, false)
+        return this.saveOrReview(root, d, source, items, consent, false)
       throw e
     }
     if (pending.length && source.origin === 'manual') {
-      const p = this.pending(root, d, source, pending, source.turnId)
+      const p = this.pending(root, d, source, pending, source.turnId, consent)
       return { status: p.state, proposal_id: p.id, entries: saved?.entries ?? [] }
     }
     return { status: saved?.state ?? 'skipped', entries: saved?.entries ?? [] }
@@ -1362,8 +1367,7 @@ export class ProjectMemory {
     const page = /^(all|agents|claude|claude-memory)(?: (\d{1,8}):([1-9]\d{0,7}))?$/u.exec(query || 'all')
     if (!page) throw new StoreError('invalid_command')
     const selection = page[1] as FileSelection
-    if (!this.store.memoryEnabled()) throw new StoreError('memory_disabled')
-    if (this.projectWriteGeneration(agent, d) === undefined) throw new StoreError('project_memory_read_only')
+    const consent = this.additionConsent(agent, d)
     const event = agent.session.snapshotEvents().findLast(e => e.type === 'command/run' &&
       (e.data as { commandId?: string }).commandId === commandId)
     if (!event || !commandId) throw new StoreError('invalid_source')
@@ -1385,7 +1389,7 @@ export class ProjectMemory {
     const staleImports = new Set(this.store.list(d.id)
       .filter(rule => rule.source.fileImport && this.validity(d, rule).reason === 'stale_guidance')
       .map(rule => rule.id + '@' + rule.rev))
-    const result = this.store.fileImports.stage(d.id, source, page[0], scanned.files, scanned.skipped, drafts, next, staleImports)
+    const result = this.store.fileImports.stage(d.id, source, page[0], scanned.files, scanned.skipped, drafts, next, staleImports, consent)
     const announced = new Set(agent.session.snapshotEvents().filter(e => e.type === 'plugin:project-memory/proposal')
       .map(e => (e.data as { proposalId?: string }).proposalId))
     for (const id of result.proposals) {
@@ -1393,6 +1397,14 @@ export class ProjectMemory {
         this.announce(agent, 'proposal', { proposalId: id, state: 'pending', turnId: source.turnId })
     }
     return result
+  }
+
+  private additionConsent(agent: Agent, d: AccessDomain): WriteConsent {
+    const generation = this.store.enabledGeneration()
+    if (generation === undefined) throw new StoreError('memory_disabled')
+    const projectGeneration = this.projectWriteGeneration(agent, d)
+    if (projectGeneration === undefined) throw new StoreError('project_memory_read_only')
+    return { generation, projectGeneration }
   }
 
   manual(
@@ -1403,11 +1415,10 @@ export class ProjectMemory {
   ) {
     const d = this.rootDomain(agent, true)
     if (d.id === this.personal.id) throw new StoreError('project_required')
-    if (!replace && !this.store.memoryEnabled()) throw new StoreError('memory_disabled')
-    if (!replace && this.projectWriteGeneration(agent, d) === undefined) throw new StoreError('project_memory_read_only')
+    const consent = replace ? undefined : this.additionConsent(agent, d)
     const turnId = String(input.turnId),
       storeId = this.storeId(agent.session)
-    const generation = this.store.enabledGeneration()
+    const generation = consent?.generation ?? this.store.enabledGeneration()
     const events = sources(agent.session, d, storeId, turnId).filter(block =>
       generation !== undefined && block.memoryGeneration === generation && !block.question && !block.refused)
     if (!commandId && !events.length) throw new StoreError('invalid_source')
@@ -1441,8 +1452,8 @@ export class ProjectMemory {
       seq,
       origin: input.userAuthored ? 'manual' : 'user',
     }
-    if (replace || !commandId) return this.pending(agent, d, source, items)
-    return this.saveOrReview(agent, d, source, items)
+    if (!consent || !commandId) return this.pending(agent, d, source, items, source.turnId, consent)
+    return this.saveOrReview(agent, d, source, items, consent)
   }
   private reviewEntry(scope: AccessDomain, rule: Rule, reason?: string): ReviewEntry {
     return { id: rule.id, rev: rule.rev, kind: rule.kind ?? 'preference', reason: reason ?? 'unavailable',

@@ -206,7 +206,7 @@ test('only a confirmed card in the receiving turn can request current on-demand 
   memory.store.setProjectMemoryMode(d.id, 'temporary')
   assert.equal(claim(11, edited), '')
   const answer = next.append('assistant/message', {turn:11, step:1, message:{role:'assistant',content:[{type:'text',text:'OK'}]}})
-  assert.deepEqual(memory.turnReceipts(agent, answer).handoff, {id, goal:notes.goal, agreements:[]})
+  assert.deepEqual(memory.turnReceipts(agent, answer).handoff, {id, goal:notes.goal, agreements:[], omitted:1})
   memory.store.setProjectMemoryMode(d.id, 'all')
   assert.doesNotMatch(memory.index(agent, d, true).text, /Cedar/)
   await approve()
@@ -217,6 +217,56 @@ test('only a confirmed card in the receiving turn can request current on-demand 
   assert.match(claim(13, edited), /Cedar/)
   await f.call('delete', agent, {id})
   assert.doesNotMatch(memory.index(agent, d, true).text, /Cedar/)
+})
+
+test('later draft approvals win even with identical event cursors and reversed confirmations', async t => {
+  const f = fixture(t), source = f.session('source'), target = f.session('target')
+  const d = f.memory.rootDomain(target.agent)
+  source.turn(1, 'Review exports', 'Check release notes.')
+  const prepare = async (goal: string) => {
+    const {id, basis, position} = await f.call('draft', source.agent)
+    const notes = {goal, next:'Verify the results.', progress:[], blocker:''}
+    await f.call('save', source.agent, {id, basis, notes, checkSeqs:[], agreements:[]})
+    return {id, position, ...await f.call('input', target.agent, {id, position})}
+  }
+  const first = await prepare('Original')
+  await f.call('confirm', target.agent, first)
+  const older = await prepare('A'), newer = await prepare('B')
+  assert.equal(first.firstSeq, older.firstSeq)
+  assert.equal(older.firstSeq, newer.firstSeq)
+  assert.ok(newer.ticket!.serial! > older.ticket!.serial!)
+  await f.call('confirm', target.agent, newer)
+  await f.call('confirm', target.agent, newer)
+  await assert.rejects(f.call('confirm', target.agent, older), {code:'handoff_changed'})
+  const forged = {...older, ticket:{...older.ticket, serial:newer.ticket!.serial}}
+  await assert.rejects(f.call('confirm', target.agent, forged), {code:'handoff_changed'})
+  const claim = (text: string) => f.memory.store.handoffs.claimInput(d.id, target.agent.id,
+    f.memory.storeId(target.agent.session), text, 0, 0, -1, target.events.length)
+  assert.equal(claim(older.text!), undefined)
+  assert.equal(claim(newer.text!)?.id, newer.id)
+  await f.call('confirm', target.agent, newer)
+  assert.equal(claim(newer.text!), undefined)
+})
+
+test('a profile consent change allows only historical recovery with the original signed ticket', async t => {
+  const f = fixture(t), source = f.session('source'), target = f.session('target')
+  source.turn(1, 'Review exports', 'Check release notes.')
+  const {id, basis, position} = await f.call('draft', source.agent)
+  const notes = {goal:'Review exports', next:'Check notes', progress:[], blocker:''}
+  await f.call('save', source.agent, {id, basis, notes, checkSeqs:[], agreements:[]})
+  const proof = {id, position, ...await f.call('input', target.agent, {id, position})}
+  f.memory.store.setMemoryEnabled(false)
+  f.memory.store.setMemoryEnabled(true)
+  await assert.rejects(f.call('confirm', target.agent, proof), {code:'handoff_changed'})
+  const recover = {...proof, submittedOnly:true}
+  assert.deepEqual(await f.call('confirm', target.agent, recover), {submitted:false})
+  const fresh = {id, position, ...await f.call('input', target.agent, {id, position})}
+  assert.notEqual(proof.ticket!.generation, fresh.ticket!.generation)
+  await f.call('confirm', target.agent, fresh)
+  target.turn(1, proof.text!, 'Received.')
+  assert.deepEqual(await f.call('confirm', target.agent, recover), {id, submitted:true})
+  await assert.rejects(f.call('confirm', target.agent, {...recover,
+    ticket:{...proof.ticket, generation:fresh.ticket!.generation}}), {code:'handoff_changed'})
 })
 
 test('a concurrent project mode change drops handoff agreements without losing task notes or command records', async t => {

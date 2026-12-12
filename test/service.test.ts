@@ -78,6 +78,32 @@ test('chat loads session notices and actual deliveries; manager pages keep accur
   assert.ok(reads.mock.calls.every(call => call.arguments[0] === d.id))
 })
 
+test('a file scan cannot stage a batch after project consent changes, but the command can be retried', t => {
+  const { memory, agent, d, events, a } = fixture(t)
+  const peer = new MemoryStore(memory.profile)
+  try {
+    const commandId = 'import-0'
+    events.push({ seq: 0, type: 'command/run', data: { commandId } })
+    writeFileSync(join(a, 'AGENTS.md'), '- Verify the release notes.\n')
+    const imports = memory.store.fileImports
+    const stage = imports.stage.bind(imports)
+    t.mock.method(imports, 'stage', (...args: Parameters<typeof stage>) => {
+      peer.setProjectMemoryMode(d.id, 'temporary')
+      peer.setProjectMemoryMode(d.id, 'all')
+      return stage(...args)
+    }, { times: 1 })
+    const run = () => memory.fileImport(agent, 'agents', commandId)
+    assert.throws(run, { code: 'source_unavailable' })
+    assert.deepEqual(imports.list(d.id), [])
+    assert.deepEqual(memory.store.inbox(d.id, agent.id), [])
+    assert.equal(events.length, 1)
+    const retry = run()
+    assert.ok('proposals' in retry && retry.proposals.length === 1)
+    assert.deepEqual(run(), retry)
+    assert.equal(imports.list(d.id).length, 1)
+  } finally { peer.close() }
+})
+
 test('chat suggests only this conversation’s pending items and keeps imported memories out of its receipts', t => {
   const { memory, d, agent, source, item } = fixture(t)
   const store = memory.store
@@ -120,6 +146,53 @@ test('project mode gates manual additions in the originating project only', t =>
   cwd.value = d.cwd
   memory.store.setProjectMemoryMode(d.id, 'all')
   assert.equal(remember().status, 'saved')
+})
+
+for (const path of ['direct save', 'conflict retry', 'pending review'] as const)
+test(`remember rejects stale project consent before ${path} and allows a fresh command`, t => {
+  const { memory, agent, events, d } = fixture(t)
+  const { store } = memory
+  const action = path === 'pending review' ? 'make missing' : 'Record the release date'
+  const remember = () => {
+    const seq = events.length
+    const commandId = 'remember-' + seq
+    events.push({ seq, type:'command/run', data:{ commandId } })
+    return memory.manual(agent, { turnId:1, userAuthored:true, items:[ruleFields(action, action)] }, commandId)
+  }
+  const switchBack = () => {
+    store.setProjectMemoryMode(d.id, 'temporary')
+    store.setProjectMemoryMode(d.id, 'all')
+  }
+  if (path === 'pending review') {
+    const propose = store.propose.bind(store)
+    t.mock.method(store, 'propose', (...args: Parameters<typeof propose>) => {
+      switchBack()
+      return propose(...args)
+    }, { times:1 })
+  } else {
+    const save = store.saveAutomatic.bind(store)
+    t.mock.method(store, 'saveAutomatic', (...args: Parameters<typeof save>) => {
+      switchBack()
+      if (path === 'conflict retry') throw new StoreError('conflict')
+      return save(...args)
+    }, { times:1 })
+  }
+  assert.throws(remember, { code:'source_unavailable' })
+  assert.deepEqual(store.list(d.id), [])
+  assert.deepEqual(memory.view(agent).proposals, [])
+  assert.equal(remember().status, path === 'pending review' ? 'pending' : 'saved')
+})
+
+test('temporary mode still lets the owner revise an existing rule by command', t => {
+  const { memory, agent, events, d, source, item } = fixture(t)
+  const [original] = memory.store.commitManual(d.id, agent.id, source, item).entries
+  memory.store.setProjectMemoryMode(d.id, 'temporary')
+  const commandId = 'revise-0'
+  events.push({ seq:0, type:'command/run', data:{ commandId } })
+  const edit = memory.manual(agent, { turnId:1, userAuthored:true, items:[ruleFields('', 'Include dates')] }, commandId, original)
+  assert.ok('state' in edit && edit.state === 'pending')
+  memory.review(agent, { ...edit, selections:[{ index:0 }] })
+  assert.equal(memory.store.read(d.id, original.id)?.action, 'Include dates')
 })
 
 test('remember checks conflict and duplicate candidates without loading the project inventory', t => {

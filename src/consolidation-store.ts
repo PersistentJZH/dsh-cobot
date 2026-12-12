@@ -306,26 +306,33 @@ export class ConsolidationStore {
       return { domain, token, projectGeneration }
     })
   }
-  current(lease: ConsolidationLease): boolean {
+  private leaseState(lease: ConsolidationLease): 'current' | 'project_changed' | 'stale' {
     const now = Date.now(), settings = this.settings(), generation = this.ops.generation()
-    if (!settings.enabled || generation === undefined || lease.projectGeneration === undefined ||
-        this.ops.projectWriteGeneration(lease.domain) !== lease.projectGeneration) return false
+    if (!settings.enabled || generation === undefined || lease.projectGeneration === undefined) return 'stale'
     const p = this.db.prepare(`SELECT p.a,p.b FROM consolidation_pairs p JOIN consolidation_runs t ON t.token=p.run
       WHERE p.domain=? AND p.run=? AND p.state='running' AND t.finished IS NULL AND t.started>?
       AND t.generation=? AND t.memory_generation=?`).get(lease.domain, lease.token, now - leaseMs, settings.generation, generation)
-    if (!p) return false
+    if (!p) return 'stale'
+    if (this.ops.projectWriteGeneration(lease.domain) !== lease.projectGeneration) return 'project_changed'
     const left = this.byRid(lease.domain, Number(p.a)), right = this.byRid(lease.domain, Number(p.b))
-    return Boolean(left && right && comparable(left, right))
+    return left && right && comparable(left, right) ? 'current' : 'stale'
+  }
+  current(lease: ConsolidationLease): boolean {
+    return this.leaseState(lease) === 'current'
   }
   finish(lease: ConsolidationLease, outcome: ConsolidationOutcome) {
     if (!['duplicate','distinct','failed','stale'].includes(outcome)) throw new StoreError('invalid_input')
     return this.ops.transaction(() => {
-      if (!this.current(lease)) outcome = 'stale'
+      const state = this.leaseState(lease)
+      if (state !== 'current') outcome = 'stale'
       const settled = this.db.prepare(`UPDATE consolidation_runs SET finished=?,outcome=?
         WHERE token=? AND domain=? AND finished IS NULL`).run(Date.now(), outcome, lease.token, lease.domain)
       if (!settled.changes) return false
-      this.db.prepare(`UPDATE consolidation_pairs SET state=? WHERE run=? AND domain=? AND state='running'`)
-        .run(outcome, lease.token, lease.domain)
+      // A project mode change revokes the worker only. Keep the run for the shared
+      // hourly limit, but allow a fresh worker to revalidate this pair today.
+      const retry = state === 'project_changed'
+      this.db.prepare(`UPDATE consolidation_pairs SET state=?,run=? WHERE run=? AND domain=? AND state='running'`)
+        .run(retry ? 'queued' : outcome, retry ? null : lease.token, lease.token, lease.domain)
       return true
     })
   }

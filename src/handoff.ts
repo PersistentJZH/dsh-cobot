@@ -474,7 +474,7 @@ export function handoffText(card: HandoffCard, agreements: {text: string; rev: n
   return body + '\n\n<!-- dsh-memory-bond:handoff ' + card.id + ' ' + body.length + ' -->'
 }
 
-interface InputTicket { digest: string; agreements: Ref[]; signature: string; projectGeneration?: number }
+interface InputTicket { digest: string; agreements: Ref[]; signature: string; generation?: number; projectGeneration?: number; serial?: number }
 
 // Match only a card actually admitted to this destination after the composer was prepared.
 // A user can add their own text before or after the original card.
@@ -590,13 +590,19 @@ export function handoffDispatcher(memory: ProjectMemory, sdk?: ReviewSdk) {
       const hash = digest(composerText), refs = agreements.map(({id, rev}) => ({id, rev}))
       if (method === 'handoff-input') {
         const projectGeneration = project.generation
-        const signature = store.signInput({...scope, projectGeneration}, hash, refs)
-        if (projectGeneration < 0 || !stillCurrent()) throw new StoreError('handoff_changed')
-        return {text:composerText, firstSeq, ticket:{digest:hash, agreements:refs, projectGeneration, signature}}
+        const serial = store.issueInput(domain.id, agent.id, stream)
+        const signature = store.signInput({...scope, projectGeneration, serial}, hash, refs)
+        if (projectGeneration < 0 || !stillCurrent() || memory.store.enabledGeneration() !== generation)
+          throw new StoreError('handoff_changed')
+        return {text:composerText, firstSeq, ticket:{digest:hash, agreements:refs, generation, projectGeneration, serial, signature}}
       }
       const ticket = input.ticket as InputTicket | undefined
-      if (!ticket || typeof ticket.digest !== 'string' || !Array.isArray(ticket.agreements) ||
-          ticket.signature !== store.signInput({...scope, projectGeneration:ticket.projectGeneration}, ticket.digest, ticket.agreements))
+      if (!ticket || typeof ticket.digest !== 'string' || !Array.isArray(ticket.agreements)) throw new StoreError('handoff_changed')
+      // A receipt can attest an earlier submission across a consent change.
+      // Only a current, ordered ticket can authorize a new request.
+      const signedScope = {...scope, generation:ticket.generation ?? generation, projectGeneration:ticket.projectGeneration, serial:ticket.serial}
+      if (ticket.signature !== store.signInput(signedScope, ticket.digest, ticket.agreements) ||
+          (!submittedOnly && (ticket.generation !== generation || !Number.isSafeInteger(ticket.serial))))
         throw new StoreError('handoff_changed')
       // Recover only an already submitted card, including tickets issued before project generations.
       let confirmed = composerText
@@ -612,7 +618,7 @@ export function handoffDispatcher(memory: ProjectMemory, sdk?: ReviewSdk) {
         if (memory.store.enabledGeneration() !== generation) throw new StoreError('unavailable')
         if (!submittedOnly && (ticket.projectGeneration !== project.generation || !stillCurrent()))
           throw new StoreError('handoff_changed')
-      }, pending ? {generation, projectGeneration:project.generation} : undefined)
+      }, pending ? {generation, projectGeneration:project.generation, serial:ticket.serial!} : undefined)
       notifyUI(memory.ctx, agent.id)
       return submittedOnly ? {id:card.id, submitted:true} : {id:card.id}
     }

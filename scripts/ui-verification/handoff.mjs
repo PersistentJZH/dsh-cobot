@@ -416,8 +416,15 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
     const received = receipt.locator('[data-handoff-received]')
     await received.getByText(goal).waitFor()
     const version = received.getByText(t('turnReceipts.version', {rev:1}), {exact:false})
-    if (mode === 'desktop') await version.waitFor()
-    else assert.equal(await version.count(), 0, 'repairing an unconfirmed input cannot claim delivery of its agreements')
+    const unconfirmed = received.getByRole('status')
+    if (mode === 'desktop') {
+      await version.waitFor()
+      assert.equal(await unconfirmed.count(), 0, 'a delivered agreement needs no retry notice')
+    } else {
+      assert.equal(await version.count(), 0, 'repairing an unconfirmed input cannot claim delivery of its agreements')
+      assert.equal(await unconfirmed.innerText(), t('handoff.unconfirmed', {count:1}))
+      assert.equal(await receipt.getByText(t('turnReceipts.empty'), {exact:true}).count(), 0)
+    }
     await openFromMenu()
     await click('library')
     await pick(goal)

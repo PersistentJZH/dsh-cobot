@@ -69,6 +69,7 @@
     "handoff.empty": "This project has no saved handoff cards.",
     "handoff.loading": "Loading handoff…",
     "handoff.received": "Handoff card in this turn’s input",
+    "handoff.unconfirmed": "We couldn’t confirm that the model received the full text of {count} of your selected agreements. If needed, reload the complete card in Normal or Read-only mode and wait for confirmation before sending.",
     "handoff.projectRequired": "Open a session in a project to hand off a task.",
     "error.handoff_changed": "The memory mode, session evidence or checkout changed. Refresh and review the card.",
     "error.handoff_notes_required": "A handoff needs a goal and an outstanding next step.",

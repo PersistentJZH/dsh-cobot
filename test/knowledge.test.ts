@@ -146,6 +146,20 @@ test('an experience proposal requires an original turn-local native Bash receipt
   }
 })
 
+test('a project mode change before the experience proposal transaction invalidates its receipt', async t => {
+  const f = experience(t)
+  await f.finish()
+  const { store } = f.memory
+  const propose = store.propose.bind(store)
+  t.mock.method(store, 'propose', (...args: Parameters<typeof propose>) => {
+    store.setProjectMemoryMode(f.d.id, 'temporary')
+    store.setProjectMemoryMode(f.d.id, 'all')
+    return propose(...args)
+  })
+  assert.throws(() => f.propose(), { code: 'source_unavailable' })
+  assert.deepEqual(store.cards(f.d.id, f.agent.id), [])
+})
+
 test('a handoff-only user turn authorizes a fresh bash observation without supplying an authored quote', async t => {
   const f = experience(t)
   const input = '# Task handoff\n\nGoal: Verify packaging.\n\n<!-- dsh-memory-bond:handoff 84b71243-5920-491d-a557-b977b212a992 -->'

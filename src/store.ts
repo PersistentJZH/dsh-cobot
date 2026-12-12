@@ -502,6 +502,7 @@ export class MemoryStore {
         fingerprint: item => hash(fields(item)),
       })
       this.fileImports = new FileImportStore(this.db, {
+        requireNewMemory: (domain, expected) => this.requireNewMemory(domain, expected),
         expire: domain => this.expire(domain),
         tx: fn => this.tx(fn),
         list: domain => this.list(domain),
@@ -589,9 +590,12 @@ export class MemoryStore {
     return { generation, projectGeneration }
   }
 
-  private requireNewMemory(domain: string) {
-    if (!this.memoryEnabled()) throw new StoreError('memory_disabled')
-    this.requireProjectWrite(domain)
+  private requireNewMemory(domain: string, expected?: WriteConsent) {
+    const generation = this.enabledGeneration()
+    if (generation === undefined) throw new StoreError('memory_disabled')
+    const projectGeneration = this.requireProjectWrite(domain)
+    if (expected && (generation !== expected.generation || projectGeneration !== expected.projectGeneration))
+      throw new StoreError('source_unavailable')
   }
 
   // Invalidate in-flight work even after a quick mode change and reset. Profile
@@ -912,6 +916,7 @@ export class MemoryStore {
     source: Source,
     items: DraftItem[],
     displayTurn = source.turnId,
+    expected?: WriteConsent,
   ): Proposal {
     validateBatch(domain, session, source, items)
     // A batch can cite multiple genuine user messages. The representative seq on the envelope
@@ -928,7 +933,7 @@ export class MemoryStore {
       const prints = items.map((item) => hash(fields(item)))
       if (new Set(prints).size < prints.length || prints.every((p) => this.duplicate(domain, p)))
         throw new StoreError('duplicate')
-      const p = this.createBatch(domain, session, source, items, displayTurn, idem, 'p')
+      const p = this.createBatch(domain, session, source, items, displayTurn, idem, 'p', expected)
       this.audit(domain, session, 'propose', { turn: source.turnId, seq: source.seq, store: source.storeId })
       return p
     })
@@ -941,8 +946,9 @@ export class MemoryStore {
     displayTurn: string,
     idem: string,
     prefix: 'p' | 'auto',
+    expected?: WriteConsent,
   ) {
-    if (prefix === 'p' && items.some(item => !item.replace)) this.requireNewMemory(domain)
+    if (prefix === 'p' && items.some(item => !item.replace)) this.requireNewMemory(domain, expected)
     this.db.prepare('INSERT OR IGNORE INTO memory_domains(domain) VALUES(?)').run(domain)
     const id = uid(prefix)
     const epoch = this.epoch(domain)
