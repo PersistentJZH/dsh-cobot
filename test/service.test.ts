@@ -540,27 +540,31 @@ test('host read-only policy, delegated input and whole-message opt-out cannot cr
 test('project mode filters before budgeting, respects subagent scope and rechecks concurrent policy changes', t => {
   const {memory, agent, d, cwd, b, source, item} = fixture(t)
   const peer = new MemoryStore(memory.profile)
-  t.after(() => peer.close())
-  const project = memory.store.commitManual(d.id, agent.id, source, {...item, when:'', action:'project hint'}).entries[0]
-  const personal = memory.store.commitManual(memory.personal.id, agent.id, {...source, seq:2}, {...item, when:'', action:'personal hint'}).entries[0]
-  const child = {id:'child', session:{...agent.session, id:'child', header:{...agent.session.header, origin:'subagent'}}}
-  assert.deepEqual(memory.index(child, d).included.map(r => r.id), [project.id])
-  peer.setProjectMemoryMode(d.id, 'global')
-  assert.deepEqual(memory.index(child, d).included, [])
-  assert.deepEqual(memory.index(agent, d).included.map(r => r.id), [personal.id])
-  const fn = memory.store.indexHeads.bind(memory.store)
-  t.mock.method(memory.store, 'indexHeads', (id: string) => {
-    const rows = fn(id)
-    peer.setProjectMemoryMode(d.id, 'off')
-    return rows
-  }, {times:1})
-  assert.equal(memory.index(agent, d, true).text, '')
-  cwd.value = b
-  assert.match(memory.index(agent, memory.domain(agent)!, true).text, /personal hint/)
-  cwd.value = d.cwd
-  assert.equal(memory.index(agent, d, true).text, '')
-  peer.setProjectMemoryMode(d.id, 'all')
-  assert.match(memory.index(agent, d, true).text, /project hint/)
+  try {
+    const project = memory.store.commitManual(d.id, agent.id, source, {...item, when:'', action:'project hint'}).entries[0]
+    const personal = memory.store.commitManual(memory.personal.id, agent.id, {...source, seq:2}, {...item, when:'', action:'personal hint'}).entries[0]
+    const child = {id:'child', session:{...agent.session, id:'child', header:{...agent.session.header, origin:'subagent'}}}
+    assert.deepEqual(memory.index(child, d).included.map(r => r.id), [project.id])
+    peer.setProjectMemoryMode(d.id, 'global')
+    assert.deepEqual(memory.index(child, d).included, [])
+    assert.deepEqual(memory.index(agent, d).included.map(r => r.id), [personal.id])
+    const fn = memory.store.indexHeads.bind(memory.store)
+    t.mock.method(memory.store, 'indexHeads', (id: string) => {
+      const rows = fn(id)
+      peer.setProjectMemoryMode(d.id, 'off')
+      return rows
+    }, {times:1})
+    assert.equal(memory.index(agent, d, true).text, '')
+    cwd.value = b
+    assert.match(memory.index(agent, memory.domain(agent)!, true).text, /personal hint/)
+    cwd.value = d.cwd
+    assert.equal(memory.index(agent, d, true).text, '')
+    peer.setProjectMemoryMode(d.id, 'all')
+    assert.match(memory.index(agent, d, true).text, /project hint/)
+  } finally {
+    // Release both SQLite files before the fixture removes the profile on Windows.
+    peer.close()
+  }
 })
 
 test('loss of session access while search is ranking prevents result publication', async (t) => {
