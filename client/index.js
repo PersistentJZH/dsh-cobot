@@ -1821,7 +1821,7 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
         openedForAction.current = !expanded
         setExpanded(true)
         setError('')
-        setPanel({ op, rev: rule.rev, ...(op === 'revise' && { original: title }) })
+        setPanel({ op, rev: rule.rev, ...(op === 'revise' && { original: title, locale: t('language') }) })
       }
       function cancel() {
         restoreMenuFocus.current = true
@@ -1842,7 +1842,7 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
         try {
           const answer = await perform(op, { id: rule.id, rev: panel?.rev ?? rule.rev,
             ...(op === 'limit-to-project' && { projectKey: destination?.key }),
-            ...(op === 'revise' ? { action: edited, when: conditions.when, exceptions: conditions.exceptions, locale: t('language') } : {}),
+            ...(op === 'revise' ? { action: edited, when: conditions.when, exceptions: conditions.exceptions, locale: panel.locale } : {}),
             ...(op === 'usage' ? { usage: rule.usage === 'proactive' ? 'on_demand' : 'proactive' } : {}) })
           if (row.contains(document.activeElement) || document.activeElement === document.body)
             nextFocus?.focus({ preventScroll: true })
