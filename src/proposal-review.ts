@@ -228,13 +228,11 @@ function storedFields(rule: Rule, scope: SemanticCandidate['scope']) {
 
 // Read the exact committed head. A concurrent replacement or withdrawal can leave a
 // genuine write receipt whose contents are no longer current.
-function storedOutcome(memory: ProjectMemory, owner: AccessDomain, outcome: Committed, disclose: boolean): Outcome {
+function storedOutcome(memory: ProjectMemory, owner: AccessDomain, outcome: Committed): Outcome {
   try {
     const rule = memory.current(owner, outcome.id, outcome.rev)
-    // A duplicate can point at an older, more detailed value. Confirm the
-    // operation without using a write receipt as another way to recall it.
     const scope = owner.id === memory.personal.id ? 'global' : 'project'
-    if (rule) return { ...outcome, stored: disclose ? storedFields(rule, scope) : { scope, protected: true } }
+    if (rule) return { ...outcome, stored: storedFields(rule, scope) }
   } catch (error) {
     memory.ctx.logger.warn('记忆已提交，暂时无法核对该版本的回执正文：' + String(error))
   }
@@ -322,10 +320,17 @@ export async function reviewProposals(memory: ProjectMemory, agent: Agent, input
     if (receipts.size) {
       try { live() } catch { return unavailable() }
       const visible = memory.scopes(agent, domain)
-      const recall = memory.recallScopes(agent, domain)
       for (const [index, {owner, receipt}] of receipts) {
         if (!visible.some(scope => scope.id === owner.id)) return unavailable()
-        outcomes[index] = storedOutcome(memory, owner, receipt, recall.some(scope => scope.id === owner.id))
+        outcomes[index] = storedOutcome(memory, owner, receipt)
+      }
+      // Another host can change the mode while we validate the committed
+      // revisions. Keep their confirmations, but withhold all stored values.
+      if (memory.projectWriteGeneration(agent, domain) !== projectGeneration) {
+        for (const outcome of outcomes) {
+          if (outcome.status !== 'skipped' && outcome.stored)
+            outcome.stored = { scope: outcome.stored.scope, protected: true }
+        }
       }
     }
     return result(outcomes, reviewRequests)

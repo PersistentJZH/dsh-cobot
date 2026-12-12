@@ -15,7 +15,7 @@ import { MemoryStore } from '../src/store.ts'
 import test, { type TestContext } from 'node:test'
 import { manualItem, reviewItem, validateRule } from '../src/policy.ts'
 import { semanticSlot } from '../src/personal.ts'
-import { resolveDomain, resolveDomainCached, type AccessDomain } from '../src/domain.ts'
+import { outsideCheckout, resolveDomain, resolveDomainCached, type AccessDomain } from '../src/domain.ts'
 import { ProjectMemory, indexName } from '../src/service.ts'
 import { apply } from '../src/index.ts'
 import { prompts } from '../src/prompt-copy.ts'
@@ -221,6 +221,14 @@ test('cached domain resolution is reused across repeated calls at the same cwd b
 
   // The outer repo itself is unaffected throughout.
   assert.equal(resolveDomainCached(profile, cwd)?.id, first?.id)
+})
+
+test('personal memory stays unavailable when the checkout marker is over 256 directories above the session', () => {
+  const root = tempDirectory('deep-checkout-')
+  const cwd = join(root, ...Array(260).fill('d'))
+  mkdirSync(cwd, { recursive: true })
+  mkdirSync(join(root, '.git'))
+  assert.equal(outsideCheckout(cwd), false)
 })
 
 test('a temporary Git failure in an existing checkout is retried without a filesystem change', (t) => {

@@ -459,6 +459,26 @@ test('switching away from normal during a foreground comparison invalidates the 
   assert.deepEqual(f.memory.store.list(f.memory.personal.id), [])
 })
 
+test('a mode switch while checking a committed receipt cannot publish its memory contents', async t => {
+  const quote = 'My name is Ada.'
+  const item = name(quote, 'Ada')
+  const f = fixture(t, () => [{index:0, decision:'create', kind:'fact', topic:item.topic, owner:'speaker', action:'Ada'}])
+  const project = f.memory.rootDomain(f.agent)
+  await f.say(quote)
+  const current = f.memory.current.bind(f.memory)
+  t.mock.method(f.memory, 'current', (...args: Parameters<typeof current>) => {
+    const rule = current(...args)
+    if (rule) f.memory.store.setProjectMemoryMode(project.id, 'temporary')
+    return rule
+  })
+  const receipt = await f.submit([item])
+  assert.equal(f.memory.store.list(f.memory.personal.id).length, 1)
+  assert.equal(f.memory.store.projectMemoryMode(project.id), 'temporary')
+  assert.deepEqual(receipt.confirmedIndices, [0])
+  assert.deepEqual(receipt.results[0].stored, { scope: 'global', protected: true })
+  assert.doesNotMatch(JSON.stringify(receipt), /Ada/)
+})
+
 test('a successful receipt still replays after further failed comparisons of the same evidence', async t => {
   const quote = 'My name is Ada.'
   const item = name(quote, 'Ada')
