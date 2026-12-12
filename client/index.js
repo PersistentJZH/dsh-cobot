@@ -367,14 +367,7 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
         throw error
       }
     }
-    function modeIndicator(selected) {
-      return h('span', {
-        'aria-hidden': true, 'data-project-memory-current': selected || undefined,
-      }, h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', focusable: false },
-        h('circle', { cx: 8, cy: 8, r: 6, fill: 'none', stroke: 'currentColor', strokeWidth: 1.25,
-          opacity: selected ? 1 : 0.5 }),
-        selected && h('circle', { cx: 8, cy: 8, r: 3, fill: 'currentColor' })))
-    }
+    const projectModeIcons = { all: 'database', readonly: 'eye', temporary: 'eye-off' }
     function MemoryToolbar({ ctl, sessionId, openHandoff, notify }) {
       const view = useSyncExternalStore(ctl.subscribe, ctl.getSnapshot)
       const trigger = React.useRef(null)
@@ -399,7 +392,8 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
         finally { setSaving(false) }
       }
       for (const value of projectModes) actions.push({
-        label: t('projectMode.' + value), icon: modeIndicator(value === mode),
+        label: t('projectMode.' + value),
+        icon: h('span', { 'data-memory-mode-icon': value, 'aria-hidden': true }, backupIcon(projectModeIcons[value], 16)),
         description: t('projectMode.description.' + value), title: t('projectMode.menuScope'),
         checked: value === mode, disabled: saving || projectModeDisabled(view),
         separatorBefore: value === projectModes[0], run: () => select(value),
@@ -501,6 +495,9 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
           display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;min-height:34px;
           padding:6px 10px;border:0;border-radius:var(--dsw-radius-sm,8px);background:transparent;
           color:inherit;font:inherit;text-align:start;cursor:pointer;
+        }
+        .dpm-toolbar-menu button[role=menuitemradio] {
+          display:grid;grid-template-columns:16px minmax(0,1fr) 16px;
         }
         .dpm-toolbar-menu button:disabled {color:var(--dsw-alias-label-dimmed,GrayText);cursor:default}
         .dpm-toolbar-menu button>span {display:inline-flex;flex-direction:column}
@@ -842,7 +839,8 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
       return h('span', { className: 'dpm-icon dpm-icon-' + name, 'aria-hidden': true })
     }
     const backupPaths = {
-      handoff: 'M3 7h18m-4-4 4 4-4 4 M21 17H3m4-4-4 4 4 4',
+      handoff: 'M13 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8l5 5v2 M13 3v5h5 M7 11h4 M7 15h2 M13 16h9m-4-4 4 4-4 4',
+      database: 'M4 6a8 3 0 0 1 16 0 8 3 0 0 1-16 0 M4 6v12a8 3 0 0 0 16 0V6 M4 12a8 3 0 0 0 16 0',
       history: 'M3.5 10a8.5 8.5 0 1 1 .6 6 M3 4v6h6 M12 7v5l3 2',
       calendar: 'M5 5h14a1 1 0 0 1 1 1v14H4V6a1 1 0 0 1 1-1z M4 10h16 M8 3v4 M16 3v4 M8 14h3 M8 17h6',
       folder: 'M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
@@ -1711,7 +1709,8 @@ export function loadMemoryClient(dictionaries, registerHandoffs, handoffStyles, 
               'aria-checked': checked, disabled, tabIndex: -1, 'data-destructive': danger || undefined, title,
               'aria-label': description && label, 'aria-description': description && description + ' ' + title,
               onClick: () => { close(); run() } }, icon,
-              description ? h('span', null, label, h('small', null, description)) : label)))))
+              description ? h('span', null, label, h('small', null, description)) : label,
+              checked && h('span', { 'data-project-memory-current': true, 'aria-hidden': true }, backupIcon('check', 16)))))))
     }
     function ScopeLabel({ scope, projectName }) {
       const label = scope === 'profile' ? t('scope.rowGlobal')

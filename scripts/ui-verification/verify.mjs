@@ -1296,6 +1296,35 @@ async function verifyProjectMemoryModes(page) {
     })
     await screenshot(page, name, { clip, animations: 'disabled' })
   }
+  async function verifyModeLayout(current) {
+    const rows = await menu.getByRole('menuitemradio').evaluateAll(buttons => buttons.map(button => {
+      const row = button.getBoundingClientRect()
+      // Compare in CSS pixels relative to each button, including on scaled desktop windows.
+      const scale = row.width / button.offsetWidth
+      function bounds(element) {
+        if (!element) return null
+        const box = element.getBoundingClientRect()
+        return { left: (box.left - row.left) / scale, right: (row.right - box.right) / scale,
+          center: (box.top + box.bottom - row.top - row.bottom) / (2 * scale),
+          width: box.width / scale, height: box.height / scale }
+      }
+      const icon = button.querySelector('span[data-memory-mode-icon]')
+      return { mode: icon?.dataset.memoryModeIcon, icon: bounds(icon?.querySelector('svg')),
+        text: bounds(button.querySelector('small')?.parentElement),
+        check: bounds(button.querySelector('span[data-project-memory-current] svg')) }
+    }))
+    assert.deepEqual(rows.map(row => row.mode), modes)
+    assert.deepEqual(rows.filter(row => row.check).map(row => row.mode), [current])
+    const centeredIcon = box => box && Math.abs(box.width - 16) <= 1 && Math.abs(box.height - 16) <= 1 && Math.abs(box.center) <= 1
+    for (const { mode, icon, text, check } of rows) {
+      assert.ok(centeredIcon(icon) && text?.width > 0 && Math.abs(text.center) <= 1 && icon.left + icon.width < text.left,
+        mode + ' places the mode icon before the centered text block')
+      assert.ok(Math.abs(icon.left - rows[0].icon.left) <= 1 && Math.abs(text.left - rows[0].text.left) <= 1,
+        mode + ' aligns its icon and label with the other modes')
+      if (check) assert.ok(centeredIcon(check) && check.right + check.width < text.right && Math.abs(check.right - icon.left) <= 2,
+        mode + ' shows a trailing checkmark at the opposite edge')
+    }
+  }
   async function verifyToolbar() {
     await page.getByRole('button', { name: /^(More actions|更多操作)$/ }).first().click()
     const header = page.getByRole('menu').first()
@@ -1331,6 +1360,7 @@ async function verifyProjectMemoryModes(page) {
       await trigger.and(page.locator(':focus')).waitFor()
       await trigger.press('ArrowUp')
       await item('temporary').and(page.locator(':focus')).waitFor()
+      await verifyModeLayout('temporary')
       await page.keyboard.press('Escape')
       await menu.waitFor({ state: 'hidden' })
     } finally {
@@ -1344,6 +1374,7 @@ async function verifyProjectMemoryModes(page) {
     await item(current).and(page.locator('[aria-checked=true]')).waitFor()
     assert.equal(await menu.locator('[data-project-memory-current]').count(), 1)
     assert.equal(await menu.getByRole('menuitemradio', { checked: true }).count(), 1)
+    await verifyModeLayout(current)
     const actions = menu.locator('[role=menuitem], [role=menuitemradio]')
     assert.deepEqual(await actions.evaluateAll(buttons => buttons.map(button =>
       button.getAttribute('aria-label') || button.textContent)), menuLabels, 'only handoff and three modes are offered')
