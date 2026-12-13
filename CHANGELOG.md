@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.5.0](https://github.com/PersistentJZH/dsh-memory-bond/compare/v1.4.0...v1.5.0) (2026-12-13)
+
+
+### Features
+
+* **dsh:** support DeepSeek Harness 0.3 alongside 0.2 ([#39](https://github.com/PersistentJZH/dsh-memory-bond/issues/39)) ([d32cfab](https://github.com/PersistentJZH/dsh-memory-bond/commit/d32cfab9efe4b48ca8096a1149701f746ee0e16f)), closes [#38](https://github.com/PersistentJZH/dsh-memory-bond/issues/38)
+* **memory:** add normal, read-only, and temporary project memory modes ([#36](https://github.com/PersistentJZH/dsh-memory-bond/issues/36)) ([7f27a88](https://github.com/PersistentJZH/dsh-memory-bond/commit/7f27a883fc2ba94958485d130172f778a0b780ef))
+* **memory:** install semantic models by default and report index progress ([#32](https://github.com/PersistentJZH/dsh-memory-bond/issues/32)) ([55c91ab](https://github.com/PersistentJZH/dsh-memory-bond/commit/55c91ab0e53147665e71bf4e972cd540fe32040b))
+
+
+### Bug Fixes
+
+* **memory:** keep semantic recall stable across file anchor renames ([c7842ae](https://github.com/PersistentJZH/dsh-memory-bond/commit/c7842ae8f44a3aa96457b3e474628a7b69e8f4af)), closes [#25](https://github.com/PersistentJZH/dsh-memory-bond/issues/25)
+* **memory:** preserve English semantic recall for Chinese file anchors ([#37](https://github.com/PersistentJZH/dsh-memory-bond/issues/37)) ([c7842ae](https://github.com/PersistentJZH/dsh-memory-bond/commit/c7842ae8f44a3aa96457b3e474628a7b69e8f4af))
+
 ## [1.4.0](https://github.com/PersistentJZH/dsh-memory-bond/compare/v1.3.0...v1.4.0) (2026-12-11)
 
 
