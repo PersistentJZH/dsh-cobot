@@ -415,6 +415,8 @@ export function knowledgeCommand(
     if (!ref || !Number.isSafeInteger(+ref[2])) throw new StoreError('expected_revision')
     replace = { id: ref[1], rev: +ref[2] }
     if (memory.store.read(d.id, replace.id, replace.rev)?.kind !== verb) throw new StoreError('conflict')
+  } else if (memory.projectWriteGeneration(agent, d) === undefined) {
+    throw new StoreError('project_memory_read_only')
   }
   const storeId = memory.storeId(agent.session)
   const item = buildKnowledgeDraft(d, verb as Kind, json, agent, storeId, replace)

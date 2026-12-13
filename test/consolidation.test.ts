@@ -18,7 +18,7 @@ type Request = { system: string; messages: { source: {kind: string}; content: {t
 
 function fixture(t: TestContext, options: { reply?: string; gate?: Promise<void>; intervalMs?: number;
   timeoutMs?: number; supportsOff?: boolean; prepareError?: boolean } = {}) {
-  const state = { enabled: false, master: true, found: true, alreadyClaimed: false, writable: true, current: true }
+  const state = { projectGeneration: 0 as number | undefined, enabled: false, master: true, found: true, alreadyClaimed: false, writable: true, current: true }
   const route = {provider: 'local', model: 'classifier'}
   const domain = {id:'project', cwd:'/project'}
   const session: Session = {id:'main', header:{createdAt:1}, inheritedEventCount:0,
@@ -47,6 +47,7 @@ function fixture(t: TestContext, options: { reply?: string; gate?: Promise<void>
   }
   const memory = {
     promptLanguage: () => 'en' as const,
+    projectWriteGeneration: () => state.projectGeneration,
     ctx: { agents:{ get:(id: string) => id === agent.id ? agent : undefined },
       emit(name: string) { hooks.get(name)?.() },
       on(name: string, fn: (...args: any[]) => void) { hooks.set(name, fn) }, logger:{warn(){}},
@@ -87,6 +88,22 @@ async function until(check: () => boolean) {
   for (let i = 0; i < 150 && !check(); i++) await delay(5)
   assert.ok(check())
 }
+
+test('a project mode change revokes an idle consolidation before it reads any memories', async t => {
+  const f = fixture(t)
+  f.state.enabled = true
+  f.event()
+  f.state.projectGeneration = 2
+  await delay(15)
+  assert.equal(f.scans(), 0)
+  f.state.projectGeneration = undefined
+  f.event()
+  await delay(15)
+  assert.equal(f.requests.length, 0)
+  f.state.projectGeneration = 4
+  f.event()
+  await until(() => f.finished.length === 1)
+})
 
 test('switching on an idle session compares only minimal same-project memory fields', async t => {
   const f = fixture(t)

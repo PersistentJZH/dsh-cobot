@@ -233,7 +233,9 @@ export function registerAudit(memory: ProjectMemory, isAgentLoopRequest: (req: u
       const scope = args.command && bashScope(d, args.command, args.workdir)
       if (!scope) return
       const { command, cwd, directory } = scope
-      const scopes = memory.scopes(agent, { ...d, cwd })
+      // Previously delivered bodies stay in the historical receipt. A paused
+      // scope cannot earn a new execution credit from that old context.
+      const scopes = memory.recallScopes(agent, { ...d, cwd })
       const matching = refs.filter((r) => {
         const owner = r.actionable && scopes.find(scope => scope.id === r.domain)
         const row = owner && memory.current(owner, r.id, r.rev)

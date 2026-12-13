@@ -34,6 +34,8 @@ export interface Source {
 }
 
 export type MemoryUsage = 'proactive' | 'on_demand'
+export type ProjectMemoryMode = 'all' | 'readonly' | 'temporary'
+export type WriteConsent = { generation: number; projectGeneration: number }
 
 export interface DraftItem {
   subject?: string
@@ -272,6 +274,22 @@ const schema = `
   );
   CREATE INDEX audit_memory ON audit(domain,memory,seq);
 `
+// The original v4 project preference used a different CHECK constraint. Rebuild the
+// table under the startup writer lock, even if no project currently uses 'global'.
+function ensureProjectMemoryModes(db: DatabaseSync) {
+  const legacy = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='project_memory_modes' AND sql LIKE ?")
+    .get("%'global'%")
+  if (legacy) db.exec('ALTER TABLE project_memory_modes RENAME TO project_memory_modes_legacy')
+  db.exec(`CREATE TABLE IF NOT EXISTS project_memory_modes (
+    domain TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK(mode IN ('all','readonly','temporary')),
+    generation INTEGER NOT NULL
+  ) WITHOUT ROWID`)
+  if (legacy) db.exec(`INSERT INTO project_memory_modes(domain,mode,generation)
+    SELECT domain, CASE mode WHEN 'global' THEN 'all' WHEN 'off' THEN 'temporary' ELSE mode END, generation+1
+    FROM project_memory_modes_legacy;
+    DROP TABLE project_memory_modes_legacy`)
+}
+
 // CROSS JOIN (not JOIN) is load-bearing: it stops SQLite from ever reordering this join, so every
 // consumer of headQuery stays driven by the live-head-bounded `heads` table rather than by
 // `revisions` -- whose row count only grows with a domain's total history, never shrinks -- without
@@ -412,6 +430,7 @@ export class MemoryStore {
         transact: (fn) => this.tx(fn),
         list: (domain) => this.list(domain),
         epoch: (domain) => this.epoch(domain),
+        writeConsent: (domain, expected) => this.writeConsent(domain, expected),
         bump: (domain) => this.bump(domain),
         duplicate: (domain, item) => Boolean(this.duplicate(domain, hash(fields(item)))),
         draft: (domain, session, source, items, idem) =>
@@ -462,6 +481,7 @@ export class MemoryStore {
           CREATE INDEX IF NOT EXISTS audit_request ON audit(
           domain,session,json_extract(meta,'$.store'),json_extract(meta,'$.turn'),json_extract(meta,'$.step')
         ) WHERE ${requestEvents}`)
+        ensureProjectMemoryModes(this.db)
         this.db.exec(oneTimeSchema)
         this.db.exec(portableSchema)
         this.db.exec(handoffSchema)
@@ -482,6 +502,7 @@ export class MemoryStore {
         fingerprint: item => hash(fields(item)),
       })
       this.fileImports = new FileImportStore(this.db, {
+        requireNewMemory: (domain, expected) => this.requireNewMemory(domain, expected),
         expire: domain => this.expire(domain),
         tx: fn => this.tx(fn),
         list: domain => this.list(domain),
@@ -495,6 +516,7 @@ export class MemoryStore {
       this.consolidation = new ConsolidationStore(this.db, {
         transaction: fn => this.tx(fn),
         generation: () => this.enabledGeneration(),
+        projectWriteGeneration: domain => this.projectWriteGeneration(domain),
         revoke: (domain, ref, session) => this.revokeCurrent(domain, ref.id, ref.rev, session),
       })
       this.tx(() => this.maintenance.reconcileArchive())
@@ -535,6 +557,59 @@ export class MemoryStore {
     if (typeof enabled !== 'boolean') throw new StoreError('invalid_input')
     const changed = this.maintenance.setConsent(enabled)
     if (changed && !enabled) this.onMemoryDisabled?.()
+  }
+
+  projectMemoryState(domain: string): { mode: ProjectMemoryMode; generation: number } {
+    const row = this.db.prepare('SELECT mode,generation FROM project_memory_modes WHERE domain=?').get(domain)
+    return row ? { mode: row.mode as ProjectMemoryMode, generation: Number(row.generation) } : { mode: 'all', generation: 0 }
+  }
+
+  projectMemoryMode(domain: string): ProjectMemoryMode {
+    return this.projectMemoryState(domain).mode
+  }
+
+  // Check the originating project under the same write lock as the memory commit.
+  // A preference learned in a project can have the personal profile as its destination.
+  private projectWriteGeneration(domain: string): number | undefined {
+    if (domain === 'profile:personal') return 0
+    const state = this.projectMemoryState(domain)
+    return state.mode === 'all' ? state.generation : undefined
+  }
+
+  private requireProjectWrite(domain: string) {
+    const generation = this.projectWriteGeneration(domain)
+    if (generation === undefined) throw new StoreError('project_memory_read_only')
+    return generation
+  }
+
+  private writeConsent(domain: string, expected?: WriteConsent): WriteConsent | undefined {
+    const generation = this.enabledGeneration()
+    const projectGeneration = this.projectWriteGeneration(domain)
+    if (generation === undefined || projectGeneration === undefined) return
+    if (expected && (generation !== expected.generation || projectGeneration !== expected.projectGeneration)) return
+    return { generation, projectGeneration }
+  }
+
+  private requireNewMemory(domain: string, expected?: WriteConsent) {
+    const generation = this.enabledGeneration()
+    if (generation === undefined) throw new StoreError('memory_disabled')
+    const projectGeneration = this.requireProjectWrite(domain)
+    if (expected && (generation !== expected.generation || projectGeneration !== expected.projectGeneration))
+      throw new StoreError('source_unavailable')
+  }
+
+  // Invalidate in-flight work even after a quick mode change and reset. Profile
+  // consent and pending reviews are independent of this project's generation.
+  setProjectMemoryMode(domain: string, mode: ProjectMemoryMode, expected?: ProjectMemoryMode): void {
+    if (typeof domain !== 'string' || !domain.trim() || domain === 'profile:personal') throw new StoreError('invalid_scope')
+    if (mode !== 'all' && mode !== 'readonly' && mode !== 'temporary') throw new StoreError('invalid_input')
+    this.tx(() => {
+      const current = this.projectMemoryMode(domain)
+      if (current === mode) return
+      if (expected !== undefined && expected !== current) throw new StoreError('conflict')
+      this.db.prepare(`INSERT INTO project_memory_modes(domain,mode,generation) VALUES(?,?,1)
+        ON CONFLICT(domain) DO UPDATE SET mode=excluded.mode, generation=generation+1`).run(domain, mode)
+    })
   }
 
   private tx<T>(work: () => T): T {
@@ -614,15 +689,18 @@ export class MemoryStore {
     key: string,
     rootOccurrence: string,
     now = Date.now(),
+    expected?: WriteConsent,
   ) {
     return this.tx(() => {
       this.expireEpisodes(domain, now)
+      if (!this.writeConsent(domain, expected)) return this.episodes.stats(domain, id)
       return this.episodes.record(domain, id, rev, key, rootOccurrence, now)
     })
   }
-  recurEpisodes(domain: string, key: string, rootOccurrence: string, now = Date.now()) {
+  recurEpisodes(domain: string, key: string, rootOccurrence: string, now = Date.now(), expected?: WriteConsent) {
     this.tx(() => {
       this.expireEpisodes(domain, now)
+      if (!this.writeConsent(domain, expected)) return
       this.episodes.recur(domain, key, rootOccurrence, now)
     })
   }
@@ -838,6 +916,7 @@ export class MemoryStore {
     source: Source,
     items: DraftItem[],
     displayTurn = source.turnId,
+    expected?: WriteConsent,
   ): Proposal {
     validateBatch(domain, session, source, items)
     // A batch can cite multiple genuine user messages. The representative seq on the envelope
@@ -854,7 +933,7 @@ export class MemoryStore {
       const prints = items.map((item) => hash(fields(item)))
       if (new Set(prints).size < prints.length || prints.every((p) => this.duplicate(domain, p)))
         throw new StoreError('duplicate')
-      const p = this.createBatch(domain, session, source, items, displayTurn, idem, 'p')
+      const p = this.createBatch(domain, session, source, items, displayTurn, idem, 'p', expected)
       this.audit(domain, session, 'propose', { turn: source.turnId, seq: source.seq, store: source.storeId })
       return p
     })
@@ -867,9 +946,9 @@ export class MemoryStore {
     displayTurn: string,
     idem: string,
     prefix: 'p' | 'auto',
+    expected?: WriteConsent,
   ) {
-    if (prefix === 'p' && items.some(item => !item.replace) && !this.memoryEnabled())
-      throw new StoreError('memory_disabled')
+    if (prefix === 'p' && items.some(item => !item.replace)) this.requireNewMemory(domain, expected)
     this.db.prepare('INSERT OR IGNORE INTO memory_domains(domain) VALUES(?)').run(domain)
     const id = uid(prefix)
     const epoch = this.epoch(domain)
@@ -902,6 +981,7 @@ export class MemoryStore {
     expectedEpoch?: number,
     expectedGeneration?: number,
     proposedSlots?: readonly MemorySlot[],
+    project?: { id: string; generation: number },
   ): AutomaticResult {
     validateBatch(domain, session, source, items)
     if (proposedSlots && (proposedSlots.length !== items.length || !proposedSlots.every(isMemorySlot)))
@@ -913,6 +993,9 @@ export class MemoryStore {
       const generation = this.enabledGeneration()
       if (generation === undefined || (expectedGeneration !== undefined && generation !== expectedGeneration))
         return { state: 'stale', entries: [] }
+      if (project && project.id !== domain && domain !== 'profile:personal') throw new StoreError('invalid_scope')
+      const projectGeneration = this.requireProjectWrite(project?.id ?? domain)
+      if (project && project.generation !== projectGeneration) return { state: 'stale', entries: [] }
       if (expectedEpoch !== undefined && this.epoch(domain) !== expectedEpoch)
         throw new StoreError('conflict')
       const profileActions = new Map<MemorySlot, string>()
@@ -1104,13 +1187,15 @@ export class MemoryStore {
   }
   narrowToProject(project: string, ref: Ref, source: Source, clarification: string,
     span: NonNullable<DraftItem['evidence']>, generation: number, epochs: ReadonlyMap<string, number>,
-    projectConditions: (old: Rule) => Pick<DraftItem, 'guidance' | 'hard'>) {
+    projectConditions: (old: Rule) => Pick<DraftItem, 'guidance' | 'hard'>, projectGeneration: number) {
     const profile = 'profile:personal'
     return this.tx(() => {
       if (!project || project === profile || source.origin !== 'user' || source.seq !== span.seq ||
           !Number.isSafeInteger(span.start) || span.start < 0 || span.end - span.start !== clarification.length || !clarification.trim())
         throw new StoreError('invalid_source')
       if (generation === undefined || this.enabledGeneration() !== generation) throw new StoreError('memory_disabled')
+      const current = this.requireProjectWrite(project)
+      if (current !== projectGeneration) throw new StoreError('source_unavailable')
       const replay = this.narrowedProjectRef(project, ref, source, clarification)
       if (replay) return { status: 'duplicate' as const, entries: [replay] }
       if ([profile, project].some(domain => this.epoch(domain) !== epochs.get(domain)))
@@ -1524,8 +1609,7 @@ export class MemoryStore {
     if (!Array.isArray(selections) || selections.length > 32) throw new StoreError('invalid_selection')
     const answer = hash(options?.decision ?? selections)
     if (row.answer === answer && p.receipt) return p.receipt
-    if (!transferringExisting && selections.some(selection => !selection.replace) && !this.memoryEnabled())
-      throw new StoreError('memory_disabled')
+    if (!transferringExisting && selections.some(selection => !selection.replace)) this.requireNewMemory(domain)
     if (p.state !== 'pending' || (selections.length && this.epoch(domain) !== p.epoch))
       throw new StoreError('conflict', '请重新打开收件箱，核对现行条目后再提交。')
     const usedIndexes = new Set<number>()
@@ -1705,7 +1789,7 @@ export class MemoryStore {
       // the writer's transaction (including rollback) without growing the profile database.
       this.db.exec('CREATE TEMP TABLE IF NOT EXISTS ui_domain_changes(domain TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID')
       for (const table of ['heads', 'revisions', 'evidence', 'proposals', 'deliveries', 'consolidation_pairs',
-        'memory_domains', 'portable_lineage', 'portable_projects']) {
+        'memory_domains', 'project_memory_modes', 'portable_lineage', 'portable_projects']) {
         for (const operation of ['INSERT', 'UPDATE', 'DELETE']) {
           const row = operation === 'DELETE' ? 'OLD' : 'NEW'
           this.db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ui_${table}_${operation} AFTER ${operation} ON main.${table}
@@ -1900,6 +1984,9 @@ export class MemoryStore {
     if (outcome === undefined && rows.length === 1 && rows[0].event === 'expand' && rows[0].outcome == null) return 'legacy'
   }
 
+  withinReceiptHistory(time?: number) {
+    return this.historyDays > 0 && (time === undefined || time > Date.now() - this.historyDays * 86_400_000)
+  }
   turnReceipts(domains: string[], session: string, storeId: string, turn: string, throughStep: number,
     topic?: (domain: string, ref: Ref) => string | undefined): RequestReceipt[] {
     if (!domains.length || !Number.isSafeInteger(throughStep) || throughStep < 0 || this.historyDays === 0) return []

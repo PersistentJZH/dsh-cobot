@@ -140,6 +140,25 @@ test('two connections share cursor, per-day quota and lease. Expired workers and
   assert.deepEqual(a.inbox(other, recipient), [])
 })
 
+test('a history job loses write authority on a project mode change and releases its lease for a fresh run', t => {
+  const folder = scope(), store = open(t, folder), peer = open(t, folder)
+  queue(store, 1)
+  const job = store.maintenance.claim(d, stream, session, recipient, undefined)!
+  peer.setProjectMemoryMode(d, 'readonly')
+  peer.setProjectMemoryMode(d, 'all')
+  const candidates = [row('release notes', 1)]
+  assert.equal(store.maintenance.complete(job, job.proof, candidates).state, 'stale')
+  assert.deepEqual(store.inbox(d, recipient), [])
+  const now = Date.now()
+  assert.equal(store.maintenance.claim(d, stream, session, recipient, 1, now, undefined, job.consent), undefined)
+  // The rejected worker must not spend the fresh worker's single daily slot.
+  const retry = store.maintenance.claim(d, stream, session, recipient, 1, now)!
+  assert.notEqual(retry.token, job.token)
+  peer.setProjectMemoryMode(other, 'temporary')
+  assert.equal(store.maintenance.complete(retry, retry.proof, candidates).state, 'pending')
+  assert.equal(store.inbox(d, recipient).length, 1)
+})
+
 test('corrections and withdrawals block leased tasks and earlier historical utterances even after reopening', (t) => {
   const folder = scope(),
     store = open(t, folder)
@@ -433,12 +452,40 @@ function historyFixture(t: TestContext) {
     workingDirectory: { get: () => cwd },
     emit: () => {},
   } as unknown as Host
-  const memory = new ProjectMemory(ctx, dir, { nonGitRoots: [cwd] }, () => 0)
+  const memory = new ProjectMemory(ctx, dir, { nonGitRoots: [cwd] }, (_, type, data) => {
+    const seq = events.length
+    events.push({ seq, type, data })
+    return seq
+  })
   t.after(() => memory.store.close())
   const domain = memory.rootDomain(agent, true),
     storeId = memory.storeId(agent.session)
   return { memory, agent, events, domain, storeId }
 }
+
+test('resuming normal mode never imports chats captured in read-only or temporary mode', async t => {
+  const { memory, agent, events, domain } = historyFixture(t)
+  const text = 'Always run the project tests before a release.'
+  for (const [index, mode] of (['readonly', 'temporary'] as const).entries()) {
+    memory.store.setProjectMemoryMode(domain.id, mode)
+    const turn = index + 1
+    events.push({ seq: events.length, type: 'turn/start', data: { turn } })
+    const message = { seq: events.length, type: 'user/message', time: Date.now(),
+      data: { source: { kind: 'user' }, content: [{ type: 'text', text }] } }
+    events.push(message)
+    memory.capture(agent.session, message)
+    await Promise.resolve()
+    assert.equal(events.at(-1)?.data.memoryGeneration, null)
+    events.push({ seq: events.length, type: 'tool/call', data: { turn, name: 'project_memory_propose',
+      arguments: JSON.stringify({ items: [{ scope: 'project', kind: 'rule', topic: 'release', action: text, user_quote: text }] }) } })
+    events.push({ seq: events.length, type: 'turn/end', data: { turn } })
+    await assert.rejects(maintenanceCommand(memory, agent, 'history', session), { code: 'project_memory_read_only' })
+  }
+  memory.store.setProjectMemoryMode(domain.id, 'all')
+  for (const query of [session, 'import ' + session])
+    await assert.rejects(maintenanceCommand(memory, agent, 'history', query), { code: 'not_found' })
+  assert.deepEqual(memory.store.inbox(domain.id, agent.id), [])
+})
 
 test('history and explicit import skip sources captured while memory was disabled', async t => {
   const { memory, agent, events, domain, storeId } = historyFixture(t)

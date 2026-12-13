@@ -6,7 +6,7 @@ import { indexLimits } from './policy.ts'
 import { prompts, type PromptLanguage } from './prompt-copy.ts'
 import { memoryStatement } from './memory-statement.ts'
 import { proposalContract, proposalReply } from './propose-contract.ts'
-import { reviewProposals } from './proposal-review.ts'
+import { redactProposalReceipt, reviewProposals } from './proposal-review.ts'
 import { registerMaintenance } from './maintenance.ts'
 import { registerBackupSchedules } from './backup-schedule.ts'
 import { registerKnowledge } from './knowledge.ts'
@@ -17,7 +17,8 @@ import { registerConsolidation } from './consolidation.ts'
 import { registerCommands, parseRef } from './commands.ts'
 import { registerUI } from './ui.ts'
 import { handoffDispatcher } from './handoff.ts'
-import { StoreError } from './store.ts'
+import { StoreError, type ProjectMemoryMode } from './store.ts'
+import type { AccessDomain } from './domain.ts'
 import { registerConditionalTool } from './host.ts'
 import type { Agent, Execution, Host, HostEvent, PluginConfig, RecordEvent, Session } from './host.ts'
 
@@ -170,7 +171,14 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
     interpolate: false,
     text: ({ agent }: { agent?: Agent } = {}) => {
       const copy = prompts[memory.promptLanguage(agent)]
-      return memory.assistantGeneration() === undefined ? copy.disabled : copy.system
+      if (memory.assistantGeneration() === undefined) return copy.disabled
+      if (!agent) return copy.system
+      try {
+        const domain = memory.domain(agent)
+        const mode = domain && memory.projectMemoryMode(agent, domain)
+        if (mode === 'readonly') return copy.readOnly
+        return mode === 'all' ? copy.system : copy.temporary
+      } catch { return copy.temporary }
     },
   })
   ctx.systemPrompt.context({
@@ -201,15 +209,23 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
     try {
       const domain = memory.domain(agent)
       if (domain && previous === searchContext(agent, domain, generation) &&
-        memory.scopes(agent, domain).every(scope => !memory.store.hasCurrent(scope.id))) return false
+        memory.recallScopes(agent, domain).every(scope => !memory.store.hasCurrent(scope.id))) return false
     } catch {
       // Leave ordinary search/error handling available when the probe cannot establish emptiness.
     }
     emptySearches.delete(agent)
     return true
   }
-  function tool(name: string, contract: object, run: (args: Input, agent: Agent, call: string, generation: number, signal?: AbortSignal) => unknown,
-    available?: (agent: Agent, generation: number) => boolean, visibleWithoutAgent = true) {
+  // Visibility alone cannot revoke a tool frozen for an earlier step. Recheck
+  // both the profile and the originating project when publishing its result.
+  function projectTool<T>(access: 'read' | 'write', name: string, contract: object,
+    run: (args: Input, agent: Agent, call: string, generation: number, domain: AccessDomain, signal?: AbortSignal) => T | Promise<T>,
+    { available, visibleWithoutAgent = true, onModeChange }: {
+      available?: (agent: Agent, generation: number) => boolean
+      visibleWithoutAgent?: boolean
+      onModeChange?: (result: T) => unknown
+    } = {}) {
+    const allowed = (mode: ProjectMemoryMode) => access === 'write' ? mode === 'all' : mode !== 'temporary'
     registerConditionalTool(ctx, {
       name,
       ...contract,
@@ -217,25 +233,41 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
       async execute(args: Input, exec: Execution) {
         const reply = (value: unknown) => JSON.stringify(name === 'project_memory_propose' && value && typeof value === 'object'
           ? proposalReply(value, memory.promptLanguage(exec.agent)) : value)
-        if (!exec.agent) return reply({ status: 'unavailable' })
+        const agent = exec.agent
+        if (!agent) return reply({ status: 'unavailable' })
         try {
           const generation = memory.assistantGeneration()
           if (generation === undefined) return reply({ status: 'memory_disabled' })
-          const result = await run(args, exec.agent, exec.callId, generation, exec.signal)
-          return reply(memory.assistantGeneration() === generation ? result : { status: 'memory_disabled' })
+          const domain = memory.domain(agent)
+          if (!domain) return reply({ status: 'unavailable' })
+          const state = memory.projectMemoryState(agent, domain)
+          if (!allowed(state.mode)) return reply({ status: 'memory_disabled' })
+          const result = await run(args, agent, exec.callId, generation, domain, exec.signal)
+          const current = memory.domain(agent)
+          if (!current || current.id !== domain.id || current.root !== domain.root || current.cwd !== domain.cwd)
+            return reply({ status: 'unavailable' })
+          const live = memory.projectMemoryState(agent, current)
+          if (memory.assistantGeneration() !== generation || live.generation < 0) return reply({ status: 'memory_disabled' })
+          if (live.mode !== state.mode || live.generation !== state.generation)
+            return reply(onModeChange?.(result) ?? { status: 'memory_disabled' })
+          return reply(result)
         } catch (error) {
           return reply({ status: toolErrorStatus(error) })
         }
       },
     }, agent => {
       const generation = memory.assistantGeneration()
-      return generation !== undefined && (!available || (agent ? available(agent, generation) : visibleWithoutAgent))
+      if (generation === undefined) return false
+      if (!agent) return visibleWithoutAgent
+      try {
+        const domain = memory.domain(agent)
+        return !!domain && allowed(memory.projectMemoryMode(agent, domain)) && (!available || available(agent, generation))
+      } catch { return false }
     })
   }
   const toolLanguage = memory.promptLanguage()
   const toolCopy = prompts[toolLanguage]
-  tool('project_memory_propose', proposalContract(toolLanguage), async (args, agent, call, generation, signal) => {
-    const initial = memory.domain(agent)
+  projectTool('write', 'project_memory_propose', proposalContract(toolLanguage), async (args, agent, call, generation, initial, signal) => {
     const receipt = await reviewProposals(memory, agent, args, reviewSdk, signal)
     const current = memory.domain(agent)
     if (memory.assistantGeneration() !== generation) return { status: 'memory_disabled' }
@@ -244,15 +276,16 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
     try { wrote(agent, current, call, receipt.results) }
     catch (error) { ctx.logger.warn('未能记录本次记忆回执的投递凭据：' + String(error)) }
     return receipt
+  }, {
+    onModeChange: receipt => 'confirmedIndices' in receipt && receipt.confirmedIndices.length
+      ? redactProposalReceipt(receipt) : undefined,
   })
-  tool('project_memory_experience', {
+  projectTool('write', 'project_memory_experience', {
     description: toolCopy.experience,
     parameters: parameters({ callId: string, topic: string, action: string }, ['callId', 'topic', 'action']),
   }, (args, agent, _call, generation) => memory.proposeExperience(agent, args, generation),
-  (agent, generation) => {
-    try { return !!memory.experienceSource(agent, generation) } catch { return false }
-  }, false)
-  tool(
+  { available: (agent, generation) => !!memory.experienceSource(agent, generation), visibleWithoutAgent: false })
+  projectTool('read',
     'project_memory_search',
     {
       description: toolCopy.search,
@@ -263,13 +296,11 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
         ['query'],
       ),
     },
-    async (args, agent, call, generation) => {
+    async (args, agent, call, generation, d) => {
       const timing = timingFor(agent.session, call)
       timing.start = performance.now()
       const trace = timing.trace = newSearchTrace()
       try {
-        const d = memory.domain(agent)
-        if (!d) return { rules: [] }
         const context = searchContext(agent, d, generation)
         const { subject, topic, scope, limit = 6 } = args
         if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 40)
@@ -319,13 +350,13 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
         timing.returned = performance.now()
       }
     },
-    searchAvailable,
+    { available: searchAvailable },
   )
   function readTool(name: 'project_memory_read' | 'project_memory_source', description: string) {
     const source = name === 'project_memory_source'
     const contract = { description, parameters: parameters({ id: string, rev: { type: 'integer' },
       ...(source && { intent: {type:'string', enum:['user_requested_provenance']} }) }, ['id']) }
-    tool(name, contract, async (args, agent, call, generation) => {
+    projectTool('read', name, contract, async (args, agent, call, generation, initial) => {
       const ref = typeof args.id === 'string' && parseRef(args.id)
       if (
         !ref ||
@@ -335,8 +366,6 @@ export function apply(ctx: Host, config: PluginConfig = {}) {
             (ref.rev !== undefined && ref.rev !== args.rev)))
       )
         return { status: 'not_found' }
-      const initial = memory.domain(agent)
-      if (!initial) return { status: 'not_found' }
       const explicit = source && args.intent === 'user_requested_provenance'
       const row = await memory.read(
         agent,

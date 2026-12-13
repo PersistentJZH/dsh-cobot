@@ -2,7 +2,7 @@ import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { StoreError, type DraftItem, type Proposal, type Rule, type Source } from './store.ts'
+import { StoreError, type DraftItem, type Proposal, type Rule, type Source, type WriteConsent } from './store.ts'
 import { episodeBodyDays } from './maintenance-episodes.ts'
 import { isMemorySlot } from './personal.ts'
 import { indexRevision, promptRole } from './search-index.ts'
@@ -40,6 +40,7 @@ BEGIN DELETE FROM memory_vectors WHERE domain=NEW.domain AND id=NEW.id AND rev=N
 interface Operations {
   transact<T>(work: () => T): T
   epoch(domain: string): number
+  writeConsent(domain: string, expected?: WriteConsent): WriteConsent | undefined
   bump(domain: string): void
   list(domain: string): Rule[]
   validate(domain: string, session: string, source: Source, items: DraftItem[]): void
@@ -79,6 +80,7 @@ export interface HistoryLease extends HistoryInput {
   recipient: string
   token: string
   epoch: number
+  consent: WriteConsent
   task?: string
 }
 type SqlRow = Record<string, unknown>
@@ -1023,6 +1025,7 @@ export class MaintenanceState {
     budget: number | undefined,
     now = Date.now(),
     task = kind,
+    expected?: WriteConsent,
   ): HistoryLease | undefined {
     return this.ops.transact(() => {
       const row = this.db
@@ -1032,6 +1035,8 @@ export class MaintenanceState {
         )
         .get(domain, stream, session, task, now)
       if (!row) return
+      const consent = this.ops.writeConsent(domain, expected)
+      if (!consent) return
       if (budget !== undefined) {
         if (!Number.isSafeInteger(budget) || budget <= 0) return
         const day = new Date(now).toISOString().slice(0, 10)
@@ -1056,7 +1061,7 @@ export class MaintenanceState {
           "UPDATE history_jobs SET state='leased',recipient=?,token=?,deadline=?,epoch=? WHERE domain=? AND stream=? AND session=? AND seq=? AND kind=?",
         )
         .run(recipient, token, now + 60000, epoch, domain, stream, session, source.seq, task)
-      return { domain, source, proof: String(row.proof), epoch, recipient, token, task }
+      return { domain, source, proof: String(row.proof), epoch, recipient, token, task, consent }
     })
   }
   defer(lease: HistoryLease) {
@@ -1074,6 +1079,12 @@ export class MaintenanceState {
         .prepare('SELECT proof,epoch,deadline,recipient FROM history_jobs WHERE ' + where)
         .get(...args)
       if (!row || Number(row.deadline) <= now) return { state: 'stale' as const }
+      // A policy change revokes this worker, not the original source. A later
+      // worker must claim the job again and revalidate its evidence.
+      if (!lease.consent || !this.ops.writeConsent(domain, lease.consent)) {
+        this.defer(lease)
+        return { state: 'stale' as const }
+      }
       let card: Proposal | undefined
       if (
         proof === row.proof &&

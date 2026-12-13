@@ -118,13 +118,20 @@ const domainCache = new SignatureCache<AccessDomain | undefined>()
 function gitBoundary(cwd: string): string[] {
   const watch = [cwd]
   let dir = cwd
-  for (let depth = 0; depth < 256; depth++) {
+  while (true) {
     watch.push(join(dir, '.git'))
     const parent = dirname(dir)
     if (parent === dir) break
     dir = parent
   }
   return watch
+}
+
+// A failed Git probe must not bypass the mode of an enclosing project.
+export function outsideCheckout(cwd: string): boolean {
+  if (!isAbsolute(cwd)) return false
+  const real = realpathSync(cwd)
+  return statSync(real).isDirectory() && !gitBoundary(real).slice(1).some(marker => existsSync(marker))
 }
 
 /**

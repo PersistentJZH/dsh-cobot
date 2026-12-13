@@ -315,7 +315,7 @@ async function verifyLiveLanguageSwitch(page, manager, project) {
   await rule.waitFor()
   await chooseRowAction(rule, 'edit')
   const initial = await rowToggle(rule).getAttribute('aria-label')
-  assert.equal(await rule.getByRole('textbox').inputValue(), initial)
+  assert.equal(await rule.getByRole('textbox', { name: 'Memory content' }).inputValue(), initial)
   const draft = 'A draft that has not been saved'
   await rule.getByRole('textbox', { name: 'Memory content' }).fill(draft)
   const originalSearch = await manager.getByRole('searchbox').elementHandle()
@@ -330,6 +330,8 @@ async function verifyLiveLanguageSwitch(page, manager, project) {
       await manager.getByRole('switch', { name: master, checked: true }).waitFor()
       const pane = manager.getByRole('region', { name: section, exact: true })
       assert.equal(await pane.getByRole('combobox', { name: scope }).inputValue(), project)
+      assert.equal(await pane.locator('[data-project-memory-mode="readonly"]').innerText(),
+        language === 'zh' ? '只读模式' : 'Read-only mode')
       const box = pane.getByRole('searchbox', { name: search })
       assert.equal(await box.inputValue(), filter)
       assert.ok(await box.evaluate((node, previous) => node === previous, originalSearch))
@@ -348,11 +350,11 @@ async function verifyLiveLanguageSwitch(page, manager, project) {
   await rule.getByRole('button', { name: 'Cancel' }).click()
   await manager.getByRole('searchbox', { name: 'Search memories' }).fill('')
 }
-async function screenshot(locator, name) {
+async function screenshot(locator, name, options = {}) {
   const destination = process.env.DSH_MEMORY_UI_SCREENSHOTS
   if (!destination) return
   mkdirSync(destination, { recursive: true })
-  await locator.screenshot({ path: join(destination, name + '-' + lang + '.png') })
+  await locator.screenshot({ ...options, path: join(destination, name + '-' + lang + '.png') })
 }
 
 async function verifyNarrowBackup(dialog, workspace, name, capture = workspace) {
@@ -1264,6 +1266,222 @@ async function verifyProjectScopeEdit(page) {
   await closeSettings(dialog)
 }
 
+async function verifyProjectMemoryModes(page) {
+  const composer = page.locator('[data-composer-card]:visible')
+  const trigger = composer.locator('button[data-memory-toolbar]')
+  const label = trigger.locator('[data-memory-toolbar-label]')
+  const menu = page.getByRole('menu').filter({ has: page.getByRole('menuitem', { name: t('handoff.menu') }) })
+  const modes = ['all', 'readonly', 'temporary']
+  const menuLabels = [t('handoff.menu'), ...modes.map(key => t('projectMode.' + key))]
+  const item = value => menu.getByRole('menuitemradio', { name: t('projectMode.' + value), exact: true, disabled: false })
+  async function expectMode(mode) {
+    await composer.locator('button[data-memory-toolbar="' + mode + '"]').waitFor()
+    const text = t('projectMode.toolbar.' + mode)
+    assert.equal(await label.innerText(), text)
+    const title = await trigger.getAttribute('title')
+    assert.ok(title.includes('Memory Bond') && title.includes(t('projectMode.description.' + mode)) && title.includes(t('projectMode.menuScope')))
+    const accessible = await trigger.getAttribute('aria-label')
+    assert.ok(accessible.includes('Memory Bond') && accessible.includes(text))
+    assert.equal(await page.locator('[data-project-memory-notice]').count(), 0)
+  }
+  async function captureTogether(nodes, name) {
+    if (!process.env.DSH_MEMORY_UI_SCREENSHOTS) return
+    const clip = await nodes.evaluateAll(elements => {
+      const boxes = elements.map(node => node.getBoundingClientRect())
+      const x = Math.max(0, Math.floor(Math.min(...boxes.map(box => box.left))) - 12)
+      const y = Math.max(0, Math.floor(Math.min(...boxes.map(box => box.top))) - 12)
+      const right = Math.min(innerWidth, Math.ceil(Math.max(...boxes.map(box => box.right))) + 12)
+      const bottom = Math.min(innerHeight, Math.ceil(Math.max(...boxes.map(box => box.bottom))) + 12)
+      return { x, y, width: right - x, height: bottom - y }
+    })
+    await screenshot(page, name, { clip, animations: 'disabled' })
+  }
+  async function verifyModeLayout(current) {
+    const rows = await menu.getByRole('menuitemradio').evaluateAll(buttons => buttons.map(button => {
+      const row = button.getBoundingClientRect()
+      // Compare in CSS pixels relative to each button, including on scaled desktop windows.
+      const scale = row.width / button.offsetWidth
+      function bounds(element) {
+        if (!element) return null
+        const box = element.getBoundingClientRect()
+        return { left: (box.left - row.left) / scale, right: (row.right - box.right) / scale,
+          center: (box.top + box.bottom - row.top - row.bottom) / (2 * scale),
+          width: box.width / scale, height: box.height / scale }
+      }
+      const icon = button.querySelector('span[data-memory-mode-icon]')
+      return { mode: icon?.dataset.memoryModeIcon, icon: bounds(icon?.querySelector('svg')),
+        text: bounds(button.querySelector('small')?.parentElement),
+        check: bounds(button.querySelector('span[data-project-memory-current] svg')) }
+    }))
+    assert.deepEqual(rows.map(row => row.mode), modes)
+    assert.deepEqual(rows.filter(row => row.check).map(row => row.mode), [current])
+    const centeredIcon = box => box && Math.abs(box.width - 16) <= 1 && Math.abs(box.height - 16) <= 1 && Math.abs(box.center) <= 1
+    for (const { mode, icon, text, check } of rows) {
+      assert.ok(centeredIcon(icon) && text?.width > 0 && Math.abs(text.center) <= 1 && icon.left + icon.width < text.left,
+        mode + ' places the mode icon before the centered text block')
+      assert.ok(Math.abs(icon.left - rows[0].icon.left) <= 1 && Math.abs(text.left - rows[0].text.left) <= 1,
+        mode + ' aligns its icon and label with the other modes')
+      if (check) assert.ok(centeredIcon(check) && check.right + check.width < text.right && Math.abs(check.right - icon.left) <= 2,
+        mode + ' shows a trailing checkmark at the opposite edge')
+    }
+  }
+  async function verifyToolbar() {
+    await page.getByRole('button', { name: /^(More actions|更多操作)$/ }).first().click()
+    const header = page.getByRole('menu').first()
+    await header.waitFor()
+    const rows = await header.getByRole('menuitem').allInnerTexts()
+    assert.ok(['Memory Bond', ...menuLabels].every(text => !rows.includes(text)),
+      'the chat header no longer duplicates the composer controls')
+    await page.keyboard.press('Escape')
+    await header.waitFor({ state: 'hidden' })
+
+    await label.waitFor()
+    const access = await composer.getByRole('button', { name: /^(访问模式|Access mode)/ }).boundingBox()
+    const button = await trigger.boundingBox()
+    assert.ok(access && button && button.x >= access.x + access.width - 1 &&
+      Math.abs(button.y + button.height / 2 - access.y - access.height / 2) <= 2,
+      'the memory selector sits to the right of the permission control on the same row')
+    await captureTogether(composer, 'project-memory-composer-temporary')
+    const original = await composer.evaluate(node => {
+      const css = node.style.cssText
+      node.style.setProperty('inline-size', '360px', 'important')
+      return css
+    })
+    try {
+      await label.waitFor({ state: 'hidden' })
+      await trigger.locator('svg').first().waitFor()
+      assert.ok(await composer.evaluate(node => node.scrollWidth <= node.clientWidth + 1),
+        'the collapsed memory control fits the narrow composer')
+      await captureTogether(composer, 'project-memory-composer-narrow')
+      await trigger.press('ArrowDown')
+      await menu.getByRole('menuitem', { name: t('handoff.menu') }).and(page.locator(':focus')).waitFor()
+      await page.keyboard.press('Escape')
+      await menu.waitFor({ state: 'hidden' })
+      await trigger.and(page.locator(':focus')).waitFor()
+      await trigger.press('ArrowUp')
+      await item('temporary').and(page.locator(':focus')).waitFor()
+      await verifyModeLayout('temporary')
+      await page.keyboard.press('Escape')
+      await menu.waitFor({ state: 'hidden' })
+    } finally {
+      await composer.evaluate((node, css) => { node.style.cssText = css }, original)
+    }
+    await label.waitFor()
+  }
+  async function chooseFromMenu(current, next, capture = false) {
+    await expectMode(current)
+    await trigger.click()
+    await item(current).and(page.locator('[aria-checked=true]')).waitFor()
+    assert.equal(await menu.locator('[data-project-memory-current]').count(), 1)
+    assert.equal(await menu.getByRole('menuitemradio', { checked: true }).count(), 1)
+    await verifyModeLayout(current)
+    const actions = menu.locator('[role=menuitem], [role=menuitemradio]')
+    assert.deepEqual(await actions.evaluateAll(buttons => buttons.map(button =>
+      button.getAttribute('aria-label') || button.textContent)), menuLabels, 'only handoff and three modes are offered')
+    assert.deepEqual(await menu.locator('small').allTextContents(), modes.map(value => t('projectMode.description.' + value)))
+    assert.equal(await menu.locator(':disabled, [aria-disabled=true]').count(), 0,
+      'the menu has no disabled heading in a writable project')
+    const choices = menu.getByTitle(t('projectMode.menuScope'), { exact: true })
+    assert.equal(await choices.count(), 3)
+    if (capture) {
+      const popup = await menu.boundingBox()
+      const button = await trigger.boundingBox()
+      assert.ok(popup && button && popup.y + popup.height <= button.y + 1, 'the menu opens above its trigger')
+      await captureTogether(menu.or(composer), 'project-memory-menu')
+      await choices.first().hover()
+      assert.ok(await choices.first().evaluate(node =>
+        node.matches(':hover') && getComputedStyle(node).cursor !== 'not-allowed'),
+        'the project scope tooltip can be reached without a disabled cursor')
+    }
+    await item(next).click()
+    await menu.waitFor({ state: 'hidden' })
+    await expectMode(next)
+  }
+  const dialog = await openMemorySettings(page)
+  const pane = dialog.getByRole('region', { name: t('records'), exact: true })
+  const scope = pane.getByRole('combobox', { name: t('scope') })
+  const select = async name => scope.selectOption(await scope.getByRole('option', { name }).getAttribute('value'))
+  const choice = value => pane.getByRole('button', { name: t('projectMode.' + value), exact: true })
+  const selected = value => pane.locator('[data-project-memory-mode="' + value + '"][aria-pressed=true]').waitFor()
+  await pane.locator('[data-memory-rule]').first().waitFor()
+  assert.equal(await pane.locator('[data-project-memory-mode]').count(), 0)
+  await scope.selectOption('')
+  assert.equal(await pane.locator('[data-project-memory-mode]').count(), 0)
+  await select(/docs$/)
+  await selected('all')
+  await choice('readonly').press('Enter')
+  await selected('readonly')
+  await select(/repo$/)
+  await selected('all')
+  await select(/docs$/)
+  await selected('readonly')
+  await choice('temporary').click()
+  await selected('temporary')
+  await pane.getByText(t('projectMode.description.temporary')).waitFor()
+  const row = pane.locator('[data-memory-rule]').filter({ hasText: docsRule })
+  await row.locator('.dpm-meta').filter({ hasText: t('projectMode.paused') }).waitFor()
+  await screenshot(pane, 'project-memory-mode')
+  const manager = dialog.locator('.dpm-settings')
+  const previous = await manager.evaluate(node => {
+    const original = node.style.cssText
+    node.style.setProperty('inline-size', '320px', 'important')
+    return original
+  })
+  try {
+    assert.ok(await pane.locator('.dpm-project-choice').evaluate(node =>
+      node.scrollWidth <= node.clientWidth + 1 && [...node.querySelectorAll('button')].every(button =>
+        button.scrollWidth <= button.clientWidth + 1)))
+    await screenshot(pane, 'project-memory-mode-narrow')
+  } finally {
+    await manager.evaluate((node, css) => { node.style.cssText = css }, previous)
+  }
+  // Temporary mode leaves owner management, search and source inspection available.
+  await pane.getByRole('searchbox').fill(await row.getAttribute('data-memory-rule'))
+  await pane.getByText(t('records.foundOne', { count: 1 }), { exact: true }).waitFor()
+  await setRowOpen(row)
+  await expectRowSource(row)
+  await closeSettings(dialog)
+  await expectMode('temporary')
+  await verifyToolbar()
+  await chooseFromMenu('temporary', 'readonly')
+  await captureTogether(composer, 'project-memory-composer')
+  await openMemorySettings(page)
+  await pane.waitFor()
+  await select(/repo$/)
+  await selected('all')
+  await select(/docs$/)
+  await selected('readonly')
+  await row.waitFor()
+  assert.ok(!(await row.locator('.dpm-meta').innerText()).includes(t('projectMode.paused')))
+  // The profile switch takes precedence over the mode, but preserves it for reactivation.
+  const master = dialog.getByRole('switch', { name: t('settings.enable') })
+  await master.click()
+  await choice('readonly').and(page.locator(':disabled')).waitFor()
+  await closeSettings(dialog)
+  await composer.locator('button[data-memory-toolbar="disabled"]').waitFor()
+  assert.equal(await label.innerText(), t('projectMode.toolbar.disabled'))
+  assert.ok((await trigger.getAttribute('title')).includes(t('projectMode.toolbar.disabledHint')))
+  await trigger.click()
+  await menu.waitFor()
+  assert.equal(await menu.getByRole('menuitemradio', { disabled: true }).count(), 3)
+  await page.keyboard.press('Escape')
+  await menu.waitFor({ state: 'hidden' })
+  await openMemorySettings(page)
+  await master.click()
+  await dialog.getByRole('switch', { name: t('settings.enable'), checked: true, disabled: false }).waitFor()
+  await closeSettings(dialog)
+  await chooseFromMenu('readonly', 'all')
+  await captureTogether(composer, 'project-memory-composer-all')
+  await chooseFromMenu('all', 'temporary', true)
+  await chooseFromMenu('temporary', 'all')
+  await openMemorySettings(page)
+  await select(/docs$/)
+  await selected('all')
+  await row.waitFor()
+  assert.ok(!(await row.locator('.dpm-meta').innerText()).includes(t('projectMode.paused')))
+  await closeSettings(dialog)
+}
+
 async function verifyProjectStatementEdit(page) {
   const dialog = await openMemorySettings(page)
   const pane = dialog.getByRole('region', { name: t('records'), exact: true })
@@ -1275,7 +1493,7 @@ async function verifyProjectStatementEdit(page) {
   assert.equal(await editor.inputValue(), await rowToggle(original).getAttribute('aria-label'))
   const edited = '更新本项目的发布说明。'
   await editor.fill(edited)
-  await original.locator('.dpm-editor').getByText('提交前', { exact: true }).waitFor()
+  assert.equal(await original.locator('.dpm-editor').getByLabel(t('detail.when')).inputValue(), '提交前')
   await original.getByRole('button', { name: t('saveEdit') }).click()
   await dialog.getByText(t('notice.revise'), { exact: true }).waitFor()
   await search.fill(id)
@@ -1736,6 +1954,7 @@ async function verifyManager(page) {
   const readOnlyId = await useProjectSession(/Read-only memory example/)
   const projectRule = projectRows.locator('[data-memory-rule]').filter({ hasText: '列出包名与版本' })
   await pane.getByText(t('scope.readOnlyNotice'), { exact: true }).waitFor()
+  assert.equal(await pane.locator('[data-project-memory-mode]:disabled').count(), 3)
   await setRowOpen(projectRule)
   await projectRule.locator('[data-memory-usage]').waitFor()
   await projectRule.locator('[data-memory-usage] > summary').waitFor()
@@ -2438,6 +2657,14 @@ try {
     await firstReview.card.and(page.locator(':focus-within')).waitFor()
     assert.equal(await firstReview.card.locator('[name="0-action"]').isVisible(), false)
     await screenshot(firstReview.dialog, 'memory-settings-pending')
+    for (const mode of ['readonly', 'temporary']) {
+      await firstReview.dialog.locator('[data-project-memory-mode="' + mode + '"]').click()
+      await firstReview.card.getByText(t('error.project_memory_read_only')).waitFor()
+      await firstReview.card.getByRole('button', { name: t('review.confirm'), disabled: true }).waitFor()
+      await firstReview.card.getByRole('button', { name: t('review.reject'), disabled: false }).waitFor()
+    }
+    await firstReview.dialog.locator('[data-project-memory-mode="all"]').click()
+    await firstReview.card.getByRole('button', { name: t('review.confirm'), disabled: false }).waitFor()
     await page.reload({ waitUntil: 'domcontentloaded' })
     await openExample(page)
     const { card, dialog } = await openSuggestion(page, '列出包名')
@@ -2570,6 +2797,7 @@ try {
     await submitPrompt(page, docsRule, 'UI fixture completed.')
     await openSavedEntry(page, t('saved.remembered', { topic: '发布记录' }))
     const docsSession = await page.locator('[data-conversation-session]:visible').getAttribute('data-conversation-session')
+    await verifyProjectMemoryModes(page)
     await verifySourceNavigation(page, nameSession, displayName, nameMessage, 1, 'memory-source-global-conversation')
     await verifyManager(page)
     await verifyBackupSettings(page)
@@ -2652,7 +2880,7 @@ try {
     console.log(JSON.stringify({ profile: mode, turnReceiptsVerified: true, fileReviewCard: true, consolidationVerified: true, automaticSaveInReceipt: true, undoFromTurn: true, uncertainNameSkipped: true, birthdayWithoutCard: true, bundle: packed.version, host: hostVersion, adapter: 'scripted local model', chatManager: false,
       settingsManager: true, crossScopePagination: true, expandedRowUsageHistory: true, inlineConfirmation: true, filteredResultCounts: true, switchOnlyActivation: true, nativeSectionSwitch: true, pluginLanguage: lang, ...(mode === 'web' ? { liveLanguageSwitch: true } : {}),
       localizedCard: true, localizedDetail: true, localizedComponent: true, combinedRecordsToolbar: true, compactRowMenu: true, factUsageFixed: true, icon: true, exclusiveScopes: true, distinctProjects: true, aggregateScopes: true, scopeLabels: true, aggregateProjectRouting: true, usageOverrideVerified: true,
-      readOnlyManager: true, sourceViewed: true, sourceNavigationVerified: true, unavailableSourceVerified: true, redactedSourceVerified: true, managementCrud: true, invalidEntriesReviewed: true,
+      readOnlyManager: true, projectMemoryModes: true, sourceViewed: true, sourceNavigationVerified: true, unavailableSourceVerified: true, redactedSourceVerified: true, managementCrud: true, invalidEntriesReviewed: true,
       offlineNpmBundleInstalled: true, typedNameAutomaticallySaved: true, typedPreferenceAutomaticallySaved: true, newSessionRecall: true,
       nonGitProfileRecall: true, originalProjectRulesIsolated: true, ordinaryTurnsSilent: true,
       explicitRepositoryReview: true, edited: true, reloadBeforeAfter: true, duplicateReceipt: true,

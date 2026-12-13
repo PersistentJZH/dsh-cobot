@@ -102,7 +102,7 @@ test('an atomic scope correction preserves the original evidence, withdraws the 
   const epochs = new Map([[project, store.epoch(project)], [profile, store.epoch(profile)]])
   const generation = store.enabledGeneration()!
   const move = () => store.narrowToProject(project, old, correction, clarification, span, generation, epochs, () =>
-    ({ hard: {}, guidance: { files: [], origin: '.', status: 'clear' } }))
+    ({ hard: {}, guidance: { files: [], origin: '.', status: 'clear' } }), 0)
   assert.equal(store.soleTurnAgreement([project, profile], source, old), true)
   const db = new DatabaseSync(join(store.directory, 'memory.sqlite'))
   const originalImage = join(store.directory, 'before-scope.sqlite')
@@ -178,7 +178,7 @@ test('scope correction preserves the profile when either epoch, the project dest
   assert.equal(store.soleTurnAgreement([project, profile], source, old), false)
   const epochs = new Map([[project, store.epoch(project)], [profile, store.epoch(profile)]])
   const move = () => store.narrowToProject(project, old, { ...event(3), origin: 'user' },
-    'Only here', { seq: 3, start: 0, end: 9 }, 0, epochs, () => ({ hard: {}, guidance: {} }))
+    'Only here', { seq: 3, start: 0, end: 9 }, 0, epochs, () => ({ hard: {}, guidance: {} }), 0)
   store.pin(profile, old.id, old.rev, true)
   assert.throws(move, { code: 'conflict' })
   epochs.set(profile, store.epoch(profile))

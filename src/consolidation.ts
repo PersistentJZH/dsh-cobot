@@ -8,6 +8,7 @@ interface Job {
   sessionId: string
   session: WeakRef<Session>
   domain: string
+  projectGeneration: number
   cwd: string
   route: { provider: string; model: string }
   idle: boolean
@@ -47,7 +48,8 @@ export function registerConsolidation(memory: ProjectMemory, sdk: ReviewSdk,
     const route = agent.model?.current()
     if (route?.provider !== job.route.provider || route.model !== job.route.model) return
     const domain = memory.rootDomain(agent, true)
-    return domain.id === job.domain && domain.cwd === job.cwd ? domain : undefined
+    if (domain.id === job.domain && domain.cwd === job.cwd &&
+        memory.projectWriteGeneration(agent, domain) === job.projectGeneration) return domain
   }
 
   async function run(job: Job, controller: AbortController) {
@@ -68,7 +70,7 @@ export function registerConsolidation(memory: ProjectMemory, sdk: ReviewSdk,
         source: { kind: 'project-memory-consolidation' }, content: [{ type: 'text', text: modelInput(pair) }],
       })],
     }
-    const lease = store.reserve(job.domain, pair)
+    const lease = store.reserve(job.domain, pair, job.projectGeneration)
     if (!lease) return
     let outcome: ConsolidationOutcome = 'failed'
     let timeout: NodeJS.Timeout | undefined
@@ -151,11 +153,12 @@ export function registerConsolidation(memory: ProjectMemory, sdk: ReviewSdk,
       const route = agent?.model?.current()
       if (!agent || agent.session !== session || !route?.provider || !route.model) return
       const d = memory.rootDomain(agent, true)
-      if (d.id === memory.personal.id) return
+      const projectGeneration = memory.projectWriteGeneration(agent, d)
+      if (d.id === memory.personal.id || projectGeneration === undefined) return
       const previous = projects.get(d.id)
       const nextAt = Math.max(previous?.nextAt ?? 0, Date.now() + idleMs)
       if (!previous && projects.size >= 64) projects.delete(projects.keys().next().value!)
-      projects.set(d.id, { sessionId: session.id, session: new WeakRef(session), domain: d.id,
+      projects.set(d.id, { sessionId: session.id, session: new WeakRef(session), domain: d.id, projectGeneration,
         cwd: d.cwd, route: { provider: route.provider, model: route.model }, idle: true, nextAt })
       schedule()
     } catch { /* a read-only or inaccessible project cannot authorize a background call */ }

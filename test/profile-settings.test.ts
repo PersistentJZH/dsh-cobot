@@ -43,11 +43,12 @@ function browserFixture(api: object) {
   type Route = { path: string; fetch(request: Request): Promise<Response> }
   const routes = new Map<string, Route>()
   const agent = { id: 'root', session: { id: 'root', header: { origin: 'user' } } }
+  const sibling = { id: 'sibling', session: { id: 'sibling', header: { origin: 'user' } } }
   const owner = { id: 'browser', principal: { kind: 'owner' } }
   const access = { peer: owner, allowed: true, sessionAllowed: true, mode: 'write', sessionMode: 'write' }
   const hooks = new Map<string, (() => void)[]>()
   const backend = {
-    agents: { get: (id: string) => id === agent.id ? agent : undefined },
+    agents: { get: (id: string) => id === agent.id ? agent : id === sibling.id ? sibling : undefined },
     workingDirectory: { get: () => '/example' },
     get: (name: string) => name === 'remoteAccess' ? { allows: (scope: {kind: string}) => access.allowed && (scope.kind !== 'session' || access.sessionAllowed) }
       : name === 'sandboxPolicy' ? { resolve: (scope: { session?: unknown }) => ({ mode: scope.session ? access.sessionMode : access.mode }) } : undefined,
@@ -70,6 +71,65 @@ function browserFixture(api: object) {
   }
   return { agent, owner, access, post }
 }
+
+test('project mode requires a writable, bound project and refreshes other sessions without changing profile consent', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-project-modes-'))
+  const store = new MemoryStore(dir)
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }) })
+  const project = { root: '/repo', cwd: '/repo/src', id: 'local' }
+  const { post, access, agent } = browserFixture({
+    store,
+    domainOf: (session: { id: string }) => session.id === 'sibling' ? { ...project, root: '/worktree', cwd: '/worktree' } : project,
+    view: (_agent: unknown, _projection: string, check: { reusable: boolean }) => {
+      check.reusable = true
+      return { rules: [], saved: [] }
+    },
+  })
+  const rpc = async (method: string, payload = {}) => (await (await post(method, payload)).json()).result
+  const expectedContext = (await rpc('context', { sessionId: 'root' })).value
+  assert.equal(expectedContext.projectMemoryMode, 'all')
+  const method = 'set-project-memory-mode'
+  const payload = { sessionId: 'root', expectedContext, mode: 'temporary' }
+  const set = (extra = {}) => rpc(method, { ...payload, ...extra })
+  for (const extra of [{ sessionId: undefined }, { expectedContext: undefined }, { scope: 'profile' },
+    ...[{ root: '/other' }, { cwd: '/other' }, { projectKey: 'other' }].map(change =>
+      ({ expectedContext: { ...expectedContext, ...change } }))])
+    assert.equal((await set(extra)).error.code, 'unavailable')
+  for (const mode of [null, false, 'profile', 'global', 'off', undefined, ['all']])
+    assert.equal((await set({ mode })).error.code, 'invalid_input')
+  assert.equal((await set({ projectKey: 'other' })).error.code, 'invalid_input')
+  for (const key of ['allowed', 'sessionAllowed'] as const) {
+    access[key] = false
+    assert.equal((await set()).error.code, 'unavailable')
+    access[key] = true
+  }
+  for (const key of ['mode', 'sessionMode'] as const) {
+    access[key] = 'read-only'
+    assert.equal((await rpc('context', { sessionId: 'root' })).value.projectMemoryReadOnly, true)
+    assert.equal((await set()).error.code, 'read_only')
+    access[key] = 'write'
+  }
+  agent.session.header.origin = 'subagent'
+  assert.equal((await set()).error.code, 'unavailable')
+  agent.session.header.origin = 'user'
+  const sibling = (await rpc('view', { sessionId: 'sibling' })).value
+  assert.equal(sibling.context.projectMemoryMode, 'all')
+  assert.ok(sibling.lease)
+  const waiting = rpc('view', { sessionId: 'sibling', version: sibling.version, lease: sibling.lease })
+  assert.deepEqual(await set(), { ok: true, value: { projectMemoryMode: 'temporary' } })
+  const updated = (await waiting).value
+  assert.equal(updated.context.projectMemoryMode, 'temporary')
+  assert.notEqual(updated.lease, sibling.lease)
+  assert.notEqual(updated.version, sibling.version)
+  assert.equal(updated.memoryEnabled, true)
+  assert.equal((await set({ mode: 'readonly' })).error.code, 'conflict')
+  assert.equal((await set({ mode: 'readonly', expectedContext: { ...expectedContext, projectMemoryMode: 'temporary' } })).ok, true)
+  project.id = 'another'
+  assert.equal((await rpc('view', { sessionId: 'root' })).value.context.projectMemoryMode, 'all')
+  assert.equal(store.projectMemoryMode('local'), 'readonly')
+  access.peer = { id: 'api', principal: { kind: 'owner' } }
+  assert.equal((await post(method, payload)).status, 403)
+})
 
 test('schedule changes refresh settings independently of snapshot history, including writes by another host', async t => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-plan-catalog-'))
@@ -277,7 +337,11 @@ test('scoped pages renew without rebuilding, reauthorize every request and inval
   write(other, 'p', 3)
   const external = (await req(50, 5, changed.lease)).value
   assert.notEqual(external.lease, changed.lease)
-  assert.deepEqual((await req(0, 2, external.lease)).value.result.rules, rules.slice(0, 2))
+  other.setProjectMemoryMode('p', 'temporary')
+  const paused = (await req(50, 5, external.lease)).value
+  assert.notEqual(paused.lease, external.lease)
+  assert.equal(paused.context.projectMemoryMode, 'temporary')
+  assert.deepEqual((await req(0, 2, paused.lease)).value.result.rules, rules.slice(0, 2))
   assert.equal((await req(0, 51)).error.code, 'invalid_input')
   canReuse = false
   assert.equal((await req(0, 1)).value.lease, undefined)
@@ -298,7 +362,7 @@ test('the scoped manager returns one list projection and only the review choices
   let hasPending = true
   const { post } = browserFixture({
     domainOf: () => project,
-    store: { memoryEnabled: () => false, inbox: (key: string, session: string) => {
+    store: { memoryEnabled: () => false, projectMemoryMode: () => 'readonly', inbox: (key: string, session: string) => {
       assert.deepEqual([key, session], [project.id, 'root'])
       return hasPending ? [pending] : []
     } },
@@ -310,13 +374,14 @@ test('the scoped manager returns one list projection and only the review choices
   const request = async (op: string, scope?: string) => (await (await post('manage', {
     sessionId: 'root', op, scope, args: { query: 'fact' }, details: true, expectedContext,
   })).json()).result
-  assert.deepEqual((await (await post('context')).json()).result.value, { ...expectedContext, readOnly: false })
+  const context = { ...expectedContext, readOnly: false, projectMemoryMode: 'readonly', projectMemoryReadOnly: false }
+  assert.deepEqual((await (await post('context')).json()).result.value, context)
   const directoryEntry = async () => (await (await post('context', { sessionId: 'root', includePending: true })).json()).result.value
-  assert.deepEqual(await directoryEntry(), { ...expectedContext, readOnly: false, hasPending: true })
+  assert.deepEqual(await directoryEntry(), { ...context, hasPending: true })
   const list = (await request('list', 'project')).value
   assert.deepEqual(list, { readOnly: false, result: { rules: [localRule, fact], needs_review: [localInvalid] },
     proposals: [pending], reviewRules: [localRule], suggestions: ['pair'], memoryEnabled: false,
-    context: { ...expectedContext, readOnly: false } })
+    context })
   assert.equal(viewCalls, 0)
   const global = (await request('list', 'profile')).value
   assert.deepEqual(global.result, { rules: [globalRule], needs_review: [globalInvalid] })
@@ -343,6 +408,7 @@ test('settings requires an explicit current writable project for a global scope 
   let writes = 0
   const { post, access } = browserFixture({
     domainOf: () => project,
+    store: { projectMemoryMode: () => 'all' },
     manage: () => { writes++; return { status: 'saved' } },
   })
   const expectedContext = { root: project.root, cwd: project.cwd, projectKey: project.id }
@@ -368,6 +434,7 @@ test('manager reads and actions stay bound to their session directory, domain an
   let actions = 0
   const { post, access } = browserFixture({
     domainOf: () => project,
+    store: { projectMemoryMode: () => 'all' },
     manage: async () => { actions++; entered.resolve(); await finish.promise; return { action: 'row contents' } },
     review: () => { actions++ }, decideConsolidation: () => { actions++ },
   })

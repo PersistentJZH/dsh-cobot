@@ -356,6 +356,25 @@ test('index places related variants together, preserves exceptions and bounds no
   assert.deepEqual(relatedRules(first,[second]),[second])
 })
 
+test('a handoff gives only the selected revision priority over task matching and pinned families', () => {
+  const chosen = { ...row, id:'mem-a', rev:2, familyId:'builds', confirmedAt:1, channel:'automatic',
+    when:'nightly builds', action:'run nightly checks', usage:'on_demand' }
+  const release = { ...chosen, id:'mem-b', when:'release candidates', action:'sign release', usage:'proactive' }
+  const production = { ...release, id:'mem-c', when:'production builds', action:'publish release' }
+  const pinned = { ...release, id:'mem-d', familyId:'format', pinned:true, action:'reply briefly' }
+  const selected = new Map([[chosen.id, chosen]])
+  const plan = (task: string, maxRows = 16, head = chosen) => buildIndex([head, release, production, pinned],
+    [], { maxRows }, () => taskMatcher(task), 'en', undefined, selected)
+  const unrelated = plan('review documentation')
+  assert.deepEqual(unrelated.included, [chosen, pinned])
+  assert.deepEqual(unrelated.overflow, [release, production])
+  assert.doesNotMatch(unrelated.text, /sign release|publish release/)
+  assert.deepEqual(plan('review documentation', 16, { ...chosen, rev:3 }).included, [pinned])
+  // The unselected variants retain their usual family admission and budget.
+  assert.deepEqual(plan('release candidates').included, [chosen, pinned, release, production])
+  assert.deepEqual(plan('release candidates', 3).included, [chosen, pinned])
+})
+
 test('prompt dependencies preserve family selection, budget and hint ranking when other rules go out of scope', () => {
   const rows = Array.from({ length: 70 }, (_, i) => ({
     ...row, id: 'mem-' + i.toString(16), rev: 1, confirmedAt: (i * 17) % 71,

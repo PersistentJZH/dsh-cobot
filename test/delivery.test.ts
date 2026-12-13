@@ -15,7 +15,7 @@ import { MemoryStore } from '../src/store.ts'
 import test, { type TestContext } from 'node:test'
 import { manualItem, reviewItem, validateRule } from '../src/policy.ts'
 import { semanticSlot } from '../src/personal.ts'
-import { resolveDomain, resolveDomainCached, type AccessDomain } from '../src/domain.ts'
+import { outsideCheckout, resolveDomain, resolveDomainCached, type AccessDomain } from '../src/domain.ts'
 import { ProjectMemory, indexName } from '../src/service.ts'
 import { apply } from '../src/index.ts'
 import { prompts } from '../src/prompt-copy.ts'
@@ -93,7 +93,7 @@ function buildApplyHost(t: TestContext, agent: Agent, cwd: string, get: (name: s
   const warnings: string[] = []
   const provided: Record<string, unknown> = {}
   const contexts = new Map<string, (ctx: { agent?: Agent }) => string>()
-  const sections = new Map<string, () => string>()
+  const sections = new Map<string, (ctx?: { agent: Agent }) => string>()
   type TestTool = { name: string; execute: (args: object, exec: Execution) => Promise<string> }
   const tools = new Map<string, TestTool & { when: (step?: { agent: Agent }) => boolean }>()
   const listeners = new Map<string, ((...args: unknown[]) => unknown)[]>()
@@ -223,6 +223,14 @@ test('cached domain resolution is reused across repeated calls at the same cwd b
   assert.equal(resolveDomainCached(profile, cwd)?.id, first?.id)
 })
 
+test('personal memory stays unavailable when the checkout marker is over 256 directories above the session', () => {
+  const root = tempDirectory('deep-checkout-')
+  const cwd = join(root, ...Array(260).fill('d'))
+  mkdirSync(cwd, { recursive: true })
+  mkdirSync(join(root, '.git'))
+  assert.equal(outsideCheckout(cwd), false)
+})
+
 test('a temporary Git failure in an existing checkout is retried without a filesystem change', (t) => {
   const { profile, repo } = workspace()
   observeGit(t, true)
@@ -345,6 +353,90 @@ test('search() resolves the domain multiple times per call (before, internally, 
     count() <= 2,
     `expected at most 2 real git spawns across 5 search() calls (4+ domain() resolutions each), got ${count()}`,
   )
+})
+
+test('project modes control prompt, lookup and write tools across sessions, including frozen calls', async t => {
+  const { profile, repo } = workspace()
+  const anchor = stubHostModules()
+  const session: Session = { id: 'root', header: { createdAt: 1 }, inheritedEventCount: 0, snapshotEvents: () => [] }
+  const agent = { id: session.id, session }
+  const { host, contexts, sections, tools } = buildApplyHost(t, agent, repo, name =>
+    name === 'profileContext' ? { dir: profile, installAnchor: anchor } : undefined)
+  apply(host, { promptLanguage: 'en' })
+  const manager = new ProjectMemory(host, profile, {}, () => 0)
+  t.after(() => manager.store.close())
+  const domain = manager.rootDomain(agent)
+  const save = (d: AccessDomain, action: string, seq: number) => manager.store.commitManual(d.id, agent.id,
+    { sessionId: agent.id, storeId: 'store', seq, turnId: '1', origin: 'manual' },
+    manualItem(d, { action, when: '', exceptions: '', paths: [], user_quote: '', conflicts_with_repo_guidance: false })).entries[0]
+  const project = save(domain, 'blueberry local', 1)
+  const global = save(manager.personal, 'blueberry personal', 2)
+  const prompt = () => contexts.get(indexName)!({ agent })
+  const instructions = () => sections.get('project-memory:instructions')!({ agent })
+  const invoke = async (name: string, args: object) => JSON.parse(await tools.get(name)!.execute(args, {
+    agent, name, arguments: args, callId: name,
+  }))
+  const search = (query = 'blueberry', scope?: string) => invoke('project_memory_search', { query, mode: 'keyword', scope })
+  const set = (mode: 'all' | 'readonly' | 'temporary') => manager.store.setProjectMemoryMode(domain.id, mode)
+  const reads = ['project_memory_search', 'project_memory_read', 'project_memory_source', 'project_memory_ticket']
+  const writes = ['project_memory_propose', 'project_memory_experience']
+  assert.ok(prompt().includes(project.id) && prompt().includes(global.id))
+  const pending = [search(), invoke('project_memory_read', project), invoke('project_memory_source', global)]
+  set('temporary')
+  set('all')
+  for (const result of await Promise.all(pending)) assert.equal(result.status, 'memory_disabled')
+  for (const mode of ['readonly', 'temporary'] as const) {
+    set(mode)
+    for (const name of writes) {
+      assert.equal(tools.get(name)!.when({ agent }), false)
+      assert.equal((await invoke(name, {})).status, 'memory_disabled')
+    }
+    assert.doesNotMatch(instructions(), /project_memory_propose/)
+    if (mode === 'readonly') {
+      assert.ok(prompt().includes(global.id) && prompt().includes(project.id))
+      assert.equal(instructions(), prompts.en.readOnly)
+      assert.deepEqual(new Set((await search()).rules.map((r: {id:string}) => r.id)), new Set([project.id,global.id]))
+      assert.deepEqual((await search('blueberry', 'project')).rules.map((r: {id:string}) => r.id), [project.id])
+      assert.equal((await invoke('project_memory_read', global)).action, 'blueberry personal')
+      assert.equal((await invoke('project_memory_source', project)).id, project.id)
+    }
+  }
+  assert.equal(prompt(), '')
+  assert.equal(instructions(), prompts.en.temporary)
+  for (const name of reads) assert.equal(tools.get(name)!.when({ agent }), false)
+  assert.equal((await search()).status, 'memory_disabled')
+  assert.equal((await invoke('project_memory_read', global)).status, 'memory_disabled')
+  assert.equal((await invoke('project_memory_source', project)).status, 'memory_disabled')
+  // The owner's settings view remains available even when assistant recall is disabled.
+  assert.equal((await manager.read(agent, project.id)).action, 'blueberry local')
+  assert.equal((await manager.search(agent, 'blueberry', 'keyword')).length, 2)
+  assert.deepEqual(manager.index(agent, domain).overflow, [])
+  set('all')
+  assert.ok([...reads, 'project_memory_propose'].every(name => tools.get(name)!.when({ agent })))
+  assert.equal(instructions(), prompts.en.system)
+  assert.ok(prompt().includes(project.id) && prompt().includes(global.id))
+  assert.equal((await search()).rules.length, 2)
+})
+
+test('a transient Git failure in a repository in temporary mode cannot fall back to personal recall', t => {
+  const {profile, repo, domain} = workspace()
+  const session: Session = { id:'root', header:{createdAt:1}, inheritedEventCount:0, snapshotEvents:() => [] }
+  const agent = {id:session.id, session}
+  const {host} = buildApplyHost(t, agent, repo, () => undefined)
+  const memory = new ProjectMemory(host, profile, {}, () => 0)
+  t.after(() => memory.store.close())
+  const project = domain(repo)
+  memory.store.setProjectMemoryMode(project.id, 'temporary')
+  memory.store.commitManual(memory.personal.id, agent.id,
+    {sessionId:agent.id, storeId:'store', seq:1, turnId:'1', origin:'manual'},
+    manualItem(memory.personal, {action:'personal preference', when:'', exceptions:'', paths:[], user_quote:'', conflicts_with_repo_guidance:false}))
+  observeGit(t, true)
+  const unresolved = memory.domain(agent)!
+  assert.equal(unresolved.id, memory.personal.id)
+  assert.equal(memory.index(agent, unresolved, true).text, '')
+  assert.equal(memory.index(agent, memory.domain(agent)!, true).text, '')
+  host.workingDirectory.get = () => profile
+  assert.match(memory.index(agent, memory.domain(agent)!, true).text, /personal preference/)
 })
 
 test('pausing disables assistant tools and index, including outstanding reads, while settings can still manage records', async t => {
@@ -516,11 +608,9 @@ test('source-session access gates form and scope evidence before and after the t
   assert.equal(JSON.parse(await read('project_memory_read')).action, quote+'\nViolet')
 })
 
-for (const [writerPackage, legacyModule] of [
-  ['dsh-session', 'writer'], ['dsh-session-store', 'empty'], ['dsh-session-store', 'nested'], ['dsh-session-store', 'non-callable'],
-] as const)
-test(`a verified write through ${writerPackage} (legacy module: ${legacyModule}) counts as a delivery without crediting a lookup`, async t => {
-  const { profile, repo } = workspace()
+async function proposalToolFixture(t: TestContext, writerPackage: 'dsh-session' | 'dsh-session-store' = 'dsh-session',
+  legacyModule = 'writer') {
+  const { profile, repo, domain } = workspace()
   const anchor = stubHostModules(writerPackage)
   const packages = join(dirname(anchor), 'node_modules', '@deepseek-ai')
   if (legacyModule === 'nested') {
@@ -556,8 +646,16 @@ test(`a verified write through ${writerPackage} (legacy module: ${legacyModule})
     {scope:'global', kind:'fact', topic:'theme', action:'blue', user_quote:'My theme is blue'},
     {scope:'global', kind:'fact', topic:'badge', action:'violet', user_quote:'My badge is violet', sensitive:true},
   ] }
-  const call = await tools.get(name)!.execute(args, {name, agent, arguments:args, callId:'wrote'})
-  const receipt = JSON.parse(call)
+  const submit = async (callId: string) => JSON.parse(await tools.get(name)!.execute(args, {name, agent, arguments:args, callId}))
+  return { submit, store, agent, listeners, project:domain(repo).id }
+}
+
+for (const [writerPackage, legacyModule] of [
+  ['dsh-session', 'writer'], ['dsh-session-store', 'empty'], ['dsh-session-store', 'nested'], ['dsh-session-store', 'non-callable'],
+] as const)
+test(`a verified write through ${writerPackage} (legacy module: ${legacyModule}) counts as a delivery without crediting a lookup`, async t => {
+  const { submit, store, agent, listeners } = await proposalToolFixture(t, writerPackage, legacyModule)
+  const receipt = await submit('wrote')
   assert.equal(receipt.status, 'saved')
   const [theme, badge] = receipt.results
   assert.equal(theme.stored.action, 'blue')
@@ -571,6 +669,34 @@ test(`a verified write through ${writerPackage} (legacy module: ${legacyModule})
   deliver(receipt.results)
   assert.deepEqual(store.delivered(domain, agent.id), [{id:theme.id, rev:theme.rev}])
   assert.equal(store.usageSignals(domain).find(row => row.id === theme.id)?.opened, 0)
+})
+
+test('the registered proposal tool keeps confirmations private when a peer switches mode during or after validation', async t => {
+  const { submit, store: peer, project } = await proposalToolFixture(t)
+  const current = ProjectMemory.prototype.current
+  let changeMode = () => peer.setProjectMemoryMode(project, 'temporary')
+  t.mock.method(ProjectMemory.prototype, 'current', function (this: ProjectMemory, ...args: Parameters<typeof current>) {
+    const rule = current.apply(this, args)
+    if (rule) changeMode()
+    return rule
+  })
+  for (const status of ['saved', 'duplicate']) {
+    peer.setProjectMemoryMode(project, 'all')
+    const receipt = await submit(status)
+    assert.equal(peer.projectMemoryMode(project), 'temporary')
+    assert.equal(receipt.status, status)
+    assert.deepEqual(receipt.confirmedIndices, [0, 1])
+    assert.equal(receipt.entries.length, 2)
+    for (const {id, rev, stored} of receipt.results) {
+      assert.ok(peer.read('profile:personal', id, rev))
+      assert.deepEqual(stored, {scope:'global', protected:true})
+    }
+    assert.equal(receipt.notice, undefined)
+    assert.doesNotMatch(JSON.stringify(receipt), /blue|theme|badge|violet/)
+    // The second call replays the commit. Switch after reviewProposals has built
+    // its response but before the registered tool gets to publish it.
+    changeMode = () => queueMicrotask(() => peer.setProjectMemoryMode(project, 'temporary'))
+  }
 })
 
 test('turn receipts bind hints, visible bodies, citations and verified Bash results to their request', async t => {

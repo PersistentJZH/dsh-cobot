@@ -17,6 +17,7 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
   const editor = page.locator('[data-composer-input][contenteditable=true]')
   const click = key => dialog.getByRole('button', {name:t('handoff.' + key), exact:true}).click()
   const field = key => dialog.getByRole('textbox', {name:t('handoff.' + key), exact:true})
+  const product = page.locator('[data-composer-card]:visible button[data-memory-toolbar]')
   const entry = page.getByRole('menuitem', {name:t('handoff.menu')})
   const progress = dialog.getByRole('region', {name:t('handoff.progress')})
   const confirmation = page.getByRole('dialog', {name:t('handoff.deleteTitle'), exact:true})
@@ -25,24 +26,29 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
   const evidence = count => progress.locator('.bh-evidence > summary').filter({hasText:t('handoff.evidenceCount', {count})})
   const option = cmd => progress.locator('.bh-option').filter({has:page.getByText(cmd, {exact:true})})
   const include = cmd => option(cmd).locator('label.bh-choice').first().getByRole('checkbox')
-  const menu = () => page.getByRole('button', {name:/^(More actions|更多操作)$/}).first().click()
   const logoAsset = readFileSync(new URL('../../client/memory-icon.svg', import.meta.url), 'utf8')
   async function verifyLogo(svg) {
     assert.ok(await svg.evaluate((el, asset) => {
       const paths = image => Array.from(image.querySelectorAll('path'), path => path.getAttribute('d')).join(' ')
       return paths(el) === paths(new DOMParser().parseFromString(asset, 'image/svg+xml')) &&
         el.getAttribute('aria-hidden') === 'true'
-    }, logoAsset), 'handoff uses the project logo')
+    }, logoAsset), 'the product menu and handoff dialog use the project logo')
   }
-  async function openFromMenu() { await menu(); await entry.click() }
+  async function openFromMenu() { await product.click(); await entry.click() }
   async function expand(key) {
     const summary = dialog.locator('summary').filter({hasText:t('handoff.' + key)})
     if (!await summary.evaluate(el => el.parentElement.open)) await summary.click()
   }
   async function pick(title) { await dialog.getByRole('button', {name:title, exact:true}).click() }
+  async function selectMode(value) {
+    await product.click()
+    await page.getByRole('menuitemradio', {name:t('projectMode.' + value), exact:true}).click()
+    await page.locator('[data-composer-card]:visible button[data-memory-toolbar="' + value + '"]').waitFor()
+  }
   async function sendCard() {
     const content = await editor.innerText()
     for (const part of [command, goal, next, attempts, 'handoff-verification']) assert.ok(content.includes(part), part)
+    assert.doesNotMatch(content, /Selected project agreement|附带的项目约定/, 'no attached agreement text in the editable draft')
     await editor.press('Enter')
     await page.getByText('Resumed from verified handoff.', {exact:true}).waitFor()
   }
@@ -70,7 +76,8 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
       const packet = route.request().postDataJSON()
       attempt.started.resolve({request:route.request(), payload:packet.payload})
       await attempt.release.promise
-      await route.continue({postData:JSON.stringify({...packet,payload:{...packet.payload,ticket:'invalid'}})})
+      if (attempt === first) return route.continue({postData:JSON.stringify({...packet,payload:{...packet.payload,id:'invalid'}})})
+      await route.continue()
     }
     await page.route(confirm,intercept)
     let original
@@ -79,6 +86,7 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
       await click('loadDiff')
       const held = await first.started.promise
       original = held.payload
+      await dialog.getByText(t('handoff.confirming'), {exact:true}).waitFor()
       await click('close')
       await saved.click()
       await pick(goal)
@@ -97,36 +105,78 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
         selection.removeAllRanges(); selection.addRange(range)
       })
       await page.keyboard.insertText(addition)
+      // The second request still holds a genuine, now stale ticket. Going back
+      // to the same mode must not make that ticket valid again.
+      await selectMode('temporary')
+      await selectMode('all')
       second.release.resolve()
       await (await retry.request.response()).finished()
     } finally {
       first.release.resolve(); second.release.resolve()
       await page.unroute(confirm,intercept)
     }
-    assert.ok((await editor.innerText()).includes(addition.trim()),'a failed acknowledgement preserves later edits')
+    const edited = await editor.innerText()
+    assert.ok(edited.includes(addition.trim()),'a failed acknowledgement preserves later edits')
     await saved.click()
     await pick(goal)
+    const writes = []
+    const track = req => { if (/\/handoff-(input|confirm)$/.test(req.url())) writes.push(req.url().split('-').at(-1)) }
+    let recovery, renewed
+    const disconnect = async route => {
+      const {payload} = route.request().postDataJSON()
+      if (payload.submittedOnly) {
+        recovery = payload
+        return route.continue()
+      }
+      renewed = payload
+      await route.abort('internetdisconnected')
+    }
+    await page.route(confirm, disconnect)
+    page.on('request',track)
+    try {
+      await click('loadDiff')
+      await dialog.getByText(t('error.handoff_draft_unconfirmed'), {exact:false}).waitFor()
+    } finally {
+      page.off('request',track)
+      await page.unroute(confirm, disconnect)
+    }
+    assert.deepEqual(writes, ['confirm','input','confirm'], 'check for a sent card before renewing a rejected ticket')
+    assert.deepEqual(recovery.ticket, original.ticket)
+    assert.equal(recovery.firstSeq, original.firstSeq)
+    assert.ok(renewed.ticket.projectGeneration > original.ticket.projectGeneration)
+    assert.equal(renewed.ticket.digest, original.ticket.digest)
+    assert.equal(await editor.innerText(), edited, 'renewing a rejected ticket leaves the edited draft intact')
+    writes.length = 0
     const sent = Promise.withResolvers()
     await page.route(confirm, async route => { await sent.promise; await route.abort('internetdisconnected') }, {times:1})
     const retried = page.waitForRequest(confirm)
     const disconnected = page.waitForEvent('requestfailed', req => req.url().endsWith('/handoff-confirm'))
-    const writes = []
-    const track = req => { if (/\/handoff-(input|confirm)$/.test(req.url())) writes.push(req.url().split('-').at(-1)) }
     page.on('request',track)
     try {
       await click('loadDiff')
       const retry = (await retried).postDataJSON().payload
-      assert.deepEqual(retry.ticket,original.ticket)
-      assert.equal(retry.firstSeq,original.firstSeq)
+      assert.deepEqual(retry.ticket,renewed.ticket)
+      assert.equal(retry.firstSeq,renewed.firstSeq)
       await click('close')
+      await selectMode('temporary')
       assert.ok((await editor.innerText()).includes(addition.trim()))
       await sendCard()
     } finally { sent.resolve(); page.off('request',track) }
     await disconnected
-    assert.deepEqual(writes,['confirm'],'an edited draft retries its original confirmation')
+    assert.deepEqual(writes,['confirm'],'a network error retries the same confirmation')
 
     await page.reload({waitUntil:'domcontentloaded'})
     await page.getByText('Resumed from verified handoff.', {exact:true}).waitFor()
+    const pending = page.locator('[data-memory-turn-receipts]').first()
+    await pending.locator('[data-handoff-omitted]').waitFor()
+    assert.equal(await pending.locator('[data-handoff-omitted]').innerText(), t('handoff.omitted', {count:1}))
+    await pending.locator(':scope > summary').click()
+    await pending.locator('[data-handoff-unconfirmed]').waitFor()
+    assert.equal(await pending.locator('[data-handoff-unconfirmed]').innerText(), t('handoff.unconfirmed', {count:1}))
+    assert.equal(await pending.locator('[data-handoff-received]').count(), 0, 'issuing a ticket does not confirm receipt')
+    assert.equal(await pending.getByText(t('turnReceipts.empty'), {exact:true}).count(), 0)
+    await pending.locator(':scope > summary').click()
+    await selectMode('all')
     const freshDraft = 'My next question about a different task.'
     await editor.fill(freshDraft)
     await openFromMenu()
@@ -139,12 +189,45 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
       await click('loadDiff')
       const repair = (await repairing).postDataJSON().payload
       assert.equal(repair.submittedOnly,true)
-      assert.deepEqual(repair.ticket,original.ticket)
-      assert.equal(repair.firstSeq,original.firstSeq)
+      assert.deepEqual(repair.ticket,renewed.ticket)
+      assert.equal(repair.firstSeq,renewed.firstSeq)
+      await page.getByText(t('handoff.sentUnconfirmed', {count:1}), {exact:true}).waitFor()
       await dialog.waitFor({state:'detached'})
     } finally { page.off('request',track) }
     assert.deepEqual(writes,['confirm'],'repairing a sent card never initializes a second draft')
     assert.equal(await editor.innerText(),freshDraft)
+  }
+
+  async function verifyLateConfirmation() {
+    // A normal acknowledgement can also arrive after the user closes the dialog
+    // and sends. It must report the omission without waiting for manual recovery.
+    const confirm = '**/api/project-memory-ui/handoff-confirm'
+    const release = Promise.withResolvers()
+    const alert = page.getByText(t('handoff.sentUnconfirmed', {count:1}), {exact:true})
+    await alert.waitFor({state:'hidden'})
+    await editor.fill('')
+    await openFromMenu()
+    await click('library')
+    await pick(goal)
+    const hold = async route => { await release.promise; await route.continue() }
+    await page.route(confirm, hold, {times:1})
+    try {
+      const sent = page.waitForRequest(confirm)
+      await click('loadDiff')
+      const request = await sent
+      assert.equal(request.postDataJSON().payload.submittedOnly, undefined)
+      await dialog.getByText(t('handoff.confirming'), {exact:true}).waitFor()
+      await click('close')
+      await editor.press('Enter')
+      const turn = page.locator('[data-memory-turn-receipts]').nth(1)
+      await turn.locator('[data-handoff-omitted]').waitFor()
+      release.resolve()
+      await alert.waitFor()
+      assert.equal((await editor.innerText()).trim(), '', 'a late confirmation never resends the draft')
+    } finally {
+      release.resolve()
+      await page.unroute(confirm, hold)
+    }
   }
 
   await openFromMenu()
@@ -160,14 +243,11 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
   await dialog.getByText(t('handoff.noTask'), {exact:true}).waitFor()
   await click('close')
   await beginTask()
-  await menu()
+  await verifyLogo(product.locator('svg').first())
+  assert.equal(await product.locator('[data-memory-toolbar-label]').textContent(), 'Memory Bond')
+  await product.click()
   await entry.waitFor()
-  const glyph = entry.locator('svg')
-  await verifyLogo(glyph)
-  const iconBox = await glyph.boundingBox()
-  const neighborBox = await page.getByRole('menuitem').first().locator('svg').first().boundingBox()
-  assert.ok(iconBox && neighborBox && Math.abs((iconBox.x + iconBox.width/2) - (neighborBox.x + neighborBox.width/2)) < 2,
-    'handoff icon aligns with native menu icons')
+  await entry.locator('svg[aria-hidden=true] path').waitFor()
   await screenshot(page.getByRole('menu').filter({has:entry}).first(), 'handoff-menu')
   await entry.click()
   await dialog.getByRole('heading', {name:secondGoal}).waitFor()
@@ -260,10 +340,18 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
   assert.ok(await dialog.getByRole('checkbox').first().isChecked(), 'returning from the chat restores reviewed selections')
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {configurable:true,
     value:{writeText:async text => {window.testHandoffClipboard = text}}}))
+  await dialog.getByText(t('handoff.agreementDelivery'), {exact:true}).waitFor()
+  await agreement.getByRole('checkbox').uncheck()
+  await click('copy')
+  await dialog.getByRole('button', {name:t('handoff.copied')}).waitFor()
+  assert.doesNotMatch(await page.evaluate(() => window.testHandoffClipboard), /Selected project agreement|附带的项目约定/,
+    'available agreements stay out of the copy until selected')
+  await agreement.getByRole('checkbox').check()
   await click('copy')
   await dialog.getByRole('button', {name:t('handoff.copied')}).waitFor()
   const exported = await page.evaluate(() => window.testHandoffClipboard)
   assert.match(exported, /^# (Task handoff|任务交接)/)
+  assert.match(exported, /Selected project agreement|附带的项目约定/, 'explicit export includes the selected agreement')
   for (const part of [goal, next, blocker, attempts, command, second]) assert.ok(exported.includes(part), part)
   assert.ok(!exported.includes('pwd'))
   assert.ok(!exported.includes(source))
@@ -350,8 +438,14 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
     await pick(goal)
     assert.match(await dialog.locator('.bh-warning').innerText(), /main.*handoff-verification/)
     await screenshot(dialog, 'handoff-branch')
-    await click('loadDiff')
-    await dialog.getByText(t('error.handoff_draft_busy')).waitFor()
+    const issued = []
+    const captureInputs = request => { if (request.url().endsWith('/handoff-input')) issued.push(request) }
+    page.on('request', captureInputs)
+    try {
+      await click('loadDiff')
+      await dialog.getByText(t('error.handoff_draft_busy')).waitFor()
+    } finally { page.off('request', captureInputs) }
+    assert.equal(issued.length, 0, 'a busy editor does not create a pending handoff')
     await click('close')
     assert.ok((await editor.innerText()).includes(secondGoal))
     await editor.click()
@@ -370,7 +464,18 @@ export async function verifyHandoff({page, mode, repo, t, seed, beginTask, comma
     await receipt.locator(':scope > summary').click()
     const received = receipt.locator('[data-handoff-received]')
     await received.getByText(goal).waitFor()
-    await received.getByText(t('turnReceipts.version', {rev:1}), {exact:false}).waitFor()
+    const version = received.getByText(t('turnReceipts.version', {rev:1}), {exact:false})
+    const unconfirmed = received.getByRole('status')
+    if (mode === 'desktop') {
+      await version.waitFor()
+      assert.equal(await receipt.locator('[data-handoff-unconfirmed]').count(), 0)
+      assert.equal(await unconfirmed.count(), 0, 'a delivered agreement needs no retry notice')
+    } else {
+      assert.equal(await version.count(), 0, 'repairing an unconfirmed input cannot claim delivery of its agreements')
+      assert.equal(await unconfirmed.innerText(), t('handoff.unconfirmed', {count:1}))
+      assert.equal(await receipt.getByText(t('turnReceipts.empty'), {exact:true}).count(), 0)
+      await verifyLateConfirmation()
+    }
     await openFromMenu()
     await click('library')
     await pick(goal)

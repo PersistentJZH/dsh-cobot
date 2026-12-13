@@ -4,7 +4,7 @@ import { snapshotsChanged } from './backup-schedule.ts'
 import { handoffMethods, type handoffDispatcher } from './handoff.ts'
 import type { Host } from './host.ts'
 import type { ProjectMemory, publicRule } from './service.ts'
-import type { Ref } from './store.ts'
+import type { ProjectMemoryMode, Ref } from './store.ts'
 
 type MemoryUI = Pick<ProjectMemory, 'view' | 'review' | 'manage' | 'domainOf' | 'store' | 'retrieval' | 'turnReceipts' | 'answerSources' |
   'listConsolidation' | 'decideConsolidation'>
@@ -21,7 +21,8 @@ type Inputs = Partial<ReviewInput> & {
   details?: unknown
   includePending?: boolean
   page?: { offset: number; limit: number }
-  expectedContext?: { root?: unknown; cwd?: unknown; projectKey?: unknown } | null
+  expectedContext?: { root?: unknown; cwd?: unknown; projectKey?: unknown; projectMemoryMode?: ProjectMemoryMode } | null
+  mode?: ProjectMemoryMode
   enabled?: unknown
   root?: unknown
   left?: unknown
@@ -185,11 +186,17 @@ export function registerUI(ctx: Host, api: MemoryUI, handoff?: ReturnType<typeof
           return failure('unavailable')
         const context = () => {
           const project = api.domainOf(agent.session)
+          const policy = host.get('sandboxPolicy')
+          const readOnly = policy?.resolve({ session: agent.session }).mode === 'read-only'
           return {
             root: project?.root ?? null,
             cwd: project?.cwd ?? host.workingDirectory.get(agent.session),
             projectKey: project?.id ?? null,
-            readOnly: host.get('sandboxPolicy')?.resolve({ session: agent.session }).mode === 'read-only',
+            readOnly,
+            ...(project?.id && {
+              projectMemoryMode: api.store.projectMemoryMode(project.id),
+              projectMemoryReadOnly: readOnly || policy?.resolve({}).mode === 'read-only',
+            }),
           }
         }
         const matchesContext = (expected: Inputs['expectedContext'], live: ReturnType<typeof context>) =>
@@ -220,6 +227,17 @@ export function registerUI(ctx: Host, api: MemoryUI, handoff?: ReturnType<typeof
         const boundContext = args.expectedContext === undefined ? undefined : context()
         if (signal.aborted || (boundContext && !matchesContext(args.expectedContext, boundContext)))
           return failure('unavailable')
+        if (method === 'set-project-memory-mode') {
+          if (!boundContext?.projectKey || !boundContext.root || (args.scope !== undefined && args.scope !== 'project'))
+            return failure('unavailable')
+          if (boundContext.projectMemoryReadOnly) return failure('read_only', '当前项目的记忆设置只读')
+          if (args.mode === undefined || Object.keys(args).some(key => !['sessionId', 'scope', 'expectedContext', 'mode'].includes(key)))
+            return failure('invalid_input')
+          api.store.setProjectMemoryMode(boundContext.projectKey, args.mode, args.expectedContext?.projectMemoryMode)
+          // The same project may have several open sessions, including linked worktrees.
+          if (args.mode !== boundContext.projectMemoryMode) notifyWatch(settings)
+          return { ok: true, value: { projectMemoryMode: args.mode } }
+        }
         if (handoff && handoffMethods.includes(method)) {
           const before = boundContext ?? context()
           if (!before.projectKey || (!boundContext && method !== 'handoff-list')) return failure('unavailable')
@@ -382,7 +400,7 @@ export function registerUI(ctx: Host, api: MemoryUI, handoff?: ReturnType<typeof
     }
     // The panel reads, reviews and manages. Saving a new statement by hand is the /project-memory remember command.
     for (const method of [...backupMethods, ...(handoff ? handoffMethods : []), 'get-settings', 'set-memory-enabled', 'set-consolidation',
-      'context', 'view', 'turn-receipts', 'answer-sources', 'review', 'manage', 'consolidation-suggestions', 'decide-consolidation']) {
+      'set-project-memory-mode', 'context', 'view', 'turn-receipts', 'answer-sources', 'review', 'manage', 'consolidation-suggestions', 'decide-consolidation']) {
       connection.fetch.register({
         path: '/api/' + endpoint + method,
         methods: ['POST'],

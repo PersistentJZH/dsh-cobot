@@ -78,6 +78,32 @@ test('chat loads session notices and actual deliveries; manager pages keep accur
   assert.ok(reads.mock.calls.every(call => call.arguments[0] === d.id))
 })
 
+test('a file scan cannot stage a batch after project consent changes, but the command can be retried', t => {
+  const { memory, agent, d, events, a } = fixture(t)
+  const peer = new MemoryStore(memory.profile)
+  try {
+    const commandId = 'import-0'
+    events.push({ seq: 0, type: 'command/run', data: { commandId } })
+    writeFileSync(join(a, 'AGENTS.md'), '- Verify the release notes.\n')
+    const imports = memory.store.fileImports
+    const stage = imports.stage.bind(imports)
+    t.mock.method(imports, 'stage', (...args: Parameters<typeof stage>) => {
+      peer.setProjectMemoryMode(d.id, 'temporary')
+      peer.setProjectMemoryMode(d.id, 'all')
+      return stage(...args)
+    }, { times: 1 })
+    const run = () => memory.fileImport(agent, 'agents', commandId)
+    assert.throws(run, { code: 'source_unavailable' })
+    assert.deepEqual(imports.list(d.id), [])
+    assert.deepEqual(memory.store.inbox(d.id, agent.id), [])
+    assert.equal(events.length, 1)
+    const retry = run()
+    assert.ok('proposals' in retry && retry.proposals.length === 1)
+    assert.deepEqual(run(), retry)
+    assert.equal(imports.list(d.id).length, 1)
+  } finally { peer.close() }
+})
+
 test('chat suggests only this conversation’s pending items and keeps imported memories out of its receipts', t => {
   const { memory, d, agent, source, item } = fixture(t)
   const store = memory.store
@@ -102,6 +128,71 @@ test('chat suggests only this conversation’s pending items and keeps imported 
   assert.equal(reads.mock.callCount(), 0)
   store.review(project, session, pending.id, pending.revision, pending.digest, [])
   assert.deepEqual(memory.view(agent, 'chat').conversationCards, [])
+})
+
+test('project mode gates manual additions in the originating project only', t => {
+  const { memory, d, agent, item, events, cwd, b } = fixture(t)
+  const commandId = 'remember-0'
+  events.push({ seq: 0, type: 'command/run', data: { commandId } })
+  const remember = () => memory.manual(agent, { turnId: 1, userAuthored: true, items: [ruleFields(item.action, item.action)] }, commandId)
+  for (const mode of ['readonly', 'temporary'] as const) {
+    memory.store.setProjectMemoryMode(d.id, mode)
+    assert.throws(remember, { code: 'project_memory_read_only' })
+    assert.throws(() => memory.fileImport(agent, 'all', commandId), { code: 'project_memory_read_only' })
+  }
+  assert.deepEqual(memory.store.list(d.id), [])
+  cwd.value = b
+  assert.equal(remember().status, 'saved')
+  cwd.value = d.cwd
+  memory.store.setProjectMemoryMode(d.id, 'all')
+  assert.equal(remember().status, 'saved')
+})
+
+for (const path of ['direct save', 'conflict retry', 'pending review'] as const)
+test(`remember rejects stale project consent before ${path} and allows a fresh command`, t => {
+  const { memory, agent, events, d } = fixture(t)
+  const { store } = memory
+  const action = path === 'pending review' ? 'make missing' : 'Record the release date'
+  const remember = () => {
+    const seq = events.length
+    const commandId = 'remember-' + seq
+    events.push({ seq, type:'command/run', data:{ commandId } })
+    return memory.manual(agent, { turnId:1, userAuthored:true, items:[ruleFields(action, action)] }, commandId)
+  }
+  const switchBack = () => {
+    store.setProjectMemoryMode(d.id, 'temporary')
+    store.setProjectMemoryMode(d.id, 'all')
+  }
+  if (path === 'pending review') {
+    const propose = store.propose.bind(store)
+    t.mock.method(store, 'propose', (...args: Parameters<typeof propose>) => {
+      switchBack()
+      return propose(...args)
+    }, { times:1 })
+  } else {
+    const save = store.saveAutomatic.bind(store)
+    t.mock.method(store, 'saveAutomatic', (...args: Parameters<typeof save>) => {
+      switchBack()
+      if (path === 'conflict retry') throw new StoreError('conflict')
+      return save(...args)
+    }, { times:1 })
+  }
+  assert.throws(remember, { code:'source_unavailable' })
+  assert.deepEqual(store.list(d.id), [])
+  assert.deepEqual(memory.view(agent).proposals, [])
+  assert.equal(remember().status, path === 'pending review' ? 'pending' : 'saved')
+})
+
+test('temporary mode still lets the owner revise an existing rule by command', t => {
+  const { memory, agent, events, d, source, item } = fixture(t)
+  const [original] = memory.store.commitManual(d.id, agent.id, source, item).entries
+  memory.store.setProjectMemoryMode(d.id, 'temporary')
+  const commandId = 'revise-0'
+  events.push({ seq:0, type:'command/run', data:{ commandId } })
+  const edit = memory.manual(agent, { turnId:1, userAuthored:true, items:[ruleFields('', 'Include dates')] }, commandId, original)
+  assert.ok('state' in edit && edit.state === 'pending')
+  memory.review(agent, { ...edit, selections:[{ index:0 }] })
+  assert.equal(memory.store.read(d.id, original.id)?.action, 'Include dates')
 })
 
 test('remember checks conflict and duplicate candidates without loading the project inventory', t => {
@@ -206,6 +297,26 @@ test('a subsequent cwd change in the same published DSH batch cannot authorize a
   assert.deepEqual(sources(session, resolveDomain(memory.profile, b, [a, b])!, store, '1'), [])
   assert.equal(memory.sources(agent, 1).length, 0)
 })
+
+for (const startOutside of [true, false]) {
+  test('personal source authority uses the event directory when a batch ' +
+    (startOutside ? 'enters' : 'leaves') + ' an unresolved checkout', async t => {
+    const { b, cwd, memory, events, session } = fixture(t)
+    mkdirSync(join(b, '.git'))
+    session.header.cwd = startOutside ? memory.profile : b
+    cwd.value = startOutside ? b : memory.profile
+    events.push(
+      { seq: 0, type: 'turn/start', data: { turn: 1 } },
+      { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: 'Use short replies' }], source: { kind: 'user' } } },
+      { seq: 2, type: 'working-directory/change', data: { cwd: cwd.value } },
+    )
+    session.currentBatchPublication = events[1]
+    memory.capture(session, events[1])
+    await Promise.resolve()
+    const [event] = sources(session, memory.personal, memory.storeId(session), '1')
+    assert.equal(event.memoryGeneration, startOutside ? memory.assistantGeneration() : null)
+  })
+}
 
 test('clearing a short quote while sessionQuery is reading it cannot re-expose the old quote', async (t) => {
   const { memory, agent, d, source, item, cwd, b } = fixture(t)
@@ -396,6 +507,23 @@ test('global history exposes an old quotation under its own version and reauthor
   assert.deepEqual(await memory.manage(reader, 'source', { ...historical, rev: latest.rev }), { status: 'not_found' })
 })
 
+test('the settings editor can replace a generated legacy sentence with its raw value while project recall is paused', async t => {
+  const { memory, d, agent, source } = fixture(t)
+  const action = '简单一点的就行'
+  const [ref] = memory.store.commitManual(memory.personal.id, agent.id, source, {
+    action, subject:'self', kind:'preference', semanticTopic:'表达风格', slot:semanticSlot('global', '表达风格', 'self'),
+    usage:'on_demand', when:'', exceptions:'', user_quote:'', paths:[], conflicts_with_repo_guidance:false,
+  }).entries
+  memory.store.setProjectMemoryMode(d.id, 'temporary')
+  const changes = {action, when:'', exceptions:'', locale:'zh' as const}
+  const result = await memory.manage(agent, 'revise', {...ref, ...changes})
+  assert.equal(result.status, 'saved')
+  const replacement = memory.store.read(memory.personal.id, ref.id)!
+  assert.equal(replacement.statement, action)
+  assert.equal((await memory.manage(agent, 'revise', {...ref, rev:replacement.rev, ...changes})).status, 'duplicate')
+  assert.equal(memory.index(agent, d, true).text, '')
+})
+
 test('an edited project statement keeps the verified quotation on its original revision', async t => {
   const { memory, agent, session, events, d, cwd, b } = fixture(t)
   const quote = '项目发布说明的标题简短。'
@@ -518,6 +646,37 @@ test('host read-only policy, delegated input and whole-message opt-out cannot cr
   }
   assert.deepEqual(memory.view(agent).rules, [])
   assert.deepEqual(memory.view(agent).proposals, [])
+})
+
+test('project modes respect subagent scope and recheck concurrent policy changes', t => {
+  const {memory, agent, d, cwd, b, source, item} = fixture(t)
+  const peer = new MemoryStore(memory.profile)
+  try {
+    const project = memory.store.commitManual(d.id, agent.id, source, {...item, when:'', action:'project hint'}).entries[0]
+    const personal = memory.store.commitManual(memory.personal.id, agent.id, {...source, seq:2}, {...item, when:'', action:'personal hint'}).entries[0]
+    const child = {id:'child', session:{...agent.session, id:'child', header:{...agent.session.header, origin:'subagent'}}}
+    assert.deepEqual(memory.index(child, d).included.map(r => r.id), [project.id])
+    peer.setProjectMemoryMode(d.id, 'readonly')
+    assert.deepEqual(memory.index(child, d).included.map(r => r.id), [project.id])
+    assert.deepEqual(new Set(memory.index(agent, d).included.map(r => r.id)), new Set([personal.id, project.id]))
+    const fn = memory.store.indexHeads.bind(memory.store)
+    t.mock.method(memory.store, 'indexHeads', (id: string) => {
+      const rows = fn(id)
+      peer.setProjectMemoryMode(d.id, 'temporary')
+      return rows
+    }, {times:1})
+    assert.equal(memory.index(agent, d, true).text, '')
+    assert.deepEqual(memory.index(child, d).included, [])
+    cwd.value = b
+    assert.match(memory.index(agent, memory.domain(agent)!, true).text, /personal hint/)
+    cwd.value = d.cwd
+    assert.equal(memory.index(agent, d, true).text, '')
+    peer.setProjectMemoryMode(d.id, 'all')
+    assert.match(memory.index(agent, d, true).text, /project hint/)
+  } finally {
+    // Release both SQLite files before the fixture removes the profile on Windows.
+    peer.close()
+  }
 })
 
 test('loss of session access while search is ranking prevents result publication', async (t) => {
@@ -685,9 +844,9 @@ test('scope correction rechecks both user turns, project guidance and the eviden
   const correction = await say(clarification)
   const epochs = new Map([[d.id, memory.store.epoch(d.id)], [memory.personal.id, memory.store.epoch(memory.personal.id)]])
   const candidate = projectAgreement(original)
-  const move = () => memory.narrowToProject(agent, ref, clarification, 0, epochs, candidate)
-  assert.throws(() => memory.narrowToProject(agent, ref, 'Invented text', 0, epochs, candidate), {code:'invalid_source'})
-  assert.throws(() => memory.narrowToProject(agent, ref, clarification, 0, epochs, {...candidate, action: 'Unrelated'}), {code:'target_mismatch'})
+  const move = () => memory.narrowToProject(agent, ref, clarification, 0, epochs, candidate, 0)
+  assert.throws(() => memory.narrowToProject(agent, ref, 'Invented text', 0, epochs, candidate, 0), {code:'invalid_source'})
+  assert.throws(() => memory.narrowToProject(agent, ref, clarification, 0, epochs, {...candidate, action: 'Unrelated'}, 0), {code:'target_mismatch'})
   writeFileSync(join(a, 'AGENTS.md'), 'Write complete release notes.')
   assert.throws(move, { code: 'repo_guidance_review_required' })
   assert.ok(memory.store.read(memory.personal.id, ref.id, ref.rev))

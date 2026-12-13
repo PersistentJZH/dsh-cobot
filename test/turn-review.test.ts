@@ -697,6 +697,30 @@ test('turning off memory while the model is extracting a fact suppresses its wri
   assert.deepEqual(f.memory.view(f.agent).proposals, [])
 })
 
+test('project switches revoke queued and running background saves without reviewing excluded turns', async t => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const f = fixture(t, async entries => {
+    await gate
+    return entries.map(entry => row(entry, '常驻时区'))
+  })
+  const id = f.memory.rootDomain(f.agent).id
+  await f.say('我的常驻时区是北京时间')
+  await until(() => f.calls.length === 1)
+  await f.say('我的常驻时区是东京时间')
+  f.memory.store.setProjectMemoryMode(id, 'temporary')
+  await f.say('我的常驻时区是悉尼时间')
+  f.memory.store.setProjectMemoryMode(id, 'readonly')
+  await f.start('我的常驻时区是纽约时间')
+  f.memory.store.setProjectMemoryMode(id, 'all')
+  f.end()
+  release()
+  await f.say('我的常驻时区是伦敦时间')
+  await until(() => f.memory.store.list(f.memory.personal.id).length === 1)
+  assert.deepEqual(f.calls.flat().map(entry => entry.turn), ['1', '5'])
+  assert.equal(f.memory.store.list(f.memory.personal.id)[0].source.turnId, '5')
+})
+
 test('turn-end excludes all messages entered while memory was off', async t => {
   const f = fixture(t, entries => entries.map(entry => ({
     ...row(entry, entry.turn === '1' ? '出生日期' : '常驻时区'), sensitive: entry.turn === '1',

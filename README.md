@@ -66,8 +66,9 @@ Memory Bond extends what DeepSeek Harness can do through a plugin without hiding
 
 - **Auditable and debuggable.** Every memory has an ID, a revision and a source you can trace back to your original words; what each request received, a hint or the full text, whether it was cited or executed, is recorded in **Memory receipts for this turn**.
 - **Automatic capture and recall.** Bond picks up lasting preferences and project agreements from conversation and brings them into new chats. Select **Only this time** in the turn receipt to undo a one-off save. In **Settings → Memory**, open a global preference or rule’s menu and select **Use only in this project** to narrow its scope.
+- **Project memory modes.** Open **Memory Bond** next to the permissions control in the composer. **Normal mode** reads and saves memories. **Read-only mode** reads existing memories without saving new ones. **Temporary mode** does neither. Your choice covers global and project memories in every chat in this project until you switch again. Existing messages and command guards remain in place. Manage entries in **Settings → Memory**.
 - **Rules that fit the checkout.** Bond checks the worktree, branch, Make or Just targets and repository instructions before recall; revisions whose evidence no longer holds are flagged for review.
-- **Handoffs for unfinished tasks.** Capture progress, evidence and next steps in an editable card and continue in a new chat in the same project without re-explaining.
+- **Handoffs for unfinished tasks.** Choose **Hand off current task** from the Memory Bond menu in the composer to capture progress, evidence and next steps in an editable card and continue in a new chat in the same project.
 - **Jump from an answer to the original chat.** Ask “When did I say that?” and follow the link to your original words; revise or withdraw a memory by revision.
 - **Local storage and search.** Memories live in local SQLite and search by keyword; the included English and Chinese models also find related wording by meaning.
 - **Backups and transfers.** Restore a manual or scheduled snapshot, or move selected memories to another computer in a passphrase-encrypted package.
@@ -109,7 +110,7 @@ Enter these commands in a writable project chat. `<…>` marks a value to supply
 | Command | What it does |
 | --- | --- |
 | `/project-memory help` | Lists command syntax. |
-| `/project-memory status` | Shows current entries, their IDs and revisions, entries needing review and installed embedding languages. |
+| `/project-memory status` | Shows entry IDs and revisions, entries needing review, installed embedding languages and the current project's `projectMemoryMode` (`all`, `global` or `off`). |
 | `/project-memory inbox` | Lists pending suggestions and the parameters needed to review them. |
 | `/project-memory search [mode] <query>` | Searches memories. Choose `--keyword`, `--semantic` or `--hybrid`; semantic search uses the local embedding models included with the plugin. |
 | `/project-memory read <ID@rev>` | Reads an entry and its applicability conditions. |

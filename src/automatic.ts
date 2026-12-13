@@ -53,6 +53,13 @@ export function authoredRanges(text: string): TextRange[] {
 export function isHandoffMessage(text: string): boolean {
   return handoffBlocks(text).length > 0
 }
+export function previousUserSeq(events: HostEvent[], before = events.length) {
+  for (let i = before - 1; i >= 0; i--) {
+    const event = events[i]
+    if (event.type === 'user/message' && event.data.source?.kind === 'user') return event.seq
+  }
+  return -1
+}
 export function submittedHandoffCards(event: HostEvent) {
   if (event.type !== 'user/message' || event.data.source?.kind !== 'user' ||
       (event.data.role && event.data.role !== 'user') || (event.surfaceOp && event.surfaceOp !== 'append')) return []

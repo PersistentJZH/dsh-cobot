@@ -6,6 +6,7 @@ import type { Source } from './store.ts'
 
 interface Observation {
   generation: number
+  projectGeneration: number
   storeId: string
   domain: AccessDomain
   command: string
@@ -57,13 +58,14 @@ export class ToolExperienceEvidence {
     if (table.size > 64) table.delete(table.keys().next().value!)
   }
 
-  source(agent: Agent, domain: AccessDomain, generation: number, storeId: string, callId?: string): Source | undefined {
+  source(agent: Agent, domain: AccessDomain, generation: number, storeId: string, projectGeneration: number, callId?: string): Source | undefined {
     const table = this.byAgent.get(agent)
     if (!table?.size) return
     const turn = currentTurn(agent)
     if (!turn) return
     for (const [id, item] of table) {
-      if (item.turnStart !== turn.start.seq || item.generation !== generation || storeId !== item.storeId || domain.id !== item.domain.id ||
+      if (item.turnStart !== turn.start.seq || item.generation !== generation || item.projectGeneration !== projectGeneration ||
+          storeId !== item.storeId || domain.id !== item.domain.id ||
           domain.root !== item.domain.root || domain.cwd !== item.domain.cwd) {
         table.delete(id)
         continue

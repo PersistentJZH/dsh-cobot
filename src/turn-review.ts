@@ -17,7 +17,7 @@ import type { Ref, Rule } from './store.ts'
 
 interface Route { provider: string; model: string }
 type Excerpt = { turn: string; text: string; question?: string; assistantContext?: UserSource['assistantContext']; submittedOptions?: SubmittedOption[] }
-type Job = { session: Session; domain: string; store: string; generation: number; route: Route; turns: Map<string, Set<number>>; ready: boolean; timer?: NodeJS.Timeout }
+type Job = { session: Session; domain: string; store: string; generation: number; projectGeneration: number; route: Route; turns: Map<string, Set<number>>; ready: boolean; timer?: NodeJS.Timeout }
 type Candidate = { turn: string; assistantContext?: UserSource['assistantContext']; item: SemanticCandidate; selection?: SelectionEvidence; submittedOptions?: SubmittedOption[] }
 type Topic = Ref & { scope: SemanticCandidate['scope']; subject?: string; topic: string; kind?: Rule['kind'];
   action: string; usage: Rule['usage']; when?: string; exceptions?: string; paths?: string[] }
@@ -187,7 +187,7 @@ export function registerTurnReview(memory: ProjectMemory, sdk: ReviewSdk, delayM
   const budget = memory.config.turnReviewBudget ?? 20
   if (!Number.isSafeInteger(budget) || budget <= 0) return () => {}
   const pending = new Map<Session, Job>()
-  const captured = new WeakMap<Session, { seqs: Set<number>; refused: boolean }>()
+  const captured = new WeakMap<Session, { seqs: Set<number>; refused: boolean; projectGeneration?: number; domain?: string }>()
   let active: { session: Session; controller: AbortController } | undefined
   let closed = false
 
@@ -202,7 +202,9 @@ export function registerTurnReview(memory: ProjectMemory, sdk: ReviewSdk, delayM
     const root = host.agents.get(job.session.id)
     if (!root || root.session !== job.session) return
     const domain = memory.rootDomain(root, true)
-    if (memory.store.enabledGeneration() !== job.generation) return
+    const authorized = () => memory.store.enabledGeneration() === job.generation &&
+      memory.projectWriteGeneration(root, domain) === job.projectGeneration
+    if (!authorized()) return
     const route = root.model?.current()
     if (domain.id !== job.domain || job.store !== memory.storeId(job.session) ||
         route?.provider !== job.route.provider || route.model !== job.route.model) return
@@ -254,7 +256,7 @@ export function registerTurnReview(memory: ProjectMemory, sdk: ReviewSdk, delayM
     const currentRoute = root.model?.current()
     if (currentDomain.id !== job.domain || currentDomain.cwd !== domain.cwd || memory.storeId(job.session) !== job.store ||
       currentRoute?.provider !== job.route.provider || currentRoute.model !== job.route.model ||
-      memory.store.enabledGeneration() !== job.generation || owners.some(owner => memory.store.epoch(owner.id) !== epochs.get(owner.id))) return
+      !authorized() || owners.some(owner => memory.store.epoch(owner.id) !== epochs.get(owner.id))) return
     if (topics.some(topic => !memory.current(topic.scope === 'global' ? memory.personal : currentDomain, topic.id, topic.rev))) return
     // Preparation and retrieval can suspend while another foreground attempt exhausts a
     // clause or the native form changes. Only send text and options that remain eligible.
@@ -295,7 +297,7 @@ export function registerTurnReview(memory: ProjectMemory, sdk: ReviewSdk, delayM
     let saved = 0, duplicates = 0
     const writeFailures = new Map<string, number>()
     const stillCurrent = () => {
-      if (memory.store.enabledGeneration() !== job.generation) return false
+      if (!authorized()) return false
       const activeDomain = memory.rootDomain(root, true)
       const activeRoute = root.model?.current()
       return activeDomain.id === job.domain && activeDomain.cwd === domain.cwd && memory.storeId(job.session) === job.store &&
@@ -321,6 +323,7 @@ export function registerTurnReview(memory: ProjectMemory, sdk: ReviewSdk, delayM
       // Evaluate competing statements about the same topic together, in their original turn.
       if (items.length) {
         await prepareProjectGuidance(memory, root, items.map(row => row.item), sdk, turn, signal, job.generation, () => {
+          if (!stillCurrent()) throw Error('source_unavailable')
           if (!memory.store.turnReviews.hasExhaustedForeground()) return
           const valid = eligible(memory, root, domain, turn, seqs, job.generation)
           if (items.some(item => !allowed(item, valid))) throw Error('source_unavailable')
@@ -328,10 +331,10 @@ export function registerTurnReview(memory: ProjectMemory, sdk: ReviewSdk, delayM
         signal.throwIfAborted()
         if (!stillCurrent()) return
         remaining = eligible(memory, root, domain, turn, seqs, job.generation)
-        const authorized = items.filter(item => allowed(item, remaining))
-        if (!authorized.length) continue
-        const { results } = memory.proposeFromTurn(root, turn, { items: authorized.map(row => row.item) }, epochs,
-          authorized.map(row => row.selection))
+        const ready = items.filter(item => allowed(item, remaining))
+        if (!ready.length) continue
+        const { results } = memory.proposeFromTurn(root, turn, { items: ready.map(row => row.item) }, epochs,
+          ready.map(row => row.selection), job.projectGeneration)
         saved += results.filter(row => row.status === 'saved').length
         duplicates += results.filter(row => row.status === 'duplicate').length
         for (const result of results) if (result.status === 'skipped') {
@@ -400,7 +403,14 @@ export function registerTurnReview(memory: ProjectMemory, sdk: ReviewSdk, delayM
         try {
           const author = host.agents.get(session.id)
           if (author && author.session === session) {
-            memory.rootDomain(author, true)
+            const domain = memory.rootDomain(author, true)
+            const projectGeneration = memory.projectWriteGeneration(author, domain)
+            if (projectGeneration === undefined) return
+            if (capture.domain !== domain.id || capture.projectGeneration !== projectGeneration) {
+              capture.seqs.clear()
+              capture.domain = domain.id
+              capture.projectGeneration = projectGeneration
+            }
             capture.seqs.add(event.seq)
           }
         } catch {
@@ -421,16 +431,20 @@ export function registerTurnReview(memory: ProjectMemory, sdk: ReviewSdk, delayM
     const generation = memory.store.enabledGeneration()
     if (generation === undefined || !root || root.session !== session || !route?.provider || !route.model || !host.get('llm')?.stream) return
     try {
-      const domain = memory.rootDomain(root, true).id
+      const project = memory.rootDomain(root, true)
+      const domain = project.id
+      const projectGeneration = memory.projectWriteGeneration(root, project)
+      if (projectGeneration === undefined || projectGeneration !== capture.projectGeneration || domain !== capture.domain) return
       let job = pending.get(session)
-      if (job && (job.generation !== generation || job.domain !== domain || job.route.provider !== route.provider || job.route.model !== route.model)) {
+      if (job && (job.generation !== generation || job.projectGeneration !== projectGeneration ||
+          job.domain !== domain || job.route.provider !== route.provider || job.route.model !== route.model)) {
         clearTimeout(job.timer)
         pending.delete(session)
         job = undefined
       }
       if (!job) {
         if (pending.size >= 64) return
-        job = { session, domain, route, store: memory.storeId(session), generation, turns: new Map(), ready: false }
+        job = { session, domain, route, store: memory.storeId(session), generation, projectGeneration, turns: new Map(), ready: false }
         pending.set(session, job)
         const queued = job
         job.timer = setTimeout(() => { queued.ready = true; dispatch() }, delayMs)
