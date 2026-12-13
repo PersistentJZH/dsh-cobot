@@ -16,7 +16,32 @@ npm test
 - `npm run verify:models` 检查仅使用关键词检索、安装单个向量模型及同时安装中英文模型时的行为。
 - `npm run verify:dsh -- --worktrees` 使用临时 DeepSeek Harness 配置、Git 和 Make 检查项目约定的适用范围。例如，同一条 `make integration` 约定在包含该目标的工作树生效，在缺少该目标的工作树中标记为待复核。
 
-工作树检查默认使用 macOS 版 DeepSeek Harness 桌面应用。使用独立安装的 DeepSeek Harness 时，将 `DSH_CLI` 设为其可执行文件路径，`DSH_INSTALL_DIR` 设为宿主包的根目录。
+### 验证 DSH 0.2 和 0.3
+
+宿主检查默认使用 macOS 版 DeepSeek Harness 桌面应用。使用独立安装的 DSH 时，将 `DSH_CLI` 设为其可执行文件路径，`DSH_INSTALL_DIR` 设为宿主包的根目录。以下命令使用 Node.js 24.22.3，在临时目录中分别安装两个版本的宿主，并用同一个插件安装包进行验证。功能测试使用预设对话和本地中英文向量模型。
+
+```sh
+(
+  set -e
+  hosts=$(mktemp -d)
+  trap 'rm -rf "$hosts"' EXIT
+  bundle="$hosts/$(npm pack --silent --pack-destination "$hosts")"
+  for version in 0.2.2-rc.5 0.3.0-rc.1; do
+    prefix="$hosts/$version"
+    npm install --global --prefix "$prefix" pnpm@11.28.5 "@deepseek-ai/dsh@$version"
+    export DSH_CLI="$prefix/bin/dsh"
+    export DSH_INSTALL_DIR="$prefix/lib/node_modules/@deepseek-ai/dsh"
+    export DSH_EXPECT_VERSION="$version"
+    npm run verify:install -- "$bundle"
+    npm run verify:features
+  done
+  npm run verify:host-upgrade -- "$hosts/0.2.2-rc.5/lib/node_modules/@deepseek-ai/dsh" "$bundle"
+)
+```
+
+最后一项检查会在 DSH 0.2 上安装插件、保存并更正一条记忆，然后用 0.3 打开同一份配置。检查内容包括会话续接、修订历史、原文引证和项目隔离，最后还会在空库中恢复 0.2 创建的快照。
+
+如需验证浏览器里的引文跳转，将 `CHROME_BIN` 设为 Chrome 的可执行文件路径，并在循环内加入 `DSH_MEMORY_VERIFY_CHAT_SOURCE=1 npm run verify:web -- "$bundle"`。每次推送和提交 PR 时，CI 都会对固定版本运行上述检查，并在最低支持版本 `0.2.2-rc.3` 和 npm `latest` 上验证安装。定时和手动触发的任务还会检查 `next` 和 `alpha`。
 
 ## 从源码安装
 

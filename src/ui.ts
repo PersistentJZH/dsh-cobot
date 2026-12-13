@@ -47,6 +47,9 @@ interface UIHost extends Host {
     }
   }
 }
+interface DeviceHost extends UIHost {
+  deviceHub: { lookup(peer: BrowserPeer): { kind: string } | undefined }
+}
 
 const endpoint = 'project-memory-ui/'
 const changed = 'project-memory/ui-changed'
@@ -114,6 +117,21 @@ function waitForChange(watches: Watch[], version: string | undefined, signal: Ab
 /** The browser receives a newly authorized projection on connect, notification and lease renewal. */
 export function registerUI(ctx: Host, api: MemoryUI, handoff?: ReturnType<typeof handoffDispatcher>) {
   ctx.inject(['connection', 'agents'], (host: UIHost) => {
+    // DSH 0.2 shares one browser Peer. In 0.3 admit() needs the authentication
+    // service and each browser login has its own Peer bound by the device hub.
+    if (host.get('connection.authentication')) {
+      host.inject(['connection.authentication', 'deviceHub'], (scope: DeviceHost) => {
+        mount(scope, peer => {
+          const device = scope.deviceHub.lookup(peer)
+          return device?.kind === 'browser' || device?.kind === 'desktop' || device?.kind === 'phone'
+        })
+      })
+    } else {
+      mount(host, peer => peer.id === host.connection.browserPeer.id)
+    }
+  })
+
+  function mount(host: UIHost, isBrowser: (peer: BrowserPeer) => boolean) {
     const watches = new WeakMap<object, Watch>()
     // Receipts contain no rule bodies. Keep at most one per visible projection per session.
     const leases = new WeakMap<object, Map<string, { token: string; stamp: string }>>()
@@ -410,11 +428,7 @@ export function registerUI(ctx: Host, api: MemoryUI, handoff?: ReturnType<typeof
           // bounds the body before dispatch. Check the exact interactive browser
           // identity as well: authenticated API peers can also have an owner role.
           const admission = connection.admit(request)
-          if (
-            !admission.peer ||
-            admission.peer.id !== connection.browserPeer.id ||
-            admission.peer.principal.kind !== 'owner'
-          )
+          if (!admission.peer || admission.peer.principal.kind !== 'owner' || !isBrowser(admission.peer))
             return new Response('unavailable', { status: 403 })
           if (request.headers.get('content-type')?.split(';')[0] !== 'application/json')
             return new Response('expected JSON', { status: 415 })
@@ -434,5 +448,5 @@ export function registerUI(ctx: Host, api: MemoryUI, handoff?: ReturnType<typeof
         },
       })
     }
-  })
+  }
 }

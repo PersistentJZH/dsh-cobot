@@ -37,7 +37,8 @@ const t = (key, fields = {}) => uiMessages[key].replace(/\{(\w+)\}/g, (_, name) 
 const app = process.env.DSH_APP || '/Applications/DeepSeek Harness.app'
 const chrome = process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const resources = join(app, 'Contents/Resources')
-const cli = join(resources, 'runtime/cli/bin/dsh')
+const cli = (mode === 'web' && process.env.DSH_CLI) || join(resources, 'runtime/cli/bin/dsh')
+const runtime = (mode === 'web' && process.env.DSH_INSTALL_DIR) || join(resources, 'app.asar/dsh')
 const temp = mkdtempSync(join(tmpdir(), 'dsh-memory-ui-'))
 const home = join(temp, 'home')
 const dshHome = join(home, 'dsh')
@@ -2423,7 +2424,7 @@ try {
   const fixture = join(temp, 'fixture.cjs')
   copyFileSync(join(root, 'scripts/ui-verification/fixture.cjs'), fixture)
   copyFileSync(join(root, 'test/scripted-memory-review.cjs'),join(temp,'scripted-memory-review.cjs'))
-  writeFileSync(spec, JSON.stringify({ repo, secondRepo, otherWorkspace, runtime: join(resources, 'app.asar/dsh'), sideTrace:join(temp,'side-model.jsonl'), items, marker, guidanceEvidence, release, docsRule, projectCode, reviseCode, reviseDocs, nameMessage, displayName, recallMessage, preferenceMessage, birthday, onceOnly, duplicateFacts, consolidationTrace,
+  writeFileSync(spec, JSON.stringify({ repo, secondRepo, otherWorkspace, runtime, sideTrace:join(temp,'side-model.jsonl'), items, marker, guidanceEvidence, release, docsRule, projectCode, reviseCode, reviseDocs, nameMessage, displayName, recallMessage, preferenceMessage, birthday, onceOnly, duplicateFacts, consolidationTrace,
     importPrompt, receiptSeed, receiptHint, receiptRun, receiptCommand, handoffRequest,
     birthdayDocument, birthdayQuestion, birthdaySourceQuestion, birthdayHistoryQuestion, birthdayOmittedQuestion, birthdayLinkText, copiedTargetQuestion,
     settingsDemo, handoffHold:join(temp, 'hold-handoff'),
@@ -2437,11 +2438,12 @@ try {
     { insert: [{ id: 'memory-ui-example', name: fixture, config: { spec } }] },
   ]
   const env = { HOME: home, DSH_HOME: dshHome, DSH_AGENTS_HOME: join(temp, 'agents'),
-    SHELL: '/bin/sh', PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'en_US.UTF-8', TMPDIR: temp,
+    SHELL: '/bin/sh', PATH: [dirname(process.execPath), dirname(cli), '/usr/bin:/bin:/usr/sbin:/sbin'].join(':'), LANG: 'en_US.UTF-8', TMPDIR: temp,
     GIT_CONFIG_NOSYSTEM: '1', XDG_DATA_HOME: join(home, 'xdg'),
     DSH_TELEMETRY_DISABLED: '1', DSH_TELEMETRY_MODE: 'DISABLED',
     ...(backupOnly && mode === 'web' ? {TZ:'Asia/Shanghai'} : {}) }
   const hostVersion = execFileSync(cli, ['--version'], { cwd: repo, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  if (mode === 'web' && process.env.DSH_EXPECT_VERSION) assert.equal(hostVersion, process.env.DSH_EXPECT_VERSION)
   const profile = join(dshHome, 'profiles', mode)
   if (mode === 'desktop') {
     // The bundled installer only accepts Desktop profiles initialized by the native shell.

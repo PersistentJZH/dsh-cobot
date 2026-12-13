@@ -88,8 +88,8 @@ export interface Host {
   logger: { warn(message: string): void }
 }
 
-// 0.2.2 freezes registrations using a per-step predicate. 0.2.3 asks a
-// registry for the definitions visible in an Agent (or preset) scope.
+// 0.2.2 freezes registrations using a per-step predicate. Starting with
+// 0.2.3, DSH queries a registry for definitions visible to an Agent or preset.
 export function registerConditionalTool<T extends { name: string }>(ctx: Host, tool: T, visible: (agent?: Agent) => boolean) {
   if (typeof ctx.tools.include !== 'function') {
     ctx.tools.register(tool, { when: step => visible(step?.agent) })

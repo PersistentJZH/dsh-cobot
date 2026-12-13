@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, hostname, tmpdir, userInfo } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -18,9 +18,10 @@ const toolLocale = ordinaryQA ? process.env.DSH_VERIFY_TOOL_LOCALE ?? 'zh_CN.UTF
 if (!['zh_CN.UTF-8','en_US.UTF-8'].includes(toolLocale)) throw Error('DSH_VERIFY_TOOL_LOCALE must be zh_CN.UTF-8 or en_US.UTF-8')
 const taskLive = mode === '--tasks' && extra.includes('--live')
 const englishTasks = mode === '--worktrees' || (mode === '--tasks' && extra.includes('--english'))
-const installSmoke = mode === '--install-smoke'
-const modes = ['--live', '--features', '--maintenance', '--benchmark', '--tasks', '--worktrees', '--install-smoke', '--ordinary-qa']
-const validOptions = installSmoke ? extra.length <= 1 : mode === '--tasks'
+const hostUpgrade = mode === '--host-upgrade'
+const installed = mode === '--install-smoke' || hostUpgrade
+const modes = ['--live', '--features', '--maintenance', '--benchmark', '--tasks', '--worktrees', '--install-smoke', '--host-upgrade', '--ordinary-qa']
+const validOptions = hostUpgrade ? extra.length === 2 : installed ? extra.length <= 1 : mode === '--tasks'
   ? extra.every(arg => ['--live', '--english'].includes(arg)) : extra.length === 0 ||
     (mode === '--ordinary-qa' && extra.length === 1 && extra[0] === '--live')
 if ((mode && !modes.includes(mode)) || !validOptions) {
@@ -28,9 +29,12 @@ if ((mode && !modes.includes(mode)) || !validOptions) {
 }
 const project = fileURLToPath(new URL('../', import.meta.url))
 const resources = join(process.env.DSH_APP ?? '/Applications/DeepSeek Harness.app','Contents/Resources')
-const installDir = process.env.DSH_INSTALL_DIR ?? join(resources,'app.asar/dsh')
-const cli = process.env.DSH_CLI ?? join(resources,'runtime/cli/bin/dsh')
-if (!installSmoke && !existsSync(join(project,'dist/index.js'))) throw Error('Build the plugin with npm run build before verifying.')
+const currentHost = {
+  installDir: process.env.DSH_INSTALL_DIR ?? join(resources,'app.asar/dsh'),
+  cli: process.env.DSH_CLI ?? join(resources,'runtime/cli/bin/dsh'),
+  version: process.env.DSH_EXPECT_VERSION,
+}
+if (!installed && !existsSync(join(project,'dist/index.js'))) throw Error('Build the plugin with npm run build before verifying.')
 const trial = realpathSync(mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(),'dsh-memory-verify-')))
 const bundle = join(trial,'plugin')
 const home = join(trial,'home')
@@ -38,7 +42,8 @@ const dshHome = join(home,'dsh')
 const profile = join(dshHome,'profiles','headless')
 const repoA = join(trial,'aurora'), repoB = join(trial,'borealis')
 const env = {
-  HOME:home,DSH_HOME:dshHome,DSH_AGENTS_HOME:join(home,'agents'),PATH:[dirname(process.execPath),'/usr/bin:/bin:/usr/sbin:/sbin'].join(':'),
+  HOME:home,DSH_HOME:dshHome,DSH_AGENTS_HOME:join(home,'agents'),
+  PATH:[dirname(process.execPath),dirname(currentHost.cli),'/usr/bin:/bin:/usr/sbin:/sbin'].join(':'),
   TMPDIR:join(trial,'temp'),LANG:toolLocale,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',
   XDG_CONFIG_HOME:join(home,'config'),XDG_DATA_HOME:join(home,'data'),SHELL:'/bin/bash',
   DSH_TELEMETRY_DISABLED:'1',DSH_TELEMETRY_MODE:'DISABLED',
@@ -90,7 +95,7 @@ function prepareTaskRepo(repo) {
   writeFileSync(join(repo,'example.txt'),'updated fixture\n')
   preparedTaskRepos.add(repo)
 }
-function run(repo,task,{session,calls=[],commands=[],network=false,write=false,historyBudget=0,completePrompt=false,runtimeContext=true,
+function run(repo,task,{host=currentHost,session,calls=[],commands=[],network=false,write=false,historyBudget=0,completePrompt=false,runtimeContext=true,
   withoutPlugin=false, memoryEnabled=true, waitVectorIds=[], taskCommands=[], scriptedTask=false}={}) {
   if (mode === '--tasks') prepareTaskRepo(repo)
   const name = 'run-'+(++serial), specFile = join(trial,name+'.json'), trace = join(trial,name+'.jsonl')
@@ -99,11 +104,11 @@ function run(repo,task,{session,calls=[],commands=[],network=false,write=false,h
   const entries = [{id:'project-memory-verification',name:join(project,'test/dsh-observer.cjs')}]
   if (!withoutPlugin) {
     requiredServices.push('projectMemoryReady')
-    if (!installSmoke) entries.unshift({id:packageName, name:join(bundle,'dist/index.js'),
+    if (!installed) entries.unshift({id:packageName, name:join(bundle,'dist/index.js'),
       config:{historyBudget,turnReviewBudget:0}})
   }
   const patch = [
-    ...(installSmoke && !withoutPlugin ? [{id:packageName,config:{turnReviewBudget:0,historyBudget:0}}] : []),
+    ...(installed && !withoutPlugin ? [{id:packageName,config:{turnReviewBudget:0,historyBudget:0}}] : []),
     ...(!runtimeContext ? [{id:'system-prompt',config:{includeRuntimeContext:false}}] : []),
     {id:'headless-runner',inject:requiredServices},
     {id:'agent-default-model',config:{provider,model:network?'deepseek-flash':'scripted'}},
@@ -114,7 +119,7 @@ function run(repo,task,{session,calls=[],commands=[],network=false,write=false,h
   ]
   const patchFile = join(trial,name+'.yml')
   writeFileSync(patchFile,JSON.stringify(patch))
-  writeFileSync(specFile,JSON.stringify({installDir,repo,trace,calls,commands,completePrompt,memoryEnabled:!withoutPlugin && memoryEnabled,
+  writeFileSync(specFile,JSON.stringify({installDir:host.installDir,repo,trace,calls,commands,completePrompt,memoryEnabled:!withoutPlugin && memoryEnabled,
     write, englishTasks, ordinaryQA, toolLocale, live:network, traceDecisions:mode === '--live', waitVectorIds, taskCommands, scriptedTask,
     ...((ordinaryQA || (englishTasks && taskCommands.length)) && { promptCopy:join(bundle,'dist/prompt-copy.js') }),
     forbidden:[hostname(),...(userInfo().username.includes('.') ? [userInfo().username] : [])],
@@ -123,7 +128,7 @@ function run(repo,task,{session,calls=[],commands=[],network=false,write=false,h
   // The macOS /usr/bin/make launcher attempts to write an xcrun cache outside the DSH sandbox.
   const clt = '/Library/Developer/CommandLineTools/usr/bin'
   const path = taskCommands.length ? [taskBin,...(existsSync(join(clt,'make')) ? [clt] : []),env.PATH].join(':') : env.PATH
-  const result = spawnSync(cli,args,{cwd:repo,env:{...env,PATH:path,DSH_MEMORY_TRIAL:specFile,...(network?{DEEPSEEK_API_KEY:key}:{})},
+  const result = spawnSync(host.cli,args,{cwd:repo,env:{...env,PATH:path,DSH_MEMORY_TRIAL:specFile,...(network?{DEEPSEEK_API_KEY:key}:{})},
     input:'',encoding:'utf8',timeout:network ? 150000 : 25000,maxBuffer:4_000_000})
   if (process.env.DSH_VERIFY_DEBUG && !network) console.error(clean(result.stderr))
   const records = lines(trace)
@@ -138,8 +143,7 @@ function run(repo,task,{session,calls=[],commands=[],network=false,write=false,h
       messages:stream.filter(r=>r.type==='error'),stderr:result.stderr?.slice(-1500),
       calls:records.filter(r=>r.type==='call').map(r=>({name:r.name,args:r.args})),results:records.filter(r=>r.type==='result').map(r=>r.text.slice(0,130)),ready})))
   }
-  const expectedVersion = process.env.DSH_EXPECT_VERSION
-  if (expectedVersion) assert.equal(ready.dsh,expectedVersion)
+  if (host.version) assert.equal(ready.dsh,host.version)
   assert.ok(requests.length)
   assert.equal(requests[0].tools.includes('project_memory_propose'), !withoutPlugin && memoryEnabled,
     'memory tool availability differs from this run configuration')
@@ -157,23 +161,23 @@ function stage(text) { console.log('✓ '+text) }
 const tool = (name, args) => ({name: 'project_memory_' + name, args})
 const head = id => sql(`SELECT r.rev,r.action
   FROM revisions r JOIN heads h USING(domain,id,rev) WHERE r.id=? AND r.state='confirmed'`, id)[0]
-function propose(repo, item) {
-  const turn = run(repo, item.user_quote, {write: true, calls: [tool('propose', {items:[item]})]})
+function propose(repo, item, host) {
+  const turn = run(repo, item.user_quote, {host,write: true, calls: [tool('propose', {items:[item]})]})
   assert.ok(turn.results.length)
   return { result: JSON.parse(turn.results[0].text), turn }
 }
-function save(repo, item) {
-  const {result, turn} = propose(repo, item)
+function save(repo, item, host) {
+  const {result, turn} = propose(repo, item, host)
   assert.equal(result.status, 'saved', JSON.stringify(result))
   return {...result.entries[0], session: turn.session}
 }
-function lookup(repo, name, args) {
-  const turn = run(repo, '查阅相关的记忆。', {calls:[tool(name, args)]})
+function lookup(repo, name, args, host) {
+  const turn = run(repo, '查阅相关的记忆。', {host,calls:[tool(name, args)]})
   assert.equal(turn.results.length, 1)
   return JSON.parse(turn.results[0].text)
 }
-function command(repo, text) {
-  const event = run(repo, '继续。', {commands:['/project-memory ' + text]}).commands[0]
+function command(repo, text, host) {
+  const event = run(repo, '继续。', {host,commands:['/project-memory ' + text]}).commands[0]
   assert.equal(event.kind, 'success', event.text)
   return JSON.parse(event.text)
 }
@@ -544,8 +548,7 @@ function verifyLive() {
 
 // Exercise the real package manager and bundle loader. Only the scripted model
 // and observer are injected; the memory plugin is discovered in the profile.
-function verifyInstalledPackage() {
-  let archive = extra[0]
+function installPackage(host, archive) {
   if (!archive) {
     const packed = spawnSync('npm',['pack','--json','--silent','--pack-destination',trial],{cwd:project,encoding:'utf8'})
     assert.equal(packed.status,0,packed.stderr)
@@ -553,24 +556,80 @@ function verifyInstalledPackage() {
   }
   const registry = /^(?:dsh-memory-bond)(?:@[\w.-]+)?$/u.test(archive)
   const source = registry ? [archive] : ['--offline',realpathSync(resolve(archive))]
-  const install = spawnSync(cli,['plugin','--profile','headless','add',...source],{env:{...env,
+  const install = spawnSync(host.cli,['plugin','--profile','headless','add',...source],{env:{...env,
     npm_config_registry:'https://registry.npmjs.org/'},cwd:repoA,input:'',encoding:'utf8',timeout:120000})
   assert.equal(install.status,0,clean(install.error?.message ?? (install.stdout + install.stderr)))
   const manifest = JSON.parse(readFileSync(join(profile,'package.json'),'utf8'))
   assert.ok(manifest.dependencies[packageName])
   assert.ok(manifest.dsh.profile.bundles.includes(packageName))
-  const original = {scope:'project',kind:'fact',subject:'蓝组',topic:'归档代号',usage:'on_demand',
-    user_quote:'蓝组的归档代号是乌桕七号。',action:'乌桕七号'}
-  const first = save(repoA,original)
+}
+
+function saveAndRevise(host) {
+  const item = {scope:'project',kind:'fact',subject:'蓝组',topic:'归档代号',usage:'on_demand',
+    user_quote:'蓝组的归档代号是乌桕七号。', action:'乌桕七号'}
+  const first = save(repoA, item, host)
   assert.ok(existsSync(join(profile,'memory-bond','memory.sqlite')))
-  const evidence = lookup(repoA,'source',{id:first.id,rev:first.rev})
-  assert.equal(evidence.evidence,'verified_user_quote')
-  assert.equal(evidence.source.session_id,first.session)
-  assert.equal(evidence.quote,original.user_quote)
-  const updated = save(repoA,{...original,action:'山楂三号',
-    replaces:{id:first.id,rev:first.rev},user_quote:'更正一下，蓝组的归档代号改为山楂三号。'})
-  assert.deepEqual([updated.id,updated.rev],[first.id,first.rev+1])
-  assert.equal(lookup(repoA,'read',{id:updated.id}).action,'山楂三号')
+  const evidence = lookup(repoA, 'source', {id:first.id, rev:first.rev}, host)
+  assert.equal(evidence.evidence, 'verified_user_quote')
+  assert.equal(evidence.source.session_id, first.session)
+  assert.equal(evidence.quote, item.user_quote)
+  const correction = {...item, action:'山楂三号', user_quote:'更正一下，蓝组的归档代号改为山楂三号。',
+    replaces:{id:first.id, rev:first.rev}}
+  const updated = save(repoA, correction, host)
+  assert.deepEqual([updated.id, updated.rev], [first.id, first.rev + 1])
+  return {first, updated, correction}
+}
+
+// Keep the installed tarball, both Git roots and the session store in place.
+// Only the host executable and the observer's SDK change at the upgrade.
+function verifyHostUpgrade() {
+  const [previousDir, archive] = extra
+  const installDir = realpathSync(previousDir)
+  const { bin, version } = JSON.parse(readFileSync(join(installDir, 'package.json'), 'utf8'))
+  const previous = { installDir, cli: join(installDir, bin.dsh), version }
+  assert.match(version, /^0\.2\./)
+  installPackage(previous, archive)
+  const { updated, correction } = saveAndRevise(previous)
+  const revisions = () => sql('SELECT rev, action FROM revisions WHERE id=? ORDER BY rev', updated.id)
+  const history = revisions()
+  assert.equal(history.length, 2)
+  const snapshot = command(repoA, 'backup', previous)
+  assert.equal(snapshot.entries, 1)
+  const storage = join(profile, 'memory-bond')
+  const archiveCopy = join(trial, 'pre-upgrade-backups')
+  cpSync(join(storage, 'backups'), archiveCopy, { recursive:true })
+
+  const ref = {id:updated.id, rev:updated.rev}
+  const resumed = run(repoA, '查阅更正后的归档代号。', {session:updated.session, calls:[tool('read', ref)]})
+  const target = resumed.records.find(record => record.type === 'ready').dsh
+  assert.match(target, /^0\.3\./)
+  assert.equal(resumed.session, updated.session)
+  assert.ok(resumed.records.some(record => record.type === 'restored-memory-records' && record.count > 0))
+  assert.deepEqual(revisions(), history)
+  assert.equal(JSON.parse(resumed.results[0].text).action, correction.action)
+  assert.equal(lookup(repoA, 'read', correction.replaces).status, 'not_found')
+  const source = lookup(repoA, 'source', ref)
+  assert.equal(source.evidence, 'verified_user_quote')
+  assert.equal(source.source.session_id, updated.session)
+  assert.equal(source.quote, correction.user_quote)
+  assert.equal(lookup(repoB, 'read', ref).status, 'not_found')
+  const foreign = run(repoB, '继续。', {commands:['/project-memory restore ' + snapshot.id]}).commands[0]
+  assert.equal(foreign.kind, 'error')
+  assert.equal(foreign.text, 'not_found')
+
+  // Simulate recovery into an empty store so an existing head cannot satisfy the read.
+  renameSync(storage, join(trial, 'upgraded-store'))
+  cpSync(archiveCopy, join(storage, 'backups'), { recursive:true })
+  assert.equal(command(repoA, 'restore ' + snapshot.id).restored, 1)
+  assert.equal(lookup(repoA, 'read', ref).action, correction.action)
+  assert.equal(lookup(repoB, 'read', ref).status, 'not_found')
+  stage(`DSH ${version} → ${target} 验证会话恢复、记忆修订、引文、项目隔离及升级前快照恢复`)
+}
+
+function verifyInstalledPackage() {
+  installPackage(currentHost, extra[0])
+  const { first, updated, correction } = saveAndRevise(currentHost)
+  assert.equal(lookup(repoA,'read',{id:updated.id}).action,correction.action)
   assert.equal(lookup(repoA,'source',{id:updated.id}).source.session_id,updated.session)
   command(repoA,'forget '+updated.id+'@'+updated.rev)
   assert.equal(lookup(repoA,'read',{id:updated.id}).status,'not_found')
@@ -590,7 +649,7 @@ function verifyInstalledPackage() {
     const paused = run(repoA,'继续。',{memoryEnabled:false})
     assert.ok(paused.requests.every(req => !req.index && !req.tools.some(name => name.startsWith('project_memory_'))))
   } finally { settings.close() }
-  const remove = spawnSync(cli,['plugin','--profile','headless','remove',packageName],
+  const remove = spawnSync(currentHost.cli,['plugin','--profile','headless','remove',packageName],
     {env,cwd:repoA,input:'',encoding:'utf8',timeout:120000})
   assert.equal(remove.status,0,clean(remove.error?.message ?? (remove.stdout + remove.stderr)))
   assert.ok(!JSON.parse(readFileSync(join(profile,'package.json'),'utf8')).dependencies?.[packageName])
@@ -601,13 +660,14 @@ function verifyInstalledPackage() {
 }
 
 try {
-  if (!installSmoke) copyVerificationBundle(bundle)
+  if (!installed) copyVerificationBundle(bundle)
   for (const dir of [home,env.TMPDIR,env.DSH_AGENTS_HOME,repoA,repoB]) mkdirSync(dir,{recursive:true,mode:0o700})
   for (const repo of [repoA, repoB]) {
     const git = spawnSync('/usr/bin/git',['init','-q','-b','main'],{cwd:repo,env})
     assert.equal(git.status,0)
   }
-  if (installSmoke) verifyInstalledPackage()
+  if (hostUpgrade) verifyHostUpgrade()
+  else if (installed) verifyInstalledPackage()
   else if (mode === '--ordinary-qa') {
     const network = extra.includes('--live')
     if (network) key = officialCredential()

@@ -101,10 +101,12 @@ export function verifyFeatures({ run, sql, repoA, repoB }) {
   )
   const englishId = english.entries[0].id
   run(repoA, '等待后台索引。', {waitVectorIds:[englishId]})
-  const [wordSearch, vectorSearch] = named(repoA, [
+  const [literalHit, wordSearch, vectorSearch] = named(repoA, [
+    'search --keyword payment gateway',
     'search --keyword reboot billing server',
     'search --semantic reboot billing server',
   ])
+  assert.ok(literalHit.some((r) => r.id === englishId), 'keyword search missed an exact phrase')
   assert.ok(!wordSearch.some((r) => r.id === englishId))
   assert.equal(
     vectorSearch.at(0)?.id,

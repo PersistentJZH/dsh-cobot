@@ -24,7 +24,7 @@ export function registerAnswerCitations(ctx, t, controllerFor, openSource, sourc
     const style = document.createElement('style')
     style.textContent = `
       a:is([href^="${prefix}"],[data-memory-citation-inactive]) {border:0!important;margin:0!important;padding:0!important}
-      a:is([href^="${prefix}"],[data-memory-citation-inactive]) > svg:first-child[class*="_linkIcon_"] {display:none!important}
+      a:is([href^="${prefix}"],[data-memory-citation-inactive]) > svg:first-child {display:none!important}
       a[data-memory-citation-inactive],a[href^="${prefix}"]:not([data-memory-answer-citation]) {
         color:inherit!important;text-decoration:none!important;cursor:text!important}
       a[data-memory-answer-citation] {cursor:pointer;text-decoration:underline!important;text-underline-offset:.16em}

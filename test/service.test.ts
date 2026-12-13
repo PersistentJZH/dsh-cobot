@@ -515,10 +515,12 @@ test('the settings editor can replace a generated legacy sentence with its raw v
     usage:'on_demand', when:'', exceptions:'', user_quote:'', paths:[], conflicts_with_repo_guidance:false,
   }).entries
   memory.store.setProjectMemoryMode(d.id, 'temporary')
+  assert.equal((await memory.manage(agent, 'revise', { ...ref, action, scope: 'profile' })).status, 'duplicate')
   const changes = {action, when:'', exceptions:'', locale:'zh' as const}
   const result = await memory.manage(agent, 'revise', {...ref, ...changes})
   assert.equal(result.status, 'saved')
   const replacement = memory.store.read(memory.personal.id, ref.id)!
+  assert.equal(replacement.rev, ref.rev + 1)
   assert.equal(replacement.statement, action)
   assert.equal((await memory.manage(agent, 'revise', {...ref, rev:replacement.rev, ...changes})).status, 'duplicate')
   assert.equal(memory.index(agent, d, true).text, '')

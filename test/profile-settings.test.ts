@@ -39,19 +39,26 @@ test('memory setting follows the local profile across sessions and process resta
   } finally { reopened.close() }
 })
 
-function browserFixture(api: object) {
+function browserFixture(api: object, perLogin = false) {
   type Route = { path: string; fetch(request: Request): Promise<Response> }
   const routes = new Map<string, Route>()
   const agent = { id: 'root', session: { id: 'root', header: { origin: 'user' } } }
   const sibling = { id: 'sibling', session: { id: 'sibling', header: { origin: 'user' } } }
   const owner = { id: 'browser', principal: { kind: 'owner' } }
   const access = { peer: owner, allowed: true, sessionAllowed: true, mode: 'write', sessionMode: 'write' }
+  const devices = new Map<typeof owner, { kind: string }>()
   const hooks = new Map<string, (() => void)[]>()
   const backend = {
     agents: { get: (id: string) => id === agent.id ? agent : id === sibling.id ? sibling : undefined },
     workingDirectory: { get: () => '/example' },
-    get: (name: string) => name === 'remoteAccess' ? { allows: (scope: {kind: string}) => access.allowed && (scope.kind !== 'session' || access.sessionAllowed) }
+    get: (name: string) => name === 'connection.authentication' && perLogin ? {}
+      : name === 'remoteAccess' ? { allows: (scope: {kind: string}) => access.allowed && (scope.kind !== 'session' || access.sessionAllowed) }
       : name === 'sandboxPolicy' ? { resolve: (scope: { session?: unknown }) => ({ mode: scope.session ? access.sessionMode : access.mode }) } : undefined,
+    deviceHub: { lookup: (peer: typeof owner) => devices.get(peer) },
+    inject(services: string[], setup: (host: unknown) => void) {
+      assert.deepEqual(services, ['connection.authentication', 'deviceHub'])
+      setup(this)
+    },
     on(name: string, fn: () => void) { hooks.set(name, [...(hooks.get(name) ?? []), fn]) },
     emit(name: string) { for (const fn of hooks.get(name) ?? []) fn() },
     connection: {
@@ -69,7 +76,7 @@ function browserFixture(api: object) {
       body: JSON.stringify({ type: 'client-request', method, rpcId: 'one', payload: args }),
     }))
   }
-  return { agent, owner, access, post }
+  return { agent, owner, access, post, devices }
 }
 
 test('project mode requires a writable, bound project and refreshes other sessions without changing profile consent', async t => {
@@ -129,6 +136,33 @@ test('project mode requires a writable, bound project and refreshes other sessio
   assert.equal(store.projectMemoryMode('local'), 'readonly')
   access.peer = { id: 'api', principal: { kind: 'owner' } }
   assert.equal((await post(method, payload)).status, 403)
+})
+
+test('DSH 0.3 authorizes only an owner with a live browser login for memory UI requests', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-memory-login-'))
+  const store = new MemoryStore(root)
+  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }) })
+  const { access, devices, post } = browserFixture({ store }, true)
+  const login = { id: 'login', principal: { kind: 'owner' } }
+  access.peer = login
+  const update = () => post('set-memory-enabled', { enabled: false })
+  assert.equal((await update()).status, 403)
+  devices.set(login, { kind: 'unknown' })
+  assert.equal((await update()).status, 403)
+  for (const kind of ['browser', 'desktop', 'phone']) {
+    devices.set(login, { kind })
+    const response = await post('get-settings', {})
+    assert.equal((await response.json()).result.value.memoryEnabled, true)
+  }
+  access.peer = { id: 'api', principal: { kind: 'owner' } }
+  assert.equal((await update()).status, 403)
+  access.peer = { id: 'guest', principal: { kind: 'guest' } }
+  devices.set(access.peer, { kind: 'desktop' })
+  assert.equal((await update()).status, 403)
+  access.peer = login
+  devices.delete(login)
+  assert.equal((await update()).status, 403)
+  assert.equal(store.memoryEnabled(), true)
 })
 
 test('schedule changes refresh settings independently of snapshot history, including writes by another host', async t => {

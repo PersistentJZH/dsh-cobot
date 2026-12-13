@@ -45,7 +45,11 @@ Reopen DeepSeek Harness to start using Memory Bond.
 2. Select **Official npm registry** and enter `dsh-memory-bond` in **Package name or address**.
 3. Click **Install**, then **Enable now**. Restart DeepSeek Harness if prompted.
 
-Memory Bond supports DeepSeek Harness `>=0.2.2-rc.3 <0.3.0-0`. For changes in each release, see the [changelog](./CHANGELOG.md).
+### Supported versions and upgrades
+
+Memory Bond declares `^0.2.2-rc.3 || ^0.3.0-alpha.1` for DeepSeek Harness. CI checks `0.2.2-rc.5` and `0.3.0-rc.1` explicitly. For the Web UI, use one of these builds. The interim `0.2.3-alpha.4` build supports the command line but lacks the browser login information the memory panel needs. See the [changelog](./CHANGELOG.md) for changes in each release.
+
+To move from DSH 0.2 to 0.3, update Memory Bond to a compatible version in your existing profile first. You can run `/project-memory backup` in each project and `/project-memory backup personal` once for global memories. Upgrade DSH, reopen the same profile and run `/project-memory status` in a previous project chat. Existing memories, revisions and snapshots stay in place without manual conversion or a version override.
 
 <a id="optional-language-models"></a>
 <a id="optional-semantic-search"></a>
