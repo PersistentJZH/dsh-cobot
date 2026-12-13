@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1](https://github.com/PersistentJZH/dsh-memory-bond/compare/v1.5.0...v1.5.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **release:** isolate model checks from cached optional dependencies ([#40](https://github.com/PersistentJZH/dsh-memory-bond/issues/40)) ([e55fe91](https://github.com/PersistentJZH/dsh-memory-bond/commit/e55fe9194a0359bd337dd8d30bd855a073b96f86))
+
 ## [1.5.0](https://github.com/PersistentJZH/dsh-memory-bond/compare/v1.4.0...v1.5.0) (2026-12-13)
 
 
