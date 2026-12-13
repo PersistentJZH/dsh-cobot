@@ -74,10 +74,15 @@ try {
     const client = mkdtempSync(join(trial, 'client-'))
     writeFileSync(join(client, 'package.json'), JSON.stringify({ name: 'model-verification', private: true }))
     const selected = ['.', ...(languages.length ? ['runtime'] : []), ...languages]
-    npm(client, ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', ...selected.map(k => packs[k])])
-    assert.equal(existsSync(join(client, 'node_modules/dsh-memory-bond-onnx')), Boolean(languages.length))
+    // Offline installs can still resolve optional models from the npm cache.
+    // Each case supplies its runtime and models explicitly as local tarballs.
+    npm(client, ['install', '--offline', '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund',
+      ...selected.map(k => packs[k])])
+    const label = languages.join(' + ') || 'keyword only'
+    assert.equal(existsSync(join(client, 'node_modules/dsh-memory-bond-onnx')), Boolean(languages.length),
+      `Expected the ONNX runtime to be ${languages.length ? 'installed' : 'absent'} for ${label}`)
     await verify(client, profile, languages)
-    console.log('Verified ' + (languages.join(' + ') || 'keyword only'))
+    console.log('Verified ' + label)
   }
 } finally {
   rmSync(trial, { recursive: true, force: true })
