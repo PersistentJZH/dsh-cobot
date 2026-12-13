@@ -39,7 +39,7 @@ test('memory setting follows the local profile across sessions and process resta
   } finally { reopened.close() }
 })
 
-function browserFixture(api: object, perLogin = false) {
+function browserFixture(api: object, perLogin = false, desktop = false) {
   type Route = { path: string; fetch(request: Request): Promise<Response> }
   const routes = new Map<string, Route>()
   const agent = { id: 'root', session: { id: 'root', header: { origin: 'user' } } }
@@ -52,6 +52,7 @@ function browserFixture(api: object, perLogin = false) {
     agents: { get: (id: string) => id === agent.id ? agent : id === sibling.id ? sibling : undefined },
     workingDirectory: { get: () => '/example' },
     get: (name: string) => name === 'connection.authentication' && perLogin ? {}
+      : name === 'desktopFrameReceiver' && desktop ? { path: '/native/frame-forwarding.node' }
       : name === 'remoteAccess' ? { allows: (scope: {kind: string}) => access.allowed && (scope.kind !== 'session' || access.sessionAllowed) }
       : name === 'sandboxPolicy' ? { resolve: (scope: { session?: unknown }) => ({ mode: scope.session ? access.sessionMode : access.mode }) } : undefined,
     deviceHub: { lookup: (peer: typeof owner) => devices.get(peer) },
@@ -163,6 +164,28 @@ test('DSH 0.3 authorizes only an owner with a live browser login for memory UI r
   devices.delete(login)
   assert.equal((await update()).status, 403)
   assert.equal(store.memoryEnabled(), true)
+})
+
+test('DSH 0.3 accepts the Desktop app owner Peer the device directory never binds', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-memory-desktop-'))
+  const store = new MemoryStore(root)
+  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }) })
+  const { access, post } = browserFixture({ store }, true, true)
+  const desktop = { id: 'desktop', principal: { kind: 'owner' } }
+  access.peer = desktop
+  const settings = (await (await post('get-settings', {})).json()).result
+  assert.equal(settings.ok, true)
+  assert.equal(settings.value.memoryEnabled, true)
+
+  // The private Desktop credential is not a device login, so a browser without the
+  // native shell marker still cannot read memory through an unbound owner Peer.
+  const web = browserFixture({ store }, true)
+  web.access.peer = desktop
+  assert.equal((await web.post('get-settings', {})).status, 403)
+
+  // The Desktop fallback never widens to non-owner principals.
+  access.peer = { id: 'guest', principal: { kind: 'guest' } }
+  assert.equal((await post('get-settings', {})).status, 403)
 })
 
 test('schedule changes refresh settings independently of snapshot history, including writes by another host', async t => {

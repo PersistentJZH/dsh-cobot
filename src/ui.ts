@@ -123,7 +123,11 @@ export function registerUI(ctx: Host, api: MemoryUI, handoff?: ReturnType<typeof
       host.inject(['connection.authentication', 'deviceHub'], (scope: DeviceHost) => {
         mount(scope, peer => {
           const device = scope.deviceHub.lookup(peer)
-          return device?.kind === 'browser' || device?.kind === 'desktop' || device?.kind === 'phone'
+          if (device) return device.kind === 'browser' || device.kind === 'desktop' || device.kind === 'phone'
+          // The Desktop app reaches its own Host with a private credential that the
+          // device directory never binds. Its native shell is the only unbound owner
+          // Peer that may read memory; every other unbound owner stays unavailable.
+          return peer.principal.kind === 'owner' && scope.get('desktopFrameReceiver') !== undefined
         })
       })
     } else {
