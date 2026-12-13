@@ -1,10 +1,10 @@
 // Passage embeddings are derived from current SQLite heads. The durable queue tracks changed
 // revisions; a restarted worker reuses completed passages from any interrupted revision.
-import { document, type KeywordHit } from './search-index.ts'
+import { vectorDocument, type KeywordHit } from './search-index.ts'
 export { document } from './search-index.ts'
 import { createHash } from 'node:crypto'
 import { setImmediate as yieldToHost } from 'node:timers/promises'
-import { encoderId, language, modelLanguages, queryLanguages, SentenceEncoder, type Encoder, type ModelLanguage } from './encoder.ts'
+import { encoderId, modelLanguages, queryLanguages, SentenceEncoder, type Encoder, type ModelLanguage } from './encoder.ts'
 import type { Ref, Rule, MemoryStore } from './store.ts'
 
 export { language } from './encoder.ts'
@@ -22,6 +22,7 @@ export interface SearchTrace {
 
 export const newSearchTrace = (): SearchTrace => ({ match: 'ranked', sqliteMs: 0, queueMs: 0, encoderMs: 0 })
 export type SearchRow = { rule: Rule; domain: string }
+type VectorDocument = SearchRow & ReturnType<typeof vectorDocument>
 
 export class VectorIndex {
   private readonly store: MemoryStore
@@ -90,15 +91,15 @@ export class VectorIndex {
     }
   }
 
-  private passages(rule: Rule, text: string, cached?: ReturnType<MemoryStore['headVectors']>) {
-    const model = encoderId(language(text))
+  private passages({ rule, text, lang }: VectorDocument, cached: ReturnType<MemoryStore['headVectors']>) {
+    const model = encoderId(lang)
     const segments = rule.action.split(/[，,；;。！？：:\n]+/u).map(s => s.trim())
       .filter(s => s.length >= 6 && s !== rule.action)
     const parts = [...new Set([text, ...segments])].slice(0, 8)
     return parts.map((part, i) => {
       const key = model + '/passage-' + i
       const digest = createHash('sha256').update(part).digest('hex')
-      const entry = cached?.get(key)
+      const entry = cached.get(key)
       return { text: part, key, digest, vector: entry?.digest === digest ? entry.vector : undefined }
     })
   }
@@ -122,13 +123,13 @@ export class VectorIndex {
   }
 
   async indexRule(row: SearchRow) {
-    const text = document(row.rule)
-    const missing = this.passages(row.rule, text, this.store.headVectors(row.domain, row.rule.id, row.rule.rev)).filter(p => !p.vector)
+    const doc = { ...row, ...vectorDocument(row.rule) }
+    const missing = this.passages(doc, this.store.headVectors(row.domain, row.rule.id, row.rule.rev)).filter(p => !p.vector)
     if (!missing.length) {
       this.store.finishVectorJob(row.domain, row.rule.id, row.rule.rev)
       return
     }
-    const vectors = await this.encode(language(text), missing.map(p => p.text))
+    const vectors = await this.encode(doc.lang, missing.map(p => p.text))
     if (this.closed || !this.store.read(row.domain, row.rule.id, row.rule.rev)) return
     if (vectors.length !== missing.length || !vectors.every(v =>
       v instanceof Float32Array && v.length > 0 && v.length <= 8192 && v.every(Number.isFinite))) {
@@ -182,10 +183,10 @@ export class VectorIndex {
     return hits
   }
 
-  async scores(query: string, docs: (SearchRow & { text: string })[], trace: SearchTrace, lang: ModelLanguage) {
+  async scores(query: string, docs: VectorDocument[], trace: SearchTrace, lang: ModelLanguage) {
     const groups = new Map<string, typeof docs>()
     for (const doc of docs) {
-      if (language(doc.text) !== lang) continue
+      if (doc.lang !== lang) continue
       const group = groups.get(doc.domain)
       if (group) group.push(doc)
       else groups.set(doc.domain, [doc])
@@ -202,10 +203,11 @@ export class VectorIndex {
         const before = performance.now()
         const stored = this.store.headVectorsMany(domain, batch.map(({rule}) => ({id: rule.id, rev: rule.rev})))
         trace.sqliteMs += performance.now() - before
-        for (const { rule, text } of batch) {
+        for (const doc of batch) {
+          const { rule } = doc
           const cached = stored.get(rule.id)
           if (!cached) { missing = true; continue }
-          for (const { vector } of this.passages(rule, text, cached)) {
+          for (const { vector } of this.passages(doc, cached)) {
             if (!vector) { missing = true; continue }
             q ??= await this.queryVector(query, lang, trace)
             if (vector.length !== q.length) continue
