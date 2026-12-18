@@ -1,39 +1,54 @@
-// Usage: npm run verify:web or npm run verify:desktop.
-// Set DSH_MEMORY_VERIFY_BACKUP=1 to exercise backup workflows in an isolated profile.
-// Set DSH_MEMORY_VERIFY_CHAT_SOURCE=1 to check source links and highlighting in real conversations.
+// Run with npm run verify:web or npm run verify:desktop.
+// Uses an offline model, a throwaway HOME and a separate DSH profile.
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { spawn, execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createServer } from 'node:net'
-import { MemoryStore } from '../../src/store.ts'
-import { semanticSlot } from '../../src/personal.ts'
-import { resolveDomain } from '../../src/domain.ts'
-import { encryptPortablePackage } from '../../src/portable-package.ts'
-import { settingsExamples } from './settings-demo.mjs'
-import { verifyHandoff } from './handoff.mjs'
-import { verifySnapshotHistoryEdges } from './snapshot-history.mjs'
+import { zipAvatar } from '../../skills/bond-avatar-creator/scripts/pack.mjs'
 
 const mode = process.argv[2] ?? 'web'
 assert.ok(['web', 'desktop'].includes(mode), 'Use web or desktop')
+const nativePet = mode === 'desktop' && process.platform === 'darwin'
+const nickname = nativePet ? 'Bond Jr.' : ''
 const require = createRequire(import.meta.url)
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'playwright-core')
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const demoLanguage = process.env.DSH_MEMORY_SETTINGS_DEMO
-if (demoLanguage) {
-  assert.ok(mode === 'web' && Object.hasOwn(settingsExamples, demoLanguage), 'The settings demo requires web and en or zh')
-  assert.ok(process.env.DSH_MEMORY_UI_SCREENSHOTS, 'Set DSH_MEMORY_UI_SCREENSHOTS to the image output folder')
-}
-const backupOnly = process.env.DSH_MEMORY_VERIFY_BACKUP === '1'
-const lang = demoLanguage || (mode === 'desktop' || backupOnly ? 'zh' : 'en')
-const settingsDemo = settingsExamples[demoLanguage]
+const lang = process.env.DSH_MEMORY_SETTINGS_DEMO || 'en'
+assert.ok(['en', 'zh'].includes(lang))
 const uiMessages = JSON.parse(readFileSync(join(root, 'locale', lang + '.json'), 'utf8')).ui
 const t = (key, fields = {}) => uiMessages[key].replace(/\{(\w+)\}/g, (_, name) => fields[name])
+const copy = (zh, en) => lang === 'zh' ? zh : en
+const conversation = copy('提交信息必须带上用户姓名', 'Include the author’s name in commits')
+const delegation = {
+  parallel: copy('请在独立工作树里并行更新文档和测试。', 'Update docs and tests in separate worktrees.'),
+  parallelNote: copy('如果其中一项需要你确认，另一项会继续执行。', 'If one assignment needs your input, the other can continue.'),
+  check: copy('只读核验两项提交', 'Verify both commits without editing'),
+  verified: copy('两项提交已核验。', 'Both commits were verified.'),
+  titles: [copy('更新文档', 'Edit docs'), copy('更新测试', 'Edit tests')],
+  title: copy('更新 README 安装说明', 'Update project README'),
+  request: copy('帮我更新 bblog 的 README 安装说明。', 'Update the installation instructions in the bblog README.'),
+  brief: [
+    copy('核对 README 中的安装步骤。', 'Check the README installation steps.'),
+    copy('补充 `npm ci` 命令，保留 <version> 占位符。', 'Add `npm ci` and keep the <version> placeholder.'),
+  ].join('\n'),
+  summary: copy('已更新 README 安装说明。', 'Updated README installation instructions.'),
+  details: [
+    copy('**实际执行的核心命令**', '**Commands run**'),
+    '```bash\ngit diff --check\ngit status --short\n```',
+  ].join('\n\n'),
+  result: copy('已验证。', 'Verified.'),
+  followUp: copy('Markdown 怎么写一级标题？', 'How do I write a Markdown heading?'),
+  answer: copy('在标题前加一个井号和一个空格。', 'Start the line with a hash and a space.'),
+}
+const mention = {
+  prefix: copy('请阅读 ', 'Read '),
+  content: copy('预览命令为 npm run preview。', 'The preview command is npm run preview.'),
+}
 const app = process.env.DSH_APP || '/Applications/DeepSeek Harness.app'
 const chrome = process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const resources = join(app, 'Contents/Resources')
@@ -42,57 +57,31 @@ const runtime = (mode === 'web' && process.env.DSH_INSTALL_DIR) || join(resource
 const temp = mkdtempSync(join(tmpdir(), 'dsh-memory-ui-'))
 const home = join(temp, 'home')
 const dshHome = join(home, 'dsh')
-const repo = join(temp, settingsDemo ? 'release-notes' : backupOnly ? 'work/atlas-desktop' : 'repo')
-const secondRepo = join(temp, backupOnly ? 'atlas-docs' : 'docs')
-const otherWorkspace = join(temp, backupOnly ? 'archive/atlas-desktop' : 'notes')
+const repo = join(temp, 'bblog')
+const archive = join(temp, 'dsh-memory')
 const marker = join(temp, 'seed.json')
-const guidanceEvidence = join(temp, 'model-guidance.json')
-const importPrompt = 'Review the shared convention file.'
-const receiptCommand = 'echo receipt-check'
-const receiptSeed = '本项目以后做 receiptprobe 核对时运行 ' + receiptCommand + '。'
-const receiptHint = 'Which receiptprobe convention applies?'
-const receiptRun = 'Run the receiptprobe convention.'
-const handoffRequest = 'Compare the export results from both turns in the next session.'
 const spec = join(temp, 'spec.json')
-const release = join(temp, 'finish-turn')
 const area = join(temp, 'electron')
-const displayName = '云杉'
-const nameStatement = lang === 'zh' ? '你的称呼是云杉' : 'Your preferred name is 云杉'
-const nameMessage = '以后请称呼我为' + displayName
-const recallMessage = '我叫什么名字？'
-const preferenceMessage = '以后回复请使用简体中文。'
-const docsRule = '以后提交前先更新发布记录'
-const projectCode = '本项目的归档代号是雪桦十二。'
-const reviseCode = '本项目的归档代号改为白鹭九号。'
-const reviseDocs = '发布之前检查周报。'
-const birthday = '我出生于1987年4月12日'
-const birthdayStatement = birthday
-const birthdayDocument = [
-  ...Array.from({length:18}, (_,i) => '报名资料第' + (i+1) + '项暂时沿用初稿。'),
-  birthday,
-  ...Array.from({length:14}, (_,i) => '备注第' + (i+1) + '项会在校对结束后补全。'),
-].join('\n\n')
-const birthdayQuestion = '我的生日是哪一天？'
-const birthdaySourceQuestion = '我是什么时候告诉你生日的？'
-const birthdayHistoryQuestion = '你凭哪一句判断的？'
-const birthdayOmittedQuestion = '还有原始记录能核对吗？'
-const birthdayLinkText = '报名资料核对'
-const copiedTargetQuestion = '复述一下刚才的示例文字。'
-const onceOnly = '仅在这一份报告上署名青禾。'
-const duplicateFacts = [
-  { topic: '图稿计量标准', quote: '样张一号，制图组的图稿尺寸统一用毫米。' },
-  { topic: '标注长度规范', quote: '样张二号，制图组的长度标注统一以毫米为单位。' },
-]
-const consolidationTrace = join(temp, 'consolidation-requests.jsonl')
-const items = [
-  { user_quote: '今后每次做 code review 用蓝色清单', when: 'code review', action: '使用蓝色清单' },
-  { user_quote: '以后每次 release 请列出包名', when: 'release', action: '列出包名' },
-].map(row => ({ ...row, exceptions: '', paths: [], conflicts_with_repo_guidance: false }))
-
-let host, browser, output = ''
+const lookup = join(temp, 'lookup')
+const correct = join(temp, 'correct')
+const release = {
+  steer: join(temp, 'release-steer'),
+  docs: [join(temp, 'release-first'), join(temp, 'release-second')],
+  heartbeat: join(temp, 'release-heartbeat'),
+  project: join(temp, 'release-project'),
+  trees: join(temp, 'release-trees'),
+  parallel: join(temp, 'release-parallel'),
+  verify: join(temp, 'release-verification'),
+  history: join(temp, 'release-history'),
+}
+const trigger = join(temp, 'trigger')
+const heartbeatStarted = join(temp, 'heartbeat-started')
+const checked = join(temp, 'checked')
+const cancelled = join(temp, 'cancelled')
+let host, browser, page, output = ''
 async function until(test, description, timeout = 35_000) {
   for (let attempt = 0; attempt < timeout / 100; attempt++) {
-    const value = test()
+    const value = await test()
     if (value) return value
     if (host?.exitCode != null) throw Error('DSH exited (' + host.exitCode + ') while waiting for ' + description)
     await delay(100)
@@ -114,151 +103,77 @@ async function port() {
   return p
 }
 async function openExample(page) {
-  const title = page.getByText('Memory review example', { exact: true }).first()
+  const title = page.getByText(conversation, { exact: true }).first()
   await title.waitFor({ timeout: 20_000 })
   await title.click()
   await page.locator('[data-chat-turn]').getByText('UI fixture completed.', { exact: true }).first().waitFor()
 }
-async function promptInNewSession(page, text, reply, workspace = 'Memory UI example') {
-  const previous = await page.locator('[data-conversation-session]').evaluateAll(nodes => nodes[0]?.dataset.conversationSession ?? null)
-  const addSession = page.locator(`button[aria-label="New session in ${workspace}"], button[aria-label="在“${workspace}”中新建会话"]`)
-  await page.bringToFront()
-  // Create the fixture chat through the host action. A native window can lose
-  // hover while another app has focus, which hides the sidebar button.
-  await addSession.evaluate(button => button.click())
-  await page.waitForFunction(previous => {
-    const id = document.querySelector('[data-conversation-session]')?.dataset.conversationSession
-    return id && id !== previous && !document.querySelector('[data-chat-turn]')
-  }, previous)
-  await submitPrompt(page, text, reply)
+const settingsName = /^(Settings|设置)$/
+const settingsDialog = () => page.getByRole('dialog', { name: settingsName })
+const launcher = () => page.locator('[data-memory="bond-launch"]:visible')
+const hub = () => page.locator('.mb-hub:visible')
+const hubControl = key => hub().locator('[data-memory="' + key + '"]:visible')
+const sidebarPanel = name => page.locator('nav').getByRole('button', { name, exact: true })
+const memoryPanel = () => sidebarPanel('Memory Bond')
+async function expand(button, open = true) {
+  await button.waitFor()
+  const state = await button.getAttribute('aria-expanded')
+  assert.ok(['true', 'false'].includes(state), 'Expandable controls announce their current state')
+  if (state !== String(open)) await button.click()
+  await button.and(page.locator('[aria-expanded="' + open + '"]')).waitFor()
 }
-async function submitPrompt(page, text, reply) {
-  const editor = page.locator('[data-composer-input][contenteditable=true]')
-  const replies = page.locator('[data-chat-turn]').getByText(reply, { exact: true })
-  const previous = await replies.count()
-  await editor.fill(text)
-  await editor.press('Enter')
-  await replies.nth(previous).waitFor()
+async function expectSettings(tab) {
+  const current = page.locator('[aria-current=page]')
+  await hubControl('settings').and(current).waitFor()
+  await hubControl('tab-' + tab).and(current).waitFor()
+  assert.equal(await hub().locator('.mb-hub-title [data-memory=library]:visible').count(), 1)
+  assert.equal(await hub().locator('.mb-hub-title [data-memory=settings]:visible').count(), 1)
+  assert.equal(await hubControl('library').and(current).count(), 0)
+  assert.equal(await hub().locator('.mb-explorer:visible, .mb-paper:visible, .mb-search:visible').count(), 0,
+    'Settings occupy the entire pane without the memory tree or document')
+  assert.equal(await hub().locator('[data-memory^="tab-"][aria-current=page]:visible').count(), 1)
+  assert.equal(await hubControl('back').count(), 0, 'The mode switch replaces the duplicate library back link')
 }
-async function assertQuiet(page) {
-  assert.equal(await page.locator('[data-memory-save], [data-memory-card], [data-memory-inbox], [data-memory-receipt]').count(), 0)
-  assert.equal(await page.getByRole('form', { name: '手动保存项目记忆' }).count(), 0)
-  assert.equal(await page.getByRole('button', { name: '保存为项目记忆' }).count(), 0)
+async function settingsTab(tab) {
+  await hubControl('tab-' + tab).click()
+  await expectSettings(tab)
 }
-async function assertNarrowPanelFits(panel) {
-  const { width, content } = await panel.evaluate(node => {
-    const old = node.style.cssText
-    try {
-      node.style.setProperty('inline-size', '280px', 'important')
-      return { width: node.clientWidth, content: node.scrollWidth }
-    } finally {
-      node.style.cssText = old
-    }
-  })
-  assert.ok(width > 0 && width <= 320, 'receipt panel must fit a narrow chat column')
-  assert.ok(content <= width + 1, 'receipt panel must not require horizontal scrolling')
+async function returnToLibrary() {
+  await hubControl('library').click()
+  await hubControl('library').and(page.locator('[aria-current=page]')).waitFor()
+  await hub().locator('.mb-paper').waitFor()
+  assert.equal(await hub().locator('.mb-settings:visible').count(), 0)
 }
-async function openSavedEntry(page, topic) {
-  const entry = page.locator('[data-memory-saved-entry]').filter({ hasText: topic })
-  const receipt = page.locator('[data-memory-turn-receipts]').filter({ has: entry })
-  await receipt.locator(':scope > summary').click()
-  await entry.waitFor()
-  return entry
+async function openHub() {
+  await memoryPanel().click()
+  await hubControl('overview-page').waitFor()
+  assert.equal(await hubControl('overview').getAttribute('aria-current'), 'page')
+  await hubControl('overview-event').nth(1).waitFor()
+  await hubControl('overview-scope').first().filter({ hasText: t('hub.counts', { session: 1, note: 1 }) }).waitFor()
+  await screenshot(hub(), 'overview')
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
+  await hub().locator('.mb-command input').waitFor()
+  await page.keyboard.press('Escape')
+  await hub().locator('.mb-command').waitFor({ state: 'detached' })
+  await hubControl('overview-event').first().click()
+  await hubControl('activity-detail').waitFor()
+  await hubControl('activity-close').click()
+  await hubControl('overview').click()
+  await hubControl('overview-browse').click()
+  await hub().locator('.mb-shelf .mb-folders').waitFor()
+  await hub().locator('.mb-paper .mb-summary').waitFor()
+  await hubControl('settings').waitFor()
+  assert.equal(await memoryPanel().getAttribute('aria-current'), 'page')
+  assert.equal(await hub().locator('.mb-search input').count(), 1)
+  assert.equal(await hubControl('library').getAttribute('aria-current'), 'page')
+  assert.equal(await hubControl('hub-back').count(), 0)
+  return hub()
 }
-async function verifyTurnReceipts(page) {
-  await promptInNewSession(page, receiptSeed, 'UI fixture completed.')
-  const seed = await openSavedEntry(page, 'receiptprobe')
-  const ref = (await seed.getAttribute('data-memory-saved-entry')) + '@1'
-  await promptInNewSession(page, receiptHint, 'Checked the index.')
-  const first = page.locator('[data-memory-turn-receipts]').first()
-  const summary = first.locator(':scope > summary')
-  const description = first.getByText(t('turnReceipts.description'), { exact: true })
-  await summary.getByText(t('turnReceipts.title'), { exact: true }).waitFor()
-  assert.equal(await summary.innerText(), t('turnReceipts.title'), 'a read-only turn keeps the plain receipt title')
-  assert.equal(await description.isVisible(), false)
-  assert.equal(await first.locator('[data-memory-ref]').count(), 0)
-  await summary.click()
-  await description.waitFor()
-  const hint = first.locator('details[data-memory-ref="' + ref + '"]')
-  const hintSummary = hint.locator(':scope > summary')
-  await hintSummary.getByText(t('turnReceipts.requests.one', { count: 1 })).waitFor()
-  assert.equal(await hint.getAttribute('open'), null)
-  await hintSummary.click()
-  await hint.locator('[data-memory-signal="hint"]').filter({ hasText: t('turnReceipts.hint') }).waitFor()
-  assert.equal(await hint.locator('[data-memory-signal]').count(), 1)
-  assert.ok(!(await first.innerText()).includes(receiptCommand))
-  await summary.click()
-  await submitPrompt(page, receiptRun, 'Verified ' + ref)
-  const second = page.locator('[data-memory-turn-receipts]').nth(1)
-  await second.locator(':scope > summary').click()
-  const matching = second.locator('details[data-memory-ref="' + ref + '"]')
-  const heading = matching.locator(':scope > summary')
-  await heading.getByText(t('turnReceipts.requests.many', { count: 3 })).waitFor()
-  await heading.getByText('receiptprobe', { exact: true }).waitFor()
-  const refs = await second.locator('[data-memory-ref]').evaluateAll(rows => rows.map(row => row.dataset.memoryRef))
-  assert.ok(refs.length >= 2, 'different memory IDs must remain separate in the same turn')
-  assert.equal(new Set(refs).size, refs.length, 'each memory revision has exactly one summary')
-  assert.equal(await matching.getAttribute('open'), null)
-  assert.equal(await second.locator('[data-memory-request]:visible').count(), 0)
-  assert.ok(!(await second.innerText()).includes(receiptCommand))
-  await assertNarrowPanelFits(second)
-  await screenshot(second, 'memory-turn-expanded')
-  await heading.press('Enter')
-  const requests = matching.locator('[data-memory-request]')
-  await requests.first().waitFor()
-  const expected = [['hint'], ['body','executed'], ['body','cited']]
-  assert.equal(await requests.count(), expected.length)
-  for (const [index, signals] of expected.entries()) {
-    const request = requests.nth(index)
-    assert.equal(await request.getAttribute('data-memory-request'), (index + 1) + '-0')
-    await request.getByText(t('turnReceipts.step', { step: index + 1 }), { exact: true }).waitFor()
-    assert.deepEqual(await request.locator('[data-memory-signal]').allTextContents(), signals.map(s => t('turnReceipts.' + s)))
-  }
-  await assertNarrowPanelFits(second)
-  await screenshot(second, 'memory-turn-requests')
-  await heading.press('Space')
-  assert.equal(await matching.getAttribute('open'), null)
-  if (mode === 'web') await verifyReceiptRetry(page, second, ref)
-  await summary.click()
-  await hint.waitFor()
-  await hintSummary.click()
-  assert.equal(await hint.locator('[data-memory-signal]').count(), 1, 'opening the older answer must stop at its own turn')
-}
-async function verifyReceiptRetry(page, panel, ref) {
-  await panel.locator(':scope > summary').click()
-  const method = '**/api/project-memory-ui/turn-receipts'
-  const [id, revision] = ref.split('@')
-  const next = Number(revision) + 1
-  // The real model run succeeds on the first attempt. Append a retry in
-  // this response only to check that equal titles and different revisions
-  // retain independent histories in the browser.
-  async function addRetry(route) {
-    const original = await route.fetch()
-    const payload = await original.json()
-    const requests = payload.result.value.requests
-    const last = requests.at(-1)
-    const entry = last.entries.find(row => row.id === id)
-    requests.push({ step: last.step, retry: 1, entries: [entry, { ...entry, rev: next, cited: false }] })
-    await route.fulfill({ response: original, json: payload })
-  }
-  await page.route(method, addRetry)
-  try {
-    await panel.locator(':scope > summary').click()
-    const original = panel.locator('[data-memory-ref="' + ref + '"]')
-    const newer = panel.locator('[data-memory-ref="' + id + '@' + next + '"]')
-    await original.locator(':scope > summary').getByText(t('turnReceipts.requests.many', { count: 4 })).waitFor()
-    await newer.locator(':scope > summary').getByText(t('turnReceipts.requests.one', { count: 1 })).waitFor()
-    await newer.locator(':scope > summary').click()
-    const retry = newer.locator('[data-memory-request="3-1"]')
-    await retry.getByText(t('turnReceipts.retry', { step: 3, retry: 1 }), { exact: true }).waitFor()
-    assert.deepEqual(await retry.locator('[data-memory-signal]').allTextContents(), [t('turnReceipts.body')])
-    assert.equal(await original.getAttribute('open'), null, 'expanding one revision leaves its sibling folded')
-  } finally {
-    await page.unroute(method, addRetry)
-  }
+async function backFromHub() {
+  await hubControl('hub-back').click()
+  await hub().waitFor({ state: 'hidden' })
 }
 async function openSettings(page) {
-  const settingsName = /^(Settings|设置)$/
   const direct = page.getByRole('button', { name: settingsName })
   const accountMenu = page.getByRole('button', { name: /^(Account menu|账号菜单)$/ })
   await direct.or(accountMenu).filter({ visible: true }).first().waitFor()
@@ -268,23 +183,11 @@ async function openSettings(page) {
   } else {
     await direct.click()
   }
-  return page.getByRole('dialog', { name: settingsName })
+  return settingsDialog()
 }
-async function openMemorySettings(page) {
-  const dialog = await openSettings(page)
-  await dialog.getByRole('navigation').getByRole('button', { name: /^(Memory|记忆)$/ }).click()
-  return dialog
-}
-async function openSuggestion(page, action) {
-  assert.equal(await page.locator('[data-memory-card]').count(), 0, 'chat must not mount a review form')
-  await page.locator('[data-memory-inbox]').click()
-  const dialog = page.getByRole('dialog', { name: /^(Settings|设置)$/ })
-  const card = dialog.locator('[data-memory-card]').filter({ hasText: action })
-  await card.waitFor()
-  return { card: dialog.locator(`[data-memory-card="${await card.getAttribute('data-memory-card')}"]`), dialog }
-}
-function closeSettings(dialog) {
-  return dialog.getByRole('button', { name: /^(Close|关闭)$/ }).click()
+async function closeSettings(dialog) {
+  await dialog.getByRole('button', { name: /^(Close|关闭)$/ }).click()
+  await dialog.waitFor({ state: 'hidden' })
 }
 async function setHostLanguage(page, language = lang) {
   const settings = await openSettings(page)
@@ -292,2156 +195,1495 @@ async function setHostLanguage(page, language = lang) {
   await settings.getByRole('button', { name: /^(English|中文)$/ }).click()
   await page.getByRole('menu').getByText(language === 'zh' ? '中文' : 'English', { exact: true }).click()
   await page.waitForFunction(language => document.documentElement.lang.startsWith(language), language)
-  await settings.getByRole('button', { name: /^(Close|关闭)$/ }).click()
-}
-const rowToggle = row => row.locator('button.dpm-row-toggle')
-const moreActions = row => row.getByRole('button', { name: t('more'), exact: true })
-async function setRowOpen(row, open = true) {
-  const toggle = rowToggle(row)
-  if ((await toggle.getAttribute('aria-expanded')) !== String(open)) await toggle.click()
-  await toggle.and(row.locator('[aria-expanded="' + open + '"]')).waitFor()
-}
-async function chooseRowAction(row, key) {
-  await setRowOpen(row)
-  await moreActions(row).click()
-  await row.getByRole('menuitem', { name: t(key), exact: true }).click()
-}
-
-// Changing the shared host preference in a second tab leaves the original
-// manager mounted with its project and filter selected.
-async function verifyLiveLanguageSwitch(page, manager, project) {
-  const filter = '列出包名与版本'
-  await manager.getByRole('searchbox', { name: 'Search memories' }).fill(filter)
-  const rule = manager.locator('[data-memory-rule]').filter({ hasText: filter })
-  await rule.waitFor()
-  await chooseRowAction(rule, 'edit')
-  const initial = await rowToggle(rule).getAttribute('aria-label')
-  assert.equal(await rule.getByRole('textbox', { name: 'Memory content' }).inputValue(), initial)
-  const draft = 'A draft that has not been saved'
-  await rule.getByRole('textbox', { name: 'Memory content' }).fill(draft)
-  const originalSearch = await manager.getByRole('searchbox').elementHandle()
-  const settingsTab = await page.context().newPage()
-  try {
-    await settingsTab.goto(page.url(), { waitUntil: 'domcontentloaded' })
-    for (const [language, master, section, scope, search, content] of [
-      ['zh', '启用记忆', '记忆记录', '记忆范围', '搜索记忆', '记忆内容'],
-      ['en', 'Enable memory', 'Memory records', 'Memory scope', 'Search memories', 'Memory content'],
-    ]) {
-      await setHostLanguage(settingsTab, language)
-      await manager.getByRole('switch', { name: master, checked: true }).waitFor()
-      const pane = manager.getByRole('region', { name: section, exact: true })
-      assert.equal(await pane.getByRole('combobox', { name: scope }).inputValue(), project)
-      assert.equal(await pane.locator('[data-project-memory-mode="readonly"]').innerText(),
-        language === 'zh' ? '只读模式' : 'Read-only mode')
-      const box = pane.getByRole('searchbox', { name: search })
-      assert.equal(await box.inputValue(), filter)
-      assert.ok(await box.evaluate((node, previous) => node === previous, originalSearch))
-      const editor = rule.getByRole('textbox', { name: content })
-      assert.equal(await editor.inputValue(), draft)
-      await editor.fill(initial)
-      assert.ok(await rule.locator('button[type=submit]').isDisabled(), 'the original draft stays clean after a locale change')
-      await editor.fill(draft)
-      assert.ok(await rule.locator('button[type=submit]').isEnabled())
-    }
-  } finally {
-    await originalSearch.dispose()
-    await settingsTab.close()
-    await page.bringToFront()
-  }
-  await rule.getByRole('button', { name: 'Cancel' }).click()
-  await manager.getByRole('searchbox', { name: 'Search memories' }).fill('')
+  const oldEntry = /^(Memory & assistant|记忆与助手|Memory Bond)$/
+  assert.equal(await settings.getByRole('navigation').getByRole('button', { name: oldEntry }).count(), 0)
+  await closeSettings(settings)
 }
 async function screenshot(locator, name, options = {}) {
   const destination = process.env.DSH_MEMORY_UI_SCREENSHOTS
   if (!destination) return
   mkdirSync(destination, { recursive: true })
-  await locator.screenshot({ ...options, path: join(destination, name + '-' + lang + '.png') })
+  await locator.screenshot({ animations: 'disabled', ...options, path: join(destination, name + '-' + lang + '.png') })
 }
 
-async function verifyNarrowBackup(dialog, workspace, name, capture = workspace) {
-  const container = dialog.locator('.dpm-settings')
-  const previous = await container.getAttribute('style')
-  try {
-    await container.evaluate(node => node.style.setProperty('inline-size', '280px', 'important'))
-    const column = await container.evaluate(node => [node.clientWidth, node.scrollWidth])
-    assert.equal(column[0], 280)
-    if (column[1] > column[0] + 1) {
-      if (name) await screenshot(container, name)
-      const offenders = await container.evaluate(node => [...node.querySelectorAll('*')].filter(el =>
-        el.getBoundingClientRect().right > node.getBoundingClientRect().right + 1).map(el => el.className).filter(Boolean).slice(0, 12))
-      assert.fail('Settings column overflows at ' + column + 'px: ' + offenders.join(', '))
-    }
-    const width = await workspace.evaluate(node => [node.clientWidth, node.scrollWidth])
-    assert.ok(width[0] <= column[0] && width[0] > 0)
-    assert.ok(width[1] <= width[0] + 1, 'Backup content must fit a narrow settings column')
-    if (name) await screenshot(capture, name)
-  } finally {
-    await container.evaluate((node, previous) => {
-      if (previous === null) node.removeAttribute('style')
-      else node.setAttribute('style', previous)
-    }, previous)
-  }
-}
-
-async function assertMonochrome(controls) {
-  const colors = await controls.evaluateAll(nodes => {
-    // The host can return rgb(), color() or color-mix() results.
-    const canvas = document.createElement('canvas')
-    const ctx = canvas.getContext('2d', {willReadFrequently:true})
-    function rgba(color) {
-      ctx.clearRect(0, 0, 1, 1)
-      ctx.fillStyle = color
-      ctx.fillRect(0, 0, 1, 1)
-      return Array.from(ctx.getImageData(0, 0, 1, 1).data)
-    }
-    return nodes.map(node => {
-      const style = getComputedStyle(node)
-      return {name:node.innerText, ink:rgba(style.color), fill:rgba(style.backgroundColor)}
-    })
-  })
-  assert.ok(colors.length, 'Expected visible settings controls')
-  function luminance([r, g, b]) {
-    const linear = value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4
-    return .2126 * linear(r/255) + .7152 * linear(g/255) + .0722 * linear(b/255)
-  }
-  for (const {name, ink, fill} of colors) {
-    for (const [r, g, b, a] of [ink, fill]) {
-      if (a) assert.ok(Math.max(r,g,b) - Math.min(r,g,b) <= 12, name + ' should use a neutral host color')
-    }
-    if (fill[3] === 255 && ink[3] === 255) {
-      const l = luminance(ink), b = luminance(fill)
-      assert.ok((Math.max(l,b) + .05) / (Math.min(l,b) + .05) >= 4.5, name + ' should have legible text')
-    }
-  }
-}
-
-async function verifyBackupThemes(page, dialog, workspace) {
-  const button = workspace.locator('.mb-primary:visible').first()
-  const controls = workspace.locator('.mb-mode[aria-selected=true], .mb-primary:visible, .mb-status:visible')
-  const background = () => button.evaluate(node => getComputedStyle(node).backgroundColor)
-  await page.emulateMedia({colorScheme:'light'})
-  const light = await background()
-  try {
-    await assertMonochrome(controls)
-    await page.emulateMedia({colorScheme:'dark'})
-    await page.waitForFunction(light => {
-      const node = Array.from(document.querySelectorAll('.dpm-backup .mb-primary')).find(n => n.getClientRects().length)
-      return node && getComputedStyle(node).backgroundColor !== light
-    }, light, {timeout:3000})
-    await assertMonochrome(controls)
-    await screenshot(dialog, 'backup-dark')
-  } finally {
-    await page.emulateMedia({colorScheme:null})
-  }
-}
-
-function scopeFocusStyle(node) {
-  const style = getComputedStyle(node)
-  // DSH can expose a 3px computed width even for a transparent or hidden outline.
-  const canvas = document.createElement('canvas')
-  const ctx = canvas.getContext('2d')
-  ctx.fillStyle = style.outlineColor
-  ctx.fillRect(0, 0, 1, 1)
-  const visible = !['none','hidden'].includes(style.outlineStyle) && ctx.getImageData(0, 0, 1, 1).data[3] > 0
-  return {width:visible ? parseFloat(style.outlineWidth) : 0, opacity:style.opacity, shadow:style.boxShadow,
-    keyboard:node === document.activeElement && node.matches(':focus-visible')}
-}
-
-function snapshotDialog(page, key) {
-  const title = {name:t(key), exact:true}
-  return page.getByRole('dialog', title).or(page.getByRole('alertdialog', title))
-}
-
-async function verifySnapshotScope(page, picker) {
-  await picker.click()
-  if (await picker.evaluate(node => CSS.supports('selector(select:open)') && node.matches(':open'))) {
-    await picker.getByRole('option', {name:t('backup.history.all'), exact:true}).click()
-  }
-  const pointer = await picker.evaluate(scopeFocusStyle)
-  assert.equal(pointer.opacity, '1')
-  assert.equal(pointer.width, 0, 'Selecting a scope by mouse leaves no visible ring')
-  assert.equal(pointer.shadow, 'none')
-  await picker.press('Tab')
-  await page.keyboard.press('Shift+Tab')
-  const keyboard = await picker.evaluate(scopeFocusStyle)
-  assert.ok(keyboard.keyboard && keyboard.width > 0, 'The history filter has visible keyboard focus')
-}
-
-async function verifySnapshotHistory(page, dialog, workspace, project, profile) {
-  const history = workspace.getByRole('region', {name:t('backup.local.history'), exact:true})
-  const picker = history.getByRole('combobox', {name:t('backup.scope'), exact:true})
-  const create = history.getByRole('button', {name:t('backup.create'), exact:true})
-  const rows = history.locator('.mb-history-item')
-  const global = 'profile:personal'
-  const globalRows = rows.filter({has:page.getByText(t('backup.history.global'), {exact:true})})
-  await picker.waitFor()
-  const projectLabel = await picker.locator('option').evaluateAll((options, id) =>
-    options.find(option => option.value === id)?.label, project.id)
-  assert.ok(projectLabel)
-  const projectRows = rows.filter({has:page.getByText(t('backup.history.project', {name:projectLabel}), {exact:true})})
-  assert.equal(await picker.inputValue(), '', 'History opens with every scope visible')
-  assert.ok(await picker.evaluate(node => node.closest('.mb-history-title')?.contains(node) === true))
-  const tabs = workspace.getByRole('tab')
-  assert.equal(await tabs.count(), 3)
-  assert.equal(await tabs.locator('svg').count(), 3)
-  assert.equal(await tabs.evaluateAll(nodes => nodes.every(n => getComputedStyle(n).boxShadow === 'none')), true)
-  const writes = []
-  const watch = request => {
-    const method = new URL(request.url()).pathname.match(/\/api\/project-memory-ui\/backup-(create|restore|delete)$/)?.[1]
-    if (method) writes.push({method, ...request.postDataJSON().payload})
-  }
-  const snapshotIds = domain => {
-    const db = new MemoryStore(profile)
-    try { return db.maintenance.listBackups(domain).map(row => row.id) }
-    finally { db.close() }
-  }
-  page.on('request', watch)
-  try {
-    if (backupOnly) await verifySnapshotScope(page, picker)
-    // Creating from All explicitly picks one target and keeps the aggregate filter.
-    await create.click()
-    const choose = snapshotDialog(page, 'backup.create')
-    const target = choose.getByRole('combobox', {name:t('backup.scope'), exact:true})
-    await target.selectOption(global)
-    await choose.getByRole('button', {name:t('backup.create'), exact:true}).click()
-    await choose.waitFor({state:'hidden'})
-    const globalId = snapshotIds(global)[0]
-    const globalRow = globalRows.filter({has:page.locator('.mb-history-id', {hasText:globalId})})
-    await globalRow.waitFor()
-    await globalRow.getByText(t('backup.history.manual'), {exact:true}).waitFor()
-    assert.equal(await picker.inputValue(), '')
-    assert.equal(await globalRow.getAttribute('data-scope'), global)
-
-    await picker.selectOption(project.id)
-    await globalRow.waitFor({state:'hidden'})
-    await create.click()
-    await workspace.getByText(t('backup.created'), {exact:true}).waitFor()
-    const projectId = snapshotIds(project.id)[0]
-    const projectRow = projectRows.filter({has:page.locator('.mb-history-id', {hasText:projectId})})
-    await projectRow.waitFor()
-    await projectRow.getByText(t('backup.history.manual'), {exact:true}).waitFor()
-    const size = projectRow.locator('.mb-history-size[data-bytes]')
-    assert.match(await size.innerText(), /\d/)
-    if (backupOnly) assert.ok(Number(await size.getAttribute('data-bytes')) > 0)
-    assert.equal(await projectRow.getAttribute('data-scope'), project.id)
-    assert.deepEqual(writes.map(write => [write.method, write.target.projectKey]),
-      [['create', global], ['create', project.id]])
-    assert.ok(snapshotIds(global).includes(globalId))
-    assert.ok(snapshotIds(project.id).includes(projectId))
-    await projectRow.locator('summary').click()
-    await projectRow.getByText(project.root, {exact:true}).waitFor()
-    await projectRow.locator('summary').click()
-    await picker.selectOption('')
-    await globalRow.waitFor()
-    await projectRow.waitFor()
-    assert.equal(await rows.first().locator('.mb-history-id').textContent(), projectId, 'History is chronological across scopes')
-    await page.mouse.move(0, 0)
-    await screenshot(dialog, 'backup-snapshots')
-    await verifyNarrowBackup(dialog, workspace, 'snapshot-history-narrow')
-    if (backupOnly) {
-      assert.equal(await history.getByRole('spinbutton').count(), 0)
-      await assertMonochrome(create)
-      await create.hover()
-      await assertMonochrome(create)
-      if (mode === 'web') {
-        try {
-          await page.emulateMedia({colorScheme:'dark'})
-          await assertMonochrome(tabs)
-          await assertMonochrome(create)
-          await screenshot(dialog, 'backup-snapshots-dark')
-        } finally { await page.emulateMedia({colorScheme:null}) }
-      }
-    }
-    for (const [key, row, domain, id] of [['restore', globalRow, global, globalId], ['delete', projectRow, project.id, projectId]]) {
-      const name = t('backup.' + key)
-      const trigger = row.getByRole('button', {name, exact:true})
-      const modal = snapshotDialog(page, 'backup.' + key)
-      await trigger.click()
-      const cancel = modal.getByRole('button', {name:t('backup.cancel'), exact:true})
-      const confirm = modal.getByRole('button', {name, exact:true})
-      await cancel.waitFor()
-      await modal.getByText(key === 'restore' ? t('backup.history.global') : t('backup.history.project', {name:projectLabel}), {exact:true}).waitFor()
-      if (key === 'delete') await modal.getByText(project.root, {exact:true}).waitFor()
-      assert.ok(await modal.evaluate(node => node.matches(':modal') || node.getAttribute('aria-modal') === 'true'))
-      assert.ok(await cancel.evaluate(node => document.activeElement === node), 'Confirmations start on the safe action')
-      const writeCount = writes.length
-      if (backupOnly) {
-        await screenshot(modal, 'snapshot-' + key + '-confirmation')
-        await cancel.press('Shift+Tab')
-        assert.ok(await modal.evaluate(node => node.contains(document.activeElement)), 'Reverse tab stays in the modal')
-        await page.keyboard.press('Tab')
-        assert.ok(await modal.evaluate(node => node.contains(document.activeElement)), 'Forward tab stays in the modal')
-      }
-      if (key === 'restore') await page.keyboard.press('Escape')
-      else await cancel.click()
-      await modal.waitFor({state:'hidden'})
-      await trigger.and(page.locator(':focus')).waitFor()
-      assert.equal(writes.length, writeCount)
-      assert.ok(snapshotIds(domain).includes(id))
-      assert.equal(await history.locator('.mb-history-notice[data-active]').count(), 0)
-      await trigger.click()
-      const completed = page.waitForResponse(response => response.url().endsWith('/api/project-memory-ui/backup-' + key))
-      await confirm.click()
-      await modal.waitFor({state:'hidden'})
-      const result = (await (await completed).json()).result
-      assert.equal(result.ok, true)
-      assert.deepEqual([writes.at(-1).method, writes.at(-1).target.projectKey, writes.at(-1).id], [key, domain, id])
-      if (key === 'restore') {
-        const notice = history.locator('.mb-history-notice')
-        const {restored, skipped} = result.value
-        assert.equal(restored, 0)
-        if (backupOnly) assert.ok(skipped > 0, 'Existing global memories are counted as skipped')
-        await notice.getByText(t('backup.restored', {restored, skipped}), {exact:true}).waitFor()
-        assert.equal(await notice.getByRole('status').innerText(), t('backup.restored', {restored, skipped}))
-        await trigger.and(page.locator(':focus')).waitFor()
-        await screenshot(dialog, 'snapshot-restore-complete')
-        await notice.getByRole('button', {name:t('close'), exact:true}).click()
-        assert.equal(await notice.innerText(), '')
-      } else await row.waitFor({state:'hidden'})
-    }
-    assert.ok(snapshotIds(global).includes(globalId), 'Deleting a project snapshot preserves the global snapshot')
-    assert.ok(!snapshotIds(project.id).includes(projectId))
-  } finally {
-    page.off('request', watch)
-  }
-}
-
-async function verifyDueProjectSnapshot(page, dialog, workspace, project, profile, expectedNext) {
-  // Advance only this throwaway profile's deadline while the settings panel is closed.
-  await closeSettings(dialog)
-  const {DatabaseSync} = require('node:sqlite')
-  const archive = new DatabaseSync(join(profile, 'memory-bond/backups/projects.sqlite'))
-  let id
-  try {
-    archive.exec('PRAGMA busy_timeout=3000')
-    const ids = () => archive.prepare('SELECT id FROM snapshots WHERE domain=?').all(project.id).map(r => r.id)
-    const original = ids()
-    const overdue = Date.now() - 3000
-    const changed = archive.prepare("UPDATE snapshot_schedules SET next_at=? WHERE domain=? AND frequency='cron'").run(overdue, project.id)
-    assert.equal(changed.changes, 1)
-    id = await until(() => ids().find(id => !original.includes(id)), 'the host to run the due project snapshot', 90_000)
-    assert.equal(ids().length, original.length + 1)
-    const next = archive.prepare('SELECT next_at FROM snapshot_schedules WHERE domain=?').get(project.id).next_at
-    assert.equal(next, expectedNext, 'A missed run returns to the next matching cron time')
-  } finally { archive.close() }
-  await openMemorySettings(page)
-  await dialog.getByRole('button', {name:t('backup.title'), exact:true}).click()
-  const scheduled = workspace.locator('.mb-history-item').filter({has:page.locator('.mb-history-id', {hasText:id})})
-  await scheduled.waitFor()
-  assert.equal(await scheduled.getAttribute('data-scope'), project.id)
-  await scheduled.getByText(t('backup.history.scheduled'), {exact:true}).waitFor()
-  return id
-}
-
-async function verifySnapshotSchedule(page, dialog, workspace, project, profile) {
-  const plans = workspace.getByRole('region', {name:t('backup.schedule.title'), exact:true})
-  const rowFor = scope => plans.locator('li[data-plan-scope=' + JSON.stringify(scope) + ']')
-  const action = (within, key) => within.getByRole('button', {name:t(key), exact:true})
-  const create = action(plans, 'backup.schedule.create')
-  const projectRow = rowFor(project.id)
-  const globalId = 'profile:personal'
-  const globalRow = rowFor(globalId)
-  const edit = action(projectRow, 'backup.schedule.edit')
-  const remove = action(projectRow, 'backup.schedule.remove')
-  const createDialog = snapshotDialog(page, 'backup.schedule.create')
-  const editDialog = snapshotDialog(page, 'backup.schedule.editTitle')
-  const deleteDialog = snapshotDialog(page, 'backup.schedule.deleteTitle')
-  const editor = createDialog.or(editDialog)
-  const scope = editor.getByRole('combobox', {name:t('backup.schedule.scope'), exact:true})
-  const frequency = editor.getByRole('combobox', {name:t('backup.schedule.frequency'), exact:true})
-  const expression = editor.getByRole('textbox', {name:t('backup.schedule.expression'), exact:true})
-  const preview = editor.locator('.mb-schedule-preview time[datetime]')
-  const save = action(editor, 'backup.schedule.save')
-  const focused = locator => locator.and(page.locator(':focus')).waitFor()
-  const historyFilter = workspace.getByRole('combobox', {name:t('backup.scope'), exact:true})
-  const history = workspace.getByRole('region', {name:t('backup.local.history'), exact:true})
-  const projectHistory = action(projectRow, 'backup.schedule.history')
-  const globalHistory = action(globalRow, 'backup.schedule.history')
-  const allSnapshots = action(history, 'backup.history.showAll')
-  const before = await workspace.locator('.mb-history-id').allTextContents()
-  await historyFilter.selectOption(project.id)
-
-  async function openProjectEditor(expected) {
-    await edit.click()
-    await frequency.and(page.locator(':enabled')).waitFor()
-    assert.equal(await scope.inputValue(), project.id)
-    assert.ok(await scope.isDisabled(), 'Editing keeps the original scope')
-    assert.equal(await frequency.inputValue(), expected)
-  }
-  async function saveChanges(trigger) {
-    await save.click()
-    await editor.waitFor({state:'hidden'})
-    await focused(trigger)
-  }
-  async function openCreate() {
-    await create.click()
-    await createDialog.waitFor()
-    await frequency.and(page.locator(':enabled')).waitFor()
-  }
-  const empty = plans.getByText(t('backup.schedule.empty'), {exact:true})
-  await empty.waitFor()
-  await openCreate()
-  assert.equal(await scope.inputValue(), project.id)
-  await frequency.selectOption('hourly')
-  await page.keyboard.press('Escape')
-  await focused(create)
-  await empty.waitFor()
-
-  await openCreate()
-  await frequency.selectOption('hourly')
-  await saveChanges(create)
-  await projectRow.getByText(t('backup.schedule.hourly'), {exact:true}).waitFor()
-  assert.equal(await projectRow.locator('.mb-plan-name').getAttribute('title'), project.root)
-  await openProjectEditor('hourly')
-  await frequency.selectOption('daily')
-  await saveChanges(edit)
-  await openProjectEditor('daily')
-  await frequency.selectOption('weekly')
-  await saveChanges(edit)
-  await openProjectEditor('weekly')
-  await frequency.selectOption('cron')
-  await expression.fill('60 9 * * *')
-  await editor.getByRole('alert').waitFor()
-  assert.ok(await save.isDisabled(), 'An invalid expression cannot replace the weekly schedule')
-  await page.keyboard.press('Escape')
-  await focused(edit)
-  await openProjectEditor('weekly')
-  await frequency.selectOption('cron')
-  // Keep the next real occurrence safely beyond this isolated background-timer test.
-  const nextWeekday = (new Date().getUTCDay() + 2) % 7
-  const cron = '0 9 * * ' + nextWeekday
-  await expression.fill(cron)
-  await save.and(page.locator(':enabled')).waitFor()
-  const nextISO = await preview.getAttribute('datetime')
-  const nextAt = Date.parse(nextISO)
-  assert.ok(nextAt > Date.now())
-  if (mode === 'web') {
-    assert.equal(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone), 'America/Los_Angeles')
-    const local = new Intl.DateTimeFormat('en-GB', {timeZone:'Asia/Shanghai', hour:'2-digit', minute:'2-digit', hourCycle:'h23'})
-    assert.equal(local.format(nextAt), '09:00')
-    assert.match(await preview.innerText(), /0?9:00/)
-    assert.match(await editor.locator('.mb-schedule-preview').innerText(), /Asia\/Shanghai/)
-  }
-  await screenshot(editor, 'snapshot-cron')
-  await saveChanges(edit)
-  await projectRow.getByText(cron, {exact:true}).waitFor()
-  assert.equal(await projectRow.locator('time').getAttribute('datetime'), nextISO)
-  await openProjectEditor('cron')
-  assert.equal(await expression.inputValue(), cron)
-  assert.ok(await save.isDisabled(), 'Reopening a saved expression preserves its schedule')
-  await screenshot(editor, 'snapshot-schedule')
-  await action(editor, 'backup.cancel').click()
-  await focused(edit)
-
-  await openCreate()
-  assert.equal(await scope.locator('option').evaluateAll((items, key) => items.some(item => item.value === key), project.id), false,
-    'Creation lists only scopes without a plan')
-  await scope.selectOption(globalId)
-  await frequency.selectOption('hourly')
-  await saveChanges(create)
-  await globalRow.getByText(t('scope.global'), {exact:true}).waitFor()
-  await globalRow.getByText(t('backup.schedule.hourly'), {exact:true}).waitFor()
-  let globalTime = await globalRow.locator('time').getAttribute('datetime')
-  await projectHistory.click()
-  await focused(history.getByRole('heading'))
-  assert.equal(await projectHistory.getAttribute('aria-current'), 'true')
-  await history.getByText(t('backup.schedule.noHistory'), {exact:true}).waitFor()
-  assert.equal(await history.locator('.mb-history-item').count(), 0, 'Existing manual records are outside plan history')
-  await allSnapshots.click()
-  await focused(projectHistory)
-  assert.equal(await historyFilter.inputValue(), '')
-
-  await closeSettings(dialog)
-  await openMemorySettings(page)
-  await action(dialog, 'backup.title').click()
-  await projectRow.getByText(cron, {exact:true}).waitFor()
-  await globalRow.getByText(t('backup.schedule.hourly'), {exact:true}).waitFor()
-  assert.equal(await globalRow.locator('time').getAttribute('datetime'), globalTime)
-  assert.equal(await projectRow.locator('time').getAttribute('datetime'), nextISO)
-  assert.equal(await plans.locator('li[data-plan-scope]').count(), 2)
-  await screenshot(workspace, 'scheduled-plans')
-  await verifyNarrowBackup(dialog, workspace, 'scheduled-plans-narrow', plans)
-  if (mode === 'web') {
-    // A second host writes to this isolated profile without notifying the open page directly.
-    await action(globalRow, 'backup.schedule.remove').click()
-    await deleteDialog.waitFor()
-    const writer = new MemoryStore(profile)
-    try {
-      const plan = writer.maintenance.setBackupSchedule({projectKey:globalId, sessionId:'', root:''}, 'daily')
-      globalTime = new Date(plan.nextAt).toISOString()
-    } finally { writer.close() }
-    await action(deleteDialog, 'backup.schedule.remove').click()
-    await deleteDialog.waitFor({state:'hidden'})
-    await plans.getByRole('alert').filter({hasText:t('error.schedule_changed')}).waitFor()
-    await globalRow.getByText(t('backup.schedule.daily'), {exact:true}).waitFor({timeout:30_000})
-    assert.equal(await globalRow.locator('time').getAttribute('datetime'), globalTime)
-    // A deadline change alone (e.g. another host running the plan) reaches the
-    // open list through the settings watch without reopening or refreshing it.
-    const {DatabaseSync} = require('node:sqlite')
-    const archive = new DatabaseSync(join(profile, 'memory-bond/backups/projects.sqlite'))
-    try {
-      const advanced = Date.parse(globalTime) + 86_400_000
-      const changed = archive.prepare('UPDATE snapshot_schedules SET next_at=? WHERE domain=?').run(advanced, globalId)
-      assert.equal(changed.changes, 1)
-      globalTime = new Date(advanced).toISOString()
-    } finally { archive.close() }
-    await globalRow.locator('time[datetime=' + JSON.stringify(globalTime) + ']').waitFor({timeout:30_000})
-  }
-  const scheduledId = await verifyDueProjectSnapshot(page, dialog, workspace, project, profile, nextAt)
-  before.unshift(scheduledId)
-  await projectHistory.click()
-  await history.getByText(t('backup.history.scheduled'), {exact:true}).waitFor()
-  const scopeLabel = await projectRow.locator('.mb-plan-name').innerText()
-  await history.getByText(t('backup.history.project', {name:scopeLabel}), {exact:true}).waitFor()
-  assert.deepEqual(await history.locator('.mb-history-id').allTextContents(), [scheduledId])
-  await screenshot(workspace, 'snapshot-plan-history')
-  await globalHistory.click()
-  await history.getByText(t('backup.schedule.noHistory'), {exact:true}).waitFor()
-  assert.equal(await projectHistory.getAttribute('aria-current'), null)
-  assert.equal(await globalHistory.getAttribute('aria-current'), 'true')
-  assert.equal(await history.locator('.mb-history-item').count(), 0)
-  await allSnapshots.click()
-  await focused(globalHistory)
-  await history.getByText(t('backup.history.manual'), {exact:true}).first().waitFor()
-  await remove.click()
-  await focused(action(deleteDialog, 'backup.cancel'))
-  await screenshot(deleteDialog, 'scheduled-plan-delete')
-  await page.keyboard.press('Escape')
-  await focused(remove)
-  assert.equal(await plans.locator('li[data-plan-scope]').count(), 2)
-  await remove.click()
-  await action(deleteDialog, 'backup.schedule.remove').click()
-  await projectRow.waitFor({state:'hidden'})
-  await focused(create)
-  assert.equal(await globalRow.locator('time').getAttribute('datetime'), globalTime)
-  await action(globalRow, 'backup.schedule.remove').click()
-  await action(deleteDialog, 'backup.schedule.remove').click()
-  await empty.waitFor()
-  await focused(create)
-  await historyFilter.selectOption('')
-  assert.deepEqual(await workspace.locator('.mb-history-id').allTextContents(), before,
-    'Removing schedules preserves previously created snapshots')
-}
-
-// DSH renders a turn as sibling rows. Crop the real chat from the user bubble to the receipt.
-async function screenshotDemoTurn(page, name) {
-  const user = page.locator('[data-chat-flow-kind="user"]')
-  const receipt = page.locator('[data-memory-turn-receipts]')
-  await page.mouse.move(0, 0)
-  const first = await user.boundingBox()
-  const last = await receipt.boundingBox()
-  const left = Math.floor(Math.min(first.x, last.x) - 4)
-  const top = Math.floor(first.y - 4)
-  const right = Math.ceil(Math.max(first.x + first.width, last.x + last.width) + 4)
-  const bottom = Math.ceil(last.y + last.height + 4)
-  assert.ok(top >= 0 && bottom <= page.viewportSize().height, 'The entire demo turn must fit in the viewport')
-  const destination = process.env.DSH_MEMORY_UI_SCREENSHOTS
-  mkdirSync(destination, { recursive: true })
-  await page.screenshot({ path: join(destination, name + '-' + lang + '.png'),
-    clip: { x: left, y: top, width: right - left, height: bottom - top } })
-}
-async function assertHeaderActions(row) {
-  const toggle = rowToggle(row)
-  const title = await toggle.locator('.dpm-text').boundingBox()
-  const menu = await moreActions(row).boundingBox()
-  assert.ok(title && menu && menu.x >= title.x + title.width - 1 &&
-    menu.y < title.y + title.height && title.y < menu.y + menu.height,
-    'more actions sits to the right of the title, on its first row')
-}
-async function assertMatchingFrames(manager) {
-  const frame = node => {
-    const style = getComputedStyle(node)
-    const { left, right } = node.getBoundingClientRect()
-    return { left, right, width: parseFloat(style.borderTopWidth), border: style.border,
-      radius: style.borderRadius, background: style.backgroundColor }
-  }
-  const preferences = await manager.locator('.dpm-settings-group[data-page=memory]').evaluate(frame)
-  const records = await manager.locator('.dpm-records-card').evaluate(frame)
-  assert.ok(records.width > 0 && parseFloat(records.radius) > 0, 'the records have a visible rounded outer frame')
-  assert.equal(records.border, preferences.border, 'both groups use the same border')
-  assert.equal(records.radius, preferences.radius, 'both groups use the same corner radius')
-  assert.equal(records.background, preferences.background, 'both groups use the same surface')
-  assert.ok(Math.abs(records.left - preferences.left) <= 1 && Math.abs(records.right - preferences.right) <= 1,
-    'the records and settings frames share both outer edges')
-}
-async function verifyNarrowSettings(manager, expandedRow) {
-  const original = await manager.evaluate(node => {
-    const previous = node.style.cssText
-    node.style.setProperty('inline-size', '320px', 'important')
-    return previous
-  })
-  try {
-    const { width, content } = await manager.evaluate(node => ({ width: node.clientWidth, content: node.scrollWidth }))
-    assert.equal(width, 320)
-    assert.ok(content <= width + 1, 'the settings and records must fit the narrow column')
-    await assertMatchingFrames(manager)
-    const toolbar = manager.locator('.dpm-records-toolbar')
-    const picker = await toolbar.getByRole('combobox').boundingBox()
-    const search = await toolbar.getByRole('searchbox').boundingBox()
-    assert.ok(picker.width > 0 && search.width > 0)
-    assert.ok(Math.max(picker.y, search.y) < Math.min(picker.y + picker.height, search.y + search.height),
-      'the scope and search share one row at 320 pixels')
-    await assertHeaderActions(expandedRow)
-    await screenshot(manager, 'memory-settings-narrow')
-  } finally {
-    await manager.evaluate((node, previous) => { node.style.cssText = previous }, original)
-  }
-}
-function sourceRequest(request, id, sourceRev) {
-  if (!request.url().endsWith('/api/project-memory-ui/manage')) return false
-  const payload = request.postDataJSON()?.payload
-  return payload?.op === 'source' && payload.args.id === id && payload.args.sourceRev === sourceRev
-}
-async function expectConversationLink(source) {
-  const link = source.getByRole('button', { name: t('source.openConversation'), exact: true })
-  await link.waitFor()
-  assert.equal(await source.getByText(t('source.viewQuote'), { exact: true }).count(), 0)
-  assert.equal(await source.locator('blockquote').count(), 0)
-  return link
-}
-const expectRowSource = row => expectConversationLink(row.locator('.dpm-source'))
-async function expectRetainedExcerpt(source) {
-  const button = source.getByRole('button', { name: t('source.viewQuote'), exact: true, expanded: false })
-  await button.waitFor()
-  assert.equal(await source.getByRole('button', { name: t('source.openConversation'), exact: true }).count(), 0)
-  assert.equal(await source.locator('blockquote').count(), 0)
-  return button
-}
-async function verifyProjectSource(projectRows) {
-  const row = projectRows.locator('[data-memory-rule]').filter({ hasText: docsRule })
-  const title = rowToggle(row).locator('.dpm-text')
-  const titleInset = node => node.getBoundingClientRect().left - node.closest('li').getBoundingClientRect().left
-  assert.equal(await title.evaluate(node => getComputedStyle(node).fontSize), '15px')
-  const foldedInset = await title.evaluate(titleInset)
-  await setRowOpen(row)
-  assert.equal(await title.evaluate(node => getComputedStyle(node).fontSize), '15px')
-  assert.ok(Math.abs(await title.evaluate(titleInset) - foldedInset) <= 1,
-    'expanding a saved memory keeps the title on the same left edge')
-  assert.ok(await row.evaluate(node => [node, node.querySelector('.dpm-row-detail')].every(element => {
-    const style = getComputedStyle(element)
-    return style.borderInlineStartWidth === '0px' && style.borderInlineEndWidth === '0px' && style.boxShadow === 'none'
-  })), 'the expanded row and its details have no enclosing border or shadow')
-  const openSource = await expectRowSource(row)
-  const fields = row.locator('.dpm-detail-fields')
-  assert.ok((await title.textContent()).includes('提交前'))
-  assert.equal(await fields.getByText('提交前', { exact: true }).count(), 0, 'the row already states this condition')
-  const sourceLabel = fields.getByText(t('source'), {exact:true})
-  const labelBox = await sourceLabel.boundingBox()
-  const titleBox = await title.boundingBox()
-  assert.ok(labelBox && titleBox && Math.abs(labelBox.x - titleBox.x) <= 1,
-    'the source label aligns with the saved memory title')
-
-  const { DatabaseSync } = require('node:sqlite')
-  const db = new DatabaseSync(join(dshHome, 'profiles', mode, 'memory-bond/memory.sqlite'))
-  try {
-    const id = await row.getAttribute('data-memory-rule')
-    const entry = db.prepare('SELECT rowid, source FROM evidence WHERE id=? AND quote=?').get(id, docsRule)
-    assert.ok(entry, 'the project quote is present in the temporary profile')
-    const update = db.prepare('UPDATE evidence SET source=? WHERE rowid=?')
-    const origin = JSON.parse(entry.source)
-    const formSelection = { userSeq: origin.seq, callSeq: origin.seq + 1, resultSeq: origin.seq + 2,
-      questionId: 'release', question: 'Which release notes?', label: 'Project changelog' }
-    try {
-      await setRowOpen(row, false)
-      update.run(JSON.stringify({ ...origin, formSelection }), entry.rowid)
-      const read = row.page().waitForResponse(response => sourceRequest(response.request(), id))
-      await setRowOpen(row)
-      const response = await read
-      const source = (await response.json()).result.value.result
-      assert.equal(source.quote, docsRule)
-      assert.deepEqual(source.formSelection, formSelection)
-      await expectRowSource(row)
-      // The original vanishes while an already verified row is on screen.
-      update.run(JSON.stringify({ ...origin, sessionId: 'missing-ui-fixture-session' }), entry.rowid)
-      await openSource.press('Enter')
-      const retained = row.locator('.dpm-source')
-      const excerpt = await expectRetainedExcerpt(retained)
-      await rowToggle(row).and(row.locator(':focus')).waitFor()
-      const recheck = row.page().waitForResponse(response => sourceRequest(response.request(), id))
-      await excerpt.click()
-      const current = (await (await recheck).json()).result.value.result
-      assert.equal(current.evidence, 'retained_quote')
-      assert.equal(current.source, undefined)
-      assert.equal(await retained.locator('blockquote').innerText(), docsRule)
-      assert.equal(await openSource.count(), 0)
-      await setRowOpen(row, false)
-      await setRowOpen(row)
-      const closed = await expectRetainedExcerpt(retained)
-      // If the original becomes available before the owner asks to read the excerpt, offer navigation again.
-      update.run(entry.source, entry.rowid)
-      await closed.click()
-      await expectRowSource(row)
-      assert.equal(db.prepare('SELECT quote FROM evidence WHERE rowid=?').get(entry.rowid).quote, docsRule)
-      await setRowOpen(row, false)
-    } finally {
-      update.run(entry.source, entry.rowid)
-    }
-  } finally {
-    db.close()
-  }
-}
-async function verifySourceNavigation(page, sessionId, title, quote, number, imageName) {
-  const chat = page.locator('[data-conversation-session]:visible')
-  assert.notEqual(await chat.getAttribute('data-conversation-session'), sessionId)
-  const dialog = await openSettings(page)
-  await dialog.getByRole('navigation').getByRole('button', { name: /^(Memory|记忆)$/ }).click()
-  const row = dialog.locator('[data-memory-rule]').filter({ has: page.locator('.dpm-row-toggle .dpm-text').filter({hasText: title}) })
-  await setRowOpen(row)
-  const source = row.locator('.dpm-source')
-  const openSource = await expectRowSource(row)
-  const turn = source.getByText(t('turn', {number}), {exact: true})
-  assert.equal(await turn.isVisible(), false)
-  assert.equal(await openSource.getAttribute('aria-describedby'), await turn.getAttribute('id'))
-  await screenshot(row, imageName)
-  await moreActions(row).press('Tab')
-  await openSource.and(source.locator(':focus-visible')).waitFor()
-  await page.keyboard.press('Enter')
-  await dialog.waitFor({state:'detached'})
-  const original = page.locator(`[data-conversation-session="${sessionId}"]`)
-  await original.locator(`[data-chat-turn="${number}"] [data-message-bubble]`).getByText(quote, {exact: true}).waitFor()
-}
-
-async function verifyChatSource(page) {
-  await promptInNewSession(page, '先核对这份活动报名表。', 'UI fixture completed.', 'Docs project')
-  const originalChat = page.locator('[data-conversation-session]:visible')
-  const sessionId = await originalChat.getAttribute('data-conversation-session')
-  await submitPrompt(page, birthdayDocument, 'UI fixture completed.')
-  const appendix = ['上方原稿里写过“' + birthday + '”，请核对其余文字。',
-    ...Array.from({length:48}, (_, i) => '报名表附录第' + (i+1) + '行')].join('\n')
-  await submitPrompt(page, appendix, 'UI fixture completed.')
-  const {DatabaseSync} = require('node:sqlite')
-  const db = new DatabaseSync(join(dshHome, 'profiles', mode, 'memory-bond/memory.sqlite'), {readOnly:true})
-  let source
-  try {
-    const saved = db.prepare("SELECT source FROM evidence WHERE quote=? AND json_extract(source,'$.sessionId')=?").get(birthday,sessionId)
-    assert.ok(saved, 'the fixture birthday is saved from a different project')
-    source = JSON.parse(saved.source)
-  } finally { db.close() }
-  assert.equal(source.turnId, '2')
-  assert.ok(Number.isFinite(source.time))
-
-  await promptInNewSession(page, birthdayQuestion, '你的生日是 1987 年 4 月 12 日。')
-  const time = new Intl.DateTimeFormat('zh-CN', {dateStyle:'long', timeStyle:'short', timeZone:'Asia/Shanghai'}).format(source.time)
-  const reply = '你在' + time + '（北京时间）的' + birthdayLinkText + '里告诉过我。'
-  await submitPrompt(page, birthdaySourceQuestion, reply)
-  const followup = page.locator('[data-chat-turn="2"]:visible')
-  const inlineSelector = 'a[href^="about:blank#dsh-memory-source-"]'
-  const paragraph = followup.getByText(reply, {exact:true})
-  const link = paragraph.getByRole('link', {name:birthdayLinkText, exact:true}).and(paragraph.locator('[data-memory-answer-citation]'))
-  await link.waitFor()
-  assert.equal(await link.and(paragraph.locator(inlineSelector)).count(), 1)
-  assert.equal(await link.locator('svg:visible').count(), 0, 'the source phrase reads as part of the sentence')
-  assert.equal(await paragraph.innerText(), reply)
-  assert.equal(await followup.locator('[data-memory-answer-sources] [data-memory-open-source]').count(), 0,
-    'the inline sentence needs no footer link')
-  assert.equal(await page.locator('[data-chat-turn="1"]:visible').locator(inlineSelector+', [data-memory-open-source]').count(), 0,
-    'an ordinary answer using the same birthday has no source link')
-  await screenshot(page.locator('[data-conversation-session]:visible'), 'memory-answer-source')
-  await submitPrompt(page, birthdayHistoryQuestion, '你当时说的是“' + birthday + '”。')
-  await submitPrompt(page, copiedTargetQuestion, '这是重复的文字。')
-  await submitPrompt(page, birthdayOmittedQuestion, '当时的记录里有你的出生日期。')
-  await page.reload({waitUntil:'domcontentloaded'})
-  // DSH fetches sources only for turns close to the user's viewport.
-  await page.locator('[data-project-memory-turn="3"]:visible').scrollIntoViewIfNeeded()
-  const historical = page.locator('[data-chat-turn="3"]:visible [data-memory-answer-sources]')
-  await historical.locator('[data-memory-open-source]').waitFor()
-  assert.equal(Date.parse(await historical.locator('time[datetime]').getAttribute('datetime')), source.time)
-  assert.equal(await page.locator('[data-chat-turn="3"]:visible').locator(inlineSelector).count(), 0,
-    'a saved reply from the previous protocol keeps its fallback link')
-  const omitted = page.locator('[data-chat-turn="5"]:visible')
-  await omitted.locator('[data-project-memory-turn]').scrollIntoViewIfNeeded()
-  await omitted.locator('[data-memory-answer-sources] [data-memory-open-source]').waitFor()
-  assert.equal(await omitted.locator('[data-memory-open-source]').count(), 1,
-    'an explicit source lookup with no model link keeps one compact fallback')
-  assert.equal(await omitted.locator(inlineSelector + ', [data-memory-answer-sources] time').count(), 0)
-  const currentId = await originalChat.getAttribute('data-conversation-session')
-  const pages = page.context().pages().length
-  await page.locator('[data-chat-turn="4"]:visible').getByText('重复的文字', {exact:true}).click()
-  await delay(350)
-  assert.equal(await originalChat.getAttribute('data-conversation-session'), currentId, 'a copied target cannot change conversation')
-  assert.equal(page.context().pages().length, pages, 'a copied target cannot open another page')
-  assert.equal(await page.locator('[data-chat-turn="4"]:visible [data-memory-answer-citation]').count(), 0)
-  assert.equal(await page.locator('[data-chat-turn="4"]:visible [data-memory-open-source]').count(), 0)
-  await paragraph.scrollIntoViewIfNeeded()
-  await link.focus()
-  await link.press('Enter')
-  const original = page.locator(`[data-conversation-session="${sessionId}"]`)
-  const target = original.locator(`[data-chat-turn="2"] [data-memory-source-target="${source.seq}"]`)
-  await target.waitFor()
-  assert.ok((await target.innerText()).includes(birthday), 'the highlight belongs to the original user message')
-  const passageInViewport = ({sessionId,seq}) => {
-    const row = document.querySelector(`[data-conversation-session="${sessionId}"] [data-memory-source-target="${seq}"]`)
-    if (!row) return false
-    const [range] = CSS.highlights.get('dsh-memory-bond-source-quote') ?? []
-    if (!range || !row.contains(range.startContainer)) return false
-    const box = range.getBoundingClientRect()
-    return box.width > 0 && box.height > 0 && row.contains(document.elementFromPoint(box.x+box.width/2, box.y+box.height/2))
-  }
-  const location = {sessionId, seq:source.seq}
-  await page.waitForFunction(passageInViewport, location)
-  // Native scroll restoration runs after the destination is already visible.
-  await delay(1100)
-  assert.ok(await page.evaluate(passageInViewport, location), 'the sentence stays in view after restoring the conversation')
-  assert.equal(await target.evaluate(() => [...CSS.highlights.get('dsh-memory-bond-source-quote')][0].toString()), birthday)
-  assert.ok(await target.evaluate(el => el === document.activeElement || el.contains(document.activeElement)), 'source target has focus')
-  assert.ok(await target.evaluate(el => {
-    const style = getComputedStyle(el)
-    return style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) >= 2
-  }), 'the original user message has a visible highlight')
-  await original.locator('[role="status"][data-memory-source-status]').filter({hasText:t('source.located', {turn:source.turnId})}).waitFor()
-  await screenshot(original, 'memory-original-message')
-}
-async function verifyInterruptedSwitch(page, manager) {
-  const method = '**/api/project-memory-ui/set-consolidation'
-  const switchState = (checked, disabled) => manager.getByRole('switch', {
-    name: t('consolidation.title'), checked, disabled,
-  })
-  const toggle = manager.getByRole('switch', { name: t('consolidation.title') })
-  const hold = Promise.withResolvers()
-  let writes = 0
-  async function delayAndReject(route) {
-    writes++
-    await hold.promise
-    // An invalid value lets the real host return a normal localized RPC error
-    // without changing the stored setting.
-    const request = route.request().postDataJSON()
-    await route.continue({ postData: JSON.stringify({ ...request, payload: { enabled: 'invalid' } }) })
-  }
-  await page.route(method, delayAndReject)
-  try {
-    const started = page.waitForRequest(method)
-    await toggle.press('Space')
-    await started
-    await switchState(true, true).waitFor()
-    // A physical click can reach the pending switch even when automation
-    // would wait for its accessible disabled state to clear.
-    const rect = await toggle.boundingBox()
-    await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2)
-    await page.keyboard.press('Space')
-    await switchState(true, true).waitFor()
-    assert.ok(await toggle.evaluate(input => document.activeElement === input))
-    hold.resolve()
-    await manager.getByRole('alert').filter({ hasText: t('error.invalid_input') }).waitFor()
-    await switchState(false, false).waitFor()
-    assert.equal(writes, 1, 'repeat activation while saving must not issue another write')
-  } finally {
-    hold.resolve()
-    await page.unroute(method, delayAndReject)
-  }
-  for (const enabled of [true, false]) {
-    const response = page.waitForResponse(method)
-    await toggle.click()
-    const body = await (await response).json()
-    assert.equal(body.result.ok, true)
-    await switchState(enabled, false).waitFor()
-  }
-  assert.equal(await manager.getByRole('alert').count(), 0)
-}
-async function verifyLongTitle(page, projectDomain) {
-  const title = '测试'.repeat(100)
-  const longAction = '说清要点'.repeat(1024)
-  const preference = '简单一点的就行，不要 AI 味太重的'
-  let longId, preferenceId
-  const store = new MemoryStore(join(dshHome, 'profiles', mode))
-  try {
-    const source = { storeId: 'ui-long-title', sessionId: 'ui-long-title', turnId: '1', seq: 1, origin: 'manual' }
-    store.commitManual(projectDomain, source.sessionId, source, { kind: 'rule', action: title, usage: 'proactive',
-      when: '', exceptions: '', user_quote: '', paths: [], conflicts_with_repo_guidance: false })
-    longId = store.commitManual(projectDomain, source.sessionId, { ...source, seq: 2 }, { kind: 'rule', action: longAction,
-      usage: 'on_demand', when: '提交前', exceptions: '逐字引用', user_quote: '', paths: [], conflicts_with_repo_guidance: false }).entries[0].id
-    preferenceId = store.commitManual('profile:personal', source.sessionId, { ...source, seq: 3 }, { kind: 'preference',
-      subject: 'self', semanticTopic: '表达风格', slot: semanticSlot('global', '表达风格', 'self'),
-      action: preference, usage: 'on_demand', when: '', exceptions: '',
-      user_quote: '', paths: [], conflicts_with_repo_guidance: false }).entries[0].id
-  } finally { store.close() }
-  const dialog = await openMemorySettings(page)
-  const row = dialog.locator('[data-memory-rule]').filter({ has: page.getByRole('button', { name: title, exact: true }) })
-  const toggle = rowToggle(row)
-  const text = toggle.locator('.dpm-text')
+async function expandReceipt(container, count, name, reopened = false) {
+  const receipt = container.locator('.mb-receipt:visible')
+  const toggle = receipt.locator('button[data-memory="receipt"]')
+  const sources = receipt.locator('button[data-memory="receipt-source"]:visible')
   await toggle.waitFor()
-  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
-  assert.ok(await text.evaluate(node => {
-    const style = getComputedStyle(node)
-    return node.clientHeight === parseFloat(style.lineHeight) && node.scrollWidth > node.clientWidth &&
-      style.overflowX === 'hidden' && style.textOverflow === 'ellipsis'
-  }), 'a long Chinese title is clipped to one line with an ellipsis')
-  await assertHeaderActions(row)
-  await screenshot(row, 'memory-settings-long-title')
-  await setRowOpen(row)
-  assert.equal(await text.textContent(), title)
-  assert.ok(await text.evaluate(node => node.clientHeight > parseFloat(getComputedStyle(node).lineHeight) &&
-    node.scrollWidth <= node.clientWidth + 1), 'the expanded title wraps to show the full text')
-  const search = dialog.getByRole('searchbox', { name: t('search') })
-  for (const [id, raw] of [[longId, longAction], [preferenceId, preference]]) {
-    await search.fill(id)
-    const legacy = dialog.locator(`[data-memory-rule="${id}"]`)
-    await chooseRowAction(legacy, 'edit')
-    const initial = await rowToggle(legacy).getAttribute('aria-label')
-    const editor = legacy.getByRole('textbox', { name: t('content') })
-    const save = legacy.getByRole('button', { name: t('saveEdit') })
-    assert.equal(await editor.inputValue(), initial)
-    assert.notEqual(initial, raw, 'legacy values display and edit the meaningful fallback')
-    assert.ok(await save.isDisabled())
-    if (id === longId) {
-      assert.ok(initial.length > 4096, 'the full legacy statement includes its condition and exception')
-      await editor.fill('校对引用。')
-      assert.equal(await legacy.locator('.dpm-editor').getByLabel(t('detail.when')).inputValue(), '提交前')
-      assert.equal(await legacy.locator('.dpm-editor').getByLabel(t('review.exceptions')).inputValue(), '逐字引用')
-      await legacy.locator('.dpm-editor').getByText(t('editor.conditionHint')).waitFor()
-      assert.ok(await save.isEnabled())
-    } else {
-      await editor.fill(raw)
-      await save.click()
-      await dialog.getByText(t('notice.revise'), { exact: true }).waitFor()
-      await legacy.getByRole('button', { name: raw, exact: true }).waitFor()
-      await chooseRowAction(legacy, 'edit')
-      assert.equal(await editor.inputValue(), raw, 'explicitly entering the old fragment preserves the user edit verbatim')
-      assert.ok(await save.isDisabled())
-    }
-    await legacy.getByRole('button', { name: t('cancel') }).click()
-  }
-  await closeSettings(dialog)
-}
-async function verifyRecordPages(page, projectDomain) {
-  const store = new MemoryStore(join(dshHome, 'profiles', mode))
-  const ids = []
-  const query = 'pagefixture'
-  try {
-    for (let seq = 1; seq <= 53; seq++) {
-      const domain = seq <= 31 ? 'profile:personal' : projectDomain
-      const source = { storeId: 'ui-pagination', sessionId: 'ui-pagination', turnId: String(seq), seq, origin: 'manual' }
-      const item = { action: query + ' ' + seq, kind: 'preference', usage: 'on_demand', when: '', exceptions: '',
-        user_quote: '', paths: [], conflicts_with_repo_guidance: false }
-      ids.push(store.commitManual(domain, source.sessionId, source, item).entries[0].id)
-    }
-  } finally { store.close() }
-  const dialog = await openSettings(page)
-  await dialog.getByRole('navigation').getByRole('button', { name: /^(记忆|Memory)$/ }).click()
-  const pane = dialog.getByRole('region', { name: t('records'), exact: true })
-  const scope = pane.getByRole('combobox', { name: t('scope') })
-  await scope.selectOption(await scope.getByRole('option', { name: t('scope.all'), exact: true }).getAttribute('value'))
-  const search = pane.getByRole('searchbox', { name: t('search') })
-  const pages = pane.getByRole('navigation', { name: t('records.pages') })
-  const previous = pages.getByRole('button', { name: t('records.previous') })
-  const next = pages.getByRole('button', { name: t('records.next') })
-  const rows = pane.locator('[data-memory-rule]')
-  const visibleIds = () => rows.evaluateAll(elements => elements.map(row => row.dataset.memoryRule))
-  await search.fill(query)
-  await pages.getByText(t('records.page', { page: 1, pages: 2 }), { exact: true }).waitFor()
-  assert.ok(await previous.isDisabled())
-  const first = await visibleIds()
-  assert.equal(first.length, 50)
-  await next.click()
-  await pages.getByText(t('records.page', { page: 2, pages: 2 }), { exact: true }).waitFor()
-  assert.ok(await next.isDisabled())
-  const last = await visibleIds()
-  assert.equal(last.length, 3)
-  assert.deepEqual([...first, ...last].sort(), ids.toSorted())
-  await previous.click()
-  await pages.getByText(t('records.page', { page: 1, pages: 2 }), { exact: true }).waitFor()
-  assert.deepEqual(await visibleIds(), first)
-  await next.click()
-  await pages.getByText(t('records.page', { page: 2, pages: 2 }), { exact: true }).waitFor()
-  await search.fill(first[0])
-  await pane.locator('[data-memory-rule="' + first[0] + '"]').waitFor()
-  assert.deepEqual(await visibleIds(), [first[0]])
-  assert.equal(await pages.count(), 0)
-  await dialog.getByRole('button', { name: /^(Close|关闭)$/ }).click()
+  await toggle.getByText(t('receiptTitle'), { exact: true }).waitFor()
+  await toggle.locator('svg[viewBox="0 0 128 128"]').waitFor()
+  // Returning from the management panel may reuse the original turn.
+  if (reopened && await toggle.getAttribute('aria-expanded') === 'true') await toggle.click()
+  assert.equal(await sources.count(), 0, 'Memory receipts start collapsed')
+  await toggle.click()
+  await sources.first().waitFor()
+  assert.equal(await sources.count(), count, 'Each source should appear once')
+  await screenshot(receipt, name)
+  return sources
 }
 
-async function verifyProjectScopeEdit(page) {
-  await promptInNewSession(page, 'Review writing preferences for this project.', 'UI fixture completed.', 'Docs project')
-  const dialog = await openMemorySettings(page)
-  const pane = dialog.getByRole('region', { name: t('records'), exact: true })
-  await pane.getByRole('searchbox', { name: t('search') }).fill('简体中文')
-  const agreements = pane.locator('[data-memory-rule]').filter({ hasText: '简体中文' })
-  const global = agreements.filter({ has: page.locator('[data-memory-scope="profile"]') })
-  await chooseRowAction(global, 'scope.limitToProject')
-  const confirm = global.locator('.dpm-row-confirm')
-  const name = basename(secondRepo)
-  await confirm.getByText(t('scope.limitToNamedProject', { name }), { exact: true }).waitFor()
-  await confirm.getByRole('button', { name: t('scope.limitToProject'), exact: true }).click()
-  await dialog.getByText(t('notice.projectOnly'), { exact: true }).waitFor()
-  await agreements.getByText(t('scope.rowProject', { name }), { exact: true }).waitFor()
-  await global.waitFor({ state: 'detached' })
-  await closeSettings(dialog)
+async function answerTail(text) {
+  const answer = page.locator('[data-chat-turn]').filter({ has: page.getByText(text, { exact: true }) }).first()
+  const turn = await answer.getAttribute('data-chat-turn')
+  assert.match(turn, /^\d+$/)
+  return page.locator('[data-turn-tail="' + turn + '"]')
 }
 
-async function verifyProjectMemoryModes(page) {
-  const composer = page.locator('[data-composer-card]:visible')
-  const trigger = composer.locator('button[data-memory-toolbar]')
-  const label = trigger.locator('[data-memory-toolbar-label]')
-  const menu = page.getByRole('menu').filter({ has: page.getByRole('menuitem', { name: t('handoff.menu') }) })
-  const modes = ['all', 'readonly', 'temporary']
-  const menuLabels = [t('handoff.menu'), ...modes.map(key => t('projectMode.' + key))]
-  const item = value => menu.getByRole('menuitemradio', { name: t('projectMode.' + value), exact: true, disabled: false })
-  async function expectMode(mode) {
-    await composer.locator('button[data-memory-toolbar="' + mode + '"]').waitFor()
-    const text = t('projectMode.toolbar.' + mode)
-    assert.equal(await label.innerText(), text)
-    const title = await trigger.getAttribute('title')
-    assert.ok(title.includes('Memory Bond') && title.includes(t('projectMode.description.' + mode)) && title.includes(t('projectMode.menuScope')))
-    const accessible = await trigger.getAttribute('aria-label')
-    assert.ok(accessible.includes('Memory Bond') && accessible.includes(text))
-    assert.equal(await page.locator('[data-project-memory-notice]').count(), 0)
-  }
-  async function captureTogether(nodes, name) {
-    if (!process.env.DSH_MEMORY_UI_SCREENSHOTS) return
-    const clip = await nodes.evaluateAll(elements => {
-      const boxes = elements.map(node => node.getBoundingClientRect())
-      const x = Math.max(0, Math.floor(Math.min(...boxes.map(box => box.left))) - 12)
-      const y = Math.max(0, Math.floor(Math.min(...boxes.map(box => box.top))) - 12)
-      const right = Math.min(innerWidth, Math.ceil(Math.max(...boxes.map(box => box.right))) + 12)
-      const bottom = Math.min(innerHeight, Math.ceil(Math.max(...boxes.map(box => box.bottom))) + 12)
-      return { x, y, width: right - x, height: bottom - y }
-    })
-    await screenshot(page, name, { clip, animations: 'disabled' })
-  }
-  async function verifyModeLayout(current) {
-    const rows = await menu.getByRole('menuitemradio').evaluateAll(buttons => buttons.map(button => {
-      const row = button.getBoundingClientRect()
-      // Compare in CSS pixels relative to each button, including on scaled desktop windows.
-      const scale = row.width / button.offsetWidth
-      function bounds(element) {
-        if (!element) return null
-        const box = element.getBoundingClientRect()
-        return { left: (box.left - row.left) / scale, right: (row.right - box.right) / scale,
-          center: (box.top + box.bottom - row.top - row.bottom) / (2 * scale),
-          width: box.width / scale, height: box.height / scale }
-      }
-      const icon = button.querySelector('span[data-memory-mode-icon]')
-      return { mode: icon?.dataset.memoryModeIcon, icon: bounds(icon?.querySelector('svg')),
-        text: bounds(button.querySelector('small')?.parentElement),
-        check: bounds(button.querySelector('span[data-project-memory-current] svg')) }
-    }))
-    assert.deepEqual(rows.map(row => row.mode), modes)
-    assert.deepEqual(rows.filter(row => row.check).map(row => row.mode), [current])
-    const centeredIcon = box => box && Math.abs(box.width - 16) <= 1 && Math.abs(box.height - 16) <= 1 && Math.abs(box.center) <= 1
-    for (const { mode, icon, text, check } of rows) {
-      assert.ok(centeredIcon(icon) && text?.width > 0 && Math.abs(text.center) <= 1 && icon.left + icon.width < text.left,
-        mode + ' places the mode icon before the centered text block')
-      assert.ok(Math.abs(icon.left - rows[0].icon.left) <= 1 && Math.abs(text.left - rows[0].text.left) <= 1,
-        mode + ' aligns its icon and label with the other modes')
-      if (check) assert.ok(centeredIcon(check) && check.right + check.width < text.right && Math.abs(check.right - icon.left) <= 2,
-        mode + ' shows a trailing checkmark at the opposite edge')
-    }
-  }
-  async function verifyToolbar() {
-    await page.getByRole('button', { name: /^(More actions|更多操作)$/ }).first().click()
-    const header = page.getByRole('menu').first()
-    await header.waitFor()
-    const rows = await header.getByRole('menuitem').allInnerTexts()
-    assert.ok(['Memory Bond', ...menuLabels].every(text => !rows.includes(text)),
-      'the chat header no longer duplicates the composer controls')
-    await page.keyboard.press('Escape')
-    await header.waitFor({ state: 'hidden' })
+async function narrow(selector, name, minWidth = 360) {
+  // The host animates its sidebar into a drawer at narrow viewport widths.
+  await page.evaluate(() => Promise.allSettled(document.getAnimations()
+    .filter(animation => animation instanceof CSSTransition).map(animation => animation.finished)))
+  await page.waitForFunction(({ selector, minWidth }) => {
+    const node = document.querySelector(selector)
+    const box = node?.getBoundingClientRect()
+    return box && box.width > minWidth && box.right <= innerWidth + 1 && node.scrollWidth <= node.clientWidth + 1 &&
+      node.contains(document.elementFromPoint(box.left + 12, box.top + box.height / 2))
+  }, { selector, minWidth }, { timeout: 4000 })
+  await screenshot(page.locator(selector), name)
+}
 
-    await label.waitFor()
-    const access = await composer.getByRole('button', { name: /^(访问模式|Access mode)/ }).boundingBox()
-    const button = await trigger.boundingBox()
-    assert.ok(access && button && button.x >= access.x + access.width - 1 &&
-      Math.abs(button.y + button.height / 2 - access.y - access.height / 2) <= 2,
-      'the memory selector sits to the right of the permission control on the same row')
-    await captureTogether(composer, 'project-memory-composer-temporary')
-    const original = await composer.evaluate(node => {
-      const css = node.style.cssText
-      node.style.setProperty('inline-size', '360px', 'important')
-      return css
-    })
-    try {
-      await label.waitFor({ state: 'hidden' })
-      await trigger.locator('svg').first().waitFor()
-      assert.ok(await composer.evaluate(node => node.scrollWidth <= node.clientWidth + 1),
-        'the collapsed memory control fits the narrow composer')
-      await captureTogether(composer, 'project-memory-composer-narrow')
-      await trigger.press('ArrowDown')
-      await menu.getByRole('menuitem', { name: t('handoff.menu') }).and(page.locator(':focus')).waitFor()
-      await page.keyboard.press('Escape')
-      await menu.waitFor({ state: 'hidden' })
-      await trigger.and(page.locator(':focus')).waitFor()
-      await trigger.press('ArrowUp')
-      await item('temporary').and(page.locator(':focus')).waitFor()
-      await verifyModeLayout('temporary')
-      await page.keyboard.press('Escape')
-      await menu.waitFor({ state: 'hidden' })
-    } finally {
-      await composer.evaluate((node, css) => { node.style.cssText = css }, original)
-    }
-    await label.waitFor()
-  }
-  async function chooseFromMenu(current, next, capture = false) {
-    await expectMode(current)
-    await trigger.click()
-    await item(current).and(page.locator('[aria-checked=true]')).waitFor()
-    assert.equal(await menu.locator('[data-project-memory-current]').count(), 1)
-    assert.equal(await menu.getByRole('menuitemradio', { checked: true }).count(), 1)
-    await verifyModeLayout(current)
-    const actions = menu.locator('[role=menuitem], [role=menuitemradio]')
-    assert.deepEqual(await actions.evaluateAll(buttons => buttons.map(button =>
-      button.getAttribute('aria-label') || button.textContent)), menuLabels, 'only handoff and three modes are offered')
-    assert.deepEqual(await menu.locator('small').allTextContents(), modes.map(value => t('projectMode.description.' + value)))
-    assert.equal(await menu.locator(':disabled, [aria-disabled=true]').count(), 0,
-      'the menu has no disabled heading in a writable project')
-    const choices = menu.getByTitle(t('projectMode.menuScope'), { exact: true })
-    assert.equal(await choices.count(), 3)
-    if (capture) {
-      const popup = await menu.boundingBox()
-      const button = await trigger.boundingBox()
-      assert.ok(popup && button && popup.y + popup.height <= button.y + 1, 'the menu opens above its trigger')
-      await captureTogether(menu.or(composer), 'project-memory-menu')
-      await choices.first().hover()
-      assert.ok(await choices.first().evaluate(node =>
-        node.matches(':hover') && getComputedStyle(node).cursor !== 'not-allowed'),
-        'the project scope tooltip can be reached without a disabled cursor')
-    }
-    await item(next).click()
-    await menu.waitFor({ state: 'hidden' })
-    await expectMode(next)
-  }
-  const dialog = await openMemorySettings(page)
-  const pane = dialog.getByRole('region', { name: t('records'), exact: true })
-  const scope = pane.getByRole('combobox', { name: t('scope') })
-  const select = async name => scope.selectOption(await scope.getByRole('option', { name }).getAttribute('value'))
-  const choice = value => pane.getByRole('button', { name: t('projectMode.' + value), exact: true })
-  const selected = value => pane.locator('[data-project-memory-mode="' + value + '"][aria-pressed=true]').waitFor()
-  await pane.locator('[data-memory-rule]').first().waitFor()
-  assert.equal(await pane.locator('[data-project-memory-mode]').count(), 0)
-  await scope.selectOption('')
-  assert.equal(await pane.locator('[data-project-memory-mode]').count(), 0)
-  await select(/docs$/)
-  await selected('all')
-  await choice('readonly').press('Enter')
-  await selected('readonly')
-  await select(/repo$/)
-  await selected('all')
-  await select(/docs$/)
-  await selected('readonly')
-  await choice('temporary').click()
-  await selected('temporary')
-  await pane.getByText(t('projectMode.description.temporary')).waitFor()
-  const row = pane.locator('[data-memory-rule]').filter({ hasText: docsRule })
-  await row.locator('.dpm-meta').filter({ hasText: t('projectMode.paused') }).waitFor()
-  await screenshot(pane, 'project-memory-mode')
-  const manager = dialog.locator('.dpm-settings')
-  const previous = await manager.evaluate(node => {
-    const original = node.style.cssText
-    node.style.setProperty('inline-size', '320px', 'important')
-    return original
+async function verifyChatLayout(chat) {
+  const metrics = await chat.evaluate(node => {
+    const header = node.querySelector('header')
+    const { left, width } = header.getBoundingClientRect()
+    const portrait = header.querySelector('.mb-avatar').getBoundingClientRect()
+    const actions = header.querySelector('.mb-chat-actions button').getBoundingClientRect()
+    const field = node.querySelector('.mb-composer textarea').getBoundingClientRect()
+    const toolbar = node.querySelector('.mb-compose-bar').getBoundingClientRect()
+    return { delta: portrait.left + portrait.width / 2 - left - width / 2, gap: actions.left - portrait.right,
+      rows: toolbar.top - field.bottom }
   })
-  try {
-    assert.ok(await pane.locator('.dpm-project-choice').evaluate(node =>
-      node.scrollWidth <= node.clientWidth + 1 && [...node.querySelectorAll('button')].every(button =>
-        button.scrollWidth <= button.clientWidth + 1)))
-    await screenshot(pane, 'project-memory-mode-narrow')
-  } finally {
-    await manager.evaluate((node, css) => { node.style.cssText = css }, previous)
+  assert.ok(Math.abs(metrics.delta) <= 1 && metrics.gap >= 0 && metrics.rows >= 0, JSON.stringify(metrics))
+}
+
+async function verifyWelcome() {
+  await launcher().click()
+  const assistantGroup = page.locator('.mb-launch-label:visible')
+  await assistantGroup.waitFor()
+  assert.equal(await assistantGroup.textContent(), t('assistantGroup'))
+  await memoryPanel().waitFor()
+  const panels = await page.locator('nav button[aria-describedby]').evaluateAll(nodes => nodes.map(n => n.ariaLabel))
+  const index = panels.indexOf('Memory Bond')
+  assert.ok(index >= 0, 'Memory Bond is a native sidebar panel')
+  const schedule = panels.findIndex(name => /^(Automation tasks|自动化任务)$/.test(name))
+  const review = panels.findIndex(name => /^(Code review|代码评审)$/.test(name))
+  if (schedule >= 0) assert.ok(schedule < index)
+  if (review >= 0) assert.ok(review > index)
+  const chat = page.locator('.mb-chat')
+  const start = chat.locator('[data-memory="start-bond"]')
+  const input = chat.getByRole('textbox')
+  await input.waitFor()
+  assert.ok(await input.isEditable(), 'A fresh install is ready to chat')
+  assert.equal(await start.count(), 0)
+  assert.equal(await chat.locator('[data-memory="chat-example"]').count(), 3)
+  await screenshot(page, 'bond-welcome')
+  const toggleSidebar = page.locator('[data-sidebar-toggle]:visible')
+  await toggleSidebar.click()
+  await page.locator('.mb-launch[data-wide=false]:visible').waitFor()
+  assert.equal(await assistantGroup.count(), 0)
+  // macOS hides the rail and supplies an opener next to the window controls.
+  const opener = page.locator('[data-sidebar-opener]:visible')
+  if (await opener.isVisible()) await opener.click()
+  else {
+    await memoryPanel().locator('svg').waitFor()
+    await launcher().waitFor()
+    await toggleSidebar.click()
   }
-  // Temporary mode leaves owner management, search and source inspection available.
-  await pane.getByRole('searchbox').fill(await row.getAttribute('data-memory-rule'))
-  await pane.getByText(t('records.foundOne', { count: 1 }), { exact: true }).waitFor()
-  await setRowOpen(row)
-  await expectRowSource(row)
-  await closeSettings(dialog)
-  await expectMode('temporary')
-  await verifyToolbar()
-  await chooseFromMenu('temporary', 'readonly')
-  await captureTogether(composer, 'project-memory-composer')
-  await openMemorySettings(page)
-  await pane.waitFor()
-  await select(/repo$/)
-  await selected('all')
-  await select(/docs$/)
-  await selected('readonly')
-  await row.waitFor()
-  assert.ok(!(await row.locator('.dpm-meta').innerText()).includes(t('projectMode.paused')))
-  // The profile switch takes precedence over the mode, but preserves it for reactivation.
-  const master = dialog.getByRole('switch', { name: t('settings.enable') })
-  await master.click()
-  await choice('readonly').and(page.locator(':disabled')).waitFor()
-  await closeSettings(dialog)
-  await composer.locator('button[data-memory-toolbar="disabled"]').waitFor()
-  assert.equal(await label.innerText(), t('projectMode.toolbar.disabled'))
-  assert.ok((await trigger.getAttribute('title')).includes(t('projectMode.toolbar.disabledHint')))
-  await trigger.click()
-  await menu.waitFor()
-  assert.equal(await menu.getByRole('menuitemradio', { disabled: true }).count(), 3)
-  await page.keyboard.press('Escape')
-  await menu.waitFor({ state: 'hidden' })
-  await openMemorySettings(page)
-  await master.click()
-  await dialog.getByRole('switch', { name: t('settings.enable'), checked: true, disabled: false }).waitFor()
-  await closeSettings(dialog)
-  await chooseFromMenu('readonly', 'all')
-  await captureTogether(composer, 'project-memory-composer-all')
-  await chooseFromMenu('all', 'temporary', true)
-  await chooseFromMenu('temporary', 'all')
-  await openMemorySettings(page)
-  await select(/docs$/)
-  await selected('all')
-  await row.waitFor()
-  assert.ok(!(await row.locator('.dpm-meta').innerText()).includes(t('projectMode.paused')))
-  await closeSettings(dialog)
-}
-
-async function verifyProjectStatementEdit(page) {
-  const dialog = await openMemorySettings(page)
-  const pane = dialog.getByRole('region', { name: t('records'), exact: true })
-  const search = pane.getByRole('searchbox', { name: t('search') })
-  const original = pane.locator('[data-memory-rule]').filter({ hasText: docsRule })
-  await chooseRowAction(original, 'edit')
-  const id = await original.getAttribute('data-memory-rule')
-  const editor = original.getByLabel(t('content'))
-  assert.equal(await editor.inputValue(), await rowToggle(original).getAttribute('aria-label'))
-  const edited = '更新本项目的发布说明。'
-  await editor.fill(edited)
-  assert.equal(await original.locator('.dpm-editor').getByLabel(t('detail.when')).inputValue(), '提交前')
-  await original.getByRole('button', { name: t('saveEdit') }).click()
-  await dialog.getByText(t('notice.revise'), { exact: true }).waitFor()
-  await search.fill(id)
-  const saved = pane.locator(`[data-memory-rule="${id}"]`)
-  await setRowOpen(saved)
-  assert.equal(await rowToggle(saved).getAttribute('aria-label'), edited)
-  await saved.locator('.dpm-detail-fields').getByText('提交前', { exact: true }).waitFor()
-  const source = saved.locator('.dpm-source')
-  await source.getByText(t('source.manualEdit'), { exact: true }).waitFor()
-  await source.getByText(t('source.versionQuote', { rev: 1 }), { exact: true }).waitFor()
-  await (await expectConversationLink(source)).click()
-  await dialog.waitFor({ state: 'detached' })
-  await page.locator('[data-conversation-session]:visible [data-chat-turn="2"] [data-message-bubble]').getByText(docsRule, { exact: true }).waitFor()
-}
-
-async function verifyManager(page) {
-  // Simulate a preference pinned before opening Settings.
-  const store = new MemoryStore(join(dshHome, 'profiles', mode))
-  try {
-    const name = store.list('profile:personal').find(rule => rule.user_quote === nameMessage)
-    assert.ok(name)
-    store.pin(name.domainId, name.id, name.rev, true)
-  } finally { store.close() }
-  // The conversation header carries no permanent manager control.
-  assert.equal(await page.locator('[data-memory-manager="chat"]').count(), 0)
-  const { meta } = JSON.parse(readFileSync(join(root, 'locale', lang + '.json'), 'utf8'))
-  const markdown = readFileSync(join(root, meta.detail), 'utf8')
-  const detailBlocks = markdown.trim().split(/\n\s*\n/)
-  assert.ok(detailBlocks.length > 1, 'the installed plugin has a readable detail page')
-  await page.getByRole('button', { name: /^(Plugins|插件)$/ }).first().click()
-  const packageCard = page.locator('[data-plugin-package="dsh-memory-bond"]')
-  const tab = page.getByRole('tab', { name: /^(Installed|已安装)$/i })
-  if (await tab.count()) await tab.click()
-  await packageCard.getByText(meta.description, { exact: true }).waitFor()
-  await packageCard.locator('img[src^="data:image/"]').waitFor()
-  await packageCard.getByText(meta.title, { exact: true }).click()
+  await assistantGroup.waitFor()
+  await chat.locator('[data-memory="chat-settings"]').click()
+  await expectSettings('general')
+  const enabled = hubControl('bondEnabled')
+  assert.ok(await enabled.isChecked(), 'Bond is on by default')
+  await settingsTab('workspaces')
+  const grants = hubControl('workspace-grant')
+  await grants.nth(1).waitFor()
+  assert.equal(await grants.and(page.locator(':not(:checked)')).count(), 0, 'All workspaces are granted by default')
+  await settingsTab('apps')
+  await hubControl('connector-grant').first().waitFor()
+  assert.equal(await hubControl('connector-grant').and(page.locator(':checked')).count(), 0, 'No default connector grants')
+  await settingsTab('general')
+  await enabled.click()
+  await hubControl('confirm-disable-bond').click()
+  await enabled.and(page.locator(':not(:checked)')).waitFor()
+  await hubControl('open-chat').click()
+  await start.waitFor()
+  assert.equal(await input.count(), 0)
+  assert.equal(await chat.locator('.mb-feature').count(), 3)
+  await start.click()
+  await expectSettings('general')
+  assert.equal(await hub().locator('.mb-bookcase').count(), 0, 'Direct setup loads the library only on demand')
+  assert.equal(await hubControl('enabled').isChecked(), true, 'Memory is independent of assistant setup')
+  assert.equal(await hubControl('project-scopes').count(), 0, 'General settings do not load the workspace matrix')
+  assert.equal(await enabled.isChecked(), false, 'Opening Bond settings must not enable it')
+  assert.equal(await hubControl('hub-back').count(), 0)
+  await screenshot(hub(), 'bond-setup')
+  await settingsTab('workspaces')
+  await hubControl('workspace-grant').first().waitFor()
+  assert.equal(await hubControl('workspace-grant').and(page.locator(':enabled')).count(), 0,
+    'Workspace grants require enabling Bond')
+  await settingsTab('apps')
+  await hub().locator('.mb-settings').filter({ hasText: t('prefs.enableApps') }).waitFor()
+  assert.equal(await hubControl('connector-grant').count(), 0)
+  await settingsTab('appearance')
+  await hub().locator('.mb-settings').filter({ hasText: t('enableForAppearance') }).waitFor()
+  assert.equal(await hub().locator('.mb-avatars').count(), 0)
+  await hubControl('open-chat').click()
+  await start.waitFor()
+  await sidebarPanel(/^(Plugins|插件)$/).click()
+  await page.locator('[data-plugin-package="dsh-memory-bond"]').getByText('Memory Bond', { exact: true }).click()
   const detail = page.locator('[data-plugin-detail="dsh-memory-bond"]')
-  await detail.getByRole('heading', { name: meta.title, exact: true }).waitFor()
-  await detail.getByText(meta.description, { exact: true }).and(detail.locator('p')).waitFor()
-  for (const block of detailBlocks) {
-    if (block.startsWith('## ')) await detail.getByRole('heading', { name: block.slice(3), exact: true }).waitFor()
-    else await detail.getByText(block.replace(/\*\*|`/g, ''), { exact: true }).waitFor()
+  const open = detail.locator('[data-memory="open-hub"]')
+  await open.waitFor()
+  await screenshot(page, 'plugin-detail')
+  await open.click()
+  await hubControl('overview-page').waitFor()
+  assert.equal(await memoryPanel().getAttribute('aria-current'), 'page')
+  await hubControl('settings').click()
+  await expectSettings('workspaces')
+  assert.equal(await hubControl('open-chat').count(), 0, 'Plugin details have one return route')
+  await backFromHub()
+  await open.waitFor()
+  await openExample(page)
+  if (mode === 'desktop') {
+    const support = await page.evaluate(() => ({ desktop: 'dshDesktop' in window, permission: window.Notification?.permission }))
+    console.log('Desktop notification support', support)
   }
-  const row = detail.locator('[data-plugin-rows] [data-plugin-row]')
-  await row.getByText(meta.title, { exact: true }).waitFor()
-  await row.getByText(meta.description, { exact: true }).waitFor()
-  await detail.locator('img[src^="data:image/"]:not([data-plugin-rows] *)').first().waitFor()
-  assert.equal(await detail.locator('[data-memory-manager]').count(), 0)
-  const dialog = await openSettings(page)
-  const settingsNav = dialog.getByRole('navigation')
-  const memory = settingsNav.getByRole('button', { name: lang === 'zh' ? '记忆' : 'Memory', exact: true })
-  await memory.click()
-  assert.equal(await memory.getAttribute('aria-current'), 'true')
-  assert.equal(await page.getByRole('dialog').count(), 1)
-  const manager = dialog.locator('.dpm-settings')
-  await manager.waitFor()
-  await settingsNav.getByRole('button', { name: /^(General|通用设置)$/ }).click()
-  await manager.waitFor({ state: 'detached' })
-  await memory.click()
-  const master = manager.getByRole('switch', { name: t('settings.enable') })
-  const pane = manager.getByRole('region', { name: t('records'), exact: true })
-  const scope = pane.getByRole('combobox', { name: t('scope') })
-  const all = scope.getByRole('option', { name: t('scope.all'), exact: true })
-  const global = scope.getByRole('option', { name: t('scope.global'), exact: true })
-  const repoScope = scope.getByRole('option', { name: /repo$/ })
-  const docsScope = scope.getByRole('option', { name: /docs$/ })
-  const selectScope = async option => scope.selectOption(await option.getAttribute('value'))
-  const search = pane.getByRole('searchbox', { name: t('search') })
-  const globalRows = pane.getByRole('region', { name: t('scope.global'), exact: true })
-  const projectRows = pane.getByRole('region', { name: t('scope.project'), exact: true })
-  const releaseRule = projectRows.locator('.dpm-row-toggle .dpm-text').filter({ hasText: '列出包名与版本' })
-  const docsOnly = projectRows.locator('.dpm-row-toggle .dpm-text').filter({ hasText: docsRule })
-  const rows = pane.locator('[data-memory-rule]')
-  const record = action => rows.filter({ has: page.locator('.dpm-row-toggle .dpm-text').filter({ hasText: action }) })
-  async function expectScope(row, project) {
-    const label = row.locator('[data-memory-scope]')
-    await label.waitFor()
-    assert.equal(await label.getAttribute('data-memory-scope'), project ? 'project' : 'profile')
-    assert.equal(await label.innerText(), project ? t('scope.rowProject', { name: project }) : t('scope.rowGlobal'))
-  }
-  function manageRequest(op, id) {
-    return page.waitForRequest(request => {
-      if (!request.url().endsWith('/api/project-memory-ui/manage')) return false
-      const payload = request.postDataJSON()?.payload
-      return payload?.op === op && payload.args?.id === id
-    })
-  }
-  assert.equal(await pane.getByRole('heading', { name: t('records'), exact: true }).count(), 0)
-  const toolbar = pane.locator('.dpm-records-toolbar')
-  await toolbar.getByRole('searchbox', { name: t('search') }).waitFor()
-  await toolbar.getByRole('combobox', { name: t('scope') }).waitFor()
-  assert.equal(await pane.getByRole('switch').count(), 0, 'the profile setting sits outside the records filter')
-  assert.ok(await master.isChecked(), 'memory starts enabled')
-  assert.equal(await pane.getByRole('combobox').count(), 1, 'All has one scope picker')
-  const nameRow = globalRows.locator('[data-memory-rule]').filter({ hasText: displayName })
-  await record(displayName).getByRole('button', { name: nameStatement, exact: true }).waitFor()
-  const recordsCard = pane.locator('.dpm-records-card')
-  assert.equal(await recordsCard.locator('.dpm-records-toolbar').count(), 1)
-  await assertMatchingFrames(manager)
-  const count = (key, n) => toolbar.locator('[data-memory-count]').and(toolbar.getByText(t(key, { count: n }), { exact: true }))
-  assert.equal(await scope.inputValue(), 'all', 'opening the manager includes global memory and every visible project')
-  await count('records.savedCount', 5).waitFor()
-  const ids = await recordsCard.locator('[data-memory-rule]').evaluateAll(elements => elements.map(row => row.dataset.memoryRule))
-  assert.equal(ids.length, 5)
-  assert.equal(new Set(ids).size, 5, 'multiple sessions per root must not duplicate project or global rows')
-  for (const [title, project] of [[displayName], ['使用简体中文'], ['列出包名与版本', 'repo'], ['记录所有未决问题', 'repo'], [docsRule, 'docs']])
-    await expectScope(record(title), project)
-  await screenshot(dialog, 'memory-settings')
-  await search.fill('记录')
-  await count('records.foundMany', 2).waitFor()
-  await expectScope(record('记录所有未决问题'), 'repo')
-  await expectScope(record(docsRule), 'docs')
-  assert.equal(await rows.count(), 2)
-  await search.fill(displayName)
-  await count('records.foundOne', 1).waitFor()
-  await expectScope(record(displayName))
-  await search.fill('Zzxqnohit90301')
-  await count('records.foundMany', 0).waitFor()
-  await pane.getByText(t('empty.results'), {exact:true}).waitFor()
-  await toolbar.getByRole('button', {name:t('search.clear')}).click()
-  await count('records.savedCount', 5).waitFor()
-  if (mode === 'web') {
-    const method = '**/api/project-memory-ui/manage'
-    const repoRoot = await repoScope.getAttribute('value')
-    const docsRoot = await docsScope.getAttribute('value')
-    // Reproduce one session moving projects between discovery and its scoped search.
-    async function changeProject(route) {
-      const packet = route.request().postDataJSON()
-      const payload = packet.payload
-      if (payload.op !== 'search' || payload.scope !== 'project' || payload.expectedContext.root !== repoRoot)
-        return route.continue()
-      const expectedContext = { ...payload.expectedContext, root: docsRoot }
-      await route.continue({ postData: JSON.stringify({ ...packet, payload: { ...payload, expectedContext } }) })
-    }
-    const failed = pane.getByRole('alert').filter({ hasText: 'repo' })
-    await page.route(method, changeProject)
-    try {
-      await search.fill('记录')
-      await failed.waitFor()
-      await expectScope(record(docsRule), 'docs')
-      assert.equal(await record('记录所有未决问题').count(), 0)
-      assert.equal(await toolbar.locator('[data-memory-count]').innerText(), '', 'a partial search has no final total')
-    } finally { await page.unroute(method, changeProject) }
-    await failed.getByRole('button', { name: t('reload') }).click()
-    await count('records.foundMany', 2).waitFor()
-    await expectScope(record('记录所有未决问题'), 'repo')
-    await toolbar.getByRole('button', {name:t('search.clear')}).click()
-  }
-  await selectScope(global)
-  await count('records.savedCount', 2).waitFor()
-  await expectScope(nameRow)
-  await nameRow.locator('.dpm-meta').filter({ hasText: t('pinned') }).waitFor()
-  assert.ok(await recordsCard.getByRole('region', {name:t('scope.global'), exact:true}).isVisible(),
-    'scope, search and results belong to the same records card')
-  assert.equal(await globalRows.getByRole('heading').count(), 0, 'the toolbar is the only saved-list heading')
-  await assertHeaderActions(nameRow)
-  assert.equal(await rowToggle(nameRow).getAttribute('aria-expanded'), 'false')
-  assert.equal(await nameRow.locator('[data-memory-usage]:visible').count(), 0)
-  await screenshot(dialog, 'memory-settings-global')
-  await rowToggle(nameRow).press('Enter')
-  const usage = nameRow.locator('[data-memory-usage]')
-  await usage.waitFor()
-  await expectRowSource(nameRow)
-  const usageSummary = usage.locator(':scope > summary')
-  await usageSummary.waitFor()
-  assert.ok((await usageSummary.innerText()).includes(t('signals.details')))
-  assert.equal(await usage.locator('code').isVisible(), false)
-  const { DatabaseSync } = require('node:sqlite')
-  const db = new DatabaseSync(join(dshHome, 'profiles', mode, 'memory-bond/memory.sqlite'), { readOnly: true })
+}
+
+// Use the installed package's file format in the throwaway profile. The real
+// background extractor waits for two minutes of inactivity before writing.
+async function verifyLibrary(moduleRoot, profile, { sessionId, workspaceId, archiveSessionId, archiveWorkspaceId }) {
+  const { State } = require(join(moduleRoot, 'dist/state.js'))
+  const { ActivityLog } = require(join(moduleRoot, 'dist/activity.js'))
+  const { Files } = require(join(moduleRoot, 'dist/files.js'))
+  const { Projects } = require(join(moduleRoot, 'dist/domain.js'))
+  const state = new State(profile)
   try {
-    const counts = db.prepare(`SELECT count(*) AS delivered, sum(expanded) AS opened, max(last_delivered) AS last
-      FROM deliveries JOIN heads USING(domain,id,rev) WHERE id=?`).get(await nameRow.getAttribute('data-memory-rule'))
-    assert.ok(counts.delivered > 0, 'the recalled name reached the model in the standing index')
-    assert.equal(counts.opened, 0)
-    const key = counts.delivered === 1 ? 'signals.delivered.one' : 'signals.delivered.many'
-    await usageSummary.getByText(t(key, {count:counts.delivered}), {exact:true}).waitFor()
-    await usageSummary.press('Enter')
-    await usage.locator('code').waitFor()
-    assert.match(await usage.locator('code').innerText(), /@\d+$/)
-    await usage.getByText(t('signals.opened'), {exact:true}).waitFor()
-    await usage.getByText(t('signals.count.many', {count:counts.opened}), {exact:true}).waitFor()
-    const date = await page.evaluate(({ time, language }) => new Date(time).toLocaleDateString(language),
-      { time: counts.last, language: t('language') })
-    await usage.getByText(date, {exact:true}).waitFor()
-  } finally { db.close() }
-  await usageSummary.blur()
-  await verifyNarrowSettings(manager, nameRow)
-  await screenshot(nameRow, 'memory-settings-usage-expanded')
-  await usageSummary.press('Space')
-  await usage.locator('code').waitFor({state:'hidden'})
-  await screenshot(dialog, 'memory-settings-expanded')
-  const more = moreActions(nameRow)
-  await assertHeaderActions(nameRow)
-  const height = await nameRow.evaluate(row => row.getBoundingClientRect().height)
-  await more.press('Enter')
-  const actions = nameRow.getByRole('menu')
-  const enabledItems = actions.getByRole('menuitem', { disabled:false })
-  await enabledItems.first().and(nameRow.locator(':focus')).waitFor()
-  assert.deepEqual(await actions.getByRole('menuitem').allTextContents(),
-    ['edit', 'switchOnDemand', 'scope.limitToProject', 'withdraw'].map(key => t(key)))
-  assert.equal(await actions.getByRole('separator').count(), 1)
-  assert.equal(await nameRow.evaluate(row => row.getBoundingClientRect().height), height, 'menu overlays the row')
-  assert.ok(await actions.evaluate(menu => {
-    const box = menu.getBoundingClientRect()
-    return box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight
-  }), 'all menu actions remain within the viewport')
-  await page.keyboard.press('ArrowDown')
-  await enabledItems.nth(1).and(nameRow.locator(':focus')).waitFor()
-  await screenshot(dialog, 'memory-settings-actions')
-  await page.keyboard.press('Escape')
-  await actions.waitFor({ state:'hidden' })
-  assert.ok(await more.evaluate(node => document.activeElement === node))
-  await chooseRowAction(nameRow, 'scope.limitToProject')
-  const scopeConfirmation = nameRow.locator('.dpm-row-confirm')
-  await scopeConfirmation.getByRole('button', { name: t('scope.limitToProject') }).waitFor()
-  await scopeConfirmation.getByRole('button', { name: t('cancel') }).click()
-  await more.and(nameRow.locator(':focus')).waitFor()
-  await more.press('ArrowDown')
-  await actions.getByRole('menuitem', {name:t('edit'), exact:true}).and(nameRow.locator(':focus')).waitFor()
-  await page.keyboard.press('Enter')
-  const editor = nameRow.getByLabel(t('content'))
-  await editor.and(nameRow.locator(':focus')).waitFor()
-  assert.equal(await editor.inputValue(), nameStatement, 'the field starts with the complete saved memory')
-  await editor.fill('Unsaved draft')
-  await nameRow.getByRole('button', {name:t('cancel'), exact:true}).click()
-  await more.and(nameRow.locator(':focus')).waitFor()
-  assert.equal(await rowToggle(nameRow).getAttribute('aria-expanded'), 'true')
-  assert.equal(await rowToggle(nameRow).getAttribute('aria-label'), nameStatement)
-  assert.equal(await nameRow.getByText('Unsaved draft', {exact:true}).count(), 0)
-  await more.click()
-  await page.keyboard.press('Escape')
-  await more.and(nameRow.locator(':focus')).waitFor()
-  await actions.waitFor({ state:'hidden' })
-  await rowToggle(nameRow).press('Space')
-  await usage.waitFor({state:'hidden'})
-  await more.press('Enter')
-  await actions.getByRole('menuitem', {name:t('edit'), exact:true}).press('Enter')
-  await editor.and(nameRow.locator(':focus')).waitFor()
-  await nameRow.getByRole('button', {name:t('cancel'), exact:true}).click()
-  await more.and(nameRow.locator(':focus')).waitFor()
-  assert.equal(await rowToggle(nameRow).getAttribute('aria-expanded'), 'false',
-    'canceling an edit started from a folded row restores the folded row')
-  await search.fill(displayName)
-  await count('records.foundOne', 1).waitFor()
-  await search.fill('Zzxqnohit90301')
-  await count('records.foundMany', 0).waitFor()
-  await pane.getByText(t('empty.results'), {exact:true}).waitFor()
-  await toolbar.getByRole('button', {name:t('search.clear')}).click()
-  await count('records.savedCount', 2).waitFor()
-  const consolidation = manager.getByRole('switch', { name: t('consolidation.title') })
-  assert.equal(await consolidation.isChecked(), false, 'cross-session review is opt-in')
-  assert.equal(await manager.getByRole('spinbutton', { name: /整理.*预算/ }).count(), 0)
-  const settingWrites = []
-  const recordWrite = request => {
-    const match = request.url().match(/\/api\/project-memory-ui\/(set-memory-enabled|set-consolidation)$/)
-    if (match) settingWrites.push([match[1], request.postDataJSON().payload.enabled])
-  }
-  page.on('request', recordWrite)
-  const settingRow = name => manager.locator('.dpm-setting-row').filter({ has: page.getByRole('switch', { name, exact: true }) })
-  const reviewRow = settingRow(t('consolidation.title'))
-  async function changeReview(activate, enabled) {
-    const response = page.waitForResponse(res => res.url().endsWith('/api/project-memory-ui/set-consolidation'))
-    await activate()
-    assert.equal((await response).request().postDataJSON().payload.enabled, enabled)
-    await manager.getByRole('switch', { name: t('consolidation.title'), checked: enabled, disabled: false }).waitFor()
-  }
-  // Only the switch itself can write a preference. Its caption and surrounding
-  // padding remain selectable and inert even when the switch is enabled.
-  for (const row of [settingRow(t('settings.enable')), reviewRow]) {
-    for (const target of ['.dpm-setting-title', '.dpm-setting-desc']) {
-      await row.locator(target).click()
-      assert.equal(await master.isChecked(), true)
-      assert.equal(await consolidation.isChecked(), false)
+    const files = new Files(state)
+    const projects = new Projects(state)
+    const project = projects.resolve(repo).id
+    const archiveProject = projects.resolve(archive).id
+    const source = seq => ({ sessionId, start: seq, end: seq, time: Date.now() - seq * 3600000,
+      origin: 'user', provider: 'ui-offline' })
+    const title = copy('默认用中文回复，先给结论，再说明理由。', 'Reply in English by default. Start with the conclusion, then explain why.')
+    const personal = '- ' + title
+    const revised = copy('每次给出一个可操作的建议。', 'Give one actionable recommendation.')
+    const candidate = copy('可能偏好周报按主题分组', 'May prefer weekly reports grouped by topic')
+    const evidence = copy('本周的进展按主题分组吧。', 'Group this week’s updates by topic.')
+    const topic = copy('Git 提交规范', 'Git commit conventions')
+    const note = copy('预览环境使用独立域名。', 'Use a separate domain for previews.')
+    const edited = copy('预览环境只允许团队访问。', 'Restrict previews to team members.')
+    const recent = copy('提交信息的签名规范', 'Signing commit messages')
+    const older = copy('旧页面迁移', 'Page migration')
+    files.publish(files.view('global'), personal)
+    const signature = copy('提交时附上用户签名', 'Add the author’s signature to commits')
+    const latest = files.append(project, 'session', source(2), recent + '\n\n' + signature)
+    files.publish(files.view(project), signature)
+    const savedNote = files.append(project, 'note', source(4), signature)
+    const summary = [
+      '## ' + topic,
+      copy('- 每次提交都要在提交信息末尾附上用户签名。\n- 正文和签名之间留一个空行。',
+        '- Sign every commit at the end of the message.\n- Leave a blank line before the signature.'),
+      '```\n' + copy('修复文章列表的分页问题\n\nSigned-off-by: <姓名> <邮箱>',
+        'Fix pagination in the article list\n\nSigned-off-by: <name> <email>') + '\n```',
+    ].join('\n\n')
+    files.publish(files.view(project), summary)
+    const activity = new ActivityLog({ state, writable: () => true })
+    activity.record(() => ({ kind: 'extract', scope: project, started: Date.now() - 60000,
+      sources: [latest.source], turns: 3, summaries: 1 }))
+    activity.record(() => ({ kind: 'organize', scope: project, started: Date.now() - 1000,
+      sources: [latest.source], summaries: 1, notes: 1, changed: true }))
+    // Exercise real server pagination without changing the example conversation or search results.
+    const archived = copy('归档文档', 'Archived document')
+    for (let i = 1; i <= 31; i++) {
+      files.append(archiveProject, 'session', { ...source(i), sessionId: archiveSessionId, project: archiveProject },
+        archived + ' ' + String(i).padStart(2, '0'))
     }
-    await row.click({ position: { x: 4, y: 8 } })
-    assert.equal(await master.isChecked(), true)
-    assert.equal(await consolidation.isChecked(), false)
-  }
-  assert.deepEqual(settingWrites, [], 'clicking copy or blank space must not issue a setting write')
-  await changeReview(() => consolidation.click(), true)
-  await reviewRow.locator('.dpm-setting-note').click()
-  assert.ok(await consolidation.isChecked())
-  await changeReview(() => consolidation.click(), false)
-  await master.focus()
-  await page.keyboard.press('Tab')
-  assert.ok(await consolidation.evaluate(input => document.activeElement === input))
-  await changeReview(() => page.keyboard.press('Space'), true)
-  await settingsNav.getByRole('button', { name: /^(General|通用设置)$/ }).click()
-  await memory.click()
-  await manager.getByRole('switch', { name: t('consolidation.title'), checked: true, disabled: false }).waitFor()
-  await count('records.savedCount', 5).waitFor()
-  await screenshot(dialog, 'memory-settings-enabled')
-  const reviewTrack = reviewRow.locator('.dpm-switch-track')
-  const thumbPosition = track => getComputedStyle(track, '::after').insetInlineStart
-  const enabledPosition = await reviewTrack.evaluate(thumbPosition)
-  await master.click()
-  await manager.getByRole('switch', { name: t('consolidation.title'), checked: true, disabled: true }).waitFor()
-  await manager.getByRole('switch', { name: t('settings.enable'), checked: false, disabled: false }).waitFor()
-  assert.equal(await reviewTrack.evaluate(thumbPosition), enabledPosition, 'pausing memory keeps the review thumb in place')
-  assert.ok(await consolidation.evaluate(input => matchMedia('(forced-colors: active)').matches ||
-    getComputedStyle(input).opacity === '0'), 'the disabled native checkbox must not show through the switch track')
-  await screenshot(manager.locator('.dpm-settings-group[data-page=memory]'), 'memory-settings-paused')
-  await settingsNav.getByRole('button', { name: /^(General|通用设置)$/ }).click()
-  await manager.waitFor({ state: 'detached' })
-  await memory.click()
-  await manager.getByRole('switch', { name: t('consolidation.title'), checked: true, disabled: true }).waitFor()
-  await reviewRow.locator('.dpm-setting-title').click({ force: true })
-  await master.focus()
-  await page.keyboard.press('Tab')
-  assert.ok(await consolidation.evaluate(input => document.activeElement !== input))
-  await master.press('Space')
-  await manager.getByRole('switch', { name: t('consolidation.title'), checked: true, disabled: false }).waitFor()
-  await changeReview(() => consolidation.click(), false)
-  page.off('request', recordWrite)
-  assert.deepEqual(settingWrites, [
-    ['set-consolidation', true], ['set-consolidation', false], ['set-consolidation', true],
-    ['set-memory-enabled', false], ['set-memory-enabled', true], ['set-consolidation', false],
-  ], 'one request per activation and none from the disabled review setting')
-  if (mode === 'web') await verifyInterruptedSwitch(page, manager)
-  assert.equal(await scope.inputValue(), 'all')
-  await count('records.savedCount', 5).waitFor()
-  const customPicker = await scope.evaluate(select => getComputedStyle(select).appearance === 'base-select')
-  if (customPicker) {
-    const flatTrigger = select => [select, select.querySelector('button')].every(element => {
-      const style = getComputedStyle(element)
-      return style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.boxShadow === 'none'
-    })
-    await search.click()
-    await scope.hover()
-    assert.ok(await scope.evaluate(flatTrigger), 'the scope trigger stays transparent on hover')
-    await screenshot(toolbar, 'memory-settings-scope-hover')
-    await search.hover()
-    const openPicker = scope.and(pane.locator('select:open'))
-    await scope.press('Space')
-    await openPicker.waitFor()
-    assert.ok(await openPicker.evaluate(flatTrigger), 'the open menu casts a shadow independently of the trigger')
-    const group = openPicker.locator('optgroup')
-    assert.equal(await group.getAttribute('label'), t('scope.project'))
-    assert.equal(await group.locator('legend').innerText(), t('scope.project'))
-    assert.deepEqual(await group.getByRole('option').allTextContents(), ['docs', 'repo'])
-    assert.deepEqual(await openPicker.locator('hr').evaluateAll(dividers => dividers.map(divider => [
-      divider.previousElementSibling?.value, divider.nextElementSibling?.value,
-    ])), [['all', '']], 'the single divider separates All memories from the two scopes')
-    const [globalLeft, headingLeft, projectLeft] = await openPicker.evaluate(select =>
-      ['option[value=""]', 'legend', 'optgroup option'].map(selector => {
-        const label = select.querySelector(selector)
-        const range = document.createRange()
-        range.selectNodeContents(document.createTreeWalker(label, NodeFilter.SHOW_TEXT).nextNode())
-        return range.getBoundingClientRect().left
-      }))
-    assert.ok(Math.abs(globalLeft - headingLeft) <= 1, 'the two scope labels align')
-    assert.ok(projectLeft >= headingLeft + 8, 'project names are inset beneath their heading')
-    await screenshot(dialog, 'memory-settings-scopes')
+    const completed = files.append(archiveProject, 'session', { ...source(32), sessionId: archiveSessionId,
+      project: archiveProject }, archived + ' 32')
+    files.publish(files.view(archiveProject), '# ' + archived, { archive: new Map([[completed.path, 'history']]) })
+
+    const library = hub().locator('.mb-shelf')
+    const paper = library.locator('.mb-paper')
+    const folders = library.locator('.mb-folders')
+    const search = hub().locator('.mb-explorer .mb-search input')
+    const control = hubControl
+    const fileActions = new Set(['context', 'history', 'viewAll', 'source', 'locate', 'forget', 'discard'])
+    async function click(key) {
+      if (fileActions.has(key)) await expand(paper.locator('[data-memory="more"]:visible'))
+      await control(key).click()
+    }
+    const shown = text => paper.getByText(text).filter({ visible: true }).first().waitFor()
+    const workspace = control('workspace').filter({ hasText: 'bblog' })
+    const branch = folders.locator('[data-branch="' + workspaceId + '"]')
+    const summaryFile = branch.locator('[data-memory="summary"]')
+    const sessionFolder = branch.locator('[data-memory="folder"][data-kind="session"]')
+    const notesFolder = branch.locator('[data-memory="folder"][data-kind="notes"]')
+    const sessionFile = branch.locator('[data-memory="file"]').filter({ hasText: recent })
+    const entries = control('entry')
+    const reference = control('reference').filter({ hasText: recent })
+    const detail = paper.locator('.mb-detail')
+    async function checkSessionDetail() {
+      await detail.getByText(recent, { exact: false }).first().waitFor()
+      assert.equal(await control('edit').count(), 0, 'Session summaries are read only')
+      const info = detail.locator('[data-memory="file-info"]')
+      await info.locator('[data-memory="copy-path"]').waitFor()
+      const path = info.locator('[data-memory="path"]')
+      const full = await path.getAttribute('title')
+      assert.ok(full.endsWith(latest.path))
+      await expand(path)
+      assert.equal(await info.locator('.mb-full-path').innerText(), full, 'File details reveal the complete path')
+      await screenshot(library, 'session-detail')
+      await click('back')
+      await detail.waitFor({ state: 'hidden' })
+    }
+    async function confirm(action) {
+      await click(action)
+      await click('confirm')
+      await control('confirm').waitFor({ state: 'hidden' })
+    }
+    async function edit(value) {
+      await click('edit')
+      const editor = paper.locator('.mb-editor textarea')
+      await editor.fill(value)
+      await workspace.click()
+      await library.locator('.mb-edit-warning').waitFor()
+      assert.equal(await editor.inputValue(), value, 'Changing files cannot discard a draft')
+      await click('settings')
+      await returnToLibrary()
+      assert.equal(await editor.inputValue(), value, 'Switching modes preserves unsaved memory edits')
+      await click('save')
+      await editor.waitFor({ state: 'hidden' })
+      await shown(value)
+    }
+    // The independent management panel is available even with Bond turned off.
+    await openHub()
+    await shown(topic)
+    await hubControl('search-all').click()
+    const command = hub().locator('.mb-command input')
+    await command.fill(recent)
+    await hubControl('hit').filter({ hasText: recent }).first().waitFor()
+    await screenshot(page, 'global-search')
+    await command.press('Enter')
+    await checkSessionDetail()
+    await summaryFile.click()
+    await shown(topic)
+    await shown('Signed-off-by:')
+    await paper.locator('.mb-summary .mb-toolbar [data-memory="path"]').filter({ hasText: 'SUMMARY.md' }).waitFor()
+    assert.equal(await paper.locator('.mb-recent, .mb-summary-heading').count(), 0)
+    assert.equal(await settingsDialog().count(), 0)
+    assert.equal(await workspace.getAttribute('aria-expanded'), 'true')
+    assert.ok(await workspace.getAttribute('aria-current'))
+    await summaryFile.filter({ hasText: 'SUMMARY.md' }).waitFor()
+    assert.ok(await branch.evaluate(el => {
+      const toggle = el.querySelector('[data-memory=expand]').getBoundingClientRect()
+      const label = el.querySelector('[data-memory=workspace]').getBoundingClientRect()
+      return Math.abs(toggle.y - label.y) < 2 && label.width > 100
+    }), 'The disclosure arrow and workspace name share one line')
+    await sessionFolder.filter({ hasText: '1' }).waitFor()
+    await notesFolder.filter({ hasText: '1' }).waitFor()
+    assert.equal(await entries.count(), 0, 'The file view only renders its Markdown')
+    await control('personal').waitFor()
+    assert.ok(await library.evaluate(node => node.clientWidth > 730), 'Wide panel has room for the project list')
+    const [treeBox, pageBox] = await Promise.all([folders.boundingBox(), paper.boundingBox()])
+    assert.ok(treeBox.width > 160 && treeBox.x + treeBox.width <= pageBox.x + 1, 'Tree and document sit side by side')
+    await screenshot(hub(), 'hub')
+    await screenshot(page, 'hub-full')
+    await screenshot(page, 'library')
+    await click('viewAll')
+    await shown(signature)
+    await shown(recent)
+    assert.equal(await entries.count(), 2)
+    await click('back')
+    await click('edit')
+    const editor = paper.locator('.mb-editor textarea')
+    assert.equal(await editor.inputValue(), summary, 'Editing starts with the Markdown source')
+    await editor.fill(revised)
+    await click('overview')
+    await control('overview-scope').first().click()
+    await control('overview-page').getByText(t('journal.editing')).waitFor()
+    await returnToLibrary()
+    assert.equal(await editor.inputValue(), revised, 'Workspace shortcuts cannot replace a hidden draft')
+    await click('cancel')
+    await shown(topic)
+    assert.equal(files.view(project).summary, summary)
+    assert.deepEqual(await library.locator('.mb-hub-modes button').evaluateAll(buttons => buttons.map(b => b.dataset.memory)),
+      ['overview', 'library', 'activity', 'usage'])
+    await click('activity')
+    await control('activity-days').selectOption('30')
+    await control('activity-source').selectOption('memory')
+    const journal = control('activity-entry')
+    await journal.nth(1).waitFor()
+    const marks = await journal.locator('.mb-journal-node svg').evaluateAll(nodes => nodes.map(n => n.innerHTML))
+    assert.equal(marks.length, 2)
+    assert.equal(marks[0], marks[1], 'All memory activities share the system icon')
+    await screenshot(hub(), 'activity-memory')
+    for (const enabled of [false, true]) {
+      await click('activity-enabled')
+      await until(() => state.get('activityEnabled', true) === enabled, 'recording switch')
+      await control('activity-enabled').and(page.locator(enabled ? ':checked' : ':not(:checked)')).waitFor()
+      assert.equal(await journal.count(), 2, 'The switch does not remove existing records')
+    }
+    await journal.and(page.locator('[data-kind=extract]')).click()
+    await click('activity-library')
+    await checkSessionDetail()
+    await summaryFile.click()
+    await shown(topic)
+    // Include idle days in this throwaway profile without inventing model calls.
+    state.set('usageSince', '2000-01-01')
+    await click('usage')
+    await control('usage-project').waitFor()
+    assert.equal(await control('usage-7').getAttribute('aria-pressed'), 'true')
+    assert.equal(await library.locator('.mb-paper:visible, .mb-settings:visible, .mb-folders:visible').count(), 0)
+    for (const name of ['usage-memory', 'usage-bond']) {
+      assert.ok((await control(name).locator('h3').innerText()).includes(t('usage.days7')))
+      await control(name).locator('strong').waitFor()
+    }
+    const days = library.locator('.mb-use-day')
+    assert.equal(await days.count(), 7)
+    const ring = library.locator('.mb-use-donut')
+    const chartBox = await ring.boundingBox()
+    const tableBox = await library.locator('.mb-use-table').boundingBox()
+    assert.ok(chartBox.x + chartBox.width <= tableBox.x, 'The purpose chart sits to the left of the table')
+    await page.mouse.move(chartBox.x + chartBox.width * .9, chartBox.y + chartBox.height / 2)
+    await control('usage-project').and(page.locator('[data-highlight=true]')).waitFor()
+    await page.mouse.down()
+    await page.mouse.up()
+    await control('usage-drawer').getByText(t('usage.project'), { exact: true }).waitFor()
+    await click('usage-close')
+    assert.ok((await control('usage-compaction').boundingBox()).height < 100,
+      'An empty category keeps its request count below the label')
+    await click('usage-bond')
+    assert.equal(await control('usage-bond').getAttribute('aria-pressed'), 'true')
+    await click('usage-sum')
+    await days.first().click()
+    await click('usage-clear-day')
+    await click('usage-by-day')
+    assert.equal(await ring.count(), 0)
+    assert.equal(await library.locator('[data-memory^="usage-date-"]').count(), 7)
+    await click('usage-by-purpose')
+    await library.locator('.mb-usage-scroll').evaluate(node => { node.scrollTop = 0 })
+    await screenshot(hub(), 'usage')
+    const usageDrawer = control('usage-drawer')
+    await click('usage-project')
+    await usageDrawer.waitFor()
+    assert.match(await usageDrawer.textContent(), /10,000/)
+    assert.match(await usageDrawer.textContent(), /bblog/)
+    await screenshot(page, 'usage-project')
     await page.keyboard.press('Escape')
-    await openPicker.waitFor({ state: 'hidden' })
-    assert.ok(await scope.evaluate(select => document.activeElement === select))
-    assert.ok(await scope.evaluate(select => select.matches(':focus-visible') && parseFloat(getComputedStyle(select).outlineWidth) > 0),
-      'keyboard focus on the trigger remains visible')
-    assert.equal(await scope.inputValue(), 'all', 'Escape preserves the selected scope')
-  }
-  await page.keyboard.press('ControlOrMeta+k')
-  assert.ok(await search.evaluate(input => document.activeElement === input))
-  if (customPicker) {
-    await scope.press('Space')
-    await page.keyboard.press('ArrowDown')
-    await page.keyboard.press('ArrowDown')
-    await page.keyboard.press('Enter')
-    assert.equal(await scope.inputValue(), await docsScope.getAttribute('value'),
-      'keyboard navigation skips the divider and project heading')
-  } else await selectScope(docsScope)
-  await docsOnly.waitFor()
-  await count('records.savedCount', 1).waitFor()
-  await expectScope(record(docsRule), 'docs')
-  await verifyProjectSource(projectRows)
-  await selectScope(repoScope)
-  await releaseRule.waitFor()
-  if (mode === 'web') await verifyLiveLanguageSwitch(page, manager, await repoScope.getAttribute('value'))
-  assert.equal(await repoScope.count(), 1, 'multiple sessions in this project share one option')
-  assert.equal(await all.count(), 1)
-  assert.equal(await scope.getByRole('option', { name: /notes/ }).count(), 0)
-  assert.equal(await dialog.getByRole('button', { name: '切换项目' }).count(), 0)
-  assert.equal(await globalRows.count(), 0)
-  assert.equal(await docsOnly.count(), 0)
-  const writableId = await useProjectSession(/Memory review example/)
-  await count('records.savedCount', 2).waitFor()
-  await expectScope(record('列出包名与版本'), 'repo')
-  await selectScope(all)
-  await count('records.savedCount', 5).waitFor()
-  const aggregateProject = record('列出包名与版本')
-  const projectId = await aggregateProject.getAttribute('data-memory-rule')
-  await setRowOpen(aggregateProject)
-  assert.match(await rowToggle(aggregateProject).textContent(), /release/iu)
-  assert.equal(await aggregateProject.locator('.dpm-detail-fields').getByText('release', {exact:true}).count(), 0)
-  await moreActions(aggregateProject).click()
-  const projectMenu = aggregateProject.getByRole('menu')
-  await projectMenu.waitFor()
-  assert.deepEqual(await projectMenu.getByRole('menuitem').allTextContents(),
-    ['edit', 'switchOnDemand', 'withdraw'].map(key => t(key)))
-  await page.keyboard.press('Escape')
-  await projectMenu.waitFor({ state:'hidden' })
-  await selectScope(docsScope)
-  await docsOnly.waitFor()
-  assert.equal(await releaseRule.count(), 0)
-  assert.equal(await globalRows.count(), 0)
-  await selectScope(global)
-  await globalRows.waitFor()
-  assert.equal(await scope.inputValue(), await global.getAttribute('value'))
-  settingWrites.length = 0
-  page.on('request', recordWrite)
-  const settingWrite = page.waitForResponse(res => res.url().endsWith('/api/project-memory-ui/set-memory-enabled'))
-  await master.click()
-  assert.deepEqual((await settingWrite).request().postDataJSON().payload, { enabled: false })
-  await manager.getByRole('switch', { name: t('settings.enable'), checked: false }).waitFor()
-  await manager.getByRole('switch', { name: t('consolidation.title'), checked: false, disabled: true }).waitFor()
-  await reviewRow.locator('.dpm-setting-title').click({ force: true })
-  await selectScope(repoScope)
-  await releaseRule.waitFor()
-  assert.equal(await master.isChecked(), false)
-  await settingsNav.getByRole('button', { name: /^(General|通用设置)$/ }).click()
-  await manager.waitFor({ state: 'detached' })
-  await memory.click()
-  await manager.getByRole('switch', { name: t('settings.enable'), checked: false }).waitFor()
-  await manager.getByRole('switch', { name: t('consolidation.title'), checked: false, disabled: true }).waitFor()
-  await count('records.savedCount', 5).waitFor()
-  await selectScope(global)
-  await globalRows.waitFor()
-  assert.equal(await projectRows.count(), 0)
-  assert.equal(await pane.getByText('项目会话', { exact: true }).count(), 0)
-  await search.fill(displayName)
-  await setRowOpen(nameRow)
-  await expectRowSource(nameRow)
-  await screenshot(nameRow, 'memory-settings-global-source')
-  await chooseRowAction(nameRow, 'switchOnDemand')
-  await dialog.getByText(t('notice.usage'), { exact: true }).waitFor()
-  await nameRow.locator('.dpm-meta').filter({ hasText: t('usage.onDemand') }).waitFor()
-  await setRowOpen(nameRow)
-  await usage.getByText(t('signals.empty'), {exact:true}).waitFor()
-  await chooseRowAction(nameRow, 'switchProactive')
-  await nameRow.locator('.dpm-meta').filter({ hasText: t('usage.proactive') }).waitFor()
-  await selectScope(repoScope)
-  await search.fill('')
-  await releaseRule.waitFor()
-  assert.equal(await globalRows.count(), 0)
-  const searchReply = page.waitForResponse(res => res.url().endsWith('/api/project-memory-ui/manage') &&
-    res.request().postDataJSON()?.payload?.args?.query === '什么名字')
-  await search.fill('什么名字')
-  await searchReply
-  await pane.locator('[data-memory-rule], .dpm-empty').first().waitFor()
-  assert.equal(await globalRows.count(), 0)
-  await search.fill('')
-  await releaseRule.waitFor()
-  async function useProjectSession(title) {
-    const picker = pane.getByRole('combobox', { name: t('scope.session') })
-    const id = await picker.getByRole('option', { name: title }).getAttribute('value')
-    await picker.selectOption(id)
-    return id
-  }
-  const readOnlyId = await useProjectSession(/Read-only memory example/)
-  const projectRule = projectRows.locator('[data-memory-rule]').filter({ hasText: '列出包名与版本' })
-  await pane.getByText(t('scope.readOnlyNotice'), { exact: true }).waitFor()
-  assert.equal(await pane.locator('[data-project-memory-mode]:disabled').count(), 3)
-  await setRowOpen(projectRule)
-  await projectRule.locator('[data-memory-usage]').waitFor()
-  await projectRule.locator('[data-memory-usage] > summary').waitFor()
-  assert.equal(await moreActions(projectRule).count(), 0)
-  assert.equal(await projectRule.getByRole('button', {name:t('edit'), exact:true}).count(), 0)
-  assert.ok(await master.isEnabled(), 'choosing a read-only session only affects its records')
-  await setRowOpen(projectRule, false)
-  await selectScope(all)
-  await count('records.savedCount', 5).waitFor()
-  const source = manageRequest('source', projectId)
-  await setRowOpen(aggregateProject)
-  const sourcePayload = (await source).postDataJSON().payload
-  assert.equal(sourcePayload.sessionId, readOnlyId, 'All uses the selected read-only project session to read its source')
-  assert.equal(sourcePayload.scope, 'project')
-  assert.equal(sourcePayload.expectedContext.root, await repoScope.getAttribute('value'))
-  await aggregateProject.locator('[data-memory-usage] > summary').waitFor()
-  assert.equal(await moreActions(aggregateProject).count(), 0)
-  for (const title of [docsRule, displayName]) {
-    const writable = record(title)
-    await setRowOpen(writable)
-    await moreActions(writable).waitFor()
-  }
-  await selectScope(global)
-  await globalRows.waitFor()
-  assert.equal(await pane.getByRole('combobox', { name: t('scope.session') }).count(), 0)
-  await search.fill(displayName)
-  await setRowOpen(nameRow)
-  await expectRowSource(nameRow)
-  await chooseRowAction(nameRow, 'edit')
-  const saveEdit = nameRow.getByRole('button', {name:t('saveEdit'), exact:true})
-  assert.ok(await saveEdit.isDisabled(), 'unchanged content cannot be submitted')
-  const revised = '称呼用户为 秋岚'
-  await nameRow.getByLabel(t('content')).fill(revised)
-  await saveEdit.click()
-  const editToast = dialog.getByText(t('notice.revise'), { exact: true })
-  await editToast.waitFor()
-  if (lang === 'zh') assert.doesNotMatch(await editToast.innerText(), /[。，,.]$/u)
-  await screenshot(editToast, 'memory-settings-edit-toast')
-  await search.fill('秋岚')
-  const renamed = dialog.locator('[data-memory-rule]').filter({ hasText: '秋岚' })
-  await setRowOpen(renamed)
-  assert.equal(await rowToggle(renamed).getAttribute('aria-label'), revised)
-  await chooseRowAction(renamed, 'edit')
-  assert.equal(await renamed.getByLabel(t('content')).inputValue(), revised)
-  assert.ok(await renamed.getByRole('button', { name: t('saveEdit') }).isDisabled())
-  await renamed.getByRole('button', { name: t('cancel') }).click()
-  const editedSource = renamed.locator('.dpm-source')
-  await editedSource.getByText(t('source.manualEdit'), { exact: false }).waitFor()
-  assert.equal(await renamed.getByText(nameMessage, {exact:true}).count(), 0)
-  await expectConversationLink(editedSource)
-  assert.equal(await editedSource.getByText(revised, { exact: true }).count(), 0)
-  const history = renamed.locator('[data-memory-usage]')
-  await history.locator(':scope > summary').click()
-  const firstVersion = history.locator('[data-memory-source-rev="1"]')
-  const collapsedQuote = firstVersion.locator('details:not([open]) > summary')
-  await firstVersion.waitFor()
-  if (await collapsedQuote.count()) await collapsedQuote.click()
-  const historyLink = await expectConversationLink(firstVersion)
-  await screenshot(renamed, 'memory-settings-global-history')
-  await historyLink.click()
-  await dialog.waitFor({state:'detached'})
-  await page.locator('[data-conversation-session]:visible [data-chat-turn="1"] [data-message-bubble]')
-    .getByText(nameMessage, {exact:true}).waitFor()
-  await openSettings(page)
-  await memory.click()
-  await selectScope(global)
-  await search.fill('秋岚')
-  await setRowOpen(renamed)
-  await chooseRowAction(renamed, 'withdraw')
-  await renamed.getByText(t('withdraw.global'), {exact:true}).waitFor()
-  await editedSource.getByText(t('source.manualEdit'), {exact:false}).waitFor()
-  await screenshot(renamed, 'memory-settings-confirm-withdraw')
-  await renamed.getByRole('button', {name:t('cancel'), exact:true}).click()
-  await editedSource.getByText(t('source.manualEdit'), {exact:false}).waitFor()
-  await chooseRowAction(renamed, 'withdraw')
-  await renamed.getByRole('button', { name: t('withdraw.confirm') }).click()
-  await renamed.waitFor({ state: 'detached' })
-  await dialog.getByText(t('notice.forget'), { exact: true }).waitFor()
-  await search.fill('简体中文')
-  const language = globalRows.locator('[data-memory-rule]').filter({ hasText: '简体中文' })
-  await setRowOpen(language)
-  await expectRowSource(language)
-  await setRowOpen(language, false)
-  const profile = join(dshHome, 'profiles', mode)
-  const testStore = new MemoryStore(profile)
-  try {
-    const domain = 'profile:personal'
-    const id = await language.getAttribute('data-memory-rule')
-    const rule = testStore.read(domain, id)
-    assert.equal(rule.user_quote, preferenceMessage)
-    testStore.maintenance.backup(domain)
-    const evidence = new DatabaseSync(join(profile, 'memory-bond/memory.sqlite'))
-    try {
-      evidence.prepare("UPDATE evidence SET source=json_set(source,'$.sessionId',?) WHERE domain=? AND id=? AND rev=?")
-        .run('missing-ui-fixture-session', domain, id, rule.rev)
-    } finally { evidence.close() }
-    await setRowOpen(language)
-    const excerpt = await expectRetainedExcerpt(language.locator('.dpm-source'))
-    const clear = () => testStore.clearQuote(domain, id, rule.rev, 'fixture-maintenance')
-    if (mode === 'web') {
-      // Clear after the excerpt button is pressed, before the real host serves its recheck.
-      const routePattern = '**/api/project-memory-ui/manage'
-      let intercepted = false
-      const clearBeforeRead = route => {
-        if (!intercepted && sourceRequest(route.request(), id)) { clear(); intercepted = true }
-        return route.continue()
-      }
-      await page.route(routePattern, clearBeforeRead)
-      try {
-        const reply = page.waitForResponse(response => sourceRequest(response.request(), id))
-        await excerpt.click()
-        const result = (await (await reply).json()).result.value.result
-        assert.ok(intercepted)
-        assert.equal(result.quote, '')
-        assert.equal(result.source, undefined)
-      } finally { await page.unroute(routePattern, clearBeforeRead) }
-    } else {
-      clear()
-      await setRowOpen(language, false)
-      await setRowOpen(language)
+    await usageDrawer.waitFor({ state: 'hidden' })
+    await click('usage-1')
+    assert.equal(await control('usage-1').getAttribute('aria-pressed'), 'true')
+    await days.first().waitFor({ state: 'detached' })
+    assert.ok((await control('usage-bond').locator('h3').innerText()).includes(t('usage.today')))
+    for (const key of ['usage-help', 'usage-project']) {
+      await click(key)
+      await usageDrawer.waitFor()
+      await click('usage-close')
+      await usageDrawer.waitFor({ state: 'hidden' })
+      assert.equal(await control('usage-1').getAttribute('aria-pressed'), 'true')
     }
-    assert.equal(testStore.read(domain, id).action, rule.action)
-  } finally { testStore.close() }
-  const cleared = language.locator('.dpm-source')
-  await cleared.getByText(t('source.none'), {exact:true}).waitFor()
-  assert.equal(await cleared.locator('button, blockquote').count(), 0)
-  assert.equal(await cleared.getByText(preferenceMessage, {exact:true}).count(), 0)
-  const guidance = join(repo, 'AGENTS.md')
-  await selectScope(repoScope)
-  await useProjectSession(/Memory review example/)
-  await setRowOpen(projectRule)
-  await moreActions(projectRule).click()
-  await projectRule.getByRole('menuitem', {name:t('edit'), disabled:false, exact:true}).waitFor()
-  await page.keyboard.press('Escape')
-  await moreActions(projectRule).and(projectRule.locator(':focus')).waitFor()
-  writeFileSync(guidance, readFileSync(guidance, 'utf8') + '\n本机测试的默认格式已更新。\n')
-  await search.fill(t('reason.stale_guidance'))
-  const invalid = dialog.getByRole('region', { name: t('section.inactive') })
-  await invalid.locator('.dpm-meta').filter({hasText:t('reason.stale_guidance')}).first().waitFor()
-  assert.equal(await invalid.locator('[data-invalid-memory]').count(), 2)
-  assert.ok(!(await dialog.innerText()).includes('列出包名与版本'))
-  assert.ok(!(await dialog.innerText()).includes('记录所有未决问题'))
-  await selectScope(all)
-  await pane.locator('[data-invalid-memory]').nth(1).waitFor()
-  assert.equal(await pane.locator('[data-invalid-memory]').count(), 2)
-  for (const row of await pane.locator('[data-invalid-memory]').all()) await expectScope(row, 'repo')
-  await selectScope(global)
-  await search.fill('')
-  await globalRows.waitFor()
-  assert.equal(await invalid.count(), 0)
-  await selectScope(all)
-  const stale = invalid.locator('[data-invalid-memory]').first()
-  const staleId = await stale.getAttribute('data-invalid-memory')
-  await assertHeaderActions(stale)
-  assert.equal(await stale.locator('blockquote:visible').count(), 0)
-  const sourceRequests = []
-  const watchSource = request => {
-    if (!request.url().endsWith('/api/project-memory-ui/manage')) return
-    const payload = request.postDataJSON()?.payload
-    if (payload?.op === 'source' && payload.args?.id === staleId) sourceRequests.push(request)
-  }
-  page.on('request', watchSource)
-  await setRowOpen(stale)
-  assert.equal(await stale.getByRole('button', {name:t('edit'), exact:true}).count(), 0)
-  assert.equal(await stale.locator('blockquote:visible').count(), 0, 'the invalid project row cannot reveal its original quote')
-  await moreActions(stale).click()
-  assert.equal(await stale.getByRole('menuitem').count(), 1)
-  await stale.getByRole('menuitem', {name:t('withdraw'), exact:true}).click()
-  await stale.getByRole('button', {name:t('cancel'), exact:true}).click()
-  assert.equal(await rowToggle(stale).getAttribute('aria-expanded'), 'true')
-  await chooseRowAction(stale, 'withdraw')
-  const withdrawal = manageRequest('forget', staleId)
-  await stale.getByRole('button', { name: t('withdraw.confirm') }).click()
-  const payload = (await withdrawal).postDataJSON().payload
-  assert.equal(payload.sessionId, writableId, 'All must edit the owning project through its selected session')
-  assert.equal(payload.scope, 'project')
-  assert.equal(payload.expectedContext.root, await repoScope.getAttribute('value'))
-  page.off('request', watchSource)
-  assert.equal(sourceRequests.length, 0, 'withheld records cannot trigger a normal source lookup')
-  await dialog.locator('[data-invalid-memory="' + staleId + '"]').waitFor({ state: 'detached' })
-  await master.click()
-  await manager.getByRole('switch', { name: t('settings.enable'), checked: true }).waitFor()
-  await manager.getByRole('switch', { name: t('consolidation.title'), checked: false, disabled: false }).waitFor()
-  page.off('request', recordWrite)
-  assert.deepEqual(settingWrites, [['set-memory-enabled', false], ['set-memory-enabled', true]],
-    'changing memory and clicking its disabled child leaves the off review preference untouched')
-  await scope.focus()
-  await page.keyboard.press('Escape')
-  await dialog.waitFor({ state: 'detached' })
-}
+    await click('usage-7')
+    await returnToLibrary()
+    await click('context')
+    await shown(topic)
+    await shown(title)
+    const contextLink = scope => paper.locator('[data-memory="context-source"][data-scope="' + scope + '"]')
+    await contextLink('global').filter({ hasText: 'global/SUMMARY.md' }).waitFor()
+    await contextLink('project').filter({ hasText: 'SUMMARY.md' }).waitFor()
+    await screenshot(library, 'library-context')
+    await screenshot(page, 'preview-full')
+    const available = control('available')
+    assert.equal(await available.evaluate(node => node.open), false)
+    await available.locator('summary').click()
+    assert.equal(await available.evaluate(node => node.open), true)
+    await click('back')
+    await shown(topic)
+    await control('more').waitFor()
+    await verifySettings(workspaceId, archiveWorkspaceId)
+    await shown(topic)
 
-// Fork one memory in two profiles so choosing an incoming version changes a real record.
-async function backupConflictFixture(profile, password) {
-  const local = new MemoryStore(profile)
-  const remote = new MemoryStore(join(temp, 'other-computer'))
-  const domain = resolveDomain(profile, repo).id
-  const source = {storeId:'ui-backup', sessionId:'ui-backup', origin:'manual'}
-  let sequence = 0
-  function write(db, key, action, ref) {
-    const seq = ++sequence
-    const item = {action, when:'', exceptions:'', user_quote:'', paths:[], conflicts_with_repo_guidance:false}
-    return db.commitManual(key, source.sessionId, {...source, seq, turnId:String(seq)}, item, ref).entries[0]
-  }
-  try {
-    const rule = write(local, domain, '发布前运行项目测试')
-    write(local, domain, '更新桌面版时同步更新发布记录')
-    write(local, 'profile:personal', '优先使用简体中文')
-    remote.portable.apply('remote-project', local.portable.exportProject(domain, false, repo), 'setup')
-    write(local, domain, '发布前运行桌面端测试', rule)
-    const incoming = '发布前运行桌面端和移动端测试'
-    write(remote, 'remote-project', incoming, rule)
-    write(remote, 'remote-project', '用 pnpm 安装依赖')
-    const data = remote.portable.exportProject('remote-project')
-    const projects = [{projectId:data.projectId, name:basename(repo), data}]
-    const bytes = await encryptPortablePackage({version:1, createdAt:Date.now(), projects}, password)
-    return {bytes, id:rule.id, domain, incoming}
+    // Add pending material, citations and an invalid file to this same isolated store.
+    files.append('global', 'candidate', { ...source(1), project }, candidate + '\n\n> ' + evidence, false)
+    files.publish(files.view('global'), personal)
+    const previousSession = files.append(project, 'session', source(3), older)
+    const map = copy('记忆地图', 'Memory map')
+    files.publish(files.view(project), [
+      summary, '## ' + map,
+      '- `' + latest.path + '`' + copy(' · 检查提交签名。', ' · Check commit signatures.') +
+        '\n- [' + older + '](' + previousSession.path + ')' + copy(' · 核对需要保留的旧链接。', ' · Links to preserve.'),
+    ].join('\n\n'))
+    files.edit(project, files.view(project).version, savedNote.path, note)
+    const invalid = 'notes/missing-source.md'
+    writeFileSync(join(state.directory, 'projects', project, invalid), 'Missing source metadata')
+    await click('context')
+    await shown(note)
+    assert.equal(await paper.getByText(candidate).count(), 0)
+    await contextLink('global').click()
+    await control('learning').waitFor()
+    await click('context')
+    await contextLink('project').click()
+    await reference.waitFor()
+    await click('context')
+    await contextLink('global').click()
+    await shown(title)
+    await control('learning').waitFor()
+    assert.ok(await control('personal').getAttribute('aria-current'))
+    await edit(revised)
+    assert.equal(files.view('global').summary, revised)
+    await click('history')
+    await shown(title)
+    await shown(revised)
+    await screenshot(library, 'library-history')
+    await confirm('restore')
+    await paper.getByText(revised).waitFor({ state: 'hidden' })
+    await shown(title)
+    assert.equal(files.view('global').summary, personal)
+    await click('learning')
+    await control('entry').filter({ hasText: candidate }).click()
+    await shown(evidence)
+    await confirm('discard')
+    await until(() => !files.view('global').entries.length, 'candidate removal')
+    await control('learning').waitFor({ state: 'hidden' })
+    assert.deepEqual(files.ranges('global'), [])
+
+    if (mode === 'web') {
+      const previous = page.viewportSize()
+      await page.setViewportSize({ width: 470, height: 740 })
+      await click('overview')
+      await narrow('.mb-overview', 'overview-narrow', 235)
+      await returnToLibrary()
+      await control('explorer').waitFor()
+      await narrow('.mb-hub', 'hub-narrow', 300)
+      await narrow('.mb-paper', 'library-narrow', 235)
+      await click('explorer')
+      await workspace.waitFor()
+      await screenshot(hub(), 'explorer-narrow')
+      await workspace.click()
+      await shown(topic)
+      await reference.waitFor()
+      await narrow('.mb-paper', 'library-project-narrow', 235)
+      await click('explorer')
+      await search.fill(recent)
+      await search.press('Enter')
+      await paper.getByRole('heading', { name: t('results', { query: recent }) }).waitFor()
+      await entries.filter({ hasText: recent }).waitFor()
+      assert.equal(await entries.count(), 1)
+      await narrow('.mb-paper', 'search-narrow', 235)
+      await click('activity')
+      await control('activity-source').selectOption('all')
+      await journal.first().click()
+      await control('activity-detail').waitFor()
+      await narrow('.mb-journal-scroll', 'activity-narrow', 235)
+      await click('activity-close')
+      await click('usage')
+      await control('usage-project').waitFor()
+      await narrow('.mb-usage-scroll', 'usage-narrow', 235)
+      await click('settings')
+      await settingsTab('workspaces')
+      await control('project-scopes').waitFor()
+      await narrow('.mb-prefs-scroll', 'permissions-narrow', 235)
+      await settingsTab('general')
+      await narrow('.mb-hub', 'settings-narrow', 300)
+      await settingsTab('appearance')
+      await control('avatar-inkdot').waitFor()
+      await narrow('.mb-hub', 'appearance-narrow', 300)
+      assert.ok(await library.locator('.mb-prefs-scroll').evaluate(node => node.scrollWidth <= node.clientWidth + 1),
+        'The narrow appearance page fits without horizontal scrolling')
+      await returnToLibrary()
+      await entries.filter({ hasText: recent }).waitFor()
+      await click('explorer')
+      await click('personal')
+      await shown(title)
+      await page.setViewportSize(previous)
+      await control('explorer').waitFor({ state: 'hidden' })
+    }
+    await control('workspace').filter({ hasText: 'dsh-memory' }).click()
+    await shown(archived)
+    await click('viewAll')
+    await entries.filter({ hasText: archived + ' 30' }).waitFor()
+    assert.equal(await entries.count(), 30)
+    assert.equal(await control('prevPage').isDisabled(), true)
+    const offset = await paper.evaluate(node => {
+      node.scrollTop = 300
+      return node.scrollTop
+    })
+    assert.ok(offset > 0, 'The archive overflows the reading pane')
+    await click('settings')
+    await control('tab-workspaces').waitFor()
+    await returnToLibrary()
+    assert.equal(await paper.evaluate(node => node.scrollTop), offset, 'Reading position survives a settings visit')
+    await click('nextPage')
+    await entries.filter({ hasText: archived + ' 31' }).waitFor()
+    assert.equal(await entries.count(), 1)
+    assert.equal(await control('nextPage').isDisabled(), true)
+    await click('prevPage')
+    await entries.filter({ hasText: archived + ' 01' }).waitFor()
+    await click('archive')
+    await entries.filter({ hasText: completed.body }).getByText(t('archived'), { exact: true }).waitFor()
+    assert.equal(await entries.count(), 1)
+    await expand(folders.locator('[data-kind="archive"]'))
+    await folders.getByText(completed.body, { exact: true }).waitFor()
+    await workspace.click()
+    await shown(topic)
+    await reference.waitFor()
+    assert.equal(await control('reference').count(), 2)
+    assert.ok(!(await library.innerText()).includes(latest.path))
+    await screenshot(library, 'library-project')
+    const skipped = control('skipped')
+    const skippedPath = skipped.getByText(invalid, { exact: false })
+    assert.equal(await skippedPath.isVisible(), false, 'Skipped paths start collapsed')
+    await skipped.locator('summary').click()
+    await skippedPath.waitFor()
+    await skipped.locator('summary').click()
+    await skippedPath.waitFor({ state: 'hidden' })
+    await reference.click()
+    await checkSessionDetail()
+    await reference.waitFor()
+
+    await click('viewAll')
+    await control('origin').waitFor()
+    await entries.filter({ hasText: note }).waitFor()
+    assert.equal(await entries.count(), 3)
+    await entries.filter({ hasText: note }).getByText(t('unprocessed')).waitFor()
+    await entries.filter({ hasText: recent }).getByText(t('processed')).waitFor()
+    for (const [index, text] of [recent, older, note].entries()) {
+      assert.ok((await entries.nth(index).innerText()).includes(text), 'Records are listed newest first')
+    }
+    await screenshot(library, 'library-records')
+    await control('origin').selectOption('bond')
+    await shown(t('noResults'))
+    assert.equal(await entries.count(), 0)
+    await control('origin').selectOption('chat')
+    await entries.filter({ hasText: note }).waitFor()
+    assert.equal(await entries.count(), 3)
+    await click('session')
+    await entries.filter({ hasText: note }).waitFor({ state: 'hidden' })
+    await entries.filter({ hasText: older }).waitFor()
+    assert.equal(await entries.count(), 2)
+    await control('origin').selectOption('all')
+    await click('all')
+    await entries.filter({ hasText: note }).waitFor()
+    assert.equal(await entries.count(), 3)
+    await entries.filter({ hasText: recent }).click()
+    await click('locate')
+    await reference.waitFor()
+    assert.ok(await reference.evaluate(node => document.activeElement === node))
+
+    await expand(sessionFolder)
+    await sessionFile.waitFor()
+    assert.equal(await sessionFile.getAttribute('title'), latest.path)
+    await expand(notesFolder)
+    const noteFile = branch.locator('[data-memory="file"]').filter({ hasText: note })
+    await noteFile.waitFor()
+    assert.equal(await noteFile.getAttribute('title'), savedNote.path)
+    await screenshot(library, 'library-files')
+    await expand(sessionFolder, false)
+    await sessionFile.waitFor({ state: 'hidden' })
+    await expand(sessionFolder)
+    await sessionFile.click()
+    await detail.waitFor()
+    assert.equal(await sessionFile.getAttribute('aria-current'), 'page')
+    await click('settings')
+    await returnToLibrary()
+    assert.equal(await sessionFolder.getAttribute('aria-expanded'), 'true')
+    assert.equal(await notesFolder.getAttribute('aria-expanded'), 'true')
+    assert.equal(await sessionFile.getAttribute('aria-current'), 'page')
+    await checkSessionDetail()
+    await sessionFile.waitFor()
+    await noteFile.click()
+    await detail.getByText(note).waitFor()
+    await summaryFile.click()
+    await reference.waitFor()
+    await search.fill(topic)
+    await control('found-summary').click()
+    await reference.waitFor()
+    assert.equal(await search.inputValue(), '')
+    await click('viewAll')
+    await click('note')
+    await entries.filter({ hasText: note }).waitFor()
+    assert.equal(await entries.count(), 1)
+    await control('entry').filter({ hasText: note }).click()
+    await edit(edited)
+    await confirm('forget')
+    await until(() => !files.pending(project) && files.ranges(project).length, 'project note cleanup')
+    assert.deepEqual(files.view(project, true).entries.map(e => e.kind), ['session', 'session'])
+    assert.deepEqual(files.snapshots(project), [])
+    // The offline organizer echoes its input. Once a source is forgotten the
+    // old summary must be withdrawn, not reused for the search test.
+    await summaryFile.click()
+    await shown(t('blankSummary'))
+    assert.equal(files.view(project).summary, '')
+    await click('viewAll')
+    await click('session')
+    await entries.filter({ hasText: older }).waitFor()
+    await screenshot(library, 'library-sessions')
+    await click('all')
+    await search.fill(recent)
+    await paper.getByRole('heading', { name: t('results', { query: recent }) }).waitFor()
+    await control('origin').waitFor()
+    await entries.filter({ hasText: older }).waitFor({ state: 'hidden' })
+    await entries.filter({ hasText: recent }).waitFor()
+    assert.equal(await entries.count(), 1)
+    await screenshot(library, 'library-search')
+    await click('settings')
+    await returnToLibrary()
+    assert.equal(await search.inputValue(), recent)
+    assert.equal(await entries.count(), 1)
+    await entries.filter({ hasText: recent }).click()
+    await click('source')
+    await hub().waitFor({ state: 'hidden' })
+    await page.locator('[data-chat-turn]').getByText('UI fixture completed.', { exact: true }).first().waitFor()
+    assert.equal(await page.locator('.mb-receipt:visible').count(), 0)
+    // Search finds two sessions. Reading one in full must not add a third row.
+    writeFileSync(lookup, latest.path)
+    const checked = await answerTail('Checked recent work.')
+    const sources = await expandReceipt(checked, 2, 'receipt')
+    await sources.filter({ hasText: older }).getByText(t('searchHit'), { exact: false }).waitFor()
+    await sources.filter({ hasText: recent }).getByText(t('readBody'), { exact: false }).waitFor()
+    await sources.filter({ hasText: recent }).click()
+    await shown(recent)
+    // Returning to the same answer must not revive a forgotten source.
+    await confirm('forget')
+    await until(() => !files.pending(project) && files.view(project).entries.length === 1, 'receipt source cleanup')
+    await control('entry').filter({ hasText: older }).click()
+    await click('source')
+    await hub().waitFor({ state: 'hidden' })
+    await page.locator('[data-chat-turn]').getByText('Checked recent work.', { exact: true }).first().waitFor()
+    const remaining = await expandReceipt(checked, 1, 'receipt-after-forget', true)
+    assert.equal(await remaining.filter({ hasText: recent }).count(), 0)
+    await remaining.filter({ hasText: older }).waitFor()
+
+    // A model-initiated correction on a direct self-report also gets a receipt.
+    const body = copy('用户希望被称为林岚。', 'The user goes by Rowan.')
+    const prompt = copy('我叫林岚。', 'My name is Rowan.')
+    const answer = copy('好的，林岚。', 'Thanks, Rowan.')
+    writeFileSync(correct, JSON.stringify({ prompt, body, answer }))
+    const corrected = await answerTail(answer)
+    await corrected.locator('[data-memory="receipt"]').filter({ hasText: t('receiptCorrected') }).waitFor()
+    const saved = await expandReceipt(corrected, 1, 'receipt-corrected')
+    await saved.click()
+    await library.locator('.mb-detail').getByText(body, { exact: false }).waitFor()
+    assert.ok(await control('personal').getAttribute('aria-current'))
+    assert.ok((await detail.locator('[data-memory="path"]').getAttribute('title')).includes('/global/notes/'))
+    await control('edit').waitFor()
+    await backFromHub()
+    await corrected.locator('[data-memory="receipt"]').waitFor()
+    const heartbeat = Object.entries(state.get('bondSchedules', {})).find(([, row]) => row.type === 'heartbeat')
+    assert.ok(heartbeat, 'Enabling Bond registers its recurring check')
+    return { personalTitle: title, ordinaryNote: body, heartbeatId: heartbeat[0] }
   } finally {
-    local.close()
-    remote.close()
+    state.close()
   }
 }
 
-// Exercise the same file download, password check and two-phase import a user sees.
-async function verifyBackupSettings(page) {
-  const password = 'round-trip-UI'
-  const profile = join(dshHome, 'profiles', mode)
-  const conflict = backupOnly && await backupConflictFixture(profile, password)
-  if (backupOnly) {
-    await promptInNewSession(page, 'Open the archive checkout.', 'UI fixture completed.', 'Non-Git notes')
-    await promptInNewSession(page, docsRule, 'UI fixture completed.', 'Docs project')
+async function verifySettings(workspaceId, archiveWorkspaceId) {
+  const panel = hub()
+  const settings = panel.locator('.mb-settings')
+  const toggle = name => settings.getByRole('switch', { name, exact: true })
+  const checkbox = (name, id) => settings.locator(
+    'label[data-workspace="' + id + '"] input[type=checkbox][data-memory="' + name + '"]:visible')
+  async function change(target, value) {
+    const control = typeof target === 'string' ? toggle(target) : target
+    await control.waitFor()
+    if (await control.isChecked() !== value) await control.click()
+    await control.and(settings.locator(value ? ':checked' : ':not(:checked)')).waitFor()
   }
-  const dialog = await openMemorySettings(page)
-  const launch = dialog.getByRole('button', {name:t('backup.title'), exact:true})
-  await launch.waitFor()
-  if (backupOnly) {
-    const rows = dialog.locator('.dpm-settings-group[data-page=memory] .dpm-setting-row')
-    await rows.nth(3).waitFor()
-    assert.deepEqual(await rows.locator('.dpm-setting-title').allInnerTexts(),
-      [t('settings.enable'), t('consolidation.title'), t('semantic.title'), t('backup.title')])
-    const semanticRow = rows.nth(2)
-    assert.ok(['off', 'indexing', 'ready'].includes(
-      await semanticRow.locator('.dpm-setting-value').getAttribute('data-semantic-state')),
-      'the semantic row reports one of its known states')
-    const [first, second, third, fourth] = await rows.evaluateAll(nodes => nodes.map(node => {
-      const bounds = node.getBoundingClientRect()
-      return {left:bounds.left, right:bounds.right, top:bounds.top, bottom:bounds.bottom,
-        textLeft:node.querySelector('.dpm-setting-title').getBoundingClientRect().left,
-        padding:getComputedStyle(node).padding}
-    }))
-    for (const row of [second, third, fourth]) {
-      assert.equal(row.left, first.left)
-      assert.equal(row.right, first.right)
-      assert.equal(row.textLeft, first.textLeft)
-      assert.equal(row.padding, first.padding)
+  async function save(key) {
+    const submit = hubControl(key)
+    await submit.click()
+    await submit.waitFor({ state: 'hidden' })
+  }
+  await hubControl('settings').click()
+  await expectSettings('workspaces')
+  const project = checkbox('project', workspaceId)
+  const otherProject = checkbox('project', archiveWorkspaceId)
+  const grant = checkbox('workspace-grant', workspaceId)
+  const otherGrant = checkbox('workspace-grant', archiveWorkspaceId)
+  await hubControl('project-scopes').waitFor()
+  assert.equal(await project.isChecked(), true)
+  assert.equal(await grant.isDisabled(), true, 'A disabled assistant cannot use a workspace grant')
+  await settingsTab('general')
+  assert.equal(await toggle(t('enabled')).isChecked(), true)
+  assert.equal(await toggle(t('bondEnabled')).isChecked(), false)
+  await change(t('journal.record'), false)
+  await change(t('enabled'), false)
+  await settingsTab('workspaces')
+  assert.equal(await project.isDisabled(), true)
+  assert.equal(await project.isChecked(), true, 'Pausing memory keeps the per-project preference')
+  await settingsTab('general')
+  assert.equal(await toggle(t('journal.record')).isChecked(), false, 'The log switch is independent of memory')
+  await change(t('journal.record'), true)
+  assert.equal(await toggle(t('enabled')).isChecked(), false)
+  await change(t('enabled'), true)
+  await settingsTab('workspaces')
+  assert.equal(await project.isEnabled(), true)
+  const details = settings.getByRole('button', { name: t('scopeDetails', { name: 'bblog' }), exact: true })
+  await expand(details)
+  await settings.locator('.mb-project-details').filter({ hasText: /bblog/ }).waitFor()
+  await expand(details, false)
+  await change(project, false)
+  assert.equal(await otherProject.isChecked(), true, 'Project memory is scoped to one workspace')
+  await change(project, true)
+  await screenshot(panel, 'memory-settings')
+  await settingsTab('models')
+  await hubControl('memoryModel').selectOption({ label: 'ui-offline / fixture' })
+  assert.equal(await toggle(t('cross')).isChecked(), false)
+  await save('save-memory')
+  assert.equal(await hubControl('bondModel').count(), 0)
+  await settingsTab('general')
+  assert.equal(await toggle(t('bondEnabled')).isChecked(), false)
+  await change(t('bondEnabled'), true)
+  await hubControl('quiet').waitFor()
+  await hubControl('bondEnabled').click()
+  await hubControl('confirm-disable-bond').click()
+  await hubControl('quiet').waitFor({ state: 'hidden' })
+  assert.equal(await toggle(t('bondEnabled')).isChecked(), false)
+  assert.equal(await toggle(t('enabled')).isChecked(), true, 'Closing Bond leaves memory enabled')
+  await change(t('bondEnabled'), true)
+  await settingsTab('workspaces')
+  assert.equal(await grant.isEnabled(), true)
+  assert.equal(await grant.isChecked(), true, 'Restarting Bond preserves the default workspace grants')
+  assert.equal(await otherGrant.isChecked(), true)
+  await change(otherGrant, false)
+  assert.equal(await grant.isChecked(), true, 'Revoking access affects only the selected workspace')
+  assert.equal(await otherProject.isChecked(), true, 'Revoking Bond access leaves project memory enabled')
+  await change(project, false)
+  assert.equal(await grant.isChecked(), true, 'Project memory does not revoke assistant access')
+  await change(project, true)
+  await screenshot(panel, 'workspace-permissions')
+  await settingsTab('general')
+  await hubControl('bondEnabled').click()
+  await hubControl('confirm-disable-bond').waitFor()
+  await hubControl('cancel-disable-bond').click()
+  await hubControl('confirm-disable-bond').waitFor({ state: 'hidden' })
+  assert.equal(await toggle(t('bondEnabled')).isChecked(), true)
+  await returnToLibrary()
+  await panel.locator('.mb-summary').waitFor()
+  await hubControl('settings').click()
+  await expectSettings('general')
+  assert.equal(await hubControl('open-chat').count(), 1, 'First-time setup offers one way to start chatting')
+  assert.equal(await hubControl('quiet').getAttribute('aria-expanded'), 'false')
+  await screenshot(panel, 'bond-settings')
+  await screenshot(page, 'settings-full')
+  assert.equal(await settings.locator('[data-memory="attention"]').count(), 0)
+  await settingsTab('workspaces')
+  assert.equal(await grant.isChecked(), true, 'Workspace access survives navigation')
+  assert.equal(await otherGrant.isChecked(), false, 'Workspace revocation survives navigation')
+  await settingsTab('apps')
+  const github = settings.locator('[data-connector="github"] [data-memory="connector-grant"]')
+  await github.waitFor()
+  assert.equal(await github.isChecked(), false)
+  await github.click()
+  await github.and(settings.locator(':checked')).waitFor()
+  await settings.locator('[data-connector="github"] [data-status=background]').waitFor()
+  await screenshot(panel, 'bond-connectors')
+  await settingsTab('general')
+  await settingsTab('apps')
+  await github.and(settings.locator(':checked')).waitFor()
+  await github.click()
+  await github.and(settings.locator(':not(:checked)')).waitFor()
+  await settingsTab('appearance')
+  const choose = async id => {
+    const button = hubControl('avatar-' + id)
+    await button.click()
+    await button.and(settings.locator('[aria-pressed=true]')).waitFor()
+  }
+  const demo = settings.locator('.mb-avatar-demo')
+  const portrait = demo.locator('[data-variant=portrait] img')
+  const pet = demo.locator('[data-variant=pet] img')
+  async function pair(id, mood, { distinct = true, petMood = mood } = {}) {
+    const clip = state => settings.locator(`[data-avatar="${id}"][data-mood="${state}"]`)
+    await Promise.all([portrait.and(clip(mood)).waitFor(), pet.and(clip(petMood)).waitFor()])
+    const [head, body] = await demo.locator('img').evaluateAll(images =>
+      Promise.all(images.map(async img => { await img.decode(); return img.src })))
+    assert.equal(head !== body, distinct, 'Preview uses the correct pair of images')
+  }
+  await pair('inkdot', 'idle')
+  assert.equal(await hubControl('avatar-logo').count(), 0)
+  if (nativePet) {
+    await toggle(t('desktopPet')).waitFor()
+    assert.equal(await toggle(t('desktopPet')).isChecked(), false)
+    // Only the throwaway renderer changes palettes. The system appearance
+    // stays untouched, so sending the OS preference here would fail.
+    const theme = () => page.evaluate(() => document.documentElement.style.colorScheme)
+    const scheme = await theme()
+    const petRequest = op => page.waitForRequest(request => request.url().endsWith('/api/memory-bond/pet') &&
+      request.method() === 'POST' && request.postDataJSON().payload.op === op)
+    const [setup] = await Promise.all([petRequest('set'), change(t('desktopPet'), true)])
+    assert.equal(setup.postDataJSON().payload.theme, scheme)
+    for (const colorScheme of [scheme === 'dark' ? 'light' : 'dark', scheme]) {
+      const [update] = await Promise.all([petRequest('theme'), page.emulateMedia({ colorScheme })])
+      assert.equal(await theme(), colorScheme)
+      assert.equal(update.postDataJSON().payload.theme, colorScheme)
     }
-    assert.ok(first.bottom <= second.top + 1 && second.bottom <= third.top + 1 && third.bottom <= fourth.top + 1)
-    const review = dialog.locator('[data-memory-card]').filter({hasText:t('scope.rowProject', {name:'work/atlas-desktop'})}).first()
-    await review.waitFor()
-    assert.ok(await review.evaluate(card => card.scrollWidth <= card.clientWidth + 1 &&
-      card.getBoundingClientRect().right <= card.closest('.dpm-records-card').getBoundingClientRect().right),
-      'The shortened project label and review must fit inside the records frame')
-    await assertMonochrome(launch)
-    await screenshot(dialog, 'memory-overview')
-    if (mode === 'web') {
-      try {
-        await page.emulateMedia({colorScheme:'dark'})
-        await assertMonochrome(launch)
-        await screenshot(dialog, 'memory-overview-dark')
-      } finally {
-        await page.emulateMedia({colorScheme:null})
-      }
+    await expand(hubControl('pet-preferences'))
+    await hubControl('pet-nickname').fill(nickname)
+    await hubControl('pet-style').selectOption('gentle')
+    await change(t('pet.follow'), true)
+    await change(t('pet.clickThrough'), true)
+    const size = hubControl('pet-size')
+    const previousSize = await size.inputValue()
+    const previousWidth = Number(await pet.getAttribute('width'))
+    await size.press('End')
+    assert.ok(Number(await pet.getAttribute('width')) > previousWidth, 'The preview immediately reflects the size draft')
+    await settingsTab('general')
+    await settingsTab('appearance')
+    assert.equal(await size.inputValue(), await size.getAttribute('max'))
+    assert.equal(await hubControl('pet-nickname').inputValue(), nickname)
+    assert.equal(await launcher().getAttribute('aria-label'), t('bondTitle'), 'Draft names stay in settings')
+    await size.fill(previousSize)
+    await save('pet-save')
+    await launcher().getByText(nickname, { exact: true }).waitFor()
+    await screenshot(settings.locator('.mb-pet-details'), 'pet-settings')
+    await settingsTab('general')
+    await settingsTab('appearance')
+    assert.equal(await hubControl('pet-preferences').getAttribute('aria-expanded'), 'true')
+    assert.equal(await hubControl('pet-nickname').inputValue(), nickname)
+    assert.equal(await hubControl('pet-style').inputValue(), 'gentle')
+    assert.equal(await toggle(t('pet.follow')).isChecked(), true)
+    await hubControl('pet-nickname').fill('   ')
+    await save('pet-save')
+    await launcher().getByText(t('bondTitle'), { exact: true }).waitFor()
+    await hubControl('pet-nickname').fill(nickname)
+    await change(t('pet.clickThrough'), false)
+    await save('pet-save')
+    await launcher().getByText(nickname, { exact: true }).waitFor()
+    await expand(hubControl('pet-preferences'), false)
+    await hubControl('pet-reset').click()
+    await toggle(t('desktopPet')).and(settings.locator(':enabled')).waitFor()
+    console.log('Verified native pet startup, light and dark themes, preferences, click-through recovery and reset')
+  } else assert.equal(await toggle(t('desktopPet')).count(), 0)
+  await hubControl('avatar-demo').selectOption('thinking')
+  await pair('inkdot', 'thinking')
+  if (nativePet) {
+    await change(t('pet.motion'), false)
+    await save('pet-save')
+    await pair('inkdot', 'thinking', { petMood: 'still' })
+    await change(t('pet.motion'), true)
+    await save('pet-save')
+    await pair('inkdot', 'thinking')
+  }
+  await change(t('avatarMotion'), false)
+  await pair('inkdot', 'still', { petMood: nativePet ? 'idle' : 'still' })
+  await change(t('avatarMotion'), true)
+  await launcher().locator('[data-avatar=inkdot]').waitFor()
+  await hubControl('avatar-manage').click()
+  await hubControl('avatar-import').waitFor()
+  const file = settings.locator('input[data-memory=avatar-file]')
+  const spec = { schemaVersion: 1, id: 'local-test', author: 'Tester', license: 'MIT',
+    name: { zh: '本地头像', en: 'Local test' }, portrait: { idle: 'idle.png' }, pet: { idle: 'idle.png' } }
+  const testPack = zipAvatar(new Map([['avatar.json', Buffer.from(JSON.stringify(spec))],
+    ['idle.png', readFileSync(join(root, 'avatars/inkdot/portrait/idle.png'))]]))
+  await file.setInputFiles({ name: 'example.bond-avatar.zip', mimeType: 'application/zip', buffer: testPack })
+  await choose('local-test')
+  await pair('local-test', 'still', { distinct: false })
+  await launcher().locator('[data-avatar=local-test]').waitFor()
+  await hubControl('avatar-remove').click()
+  await hubControl('avatar-confirm').click()
+  await hubControl('avatar-local-test').waitFor({ state: 'hidden' })
+  await pair('inkdot', 'idle')
+  await hubControl('avatar-manage').click()
+  await screenshot(settings.locator('.mb-avatars'), 'avatars')
+  if (process.env.DSH_MEMORY_AVATAR_SAMPLE) {
+    await hubControl('avatar-manage').click()
+    await file.setInputFiles(process.env.DSH_MEMORY_AVATAR_SAMPLE)
+    await hubControl('avatar-whale-girl').and(settings.locator('[aria-pressed=true]')).waitFor()
+    await pair('whale-girl', 'idle')
+    await hubControl('avatar-manage').click()
+    await choose('inkdot')
+    await pair('inkdot', 'idle')
+    await choose('whale-girl')
+    await pair('whale-girl', 'idle')
+    await hubControl('avatar-demo').selectOption('working')
+    await pair('whale-girl', 'working')
+    await screenshot(settings.locator('.mb-avatars'), 'avatar-imported')
+    await hubControl('avatar-demo').selectOption('idle')
+    await pair('whale-girl', 'idle')
+  }
+  await panel.locator('.mb-prefs-scroll').evaluate(node => { node.scrollTop = 0 })
+  await screenshot(panel, 'settings-appearance')
+  if (nativePet) {
+    await change(t('desktopPet'), false)
+    await hubControl('pet-reset').waitFor({ state: 'hidden' })
+  }
+  await settingsTab('general')
+  await screenshot(panel, 'settings-assistant')
+  await expand(hubControl('quiet'))
+  await hubControl('quietStart').fill('00:00')
+  await hubControl('quietEnd').fill('00:00')
+  await settingsTab('models')
+  await settingsTab('general')
+  assert.equal(await hubControl('quietStart').inputValue(), '00:00', 'Changing categories preserves unsaved quiet hours')
+  assert.equal(await hubControl('quietEnd').inputValue(), '00:00')
+  await save('save-quiet')
+  await expand(hubControl('quiet'), false)
+  await settingsTab('models')
+  assert.equal(await toggle(t('cross')).isChecked(), false)
+  assert.equal(await settings.locator('[data-memory="bondModel"], [data-memory="save-bond"]').count(), 0,
+    'Bond model selection has moved to the chat composer')
+  await hubControl('dailyBudget').fill('32')
+  await hubControl('taskBudget').fill('16')
+  await returnToLibrary()
+  await hubControl('settings').click()
+  await expectSettings('models')
+  assert.equal(await hubControl('dailyBudget').inputValue(), '32', 'Opening the library preserves unsaved budgets')
+  assert.equal(await hubControl('taskBudget').inputValue(), '16')
+  await save('save-budget')
+  await screenshot(panel, 'advanced-settings')
+  await returnToLibrary()
+}
+
+async function verifyMentions(chat, input, replies) {
+  const popup = chat.locator('.mb-mentions')
+  const list = popup.getByRole('listbox')
+  const options = list.getByRole('option')
+  const readme = options.filter({ hasText: 'README.md' })
+  const references = chat.locator('[data-memory="chat-reference"]')
+  const sent = chat.locator('.mb-message[data-author="user"]')
+  const before = await sent.count()
+  await input.fill(mention.prefix)
+  await input.press('Shift+Enter')
+  assert.equal(await input.inputValue(), mention.prefix + '\n', 'Shift+Enter inserts a line break')
+  await input.fill('@')
+  await readme.waitFor()
+  assert.doesNotMatch(await list.innerText(), /dsh-memory|README-private/)
+  const active = list.getByRole('option', { selected: true })
+  const initial = await active.innerText()
+  await input.press('ArrowDown')
+  assert.notEqual(await active.innerText(), initial)
+  await input.press('ArrowUp')
+  assert.equal(await active.innerText(), initial)
+  await screenshot(chat, 'chat-files')
+  await input.press('Escape')
+  await list.waitFor({ state: 'hidden' })
+  assert.equal(await input.inputValue(), '@')
+
+  await input.fill('@no-such-file')
+  await chat.getByText(t('mentionEmpty'), { exact: true }).waitFor()
+  await input.fill('mail@example.com')
+  await popup.waitFor({ state: 'hidden' })
+  await input.fill('@readme')
+  await readme.waitFor()
+  assert.equal(await options.count(), 1, 'Only the authorized workspace contributes results')
+  await input.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+  assert.equal(await input.inputValue(), '@readme', 'IME confirmation must not pick a file')
+  await input.press('Tab')
+  await list.waitFor({ state: 'hidden' })
+  assert.equal(await input.inputValue(), '')
+  await references.filter({ hasText: 'README.md' }).click()
+  assert.equal(await references.count(), 0)
+
+  await input.fill(mention.prefix)
+  const add = chat.locator('button[data-memory="chat-add"]')
+  const files = chat.locator('button[data-memory="chat-files"]')
+  assert.equal(await files.count(), 0)
+  await expand(add)
+  await files.filter({ hasText: t('mentionFiles') }).waitFor()
+  assert.equal(await popup.count(), 0, 'The add menu opens before file search')
+  await screenshot(chat, 'chat-add')
+  await page.keyboard.press('Escape')
+  await files.waitFor({ state: 'hidden' })
+  assert.equal(await input.inputValue(), mention.prefix)
+  await expand(add)
+  await files.click()
+  await files.waitFor({ state: 'hidden' })
+  await readme.click()
+  await popup.waitFor({ state: 'hidden' })
+  assert.equal(await input.inputValue(), mention.prefix)
+  await references.filter({ hasText: 'README.md' }).click()
+  assert.equal(await input.inputValue(), mention.prefix, 'Removing a file preserves the draft text')
+  assert.equal(await references.count(), 0)
+
+  await input.fill(mention.prefix + '@read')
+  await readme.waitFor()
+  await input.press('Enter')
+  await list.waitFor({ state: 'hidden' })
+  assert.equal(await input.inputValue(), mention.prefix)
+  await references.filter({ hasText: 'README.md' }).waitFor()
+  await page.keyboard.type('@file')
+  await options.filter({ hasText: 'file name.md' }).click()
+  await list.waitFor({ state: 'hidden' })
+  assert.equal(await input.inputValue(), mention.prefix)
+  assert.equal(await references.count(), 2)
+  assert.equal(await sent.count(), before, 'Selecting a mention must not send the draft')
+  await screenshot(chat, 'chat-references')
+  await chat.locator('[data-memory="chat-settings"]').click()
+  await hubControl('open-chat').click()
+  assert.equal(await input.inputValue(), mention.prefix)
+  assert.equal(await references.count(), 2, 'Remounting keeps the selected references')
+  await input.press('Enter')
+  const request = mention.prefix + '@bblog/README.md @"bblog/docs/file name.md"'
+  await sent.getByText(request, { exact: true }).waitFor()
+  assert.equal(await references.count(), 0, 'Sending clears the selected files')
+  await replies.getByText(mention.content, { exact: true }).waitFor()
+}
+
+async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId) {
+  const panel = hub()
+  const library = panel.locator('.mb-paper')
+  await launcher().click()
+  const chat = page.locator('.mb-chat')
+  const input = chat.getByRole('textbox')
+  async function send(text) {
+    await input.fill(text)
+    await chat.getByRole('button', { name: t('send'), exact: true }).click()
+    await chat.locator('textarea:placeholder-shown').waitFor()
+  }
+  const examples = chat.locator('[data-memory="chat-example"]')
+  await examples.first().waitFor()
+  const name = nickname || 'Bond'
+  const chatTitle = nickname || t('bondTitle')
+  assert.equal(await chat.locator('header h2').textContent(), chatTitle)
+  assert.equal(await chat.locator('.mb-welcome h2').textContent(), t('bondHello', { name }))
+  assert.equal(await input.getAttribute('placeholder'), t('write', { name }))
+  const selected = process.env.DSH_MEMORY_AVATAR_SAMPLE ? 'whale-girl' : 'inkdot'
+  const headerAvatar = chat.locator(`header [data-avatar="${selected}"]`)
+  await headerAvatar.waitFor()
+  assert.equal(await headerAvatar.getAttribute('width'), '48')
+  await verifyChatLayout(chat)
+  assert.equal(await chat.locator('[data-memory="chat-manage"]').count(), 0)
+  await chat.locator('header .mb-pet').click()
+  await chat.locator('header [data-mood=petted]').waitFor()
+  assert.equal(await examples.count(), 3)
+  assert.equal(await chat.locator('[data-memory="chat-remind"]').count(), 0)
+  await screenshot(chat, 'bond-examples')
+  await examples.first().click()
+  const draft = await examples.first().locator('small').innerText()
+  assert.equal(await input.inputValue(), draft)
+  assert.equal(await chat.locator('.mb-message').count(), 0, 'Trying a suggestion must not submit it')
+  const model = chat.locator('button[data-memory="bondModel"]')
+  const choices = chat.getByRole('menuitemradio')
+  // The default and the explicit selection resolve to the same offline model.
+  const hostDefault = choices.filter({ hasText: t('hostDefault') })
+  const fixture = choices.filter({ hasText: 'ui-offline', hasNotText: t('hostDefault') }).filter({ hasText: 'fixture' })
+  await expand(model)
+  await hostDefault.and(chat.locator('[aria-checked=true]')).waitFor()
+  await fixture.waitFor()
+  await screenshot(chat, 'chat-models')
+  await fixture.click()
+  await choices.first().waitFor({ state: 'hidden' })
+  await model.filter({ hasText: 'fixture' }).and(chat.locator(':enabled')).waitFor()
+  assert.equal(await input.inputValue(), draft, 'Changing the Bond model preserves the draft')
+  assert.equal(await chat.locator('.mb-message').count(), 0)
+  await chat.locator('[data-memory="chat-settings"]').click()
+  await expectSettings('general')
+  assert.equal(await hubControl('open-chat').count(), 1)
+  assert.equal(await hubControl('hub-back').count(), 0)
+  await returnToLibrary()
+  await hubControl('personal').click()
+  await library.getByText(personalTitle).first().waitFor()
+  assert.equal(await hubControl('hub-back').count(), 0)
+  await hubControl('open-chat').click()
+  await chat.locator('[data-memory="chat-settings"]').click()
+  await hubControl('bondEnabled').waitFor()
+  assert.ok(await hubControl('bondEnabled').isChecked())
+  await expand(hubControl('quiet'))
+  assert.equal(await hubControl('quietStart').inputValue(), '00:00')
+  assert.equal(await hubControl('quietEnd').inputValue(), '00:00')
+  await settingsTab('models')
+  assert.equal(await hubControl('dailyBudget').inputValue(), '32')
+  assert.equal(await hubControl('taskBudget').inputValue(), '16')
+  await hubControl('open-chat').click()
+  assert.equal(await input.inputValue(), draft, 'Settings shortcuts must preserve the draft')
+  await expand(model)
+  await fixture.and(chat.locator('[aria-checked=true]')).waitFor()
+  assert.equal(await hostDefault.getAttribute('aria-checked'), 'false', 'An explicit model survives remount without a Save button')
+  await page.keyboard.press('Escape')
+  await choices.first().waitFor({ state: 'hidden' })
+  const stop = chat.getByRole('button', { name: t('stop'), exact: true })
+  const streaming = chat.locator('.mb-message[data-streaming="true"]')
+  const replies = chat.locator('.mb-message[data-author="assistant"]:not([data-streaming])')
+  await send('Check status')
+  await stop.waitFor()
+  await chat.locator('.mb-typing').waitFor()
+  await chat.locator('header [data-mood=thinking]').waitFor()
+  await send('Only check docs')
+  writeFileSync(release.steer, '')
+  await streaming.filter({ hasText: 'Checked' }).waitFor()
+  await streaming.locator('[data-mood=speaking]').waitFor()
+  await chat.locator('header [data-mood=speaking]').waitFor()
+  await launcher().locator('[data-mood=idle]').waitFor()
+  assert.doesNotMatch(await streaming.innerText(), /Checked docs/)
+  // Remounting the chat must recover the in-flight prefix before any new tokens arrive.
+  await chat.locator('[data-memory="chat-settings"]').click()
+  await hubControl('open-chat').click()
+  await streaming.filter({ hasText: 'Checked' }).waitFor()
+  writeFileSync(release.docs[0], '')
+  await streaming.filter({ hasText: 'Checked docs' }).waitFor()
+  assert.equal(await streaming.getAttribute('aria-label'), name)
+  assert.equal(await input.getAttribute('placeholder'), t('steer', { name }))
+  assert.doesNotMatch(await streaming.innerText(), /Checked docs only/)
+  assert.equal(await streaming.locator('.mb-receipt').count(), 0)
+  await screenshot(chat, 'chat-stream')
+  writeFileSync(release.docs[1], '')
+  await replies.getByText('Checked docs only.', { exact: true }).waitFor()
+  await launcher().locator('.mb-chat-snippet').filter({ hasText: 'Checked docs only.' }).waitFor()
+  await launcher().locator('.mb-chat-preview').getByText(chatTitle, { exact: true }).waitFor()
+  assert.equal(await launcher().getAttribute('title'), chatTitle)
+  assert.equal(await launcher().getAttribute('aria-label'), chatTitle)
+  await launcher().locator('time').waitFor()
+  const recentAvatar = launcher().locator(`[data-avatar="${selected}"]`)
+  assert.equal(await recentAvatar.getAttribute('width'), '40')
+  await chat.locator('header [data-mood=idle]').waitFor()
+  assert.ok((await recentAvatar.getAttribute('src')) === (await headerAvatar.getAttribute('src')))
+  const still = replies.first().locator('img[data-mood=still]')
+  assert.equal(await still.getAttribute('width'), '31')
+  assert.equal(await replies.first().locator(':scope > strong').count(), 0, 'The portrait replaces the speaker heading')
+  const portrait = await still.boundingBox()
+  const body = await replies.first().locator('.mb-message-body').boundingBox()
+  assert.ok(portrait.x + portrait.width <= body.x && Math.abs(portrait.y - body.y) < portrait.height,
+    'The portrait sits beside the first line of the reply')
+  await screenshot(launcher(), 'sidebar-preview')
+  await stop.waitFor({ state: 'hidden' })
+  assert.equal(await streaming.count(), 0)
+  assert.equal(await chat.locator('.mb-message').filter({ hasText: 'Checked' }).count(), 1,
+    'The committed reply replaces both live prefixes')
+  await screenshot(chat, 'chat')
+  assert.equal(await chat.locator('.mb-receipt:visible').count(), 0, 'Injected context and Bond tasks are silent')
+  await send('Stop this reply')
+  await streaming.filter({ hasText: 'Interrupted reply' }).waitFor()
+  await stop.click()
+  await until(() => existsSync(cancelled), 'the model stream to receive the stop signal', 10_000)
+  await stop.waitFor({ state: 'hidden' })
+  await streaming.waitFor({ state: 'detached' })
+  await send('Check my preferences')
+  await chat.getByText('Checked personal preferences.', { exact: true }).waitFor()
+  assert.doesNotMatch(await chat.innerText(), /should never finish|This check must/)
+  // DSH may keep the interrupted prefix as one final message in the session.
+  assert.ok(await replies.filter({ hasText: 'Interrupted reply' }).count() <= 1)
+  const sources = await expandReceipt(chat, 1, 'receipt-bond')
+  await sources.first().click()
+  await library.getByText(personalTitle).first().waitFor()
+  await backFromHub()
+  await chat.getByText('Checked personal preferences.', { exact: true }).waitFor()
+  await send('Remember my report preference')
+  const answer = chat.locator('.mb-message').filter({ hasText: 'Saved the preference.' })
+  await answer.locator('[data-memory="receipt"]').filter({ hasText: t('receiptSaved') }).waitFor()
+  await screenshot(answer, 'receipt-saved-collapsed')
+  const saved = await expandReceipt(answer, 1, 'receipt-saved')
+  const preference = 'Weekly reports should be brief.'
+  await saved.filter({ hasText: preference }).click()
+  await library.locator('.mb-detail').getByText(preference).waitFor()
+  await library.locator('.mb-detail .mb-bond-origin').filter({ hasText: t('bondTitle') }).waitFor()
+  await hubControl('back').click()
+  await hubControl('personal').click()
+  await hubControl('more').click()
+  await hubControl('viewAll').click()
+  const origin = hubControl('origin')
+  const entries = hubControl('entry')
+  await origin.selectOption('chat')
+  await entries.filter({ hasText: ordinaryNote }).waitFor()
+  assert.equal(await entries.filter({ hasText: preference }).count(), 0)
+  await origin.selectOption('bond')
+  await entries.filter({ hasText: preference }).locator('.mb-bond-origin').waitFor()
+  assert.equal(await entries.count(), 1)
+  await screenshot(panel, 'bond-sources')
+  await hubControl('back').click()
+  await library.locator('.mb-summary').waitFor()
+  await backFromHub()
+  await answer.waitFor()
+  // Hold the delegated project open until an independent Bond turn finishes.
+  await send(delegation.request)
+  const links = chat.locator('[data-memory="chat-project"]').filter({ hasText: delegation.title })
+  await links.first().waitFor()
+  await chat.locator('header [data-mood=working]').waitFor()
+  await until(() => existsSync(release.project + '.started'), 'the delegated project request')
+  const sessionId = readFileSync(release.project + '.started', 'utf8')
+  const sessionRow = id => page.locator('[data-row-key="session:' + id + '"]')
+  const delegatedRow = sessionRow(sessionId).filter({ hasText: delegation.title })
+  const ordinaryRow = sessionRow(ordinaryId)
+  // DSH temporarily replaces trailing decorations with row actions on hover.
+  await input.hover()
+  const badge = delegatedRow.locator('[data-memory="assignment-badge"]')
+  const staticImage = `img[data-avatar="${selected}"][data-mood="still"]`
+  const badgePortrait = badge.locator(staticImage)
+  await badgePortrait.waitFor()
+  assert.equal(await badge.getAttribute('aria-label'), t('assignment'))
+  assert.equal(await badge.textContent(), '')
+  assert.equal(await badgePortrait.getAttribute('src'), await still.getAttribute('src'))
+  assert.ok(await badgePortrait.evaluate(image => image.naturalWidth > 0 && image.width === 20))
+  await ordinaryRow.waitFor()
+  assert.equal(await ordinaryRow.locator('[data-memory="assignment-badge"]').count(), 0)
+  await stop.waitFor({ state: 'hidden' })
+  await chat.getByPlaceholder(t('write', { name }), { exact: true }).waitFor()
+  assert.equal(await links.count(), 1, 'Dispatch is acknowledged once before the project finishes')
+  assert.doesNotMatch(await chat.innerText(), /Redundant dispatch acknowledgement/)
+  await screenshot(page, 'chat-delegated')
+  await delegatedRow.click()
+  const composer = page.locator('[data-conversation-session="' + sessionId + '"] [data-composer-seat]')
+  const assignment = composer.locator('details[data-memory="assignment"]')
+  const preview = assignment.locator('summary').filter({ hasText: delegation.brief.split('\n')[0] })
+  const brief = assignment.locator('[data-memory="assignment-brief"]')
+  await preview.waitFor()
+  await preview.locator(staticImage).waitFor()
+  assert.equal(await assignment.evaluate(node => node.open), false)
+  await preview.click()
+  await brief.waitFor()
+  assert.equal(await brief.textContent(), delegation.brief, 'Only the project brief appears, with line breaks intact')
+  assert.equal(await brief.locator('*').count(), 0, 'The brief is plain text')
+  await composer.locator('[data-composer-input]').waitFor()
+  const aboveEditor = await composer.evaluate(node =>
+    node.querySelector('[data-memory="assignment"]').getBoundingClientRect().bottom <=
+    node.querySelector('[data-composer-input]').getBoundingClientRect().top)
+  assert.ok(aboveEditor, 'The assignment sits above the native editor')
+  await screenshot(page, 'assignment-brief')
+  await launcher().click()
+  await links.first().waitFor()
+  // A heartbeat only needs the model while there is work to follow up on.
+  writeFileSync(trigger, heartbeatId)
+  await until(() => existsSync(heartbeatStarted), 'the first heartbeat text delta')
+  const activity = chat.locator('.mb-activity')
+  await input.fill(delegation.followUp)
+  await chat.locator('header [data-memory="chat-activity"]').click()
+  await activity.locator('details summary').click()
+  await activity.getByText(t('heartbeat'), { exact: false }).first().waitFor()
+  await activity.locator('[data-memory="activity-project"]').filter({ hasText: delegation.title }).waitFor()
+  assert.deepEqual(await activity.locator('.mb-activity-body > h3').allTextContents(), [t('tasks')])
+  await screenshot(chat, 'chat-activity')
+  await chat.locator('[data-memory="chat-back"]').press('Escape')
+  await activity.waitFor({ state: 'hidden' })
+  assert.ok(await chat.locator('[data-memory="chat-activity"]').evaluate(node => node === document.activeElement),
+    'Closing the drawer returns focus to its trigger')
+  assert.equal(await input.inputValue(), delegation.followUp, 'Closing the drawer preserves the draft')
+  await links.first().waitFor()
+  assert.equal(await streaming.count(), 0, 'Background work must not stream into the chat')
+  assert.doesNotMatch(await chat.innerText(), /This check must/)
+  writeFileSync(release.heartbeat, '')
+  await until(() => existsSync(checked), 'the DSH heartbeat')
+  await stop.waitFor({ state: 'hidden' })
+  assert.doesNotMatch(await chat.innerText(), /This check must/)
+  await send(delegation.followUp)
+  await replies.getByText(delegation.answer, { exact: true }).waitFor()
+  const report = replies.filter({ hasText: delegation.summary })
+  assert.equal(await report.count(), 0)
+  writeFileSync(release.project, '')
+  await report.locator('[data-memory="chat-project"]').waitFor()
+  await report.locator('[data-mood=still]').waitFor()
+  await links.first().filter({ hasText: t('complete') }).waitFor()
+  await launcher().locator('.mb-chat-snippet').filter({ hasText: delegation.summary }).waitFor()
+  await screenshot(page, 'chat-preview')
+  assert.equal(await links.count(), 2, 'Dispatch and completion both link to the project')
+  const details = report.locator('[data-memory="chat-details"]')
+  const commands = report.getByText('git diff --check').first()
+  assert.equal(await details.getAttribute('aria-expanded'), 'false')
+  assert.ok(!await commands.isVisible(), 'The completion summary starts compact')
+  await report.getByText(delegation.result).waitFor()
+  await screenshot(chat, 'chat-completed')
+  await expand(details)
+  await commands.waitFor()
+  // Markdown can remount between waitFor() and measurement. Reacquire both
+  // boxes in that case, keeping the same visibility assertion below.
+  const [viewport, box] = await until(async () => {
+    const boxes = await Promise.all([chat.locator('.mb-thread').boundingBox(), commands.boundingBox()])
+    return boxes.every(Boolean) && boxes
+  }, 'the expanded command and chat viewport', 3000)
+  assert.ok(box.y >= viewport.y && box.y + box.height <= viewport.y + viewport.height,
+    'Expanding execution details reveals the commands above the composer')
+  await screenshot(chat, 'chat-details')
+  await expand(details, false)
+  await commands.waitFor({ state: 'hidden' })
+  await links.last().click()
+  await page.locator('[data-chat-turn]').getByText(delegation.summary, { exact: true }).first().waitFor()
+  await preview.waitFor()
+  await ordinaryRow.click()
+  await page.locator('[data-conversation-session="' + ordinaryId + '"] [data-composer-seat]').waitFor()
+  assert.equal(await page.locator('[data-memory="assignment"]:visible').count(), 0,
+    'Switching to an ordinary conversation removes the assignment')
+  await launcher().click()
+  await report.waitFor()
+  assert.equal(await report.count(), 1, 'Returning to Bond does not replay the completion report')
+  assert.equal(await chat.locator('[data-memory="chat-schedule"]').count(), 0)
+  const avatarId = await chat.locator('.mb-avatar').first().getAttribute('data-avatar')
+  assert.ok(avatarId)
+  await chat.locator('[data-memory="chat-activity"]').click()
+  await chat.locator('[data-memory="chat-journal"]').click()
+  assert.equal(await hubControl('activity-source').inputValue(), 'bond')
+  const bondEntries = hubControl('activity-entry').and(page.locator('[data-source=bond]'))
+  await bondEntries.and(page.locator('[data-kind=task]')).first().waitFor()
+  await hubControl('activity-source').selectOption('all')
+  const portraits = bondEntries.locator('.mb-journal-node .mb-avatar[data-mood=still]')
+  await portraits.first().waitFor()
+  assert.equal(await portraits.count(), await bondEntries.count())
+  assert.ok(await portraits.evaluateAll((images, id) => images.every(image => image.dataset.avatar === id), avatarId))
+  await screenshot(hub(), 'activity')
+  await backFromHub()
+  await report.waitFor()
+  if (mode === 'web') {
+    await page.setViewportSize({ width: 470, height: 740 })
+    await input.waitFor()
+    await narrow('.mb-chat', 'narrow')
+    await verifyChatLayout(chat)
+  }
+  await verifyMentions(chat, input, replies)
+  await stop.waitFor({ state: 'hidden' })
+  await chat.locator('[data-memory="chat-settings"]').click()
+  await hubControl('open-chat').waitFor()
+  await hubControl('usage').click()
+  await hubControl('usage-tokens').waitFor()
+  await screenshot(hub(), 'usage-assistant')
+  await hubControl('usage-tokens').click()
+  const usageDrawer = hubControl('usage-drawer')
+  assert.match(await usageDrawer.textContent(), /50(?:\.0+)?%/)
+  await hubControl('usage-close').click()
+  await hubControl('usage-other').click()
+  assert.match(await usageDrawer.textContent(), /bblog/)
+  await hubControl('usage-close').click()
+  await hubControl('usage-chat').click()
+  await hubControl('usage-purpose').waitFor()
+  await screenshot(page, 'usage-rounds')
+  await hubControl('usage-close').click()
+  await usageDrawer.waitFor({ state: 'hidden' })
+  writeFileSync(release.history, '')
+  await until(() => existsSync(release.history + '.ready'), 'the paged Bond history')
+  await hubControl('open-chat').click()
+  const thread = chat.locator('.mb-thread')
+  const history = replies.filter({ hasText: 'History item ' })
+  const item = number => history.getByText('History item ' + number, { exact: true })
+  await item(33).waitFor()
+  assert.equal(await history.count(), 33, 'Initial loading fills the viewport without fetching all history')
+  assert.equal(await thread.locator(':scope > button').count(), 0)
+  await history.first().locator('[data-mood=still]').waitFor()
+  assert.ok(await history.locator('[data-mood=still]').count() <= 2, 'Consecutive updates share a portrait')
+  assert.ok(await history.last().getAttribute('title'), 'Each update has its full timestamp on hover')
+  const breaks = await thread.locator('time.mb-time-break').count()
+  assert.ok(breaks >= 1 && breaks <= 2, 'Consecutive updates share a time divider')
+  assert.ok(await thread.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop < 2),
+    'Opening the thread reveals the newest message')
+  const scrollTo = (number, offset) => item(number).evaluate((node, y) => {
+    node.closest('.mb-thread').scrollTop = y
+    return node.getBoundingClientRect().top
+  }, offset)
+  const top = await scrollTo(33, 40)
+  await item(1).waitFor()
+  assert.ok(Math.abs((await item(33).boundingBox()).y - top) < 2, 'Prepending history preserves the reading position')
+  const atTop = await scrollTo(1, 0)
+  await answer.locator('[data-memory="receipt"]').waitFor()
+  // The receipt can be in the DOM before the resize observer has delivered
+  // its first frame. Measure the reading position after the browser paints.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  assert.ok(Math.abs((await item(1).boundingBox()).y - atTop) < 2, 'Late receipts above the viewport do not shift history')
+  await thread.evaluate(node => { node.scrollTop = 0 })
+  await thread.getByText('Check status', { exact: true }).waitFor()
+  assert.equal(await history.count(), 65, 'Scrolling back to the first turn does not duplicate messages')
+  await thread.evaluate(node => { node.scrollTop = 0 })
+  const latest = chat.locator('[data-memory="chat-latest"]')
+  await latest.waitFor()
+  await screenshot(chat, 'chat-history')
+  await latest.click()
+  await latest.waitFor({ state: 'hidden' })
+  assert.ok(await thread.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop < 2),
+    'Jumping to the latest message returns to the bottom')
+  if (mode === 'web') {
+    await send(delegation.parallel)
+    const waiting = await chat.locator('.mb-typing').elementHandle()
+    writeFileSync(release.parallel, '')
+    const cards = chat.locator('.mb-worktrees')
+    const card = cards.first()
+    await card.locator('[data-memory="tree-stop"]').nth(1).waitFor()
+    assert.ok(await waiting.evaluate(node => node.isConnected), 'Tool calls preserve the same waiting row')
+    assert.equal(await cards.count(), 1)
+    assert.equal(new Set(await card.locator('.mb-project .mb-branch code:first-of-type').allTextContents()).size, 2)
+    await screenshot(chat, 'chat-worktrees')
+    const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim()
+    const trees = git(repo, 'worktree', 'list', '--porcelain').split('\n').filter(line => line.startsWith('worktree ')).slice(1)
+    assert.equal(trees.length, 2)
+    for (const [index, tree] of trees.entries()) {
+      const cwd = tree.slice('worktree '.length)
+      const file = index + '.txt'
+      writeFileSync(join(cwd, file), 'Isolated edit\n')
+      git(cwd, 'add', file)
+      git(cwd, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-qm', 'Change')
     }
-    const box = await launch.boundingBox()
-    await launch.click({position:{x:box.width - 8, y:box.height / 2}})
-    await dialog.getByRole('button', {name:t('backup.shell.back'), exact:true}).press('Enter')
-    assert.ok(await launch.evaluate(node => node === document.activeElement))
+    assert.equal(git(repo, 'ls-files', '*.txt'), '')
+    writeFileSync(release.trees, '')
+    const details = card.locator('.mb-tree-result')
+    await details.nth(1).waitFor()
+    assert.equal(await cards.count(), 1, 'Completed assignments share a single set of controls')
+    await details.first().locator('summary').click()
+    await details.first().getByText('Committed the change for review.').waitFor()
+    await details.first().locator('summary').click()
+    const select = card.locator('[data-memory="tree-select"]')
+    // Cold checks reserve space for the controls before the heads are known.
+    await card.locator('[data-memory="tree-integrate"]:enabled').waitFor()
+    assert.ok(await select.first().isChecked())
+    await select.first().uncheck()
+    assert.equal(await select.first().isChecked(), false)
+    assert.ok(await card.locator('[data-memory="tree-integrate"]').isDisabled())
+    writeFileSync(release.verify, '')
+    await chat.locator('.mb-message-body').filter({ hasText: delegation.verified }).waitFor()
+    await stop.waitFor({ state: 'hidden' })
+    assert.equal(await cards.count(), 1)
+    assert.equal(await select.count(), 2)
+    assert.equal(await select.first().isChecked(), false, 'Verification preserves the previous selection')
+    assert.ok(await card.evaluate((node, text) => {
+      const message = node.closest('.mb-message')
+      const body = message.querySelector('.mb-message-body')
+      return !message.nextElementSibling && body.innerText.includes(text) &&
+        body.getBoundingClientRect().bottom <= node.getBoundingClientRect().top
+    }, delegation.verified), 'The batch actions sit below the final report from the original checkout')
+    await select.first().check()
+    await screenshot(chat, 'chat-worktree-select')
+    await card.locator('[data-memory="tree-integrate"]').click()
+    const combined = cards.nth(1)
+    await combined.getByText(t('worktree.outcome.failed'), { exact: false }).waitFor()
+    assert.equal(await input.inputValue(), '')
+    assert.equal(git(repo, 'ls-files', '*.txt'), '')
+    await combined.locator('[data-memory="tree-review"]').click()
+    const combinedReview = chat.locator('.mb-tree-review')
+    await combinedReview.getByText(t('worktree.retest')).waitFor()
+    assert.equal(await combinedReview.locator('[data-memory="tree-merge"]').count(), 0)
+    await combinedReview.locator('[data-memory="tree-keep"]').click()
+    for (const op of ['merge', 'discard']) {
+      await card.locator('[data-memory="tree-review"]').first().click()
+      const review = chat.locator('.mb-tree-review')
+      await review.locator('.mb-diff-line[data-change="add"] code').filter({ hasText: 'Isolated edit' }).waitFor()
+      await review.locator('[data-memory="tree-raw"]').click()
+      await review.locator('pre').filter({ hasText: '+Isolated edit' }).waitFor()
+      await review.locator('[data-memory="tree-diff"]').click()
+      await review.locator('[data-memory="tree-' + op + '"]').click()
+      if (op === 'merge') await screenshot(page, 'chat-worktree-review')
+      await review.locator('[data-memory="tree-confirm"]').click()
+      await card.getByText(t('worktree.' + (op === 'merge' ? 'merged' : 'discarded'))).waitFor()
+    }
+    assert.match(git(repo, 'ls-files', '*.txt'), /^[01]\.txt$/)
   }
-  await launch.press('Enter')
-  await dialog.getByRole('heading', {name:t('backup.title'), exact:true}).waitFor()
-  const workspace = dialog.locator('.dpm-backup')
-  const panel = workspace.getByRole('tabpanel')
-  const tab = mode => workspace.getByRole('tab', {name:t('backup.mode.' + mode), exact:true})
-  const action = key => panel.getByRole('button', { name: t('backup.' + key), exact: true })
-  const project = resolveDomain(profile, repo)
-  const root = project.root
-  await verifySnapshotHistory(page, dialog, workspace, project, profile)
-  if (backupOnly && mode === 'web') await verifySnapshotHistoryEdges(page, workspace, project, profile, t)
-  if (backupOnly) await verifySnapshotSchedule(page, dialog, workspace, project, profile)
-
-  await tab('local').press('ArrowRight')
-  await workspace.getByRole('tab', {name:t('backup.mode.export'), selected:true}).waitFor()
-  if (backupOnly) {
-    const scopeList = panel.getByRole('region', {name:t('backup.exportScopes')})
-    const choices = scopeList.getByRole('checkbox')
-    assert.equal(await choices.count(), await panel.getByRole('checkbox').count(), 'Every export checkbox selects a memory scope')
-    assert.equal(await choices.first().getAttribute('aria-label'), t('scope.global'))
-    assert.ok(await choices.first().evaluate(node => node.closest('.mb-project-list')?.contains(node)))
-    await scopeList.getByRole('button', {name:t('backup.export.allScopes')}).click()
-    assert.equal(await choices.and(page.locator(':enabled:not(:checked)')).count(), 0)
-    await scopeList.getByRole('button', {name:t('backup.export.clearScopes')}).click()
-    assert.equal(await choices.and(page.locator(':checked')).count(), 0)
-  }
-  await panel.getByRole('checkbox', { name:root, exact:true }).check()
-  if (backupOnly) await panel.getByRole('checkbox', {name:new RegExp(basename(secondRepo) + '$')}).check()
-  await panel.getByRole('checkbox', { name:t('scope.global'), exact:true }).check()
-  await panel.getByLabel(t('backup.newPassword')).fill(password)
-  const repeat = panel.getByLabel(t('backup.repeatPassword'))
-  const mismatch = panel.getByRole('alert').filter({hasText:t('backup.passwordMismatch')})
-  if (backupOnly) {
-    await repeat.fill(password + '-typo')
-    await repeat.press('Tab')
-    await mismatch.waitFor()
-    assert.equal(await repeat.getAttribute('aria-invalid'), 'true')
-    assert.ok(await action('download').isDisabled())
-  }
-  await repeat.fill(password)
-  if (backupOnly) {
-    await mismatch.waitFor({state:'hidden'})
-    assert.ok(await action('download').isEnabled())
-    await action('export.show').click()
-    assert.equal(await panel.getByLabel(t('backup.newPassword')).getAttribute('type'), 'text')
-    await action('export.hide').click()
-  }
-  await tab('import').click()
-  await tab('export').click()
-  assert.equal(await panel.getByLabel(t('backup.newPassword'), {exact:true}).inputValue(), password)
-  assert.ok(await panel.getByRole('checkbox', {name:root, exact:true}).isChecked())
-  await screenshot(workspace, 'backup-export')
-  await verifyNarrowBackup(dialog, workspace)
-  const downloading = page.waitForEvent('download')
-  await action('download').click()
-  const download = await downloading
-  assert.match(download.suggestedFilename(), /\.bondbackup$/u)
-  const archive = join(temp, 'round-trip.bondbackup')
-  await download.saveAs(archive)
-  assert.ok(readFileSync(archive).length > 0, 'the exported backup contains encrypted bytes')
-  await tab('import').click()
-  await panel.getByLabel(t('backup.file')).setInputFiles(archive)
-  await panel.getByLabel(t('backup.password'), {exact:true}).fill('incorrect-password')
-  await action('open').click()
-  await panel.getByRole('alert').waitFor()
-  if (backupOnly) await assertMonochrome(panel.getByRole('alert'))
-  await panel.getByLabel(t('backup.password'), {exact:true}).fill(password)
-  await action('open').click()
-  await panel.getByRole('heading', { name:t('backup.chooseDestinations') }).waitFor()
-  if (backupOnly) {
-    const selector = panel.getByRole('combobox', {name:t('backup.destination', {name:basename(repo)})})
-    assert.equal(await selector.locator('option:checked').textContent(), 'work/atlas-desktop')
-    assert.equal(await selector.getAttribute('title'), root)
-  }
-  await screenshot(workspace, 'backup-project-matching')
-  await screenshot(dialog, 'backup-settings')
-  await verifyNarrowBackup(dialog, workspace, 'backup-narrow', workspace.locator('.mb-match-list:visible'))
-  if (backupOnly && mode === 'web') await verifyBackupThemes(page, dialog, workspace)
-  const selects = panel.getByRole('combobox')
-  const count = backupOnly ? 3 : 2
-  assert.equal(await selects.count(), count)
-  const matches = await selects.evaluateAll(elements => elements.map(e => e.value))
-  assert.equal(new Set(matches).size, count)
-  assert.ok(matches.every(Boolean))
-  await selects.first().selectOption('')
-  await tab('local').click()
-  await tab('import').click()
-  assert.equal(await selects.first().inputValue(), '')
-  await selects.first().selectOption(matches[0])
-  await action('preview').click()
-  await panel.getByRole('heading', { name:t('backup.changes') }).waitFor()
-  await screenshot(workspace, 'backup-import-preview')
-  assert.equal(await panel.locator('.dpm-backup-list > li').count(), count)
-  await action('apply').click()
-  await panel.getByRole('heading', {name:t('backup.result')}).waitFor()
-  assert.equal(await panel.getByRole('alert').count(), 0)
-  if (conflict) {
-    await action('another').click()
-    await panel.locator('.mb-drop').evaluate((drop, bytes) => {
-      const dataTransfer = new DataTransfer()
-      dataTransfer.items.add(new File([new Uint8Array(bytes)], 'atlas-team.bondbackup'))
-      drop.dispatchEvent(new DragEvent('drop', {bubbles:true, cancelable:true, dataTransfer}))
-    }, [...conflict.bytes])
-    await panel.getByLabel(t('backup.password'), {exact:true}).fill(password)
-    await action('open').click()
-    await action('preview').click()
-    await panel.getByRole('radio', {name:t('backup.useIncoming')}).check()
-    await panel.getByText(t('backup.count.updated', {count:1}), {exact:true}).waitFor()
-    await screenshot(workspace, 'backup-conflict')
-    await action('apply').click()
-    await panel.getByRole('heading', {name:t('backup.result')}).waitFor()
-    const store = new MemoryStore(profile)
-    try { assert.equal(store.read(conflict.domain, conflict.id).action, conflict.incoming) }
-    finally { store.close() }
-  }
-  await dialog.getByRole('button', {name:t('backup.shell.back'), exact:true}).press('Enter')
-  assert.ok(await launch.evaluate(node=>node===document.activeElement))
-  await closeSettings(dialog)
 }
-
-async function verifyConsolidation(page) {
-  for (const fact of duplicateFacts) {
-    await promptInNewSession(page, fact.quote, 'UI fixture completed.', 'Docs project')
-    await openSavedEntry(page, fact.topic)
-  }
-  const requests = () => existsSync(consolidationTrace)
-    ? readFileSync(consolidationTrace, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
-  assert.equal(requests().length, 0)
-  const dialog = await openSettings(page)
-  await dialog.getByRole('navigation').getByRole('button', { name: /^(记忆|Memory)$/ }).click()
-  const toggle = dialog.getByRole('switch', {name: t('consolidation.title')})
-  assert.equal(await toggle.isChecked(), false)
-  await toggle.click()
-  const picker = dialog.getByRole('combobox', {name: t('scope')})
-  assert.equal(await picker.inputValue(), 'all')
-  const suggestions = dialog.getByRole('region', {name: t('section.duplicates'), exact: true})
-  const suggestionScope = suggestions.locator('[data-memory-scope="project"]')
-  await suggestionScope.waitFor({ timeout: 35_000 })
-  assert.equal(await suggestionScope.innerText(), t('scope.rowProject', { name: 'docs' }))
-  await picker.selectOption(await picker.getByRole('option', {name: /docs$/}).getAttribute('value'))
-  const keep = suggestions.getByRole('radio', {name: /图稿计量标准/})
-  await keep.check({timeout: 35_000})
-  const keptId = await keep.inputValue()
-  const withdrawnId = await suggestions.getByRole('radio', {name: /标注长度规范/}).inputValue()
-  assert.equal(await suggestionScope.innerText(), t('scope.rowProject', { name: 'docs' }))
-  assert.equal(requests().length, 1)
-  assert.deepEqual(Object.values(requests()[0]).map(record => record.topic).sort(), duplicateFacts.map(f => f.topic).sort())
-  assert.doesNotMatch(JSON.stringify(requests()[0]), /样张一号|样张二号|user_quote|sessionId|storeId/)
-  await dialog.getByText(lang === 'en' ? /Last model review.*Possible duplicate/ : /上次模型整理.*发现疑似重复记忆/).waitFor()
-  assert.equal(await dialog.getByText(/今日模型用量/).count(), 0)
-  await suggestions.getByRole('button', {name: t('consolidation.keepOne')}).click()
-  await suggestions.getByRole('radio').first().waitFor({state:'detached'})
-  const fact = dialog.locator('[data-memory-rule="' + keptId + '"]')
-  await fact.waitFor()
-  assert.ok(!(await rowToggle(fact).innerText()).includes(t('usage.onDemand')))
-  await setRowOpen(fact)
-  await expectRowSource(fact)
-  await assertHeaderActions(fact)
-  await moreActions(fact).click()
-  const actions = fact.getByRole('menu')
-  await actions.getByRole('menuitem', {name:t('withdraw'), exact:true}).waitFor()
-  assert.deepEqual(await actions.getByRole('menuitem').allTextContents(), [t('edit'), t('withdraw')])
-  const separator = actions.getByRole('separator')
-  assert.equal(await separator.count(), 1)
-  assert.equal(await separator.evaluate(node => node.nextElementSibling?.textContent), t('withdraw'),
-    'withdrawal is separated from editing')
-  if (process.env.DSH_MEMORY_UI_SCREENSHOTS) await dialog.locator('.dpm-toast').waitFor({state:'hidden'})
-  await screenshot(dialog, 'memory-settings-fact-actions')
-  await dialog.locator('.dpm-records-toolbar').getByRole('searchbox').click()
-  await actions.waitFor({state:'hidden'})
-  assert.equal(await dialog.locator('[data-memory-rule="' + withdrawnId + '"]').count(), 0)
-  await toggle.click()
-  await dialog.getByRole('button', {name: /^(Close|关闭)$/}).click()
-}
-
 try {
   mkdirSync(dshHome, { recursive: true })
-  mkdirSync(area); mkdirSync(otherWorkspace, {recursive:true})
-  mkdirSync(repo, {recursive:true}); mkdirSync(secondRepo)
+  mkdirSync(area)
+  mkdirSync(repo)
+  mkdirSync(archive)
+  mkdirSync(join(repo, 'docs'))
+  writeFileSync(join(repo, 'guide.md'), 'Getting started')
+  writeFileSync(join(repo, 'README.md'), 'Project overview')
+  writeFileSync(join(repo, 'docs/file name.md'), mention.content)
+  writeFileSync(join(archive, 'README-private.md'), 'Outside the granted workspace')
   execFileSync('git', ['init', '-q', '-b', 'main', repo])
-  execFileSync('git', ['init', '-q', '-b', 'main', secondRepo])
-  if (process.env.DSH_MEMORY_VERIFY_HANDOFF === '1')
-    execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'Fixture', '--allow-empty'])
-  if (backupOnly) execFileSync('git', ['init', '-q', '-b', 'main', otherWorkspace])
-  if (!settingsDemo) writeFileSync(join(repo, 'AGENTS.md'), [
-    'code review 默认填写评审表，允许本机等效替代。',
-    'release 默认填写发布表，允许本机等效替代。',
-    'design review 默认填写设计表，允许本机等效替代。',
-  ].join('\n'))
+  execFileSync('git', ['-C', repo, 'add', '.'])
+  execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-qm', 'Base'])
   const fixture = join(temp, 'fixture.cjs')
   copyFileSync(join(root, 'scripts/ui-verification/fixture.cjs'), fixture)
-  copyFileSync(join(root, 'test/scripted-memory-review.cjs'),join(temp,'scripted-memory-review.cjs'))
-  writeFileSync(spec, JSON.stringify({ repo, secondRepo, otherWorkspace, runtime, sideTrace:join(temp,'side-model.jsonl'), items, marker, guidanceEvidence, release, docsRule, projectCode, reviseCode, reviseDocs, nameMessage, displayName, recallMessage, preferenceMessage, birthday, onceOnly, duplicateFacts, consolidationTrace,
-    importPrompt, receiptSeed, receiptHint, receiptRun, receiptCommand, handoffRequest,
-    birthdayDocument, birthdayQuestion, birthdaySourceQuestion, birthdayHistoryQuestion, birthdayOmittedQuestion, birthdayLinkText, copiedTargetQuestion,
-    settingsDemo, handoffHold:join(temp, 'hold-handoff'),
-    heldItem: { user_quote:'以后在这个仓库里，design review 后请记录未决问题', when:'design review', action:'记录未决问题',
-      exceptions:'', paths:[], conflicts_with_repo_guidance:false } }))
+  writeFileSync(spec, JSON.stringify({
+    repo, archive, conversation, delegation, mention, runtime, marker, lookup, correct, release, trigger, heartbeatStarted, checked, cancelled,
+  }))
   const overlay = [
     { id: 'agent-default-model', config: { provider: 'ui-offline', model: 'fixture' } },
     { id: 'session-persistence-jsonl', config: { root: join(temp, 'sessions'), compression: 'none' } },
     { id: 'session-log-deepseek', config: { enabled: false } },
     { id: 'llm-deepseek', disabled: true },
-    { insert: [{ id: 'memory-ui-example', name: fixture, config: { spec } }] },
+    { insert: [
+      ...(mode === 'web' ? [{ id: 'worktree', name: '@deepseek-ai/dsh-experimental-worktree' }] : []),
+      { id: 'memory-ui-example', name: fixture, config: { spec } },
+    ] },
   ]
+  // Keep connector discovery offline even on a host with a signed-in gh.
+  writeFileSync(join(temp, 'gh'), '#!/bin/sh\n[ "$1" = api ] && echo 101\n', { mode: 0o700 })
   const env = { HOME: home, DSH_HOME: dshHome, DSH_AGENTS_HOME: join(temp, 'agents'),
-    SHELL: '/bin/sh', PATH: [dirname(process.execPath), dirname(cli), '/usr/bin:/bin:/usr/sbin:/sbin'].join(':'), LANG: 'en_US.UTF-8', TMPDIR: temp,
+    SHELL: '/bin/sh', PATH: [temp, dirname(process.execPath), dirname(cli), '/usr/bin:/bin:/usr/sbin:/sbin'].join(':'), LANG: 'en_US.UTF-8', TMPDIR: temp,
     GIT_CONFIG_NOSYSTEM: '1', XDG_DATA_HOME: join(home, 'xdg'),
-    DSH_TELEMETRY_DISABLED: '1', DSH_TELEMETRY_MODE: 'DISABLED',
-    ...(backupOnly && mode === 'web' ? {TZ:'Asia/Shanghai'} : {}) }
+    DSH_TELEMETRY_DISABLED: '1', DSH_TELEMETRY_MODE: 'DISABLED' }
   const hostVersion = execFileSync(cli, ['--version'], { cwd: repo, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
   if (mode === 'web' && process.env.DSH_EXPECT_VERSION) assert.equal(hostVersion, process.env.DSH_EXPECT_VERSION)
   const profile = join(dshHome, 'profiles', mode)
@@ -2458,7 +1700,8 @@ try {
     output = ''
   }
   const tarball = process.argv[3] ? resolve(process.argv[3]) : join(temp, JSON.parse(execFileSync('npm',
-    ['pack', '--json', '--silent', '--pack-destination', temp], { cwd: root, encoding: 'utf8' }))[0].filename)
+    ['pack', '--json', '--silent', '--foreground-scripts=false', '--pack-destination', temp],
+    { cwd: root, encoding: 'utf8' }))[0].filename)
   execFileSync(cli, ['plugin', '--profile', mode, 'add', '--offline', tarball], {
     cwd: repo, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 90_000,
   })
@@ -2467,9 +1710,8 @@ try {
   assert.ok(manifest.dsh.profile.bundles.includes('dsh-memory-bond'))
   const installed = createRequire(join(profile, 'package.json'))
   const moduleRoot = dirname(installed.resolve('dsh-memory-bond/package.json'))
-  const packed = installed('dsh-memory-bond/package.json')
-  for (const path of ['dist/client.js', 'client/memory-icon.svg', 'locale/zh.json', 'locale/en.json', 'locale/detail.zh.md', 'locale/detail.en.md',
-    'native/embeddings/NOTICE.md']) assert.ok(existsSync(join(moduleRoot, path)), 'missing installed file ' + path)
+  for (const path of ['dist/client.js', 'client/memory-icon.svg', 'locale/zh.json', 'locale/en.json', 'locale/detail.zh.md', 'locale/detail.en.md'])
+    assert.ok(existsSync(join(moduleRoot, path)), 'missing installed file ' + path)
   for (const entry of ['client', 'icon', 'locale/en.json', 'locale/zh.json']) {
     assert.ok(existsSync(installed.resolve('dsh-memory-bond/' + entry)), 'unresolved installed UI export ' + entry)
   }
@@ -2484,13 +1726,11 @@ try {
   await until(() => existsSync(marker), 'the isolated example session')
   const seed = JSON.parse(readFileSync(marker, 'utf8'))
   assert.ok(!seed.error, seed.error)
-  let page
   if (mode === 'web') {
     const url = await until(() => output.match(/https?:\/\/[^\s<>]+\?token=[^\s<>]+/)?.[0], 'the browser launch URL')
     browser = await chromium.launch({ executablePath: chrome, headless: true })
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
-      locale: demoLanguage === 'en' ? 'en-US' : 'zh-CN', deviceScaleFactor: demoLanguage ? 2 : 1,
-      ...(backupOnly ? {timezoneId:'America/Los_Angeles'} : {}) })
+      locale: lang === 'en' ? 'en-US' : 'zh-CN' })
     page = await context.newPage()
     await page.goto(url, { waitUntil: 'domcontentloaded' })
   } else {
@@ -2507,399 +1747,21 @@ try {
   page.on('console', msg => { if (msg.type() === 'error' || msg.type() === 'warning') output += msg.text() + '\n' })
   page.on('pageerror', e => { output += e.message + '\n' })
   page.setDefaultTimeout(15_000)
-  try {
-    await openExample(page)
-    await setHostLanguage(page)
-    if (process.env.DSH_MEMORY_VERIFY_CHAT_SOURCE === '1') {
-      await verifyChatSource(page)
-      console.log(JSON.stringify({profile:mode, host:hostVersion, plugin:packed.version, ordinaryAnswerNoLink:true,
-        modelWordingInAnswer:true, noDuplicateFooter:true, historicalQuoteAfterReload:true, copiedTargetInert:true, omittedCitationFallback:true, verifiedSourceTime:true,
-        crossProjectGlobalSource:true, originalMessageInViewport:true, originalMessageHighlighted:true}))
-    } else if (process.env.DSH_MEMORY_VERIFY_HANDOFF === '1') {
-      await verifyHandoff({page, mode, repo, t, screenshot, command:receiptCommand,
-        beginTask:() => submitPrompt(page, handoffRequest, 'The comparison is still pending.'),
-        holdSummary:hold => hold ? writeFileSync(join(temp, 'hold-handoff'), hold === 'fail' ? 'fail' : '') : rmSync(join(temp, 'hold-handoff'), {force:true}),
-        async seed() {
-        await promptInNewSession(page, receiptSeed, 'UI fixture completed.')
-        const entry = await openSavedEntry(page, 'receiptprobe')
-        const ref = (await entry.getAttribute('data-memory-saved-entry')) + '@1'
-        await promptInNewSession(page, receiptHint, 'Checked the index.')
-        await submitPrompt(page, receiptRun, 'Verified ' + ref)
-      }})
-      console.log('Verified handoff generation, animated logo, empty progress, retry, copy, continuation, drift, receipt and permanent deletion in ' + mode)
-    } else if (backupOnly) {
-      await verifyBackupSettings(page)
-      console.log('Verified snapshot history, modal actions, schedules, encrypted export and multi-project import in ' + mode)
-    } else if (settingsDemo) {
-      const project = settingsDemo.find(entry => entry.scope === 'project')
-      await promptInNewSession(page, project.quote, project.savedReply)
-      const saved = await openSavedEntry(page, project.topic)
-      await saved.locator('.dpm-saved-content').filter({ hasText: project.action }).waitFor()
-      const ref = (await saved.getAttribute('data-memory-saved-entry')) + '@1'
-      await screenshotDemoTurn(page, 'memory-turn-saved')
-      await promptInNewSession(page, project.recallPrompt, project.recallReply)
-      const receipt = page.locator('[data-memory-turn-receipts]')
-      await receipt.locator(':scope > summary').click()
-      const revision = receipt.locator('details[data-memory-ref="' + ref + '"]')
-      await revision.locator(':scope > summary').click()
-      const delivered = revision.locator('[data-memory-request="1-0"] [data-memory-signal="body"]')
-      await delivered.waitFor()
-      assert.equal(await delivered.innerText(), t('turnReceipts.body'))
-      await screenshotDemoTurn(page, 'memory-turn-recalled')
-      for (const { quote } of settingsDemo.filter(entry => entry.scope === 'global'))
-        await promptInNewSession(page, quote, 'UI fixture completed.')
-      const dialog = await openSettings(page)
-      await dialog.getByRole('navigation').getByRole('button', { name: /^(Memory|记忆)$/ }).click()
-      const manager = dialog.locator('.dpm-settings')
-      await manager.getByRole('switch', { name: t('settings.enable'), checked: true }).waitFor()
-      await manager.getByRole('switch', { name: t('consolidation.title'), checked: false }).waitFor()
-      for (const { action, scope } of settingsDemo) {
-        const row = manager.locator('[data-memory-rule]').filter({ has: page.locator('.dpm-row-toggle .dpm-text').filter({ hasText: action }) })
-        await row.locator('[data-memory-scope="' + (scope === 'global' ? 'profile' : 'project') + '"]').waitFor()
-      }
-      const row = manager.locator('[data-memory-rule]').filter({ has: page.locator('.dpm-row-toggle .dpm-text').filter({ hasText: project.action }) })
-      await setRowOpen(row)
-      await expectRowSource(row)
-      await page.mouse.move(0, 0)
-      await screenshot(manager, 'memory-settings')
-    } else {
-      await verifyProfile()
-    }
-  } catch (e) {
-    console.error((await page.locator('body').innerText().catch(() => '')).slice(0, 2500))
-    console.error(await page.locator('button[aria-label]').evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-label')).slice(0, 60)).catch(() => []))
-    throw e
-  }
-  async function verifyProfile() {
-    // This first reply was generated before any project or profile memory was confirmed.
-    const emptyReceipts = page.locator('[data-memory-turn-receipts]').first()
-    await emptyReceipts.locator(':scope > summary').click()
-    await emptyReceipts.getByText(t('turnReceipts.empty'), { exact: true }).waitFor()
-    await emptyReceipts.locator(':scope > summary').click()
-    const savedReads = []
-    const trackSavedRead = request => {
-      if (request.url().endsWith('/api/project-memory-ui/manage') && request.postDataJSON()?.payload?.op === 'read')
-        savedReads.push(request.postDataJSON().payload.args)
-    }
-    page.on('request', trackSavedRead)
-    await promptInNewSession(page, nameMessage, '很高兴认识你。')
-    const nameSession = await page.locator('[data-conversation-session]:visible').getAttribute('data-conversation-session')
-    assert.ok(existsSync(guidanceEvidence), 'the model must receive the propose tool on the enabled name-saving turn')
-    assert.deepEqual(JSON.parse(readFileSync(guidanceEvidence, 'utf8')), {
-      quietReadsAndWrites: true, askAboutUnknownIdentity: true, answerDirectly: true, perItemSaveStatus: true,
-    }, 'the host must send the quiet-memory instructions to the model')
-    await assertQuiet(page)
-    // The same lightweight disclosure is the only visible entry point on a saved turn.
-    const disclosure = page.locator('[data-memory-turn-receipts]').first()
-    const summary = disclosure.locator(':scope > summary')
-    const saved = disclosure.locator('[data-memory-saved-entry]')
-    const nameSaved = saved.getByText(t('saved.remembered', { topic: '称呼' }), { exact: true })
-    await nameSaved.waitFor({ state: 'attached' })
-    const undo = disclosure.getByRole('button', { name: t('saved.undo', { action: t('withdraw'), topic: '称呼' }) })
-    assert.equal(await disclosure.getAttribute('open'), null)
-    await summary.getByText(t('turnReceipts.added', { count: 1 }), { exact: true }).waitFor()
-    assert.ok((await summary.innerText()).includes(t('turnReceipts.title')))
-    assert.equal(await nameSaved.isVisible(), false)
-    assert.equal(await undo.count(), 0)
-    assert.equal(savedReads.length, 0, 'rendering a collapsed receipt must not fetch saved contents')
-    const compact = await disclosure.evaluate(details => {
-      const style = getComputedStyle(details)
-      const summary = details.querySelector('summary')
-      const title = document.createRange()
-      title.selectNodeContents(summary)
-      return {
-        plain: style.backgroundColor === 'rgba(0, 0, 0, 0)' && ['Top', 'Right', 'Bottom', 'Left'].every(side =>
-          style['border' + side + 'Width'] === '0px' || style['border' + side + 'Color'] === 'rgba(0, 0, 0, 0)'),
-        buttonWidth: summary.getBoundingClientRect().width, contentWidth: title.getBoundingClientRect().width,
-      }
-    })
-    assert.ok(compact.plain, 'a collapsed receipt must blend into the chat canvas')
-    assert.ok(compact.buttonWidth <= compact.contentWidth + 45, 'the chevron must sit next to the label')
-    await assertNarrowPanelFits(disclosure)
-    await screenshot(disclosure, 'memory-turn-collapsed')
-    await summary.press('Enter')
-    await nameSaved.waitFor()
-    await saved.getByText(nameStatement, { exact: true }).waitFor()
-    assert.ok(savedReads.length > 0, 'expanding the receipt fetches the saved conclusion')
-    page.off('request', trackSavedRead)
-    assert.ok(await undo.isEnabled())
-    assert.equal(await saved.locator('[data-memory-undo]').count(), 1)
-    await disclosure.getByText(t('turnReceipts.savedHeading'), { exact: true }).waitFor()
-    await disclosure.getByText(t('turnReceipts.description'), { exact: true }).waitFor()
-    const attempts = disclosure.locator('[data-memory-write-attempts="1"]')
-    await attempts.getByText(t('turnReceipts.comparisons', { count:1, interpretation:1, guidance:0 })).waitFor()
-    await disclosure.locator('[data-memory-ref]').first().waitFor()
-    assert.ok(await disclosure.evaluate(panel => {
-      const saved = panel.querySelector('[data-memory-saved]')
-      return [...panel.querySelectorAll('[data-memory-ref]')].every(memory =>
-        Boolean(memory.compareDocumentPosition(saved) & Node.DOCUMENT_POSITION_FOLLOWING))
-    }), 'the expanded receipt lists delivered memories before the saved entries')
-    await summary.press('Space')
-    await nameSaved.waitFor({ state: 'hidden' })
-    await saved.getByText(nameStatement, { exact: true }).waitFor({ state: 'detached' })
-    assert.ok(await summary.evaluate(node => document.activeElement === node))
-    await summary.click()
-    await saved.getByText(nameStatement, { exact: true }).waitFor()
-    await disclosure.locator('[data-memory-ref]').first().waitFor()
-    await screenshot(disclosure, 'memory-turn-saved')
-    await summary.click()
-    await submitPrompt(page, preferenceMessage, '我会使用简体中文。')
-    await assertQuiet(page)
-    await openSavedEntry(page, t('saved.remembered', { topic: '书写语言' }))
-    assert.equal(await page.locator('[data-memory-undo]').count(), 2)
-    await openExample(page)
-    const allSettings = await openMemorySettings(page)
-    const allPending = allSettings.getByRole('region', { name: t('section.pending'), exact: true })
-    for (const action of ['列出包名', '记录未决问题'])
-      await allPending.locator('[data-memory-card]').filter({ hasText: action }).waitFor()
-    assert.equal(await allPending.locator('[data-memory-card]').count(), 2, 'All lists both sessions’ pending decisions once')
-    await closeSettings(allSettings)
-    const firstReview = await openSuggestion(page, '列出包名')
-    const proposalId = await firstReview.card.getAttribute('data-memory-card')
-    await firstReview.card.and(page.locator(':focus-within')).waitFor()
-    assert.equal(await firstReview.card.locator('[name="0-action"]').isVisible(), false)
-    await screenshot(firstReview.dialog, 'memory-settings-pending')
-    for (const mode of ['readonly', 'temporary']) {
-      await firstReview.dialog.locator('[data-project-memory-mode="' + mode + '"]').click()
-      await firstReview.card.getByText(t('error.project_memory_read_only')).waitFor()
-      await firstReview.card.getByRole('button', { name: t('review.confirm'), disabled: true }).waitFor()
-      await firstReview.card.getByRole('button', { name: t('review.reject'), disabled: false }).waitFor()
-    }
-    await firstReview.dialog.locator('[data-project-memory-mode="all"]').click()
-    await firstReview.card.getByRole('button', { name: t('review.confirm'), disabled: false }).waitFor()
-    await page.reload({ waitUntil: 'domcontentloaded' })
-    await openExample(page)
-    const { card, dialog } = await openSuggestion(page, '列出包名')
-    assert.equal(await card.getAttribute('data-memory-card'), proposalId)
-    await card.getByRole('button', { name: t('edit'), exact: true }).click()
-    assert.equal(await card.getByRole('option', { name: new RegExp(displayName) }).count(), 0)
-    assert.equal(await card.getByRole('option', { name: /简体中文/ }).count(), 0)
-    await card.locator('[name="0-when"]').fill('release')
-    await card.locator('[name="0-action"]').fill('列出包名与版本')
-    await card.getByLabel(t('review.guidanceReviewed')).check()
-    await card.locator('[data-file-exception] > summary').click()
-    await card.locator('[name="0-environment"]').fill('本机')
-    await card.locator('[name="0-scope"]').fill('仅本机发布')
-    const submission = page.waitForRequest(req => req.url().endsWith('/api/project-memory-ui/review'))
-    await card.getByRole('button', { name: t('review.confirm') }).click()
-    const request = await submission
-    await card.waitFor({ state: 'detached' })
-    await dialog.locator('[data-memory-rule]').filter({ hasText: '列出包名与版本' }).waitFor()
-    await closeSettings(dialog)
-    await page.locator('[data-memory-inbox]').waitFor({ state: 'detached' })
-    // A browser retry of the same decision recovers its receipt. An old card carrying
-    // another decision cannot undo it, even though its project, Session and token match.
-    const replay = await page.evaluate(async ({ url, envelope }) => {
-      async function send(selections) {
-        const rpcId = crypto.randomUUID()
-        const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ ...envelope, rpcId, payload: { ...envelope.payload, selections } }) })
-        return (await response.json()).result
-      }
-      return [await send(envelope.payload.selections), await send([])]
-    }, { url: request.url(), envelope: request.postDataJSON() })
-    assert.equal(replay[0].ok, true)
-    assert.equal(replay[1].error?.code, 'conflict')
-    await page.reload({ waitUntil: 'domcontentloaded' })
-    await openExample(page)
-    await page.locator('[data-memory-turn-receipts] > summary').getByText(t('turnReceipts.added', { count: 1 }), { exact: true }).waitFor()
-    assert.equal(await page.locator('[data-memory-card], [data-memory-receipt], [data-memory-inbox]').count(), 0)
-    const heldSession = page.getByText('In-flight memory review', { exact: true }).first()
-    await heldSession.click()
-    const { dialog: heldDialog, card: heldCard } = await openSuggestion(page, '记录未决问题')
-    assert.equal(await page.locator('[data-turn-tail]').count(), 0)
-    await heldCard.getByRole('button', { name: t('edit'), exact: true }).click()
-    await heldCard.locator('[name="0-when"]').fill('design review')
-    await heldCard.locator('[name="0-action"]').fill('记录所有未决问题')
-    await heldCard.getByLabel(t('review.guidanceReviewed')).check()
-    await heldCard.locator('[data-file-exception] > summary').click()
-    await heldCard.locator('[name="0-environment"]').fill('本机')
-    await heldCard.locator('[name="0-scope"]').fill('本机设计走查')
-    const relationship = heldCard.locator('[name="0-relationship"]')
-    const relationshipDetails = heldCard.locator('[data-review-relationship]:not([open]) > summary')
-    if (await relationshipDetails.count()) await relationshipDetails.click()
-    if (await relationship.count()) await relationship.selectOption('coexist')
-    await heldCard.getByRole('button', { name: t('review.confirm') }).click()
-    await heldCard.waitFor({ state: 'detached' })
-    await closeSettings(heldDialog)
-    assert.equal(await page.locator('[data-turn-tail]').count(), 0)
-    writeFileSync(release, '')
-    await page.locator('[data-chat-turn]').getByText('UI fixture completed.', { exact: true }).first().waitFor()
-    await page.locator('[data-memory-turn-receipts] > summary').getByText(t('turnReceipts.added', { count: 1 }), { exact: true }).waitFor()
-    assert.equal(await page.locator('[data-memory-card], [data-memory-receipt], [data-memory-inbox]').count(), 0)
-    await promptInNewSession(page, recallMessage, '你叫' + displayName + '。', 'Non-Git notes')
-    await assertQuiet(page)
-    const { DatabaseSync } = require('node:sqlite')
-    const db = new DatabaseSync(join(dshHome, 'profiles', mode, 'memory-bond/memory.sqlite'), { readOnly: true })
-    try {
-      const committed = db.prepare('SELECT domain,action FROM revisions JOIN heads USING(domain,id,rev)').all()
-      const personal = committed.filter(row => row.domain === 'profile:personal')
-      assert.equal(personal.length, 2)
-      assert.equal(personal.filter(row => row.action.includes(displayName)).length, 1)
-      assert.equal(personal.filter(row => row.action.includes('简体中文')).length, 1)
-      assert.deepEqual(committed.filter(row => row.domain !== 'profile:personal').map(row => row.action).sort(),
-        ['列出包名与版本', '记录所有未决问题'].sort())
-      const receipts = db.prepare('SELECT state,receipt FROM proposals').all()
-      assert.ok(receipts.every(row => row.state === 'confirmed'))
-      assert.deepEqual(receipts.map(row => JSON.parse(row.receipt).channel).sort(), ['automatic', 'automatic', 'owner_card', 'owner_card'])
-    } finally { db.close() }
-    // Undo takes an automatically saved project rule back from the turn that stated it.
-    const standing = '以后提交前先更新变更日志'
-    await promptInNewSession(page, standing, 'UI fixture completed.')
-    const line = await openSavedEntry(page, t('saved.remembered', { topic: '变更日志' }))
-    const undone = page.waitForResponse(res => res.url().endsWith('/api/project-memory-ui/manage') &&
-      res.request().postDataJSON()?.payload?.op === 'undo')
-    await line.getByRole('button', { name: t('saved.undo', { action: t('saved.oneTime'), topic: '变更日志' }) }).click()
-    assert.equal((await undone).request().postDataJSON().payload.args.reason, 'one_time')
-    await line.waitFor({ state: 'detached' })
-    assert.equal(await page.locator('[data-memory-turn-receipts] > summary').first().innerText(), t('turnReceipts.title'),
-      'withdrawing the only new memory removes the count')
-    // An ambiguous name leaves the current value alone without interrupting the turn.
-    await promptInNewSession(page, '我叫青禾', 'UI fixture completed.')
-    await assertQuiet(page)
-    {
-      const check = new DatabaseSync(join(dshHome, 'profiles', mode, 'memory-bond/memory.sqlite'), { readOnly: true })
-      try {
-        const heads = check.prepare("SELECT action FROM revisions JOIN heads USING(domain,id,rev) WHERE state='confirmed'").all().map(row => row.action)
-        assert.ok(heads.includes(displayName) && !heads.includes('称呼用户为 青禾') && !heads.includes(standing))
-      } finally { check.close() }
-    }
-    await promptInNewSession(page, onceOnly, 'UI fixture completed.')
-    const declined = page.locator('[data-memory-turn-receipts]').first()
-    await declined.locator(':scope > summary').click()
-    const failure = declined.locator('[data-memory-write-attempts="1"]')
-    await failure.getByText(t('turnReceipts.failedItem', { attempt:1, item:1, reason:t('turnReceipts.reason.one_time_request') })).waitFor()
-    assert.ok(!(await failure.innerText()).includes('青禾'))
-    await promptInNewSession(page, birthday, 'UI fixture completed.')
-    const birthReceipt = page.locator('[data-memory-turn-receipts]').first()
-    await birthReceipt.locator(':scope > summary').getByText(t('turnReceipts.added', { count: 1 }), { exact: true }).waitFor()
-    assert.ok(!(await birthReceipt.textContent()).includes(birthday))
-    const birthNotice = await openSavedEntry(page, '生日')
-    await birthNotice.getByText(birthdayStatement, { exact: true }).waitFor()
-    assert.equal(await page.locator('[data-memory-card], [data-memory-receipt]').count(), 0)
-    const birthdaySettings = await openSettings(page)
-    await birthdaySettings.getByRole('navigation').getByRole('button', { name: /^(Memory|记忆)$/ }).click()
-    const birthdayRow = birthdaySettings.locator('[data-memory-rule]').filter({
-      has: page.getByRole('button', { name: birthdayStatement, exact: true }),
-    })
-    const birthdayMeta = rowToggle(birthdayRow).locator('.dpm-scope-meta')
-    const expectedMeta = [t('scope.rowGlobal'), t('kind.fact')].join(' · ')
-    await birthdayMeta.waitFor()
-    assert.equal(await rowToggle(birthdayRow).locator('.dpm-text').textContent(), birthdayStatement)
-    assert.equal(await birthdayMeta.textContent(), expectedMeta)
-    await chooseRowAction(birthdayRow, 'edit')
-    assert.equal(await birthdayRow.getByLabel(t('content')).inputValue(), birthdayStatement)
-    assert.ok(await birthdayMeta.isVisible())
-    assert.equal(await birthdayMeta.textContent(), expectedMeta)
-    await birthdayRow.getByRole('button', { name: t('cancel'), exact: true }).click()
-    await birthdaySettings.getByRole('button', { name: /^(Close|关闭)$/ }).click()
-    await birthNotice.locator('[data-memory-undo]').click()
-    await birthNotice.waitFor({ state: 'detached' })
-    await promptInNewSession(page, 'Review the release checklist.', 'UI fixture completed.', 'Docs project')
-    await submitPrompt(page, docsRule, 'UI fixture completed.')
-    await openSavedEntry(page, t('saved.remembered', { topic: '发布记录' }))
-    const docsSession = await page.locator('[data-conversation-session]:visible').getAttribute('data-conversation-session')
-    await verifyProjectMemoryModes(page)
-    await verifySourceNavigation(page, nameSession, displayName, nameMessage, 1, 'memory-source-global-conversation')
-    await verifyManager(page)
-    await verifyBackupSettings(page)
-    await promptInNewSession(page, 'Check the saved release instructions.', 'UI fixture completed.')
-    await verifySourceNavigation(page, docsSession, docsRule, docsRule, 2, 'memory-source-conversation')
-    await promptInNewSession(page, projectCode, 'UI fixture completed.', 'Docs project')
-    await openSavedEntry(page, '归档代号')
-    const nextTurn = Number(await page.locator('[data-project-memory-turn]').last().getAttribute('data-project-memory-turn')) + 1
-    await submitPrompt(page, reviseCode, 'UI fixture completed.')
-    const revisionReceipt = page.locator(`[data-project-memory-turn="${nextTurn}"] [data-memory-turn-receipts]`)
-    const revisionSummary = revisionReceipt.locator(':scope > summary')
-    await revisionSummary.getByText(t('turnReceipts.title'), { exact: true }).waitFor()
-    assert.equal(await revisionSummary.innerText(), t('turnReceipts.title'), 'a pending revision has no saved count')
-    const { card: review, dialog: pendingDialog } = await openSuggestion(page, reviseCode)
-    assert.equal(await review.locator('[data-memory-scope="project"]').innerText(), t('scope.rowProject', { name: 'docs' }))
-    await review.getByRole('option', { name: new RegExp(lang === 'en' ? '归档代号.*on demand' : '归档代号（按需查阅）') }).waitFor({ state: 'attached' })
-    assert.ok(!(await review.getByRole('list', { name: t('review.related') }).innerText()).includes('雪桦十二'))
-    await review.getByRole('button', { name: t('review.confirm') }).click()
-    await review.waitFor({ state: 'detached' })
-    await closeSettings(pendingDialog)
-    await revisionSummary.getByText(t('turnReceipts.updated', { count: 1 }), { exact: true }).waitFor()
-    assert.equal(await revisionSummary.getByText(t('turnReceipts.added', { count: 1 }), { exact: true }).count(), 0)
-    await revisionSummary.click()
-    await revisionReceipt.locator('[data-memory-saved] .dpm-saved-content').filter({ hasText: reviseCode }).waitFor()
-    await submitPrompt(page, reviseDocs, 'UI fixture completed.')
-    const { card: docsCard, dialog: docsDialog } = await openSuggestion(page, reviseDocs)
-    await docsCard.getByRole('button', { name: t('edit'), exact: true }).click()
-    const otherRules = docsCard.locator('[data-review-relationship]:not([open]) > summary')
-    if (await otherRules.count()) await otherRules.click()
-    await docsCard.getByLabel(t('review.findOthers')).fill('归档代号')
-    const choice = docsCard.getByRole('option', { name: new RegExp(lang === 'en' ? '归档代号.*on demand' : '归档代号（按需查阅）') })
-    await choice.waitFor({ state: 'attached' })
-    assert.ok(!(await choice.textContent()).includes('白鹭九号'))
-    await docsCard.getByRole('button', { name: t('review.reject') }).click()
-    await docsCard.waitFor({ state: 'detached' })
-    await closeSettings(docsDialog)
-    await verifyProjectStatementEdit(page)
-    await verifyConsolidation(page)
-    await verifyTurnReceipts(page)
-    const fileAction = lang === 'zh' ? '归档时用 `cm` 标注尺寸。' : 'Record archive dimensions in `cm`.'
-    const fileText = (lang === 'zh' ? '# 归档' : '# Catalog') + '\n- ' + fileAction + '\n'
-    writeFileSync(join(secondRepo, 'CLAUDE.md'), fileText)
-    await promptInNewSession(page, importPrompt, 'UI fixture completed.', 'Docs project')
-    await assertQuiet(page)
-    const importSettings = await openMemorySettings(page)
-    const imported = importSettings.locator('[data-memory-card]').filter({ hasText: fileAction.split('`')[0] })
-    await imported.waitFor()
-    await imported.locator('code').filter({ hasText: /^cm$/ }).waitFor()
-    await screenshot(importSettings.getByRole('region', { name: t('section.pending'), exact: true }), 'memory-import-suggestion')
-    assert.ok(!(await imported.innerText()).includes('SHA-256'))
-    assert.equal(await imported.getByRole('textbox').count(), 0)
-    await imported.locator('[data-review-source] > summary').click()
-    const sha = createHash('sha256').update(fileText).digest('hex')
-    assert.ok((await imported.innerText()).includes(sha))
-    assert.ok((await imported.innerText()).includes('CLAUDE.md'))
-    const importId = await imported.getAttribute('data-memory-card')
-    const fileCard = importSettings.locator(`[data-memory-card="${importId}"]`)
-    await fileCard.getByRole('button', { name: t('edit'), exact: true }).click()
-    assert.equal(await fileCard.locator('[name="0-action"]').inputValue(), fileAction)
-    const signedOff = lang === 'zh' ? '归档时统一用厘米标注尺寸。' : 'Label archive dimensions in centimeters.'
-    await fileCard.locator('[name="0-action"]').fill(signedOff)
-    await fileCard.getByRole('button', { name: t('review.confirm') }).click()
-    await fileCard.getByText(t('error.repo_guidance_review_required'), { exact: true }).waitFor()
-    await fileCard.getByLabel(t('review.guidanceReviewed')).check()
-    await fileCard.getByRole('button', { name: t('review.confirm') }).click()
-    await fileCard.waitFor({ state: 'detached' })
-    await closeSettings(importSettings)
-    await assertQuiet(page)
-    const importedDb = new DatabaseSync(join(profile, 'memory-bond/memory.sqlite'), { readOnly: true })
-    let importedDomain
-    try {
-      const row = importedDb.prepare('SELECT domain,action,quote,type FROM revisions JOIN evidence USING(domain,id,rev) WHERE action=?').get(signedOff)
-      const { domain, ...content } = row
-      assert.deepEqual(content, { action: signedOff, quote: signedOff, type: 'confirmed_wording' })
-      importedDomain = domain
-    } finally { importedDb.close() }
-    await verifyLongTitle(page, importedDomain)
-    await verifyRecordPages(page, importedDomain)
-    await verifyProjectScopeEdit(page)
-    console.log(JSON.stringify({ profile: mode, turnReceiptsVerified: true, fileReviewCard: true, consolidationVerified: true, automaticSaveInReceipt: true, undoFromTurn: true, uncertainNameSkipped: true, birthdayWithoutCard: true, bundle: packed.version, host: hostVersion, adapter: 'scripted local model', chatManager: false,
-      settingsManager: true, crossScopePagination: true, expandedRowUsageHistory: true, inlineConfirmation: true, filteredResultCounts: true, switchOnlyActivation: true, nativeSectionSwitch: true, pluginLanguage: lang, ...(mode === 'web' ? { liveLanguageSwitch: true } : {}),
-      localizedCard: true, localizedDetail: true, localizedComponent: true, combinedRecordsToolbar: true, compactRowMenu: true, factUsageFixed: true, icon: true, exclusiveScopes: true, distinctProjects: true, aggregateScopes: true, scopeLabels: true, aggregateProjectRouting: true, usageOverrideVerified: true,
-      readOnlyManager: true, projectMemoryModes: true, sourceViewed: true, sourceNavigationVerified: true, unavailableSourceVerified: true, redactedSourceVerified: true, managementCrud: true, invalidEntriesReviewed: true,
-      offlineNpmBundleInstalled: true, typedNameAutomaticallySaved: true, typedPreferenceAutomaticallySaved: true, newSessionRecall: true,
-      nonGitProfileRecall: true, originalProjectRulesIsolated: true, ordinaryTurnsSilent: true,
-      explicitRepositoryReview: true, edited: true, reloadBeforeAfter: true, duplicateReceipt: true,
-      conflictingReceiptRefused: true, confirmedDuringStream: true, settingsReviewFromChat: true, silentImports: true, allSessionQueues: true }))
-  }
-} catch (e) {
-  for (const path of require('node:fs').readdirSync(temp, { recursive: true }).filter(s => s.endsWith('.jsonl'))) {
-    for (const line of readFileSync(join(temp, path), 'utf8').trim().split('\n')) {
-      const e = JSON.parse(line)
-      if (['tool/result', 'plugin:project-memory/source', 'turn/start', 'working-directory/change', 'plugin:project-memory/proposal'].includes(e.type))
-        console.error(e.type, JSON.stringify(e.data).slice(0,350))
-    }
+  await openExample(page)
+  await setHostLanguage(page)
+  await verifyWelcome()
+  const records = await verifyLibrary(moduleRoot, profile, seed)
+  await verifyUI(records, seed.sessionId)
+  console.log('Verified sidebar and plugin navigation, independent settings, connector grants, token usage, library context restoration, receipts, chat layout, drafts, workspace access, file references, steering, streaming, cancellation, silent scheduled turns, task activity, completion reports and history scrolling' +
+    (mode === 'web' ? ', parallel worktrees, review, merge and discard' : '') + ' with DSH ' + hostVersion)
+} catch (error) {
+  if (page) {
+    await screenshot(page, 'failure').catch(() => {})
+    console.error((await page.locator('body').innerText().catch(() => '')).slice(-1000))
   }
   console.error(output.replace(/([?&]token=)[^\s&]+/g, '$1<redacted>').slice(-3500))
-  throw e
+  throw error
 } finally {
-  // Close both ends together so open event streams cannot delay the isolated host's shutdown.
   await Promise.all([stopHost(), mode === 'web' && browser?.close().catch(() => {})])
   rmSync(temp, { recursive: true, force: true, maxRetries: 3 })
 }

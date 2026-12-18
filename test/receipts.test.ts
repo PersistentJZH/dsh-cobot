@@ -1,164 +1,494 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import test, { type TestContext } from 'node:test'
+import { test, type TestContext } from 'node:test'
+import type { Agent, Host, HostEvent } from '../src/host.ts'
+import { invoke } from '../src/memory-tools.ts'
 import { ProjectMemory } from '../src/service.ts'
-import type { Host, HostEvent, Session } from '../src/host.ts'
+import { uiDispatcher } from '../src/ui.ts'
+import { tempDirectory } from './temp-directory.ts'
 
 function fixture(t: TestContext) {
-  const base = mkdtempSync(join(tmpdir(), 'project-memory-receipts-'))
-  const repo = join(base, 'repo')
-  mkdirSync(repo)
-  const events: HostEvent[] = []
-  const session: Session = {
-    id: 'root',
-    header: { cwd: repo, createdAt: 1 },
-    inheritedEventCount: 0,
-    snapshotEvents: () => events,
+  const ws = { id: 'ws', title: 'Product', path: tempDirectory('workspace-') }
+  const agents = new Map<string, Agent>()
+  const denied = new Set<string>()
+  const services: Record<string, unknown> = {
+    workspaceRegistry: { get: (id: string) => (id === ws.id ? ws : undefined), list: () => [ws] },
+    remoteAccess: { allows: ({ kind, id }: { kind: string; id?: string }) => !denied.has(id ?? kind) },
   }
-  const agent = { id: session.id, session }
-  let readOnly = false
   const host = {
-    agents: { get: () => agent },
-    workingDirectory: { get: () => repo },
-    get: (name: string) => name === 'sandboxPolicy' ? { resolve: () => ({ mode: readOnly ? 'read-only' : 'write' }) } : undefined,
-    emit: () => {},
-    logger: { warn: () => {} },
+    agents,
+    workingDirectory: { get: (s: Agent['session']) => s.header.cwd },
+    get: (key: string) => services[key],
+    logger: { warn() {} },
   } as unknown as Host
-  const memory = new ProjectMemory(host, base, { nonGitRoots: [repo] }, (_session, type, data) => {
-    const seq = events.length
-    events.push({ seq, type, data })
-    return seq
-  })
-  t.after(() => {
-    memory.store.close()
-    rmSync(base, { recursive: true, force: true })
-  })
-  let turn = 0
-  async function say(text: string) {
-    events.push({ seq: events.length, type: 'turn/start', data: { turn: ++turn } })
-    const event: HostEvent = {
-      seq: events.length,
-      time: Date.now(),
-      type: 'user/message',
-      data: { source: { kind: 'user' }, content: [{ type: 'text', text }] },
+  const memory = new ProjectMemory(host, tempDirectory('receipt-'), async () => assert.fail('no model calls'))
+  t.after(() => memory.close())
+  const scope = memory.project(ws.path)!.id
+  const dispatch = uiDispatcher(host, memory, {} as never)
+  const source = { sessionId: 'original', start: 0, end: 3, time: 120, origin: 'user' as const }
+  function chat(id: string) {
+    const events: HostEvent[] = []
+    const agent: Agent = {
+      id,
+      session: {
+        id,
+        header: { cwd: ws.path, createdAt: 100 },
+        inheritedEventCount: 0,
+        snapshotEvents: () => events.slice(),
+        eventAt: (seq) => events[seq],
+      },
     }
-    memory.captureTask(agent, event.data, turn)
-    events.push(event)
-    memory.capture(session, event)
-    await Promise.resolve()
-    return event
+    agents.set(id, agent)
+    let turn = 0
+    const emit = (type: string, data: HostEvent['data'] = {}) => {
+      const event = { type, data, seq: events.length, time: 110 + events.length }
+      events.push(event)
+      return event
+    }
+    const begin = (kind = 'user', text = 'question') => {
+      emit('turn/start', { turn: ++turn })
+      emit('user/message', { source: { kind }, content: [{ type: 'text', text }] })
+    }
+    const answer = () =>
+      emit('assistant/message', { turn, message: { content: [{ type: 'text', text: 'reply' }] } }).seq
+    const end = (reason = 'completed') => {
+      const seq = answer()
+      emit('step/end', { turn })
+      emit('turn/end', { turn, reason: { kind: reason } })
+      return seq
+    }
+    const startCall = (name: string, args: object) =>
+      emit('tool/call', { turn, step: 1, callId: String(events.length), name, arguments: JSON.stringify(args) })
+    const finishCall = (event: HostEvent, output: unknown, isError = false) => {
+      const callId = event.data.callId!
+      const result: HostEvent = emit('tool/result', {
+        turn,
+        step: 1,
+        message: {
+          source: { callId },
+          toolCallId: callId,
+          isError,
+          content: [{ type: 'text', text: JSON.stringify(output) }],
+        },
+      })
+      result.surfaceOp = 'append'
+      result.sourceEventSeqs = [event.seq]
+      return result
+    }
+    const call = (name: string, args: object, output: unknown, isError = false) =>
+      finishCall(startCall(name, args), output, isError)
+    const tool = async (name: string, args: Record<string, unknown>): Promise<any> => {
+      const event = startCall(name, args)
+      const output = await invoke(memory, agent, name, args)
+      finishCall(event, output)
+      return output
+    }
+    const read = async (...sequences: number[]) => {
+      const result = (await dispatch('receipts', { sessionId: id, sequences }, new AbortController().signal)) as {
+        receipts: Record<string, any[]>
+      }
+      return result.receipts
+    }
+    return { agent, begin, end, call, tool, read, events, emit, answer }
   }
-  return { memory, agent, say, events, d: memory.domain(agent)! }
+  return { memory, ws, scope, source, chat, denied, services, agents }
 }
 
-test('write receipts count foreground calls and measured comparisons, with per-item reasons and no proposal text', async t => {
-  const { memory, agent, say, events } = fixture(t)
-  await say('Synthetic source')
-  const append = (type: string, data: HostEvent['data'], metadata?: Pick<HostEvent, 'surfaceOp' | 'sourceEventSeqs'>) => {
-    const seq = events.length
-    events.push({type, data, seq, ...metadata})
-    return seq
+test('active lookups are scoped to the final reply, deduplicated and leave read counts unchanged', async (t) => {
+  const { memory, scope, source, chat, ws } = fixture(t)
+  const file = memory.files.append(scope, 'session', source, '# Product review\n\nDo not expose the body')
+  const second = memory.files.append(scope, 'session', { ...source, time: 121 }, 'Next steps')
+  memory.files.publish(memory.files.view('global'), 'Private summary text')
+  const { begin, end, tool, read, answer, agent } = chat('owner')
+  begin()
+  const before = end()
+  begin()
+  await tool('memory_search', { scope: 'project' })
+  const interim = answer()
+  await tool('memory_read', { path: file.path })
+  await tool('memory_search', {})
+  await tool('memory_read', { path: 'SUMMARY.md', scope: 'global' })
+  const final = end()
+  begin()
+  await tool('memory_note', { action: 'remember', text: 'not an active read' })
+  const note = end()
+  const items = await read(before, interim, final, note, final)
+  assert.deepEqual(Object.keys(items), [String(final), String(note)])
+  assert.equal(items[note][0].kind, 'note')
+  assert.equal(items[note][0].action, 'remember')
+  assert.equal(items[final].length, 3)
+  assert.doesNotMatch(JSON.stringify(items), /Do not expose|Private summary text/)
+  assert.deepEqual(
+    items[final].find((item) => item.entry === file.path),
+    {
+      scope: 'project',
+      scopeId: scope,
+      workspaceId: ws.id,
+      workspacePath: ws.path,
+      project: ws.title,
+      sessionId: 'original',
+      isBond: false,
+      kind: 'session',
+      title: 'Product review',
+      time: 120,
+      entry: file.path,
+      read: true,
+    }
+  )
+  assert.equal(items[final].find((item) => item.entry === second.path).read, false)
+  assert.equal(items[final].find((item) => item.kind === 'summary').scope, 'global')
+  assert.equal(memory.files.view(scope).entries.find((e) => e.path === file.path)!.reads, 1)
+  agent.session.inheritedEventCount = note
+  assert.deepEqual(await read(final), {})
+})
+
+test('a direct self-report is available before publication, with a receipt only for the saving turn', async (t) => {
+  const { memory, chat, scope } = fixture(t)
+  const writer = chat('writer')
+  writer.begin('user', '我叫林晴。')
+  await writer.tool('memory_note', { action: 'remember', scope: 'global', text: '用户叫林晴。' })
+  const first = writer.end()
+  assert.equal((await writer.read(first))[first][0].action, 'remember')
+  for (const id of ['global', scope]) memory.files.publish(memory.files.view(id), '用户叫林晴。')
+
+  writer.begin('user', '我叫林岚。')
+  await writer.tool('memory_note', { action: 'correct', scope: 'global', text: '用户叫林岚。' })
+  const corrected = writer.end()
+  const [receipt] = (await writer.read(corrected))[corrected]
+  assert.equal(receipt.action, 'correct')
+  assert.equal(receipt.title, '用户叫林岚。')
+  const reader = chat('reader')
+  reader.begin('user', '我叫什么名字？')
+  const [personal, project] = memory.contextSections(reader.agent)
+  assert.equal(personal.summary, '用户叫林晴。')
+  assert.equal(project.summary, '用户叫林晴。')
+  assert.deepEqual(personal.pendingNotes, ['Correction: 用户叫林岚。'])
+  assert.deepEqual(await reader.read(reader.end()), {})
+})
+
+test('long and older personal notes remain searchable across projects, without candidate evidence', async (t) => {
+  const { memory, chat, source, denied } = fixture(t)
+  const project = memory.project(tempDirectory('other-workspace-'))!.id
+  const origin = { ...source, project }
+  const body = '甲'.repeat(530) + '例外为周末'
+  const note = memory.files.append('global', 'candidate', origin, body + '\n\n> 私有引文', true)
+  const { begin, end, tool, read } = chat('reader')
+  const get = () => tool('memory_read', { path: note.path, scope: 'global' })
+  const search = (query: string) => tool('memory_search', { scope: 'global', query })
+  begin()
+  assert.deepEqual(await get(), { status: 'not_found' })
+  assert.deepEqual((await search('例外')).records, [])
+  assert.equal(memory.files.view('global').entries[0].reads, 0)
+  const pending = end()
+
+  memory.files.publish(memory.files.view('global'), '', { decisions: [[note.path, body]] })
+  for (let i = 1; i <= 11; i++)
+    memory.files.append('global', 'note', { ...origin, time: origin.time + i }, '另一条便签')
+  const latest = memory.files.append('global', 'session', { ...source, time: 150 }, 'Newer session')
+  begin()
+  assert.deepEqual((await search('私有引文')).records, [])
+  const [hit] = (await search('例外')).records
+  assert.equal(hit.path, note.path)
+  assert.match(hit.excerpt, /例外为周末/)
+  assert.doesNotMatch(JSON.stringify(hit), /私有引文|original/)
+  assert.equal((await get()).content, body)
+  const found = end()
+  const receipts = await read(pending, found)
+  assert.equal(receipts[pending], undefined)
+  assert.equal(receipts[found].length, 1)
+  const [item] = receipts[found]
+  assert.equal(item.kind, 'note')
+  assert.equal(item.read, true)
+  assert.equal(item.action, undefined)
+  assert.doesNotMatch(JSON.stringify(item), /私有引文|original/)
+  begin()
+  const recent = await tool('memory_search', { scope: 'global' })
+  assert.equal(recent.records[0].path, latest.path)
+  assert.equal(recent.nextOffset, 12)
+  const more = await tool('memory_search', { scope: 'global', offset: recent.nextOffset })
+  assert.deepEqual(
+    more.records.map((entry: { path: string }) => entry.path),
+    [note.path]
+  )
+  end()
+
+  denied.add(origin.sessionId)
+  begin()
+  assert.deepEqual(await get(), { status: 'not_found' })
+  assert.deepEqual((await search('例外')).records, [])
+  end()
+  assert.deepEqual(await read(found), {})
+  assert.equal(memory.files.view('global').entries.find((e) => e.path === note.path)!.reads, 1)
+})
+
+test('project note reads keep the same-turn write receipt and cannot cross project boundaries', async (t) => {
+  const { memory, scope, chat } = fixture(t)
+  const writer = chat('writer')
+  writer.begin()
+  await writer.tool('memory_note', { action: 'remember', text: 'project marker' })
+  const [note] = memory.files.view(scope).entries
+  await writer.tool('memory_read', { path: note.path })
+  const seq = writer.end()
+  const items = (await writer.read(seq))[seq]
+  assert.equal(items.length, 1)
+  assert.equal(items[0].action, 'remember')
+  const reader = chat('reader')
+  reader.agent.session.header.cwd = tempDirectory('another-project-')
+  reader.begin()
+  assert.deepEqual(await reader.tool('memory_read', { path: note.path }), { status: 'not_found' })
+  assert.deepEqual((await reader.tool('memory_search', { query: 'marker' })).records, [])
+})
+
+test('a confirmed correction links the exact personal note, independent of automatic context and subsequent turns', async (t) => {
+  const { memory, chat, denied } = fixture(t)
+  const { begin, emit, tool, answer, end, read, agent } = chat('ordinary')
+  begin()
+  const args = { action: 'correct', scope: 'global', text: 'Use a table. token=redactme' }
+  await tool('memory_note', args)
+  emit('user/message', { source: { kind: 'bond-memory-context' }, content: [{ type: 'text', text: 'pending notes' }] })
+  const seq = answer()
+  emit('step/end', { turn: 1 })
+  emit('workspace/changes', { turn: 1 })
+  emit('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  begin()
+  const noLookup = end()
+  const saved = memory.files.view('global').entries[0]
+  const receipts = await read(seq, noLookup)
+  assert.deepEqual(Object.keys(receipts), [String(seq)])
+  assert.equal(receipts[seq].length, 1)
+  assert.equal(receipts[seq][0].entry, saved.path)
+  assert.equal(receipts[seq][0].scope, 'global')
+  assert.equal(receipts[seq][0].action, 'correct')
+  assert.equal(receipts[seq][0].title, 'Use a table. token=[REDACTED]')
+  assert.doesNotMatch(JSON.stringify(receipts), /redactme|pending notes/)
+  memory.files.publish(memory.files.view('global'), 'Organized')
+  assert.equal((await read(seq))[seq][0].entry, saved.path)
+  denied.add(agent.id)
+  await assert.rejects(read(seq), /unavailable/)
+  denied.clear()
+  memory.files.forget('global', [saved.source])
+  assert.deepEqual(await read(seq), {})
+})
+
+test('writes require a matching current note and successful tool result, including when combined with reads', async (t) => {
+  const { memory, chat, scope } = fixture(t)
+  const { begin, call, tool, read, end, emit } = chat('owner')
+  const args = { action: 'remember', text: 'Use a separate preview domain' }
+  memory.files.publish(memory.files.view(scope), 'Initial')
+  begin()
+  call('memory_note', args, { status: 'saved' })
+  call('memory_note', args, { status: 'read_only' })
+  call('memory_note', { action: 'private' }, { status: 'private' })
+  const rejected = end()
+  begin()
+  await tool('memory_read', { path: 'SUMMARY.md' })
+  await tool('memory_note', args)
+  const combined = end()
+  const result = await read(rejected, combined)
+  assert.equal(result[rejected], undefined)
+  assert.deepEqual(
+    result[combined].map((item) => item.kind),
+    ['summary', 'note']
+  )
+  const view = memory.files.view(scope)
+  memory.files.edit(scope, view.version, view.entries[0].path, 'New note body')
+  assert.deepEqual(
+    (await read(combined))[combined].map((item) => item.kind),
+    ['summary']
+  )
+  begin()
+  await tool('memory_note', args)
+  emit('workspace-root/change', { cwd: 'elsewhere' })
+  assert.deepEqual(await read(end()), {})
+})
+
+test('invalid tool results, unpaired calls, incomplete turns and automatic turns produce no receipt', async (t) => {
+  const { chat, scope, memory } = fixture(t)
+  memory.files.publish(memory.files.view(scope), 'Hello')
+  const { begin, end, answer, call, emit, read } = chat('owner')
+  const args = { path: 'SUMMARY.md' },
+    result = { ...args, content: 'Hello' }
+  begin()
+  call('memory_read', args, result, true)
+  call('memory_read', args, result).sourceEventSeqs = [0]
+  call('memory_read', args, result).surfaceOp = { op: 'replace', startSeq: 1, endSeq: 1 }
+  call('memory_read', args, result).data.message!.toolCallId = 'wrong'
+  call('memory_read', args, { status: 'not_found' })
+  call('memory_read', args, { ...args, content: '' })
+  call('memory_search', {}, { records: [] })
+  call('other', args, result)
+  emit('tool/call', { name: 'memory_read', callId: 'truncated', arguments: JSON.stringify(args) })
+  emit('tool/result', { message: { toolCallId: 'truncated', content: [{ type: 'text', text: '{' }] } })
+  emit('tool/call', { name: 'memory_read', callId: 'unpaired', arguments: JSON.stringify(args) })
+  const failed = end()
+  begin()
+  emit('tool/result', {
+    message: { toolCallId: 'unpaired', content: [{ type: 'text', text: JSON.stringify(result) }] },
+  })
+  const orphan = end()
+  begin('schedule')
+  call('memory_read', args, result)
+  const silent = end()
+  begin()
+  call('memory_read', args, result)
+  const cancelled = end('cancelled')
+  begin()
+  call('memory_read', args, result)
+  const running = answer()
+  assert.deepEqual(await read(failed, orphan, silent, cancelled, running), {})
+  await assert.rejects(read(-1), /invalid_input/)
+  await assert.rejects(read(...Array(129).fill(3)), /invalid_input/)
+})
+
+test('a settled PTC child must match its active run_code parent and carry a complete result', async (t) => {
+  const { chat, scope, memory } = fixture(t)
+  memory.files.publish(memory.files.view(scope), 'Summary')
+  const { begin, end, emit, read } = chat('owner')
+  const data = {
+    name: 'memory_read',
+    parentCallId: 'parent',
+    subCallId: 'child',
+    isError: false,
+    arguments: { path: 'SUMMARY.md' },
+    content: [{ type: 'text', text: JSON.stringify({ path: 'SUMMARY.md', content: 'Summary' }) }],
   }
-  const call = (id: string, name = 'project_memory_propose') =>
-    append('tool/call', {turn:1, step:2, name, callId:id, arguments:'sensitive proposal text'})
-  const finish = (seq: number, id: string, reply: unknown) => append('tool/result', {turn:1, step:2, message:{
-    role:'tool', toolCallId:id, source:{kind:'tool',callId:id}, content:[{type:'text',text:JSON.stringify(reply)}],
-  }}, {surfaceOp:'append',sourceEventSeqs:[seq]})
-  const answer = () => append('assistant/message', {turn:1,step:3,message:{role:'assistant',content:[{type:'text',text:'Done'}]}})
-  const counts = {interpretation:1,repositoryGuidance:2}
-  const mixed = {status:'partial',reviewRequests:counts,results:[
-    {status:'saved',id:'not-for-this-view'}, {status:'skipped',reason:'topic_mismatch'}, {status:'skipped',reason:'insufficient_evidence'},
-  ]}
-  const first = call('a')
-  finish(first, 'another-call', {status:'memory_disabled'})
-  finish(first, 'a', mixed)
-  finish(first, 'a', mixed)
-  const early = answer()
-  finish(call('b'), 'b', {status:'skipped', results:[{status:'skipped',reason:'stale_revision'}]})
-  finish(call('c'), 'c', {status:'private source text'})
-  finish(call('d'), 'd', {status:'duplicate',reviewRequests:{interpretation:0,repositoryGuidance:0}})
-  finish(call('e','project_memory_search'), 'e', mixed)
-  append('working-directory/change', {cwd:'/foreign-project'})
-  finish(call('f'), 'f', mixed)
-  const result = memory.turnReceipts(agent, answer()).writes!
-  assert.deepEqual(result, {attempts:4, measured:2, interpretation:1, repositoryGuidance:2, failures:[
-    {attempt:1,item:2,reason:'topic_mismatch'}, {attempt:1,item:3,reason:'insufficient_evidence'},
-    {attempt:2,item:1,reason:'stale_revision'}, {attempt:3,item:undefined,reason:'unspecified'},
-  ]})
-  assert.equal(memory.turnReceipts(agent, early).writes?.attempts, 1)
-  assert.doesNotMatch(JSON.stringify(result), /private|sensitive proposal text|not-for-this-view/)
+  begin()
+  emit('tool/ptc-dispatch', data as never)
+  emit('tool/call', { name: 'run_code', callId: 'parent', arguments: '{}' })
+  emit('tool/ptc-dispatch', { ...data, isError: true } as never)
+  emit('tool/ptc-dispatch', { ...data, parentCallId: 'other' } as never)
+  const invalid = end()
+  begin()
+  emit('tool/call', { name: 'run_code', callId: 'parent', arguments: '{}' })
+  emit('tool/ptc-dispatch', data as never)
+  const valid = end()
+  assert.deepEqual(Object.keys(await read(invalid, valid)), [String(valid)])
 })
 
-test('usage is revisioned; placement, actual delivery and original evidence remain distinguishable', async t => {
-  const { memory, agent, say, d } = fixture(t)
-  const action = '标注展柜标签时用潮汐刻度'
-  await say(action)
-  const draft = { scope: 'global', kind: 'preference', topic: '展柜标签', subject: '展馆',
-    usage: 'proactive', action, user_quote: action, when: '标注展柜标签', exceptions: '外借时除外' }
-  const [ref] = memory.propose(agent, { items: [draft] }).entries
-  assert.ok(ref)
-  const read = () => memory.view(agent).rules.find(row => row.id === ref.id)!
-  assert.equal(read().canChangeUsage, true)
-  assert.equal(read().indexed, true)
-  assert.equal(read().delivered, false)
-  memory.store.recordDelivery(memory.personal.id, agent.id, [ref])
-  assert.equal(read().delivered, true)
-  const source = memory.store.read(memory.personal.id, ref.id)!.source
-  await memory.manage(agent, 'usage', { ...ref, usage: 'on_demand' })
-  const edited = read()
-  assert.deepEqual([edited.rev, edited.indexed, edited.delivered, edited.usageOverride], [2, false, false, true])
-  const current = memory.store.read(memory.personal.id, ref.id)!
-  assert.deepEqual(current.source, source)
-  assert.equal(current.user_quote, action)
-  assert.ok(!memory.index(agent, d).text.includes(action))
-  await assert.rejects(memory.manage(agent, 'usage', { ...ref, usage: 'proactive' }), { code: 'conflict' })
-  await memory.manage(agent, 'forget', { id: ref.id, rev: edited.rev })
-  assert.equal(read(), undefined)
-  assert.equal((await memory.read(agent, ref.id, undefined, true)).status, 'not_found')
-})
-
-test('sensitive model proposals remain on demand through manager and pin operations', async t => {
-  const { memory, agent, say, d } = fixture(t)
-  const action = '我的纪念日是五月十六日'
-  await say(action)
-  const [ref] = memory.propose(agent, { items: [{ scope: 'global', kind: 'fact', topic: '纪念日',
-    user_quote: action, action, usage: 'proactive', sensitive: true }] }).entries
-  assert.equal(memory.view(agent).rules[0].usage, 'on_demand')
-  assert.ok(!memory.index(agent, d).text.includes('纪念日'))
-  await assert.rejects(memory.manage(agent, 'usage', { ...ref, usage: 'proactive' }), { code: 'sensitive_on_demand' })
-  await assert.rejects(memory.manage(agent, 'pin', ref), { code: 'on_demand' })
-  await memory.manage(agent, 'undo', ref)
-  assert.deepEqual(memory.view(agent).saved, [])
-})
-
-test('manager usage signals count sessions for the current revision and never change a head', async t => {
-  const { memory, agent, say } = fixture(t)
-  const domain = memory.personal.id
-  const action = '展柜布置使用潮汐刻度'
-  await say(action)
-  const [ref] = memory.propose(agent, { items: [{ scope: 'global', kind: 'preference', topic: '布置',
-    usage: 'on_demand', action, user_quote: action }] }).entries
-  const read = async (op: string) => {
-    const result = await memory.manage(agent, op, { scope: 'profile', query: ref.id, mode: 'keyword' })
-    assert.ok('rules' in result)
-    return result.rules.find(row => row.id === ref.id)!.usageSignals!
+test('source deletion, access changes and erasure withdraw historical receipts', async (t) => {
+  const { memory, scope, ws, source, chat, denied } = fixture(t)
+  memory.files.append(scope, 'session', source, 'Topic')
+  memory.files.publish(memory.files.view(scope), 'Summary')
+  const { begin, end, tool, read, agent } = chat('owner')
+  begin()
+  await tool('memory_search', {})
+  await tool('memory_read', { path: 'SUMMARY.md' })
+  const seq = end()
+  assert.equal((await read(seq))[seq].length, 2)
+  memory.files.edit(scope, memory.files.view(scope).version, 'SUMMARY.md', 'An update')
+  assert.equal((await read(seq))[seq].length, 1)
+  for (const id of [ws.id, source.sessionId]) {
+    denied.add(id)
+    assert.deepEqual(await read(seq), {})
+    denied.clear()
   }
-  const empty = { delivered: 0, opened: 0, lastDelivery: null }
-  assert.deepEqual(await read('list'), empty)
-  const savedAt = memory.store.read(domain, ref.id)!.confirmedAt
-  for (let i = 0; i < 2; i++) memory.store.recordDelivery(domain, 'first', [ref])
-  const indexed = await read('list')
-  assert.deepEqual([indexed.delivered, indexed.opened], [1, 0])
-  assert.ok(indexed.lastDelivery !== null && indexed.lastDelivery >= savedAt)
-  for (let i = 0; i < 2; i++) memory.store.recordDelivery(domain, 'first', [{ ...ref, viaLookup: true }])
-  memory.store.recordDelivery(domain, 'second', [ref])
-  const seen = await read('search')
-  assert.ok(seen.lastDelivery !== null && seen.lastDelivery >= indexed.lastDelivery)
-  assert.deepEqual([seen.delivered, seen.opened], [2, 1])
-  await memory.manage(agent, 'usage', { ...ref, usage: 'proactive' })
-  assert.deepEqual(await read('list'), empty, 'a new head has independent receipts')
-  assert.equal(memory.store.read(domain, ref.id)!.rev, ref.rev + 1)
-  assert.equal(memory.store.usageSignals('another-project').length, 0)
+  memory.enable(scope, false)
+  assert.deepEqual(await read(seq), {})
+  memory.enable(scope, true)
+  const cwd = agent.session.header.cwd
+  agent.session.header.cwd = tempDirectory('other-')
+  assert.deepEqual(await read(seq), {})
+  agent.session.header.cwd = cwd
+  memory.files.forget(scope, [source])
+  assert.deepEqual(await read(seq), {})
+  memory.files.clean(memory.files.view(scope, true), '', {})
+  assert.deepEqual(await read(seq), {})
+  denied.add(agent.id)
+  await assert.rejects(read(seq), /unavailable/)
+})
+
+test('original conversation hits are reduced to one verified link per session, including cold sessions', async (t) => {
+  const { memory, chat, agents, services, scope, denied } = fixture(t)
+  const origin = chat('earlier')
+  for (let i = 0; i < 2; i++) {
+    origin.begin('user', 'Secret passage ' + i)
+    origin.end()
+    memory.history.capture(origin.agent.session, origin.events.at(-1)!)
+  }
+  const { begin, end, read, tool } = chat('owner')
+  begin()
+  await tool('conversation_search', { query: 'Secret' })
+  const seq = end()
+  agents.delete('earlier')
+  let revoke = false
+  services.sessionQuery = {
+    readSession: async () => {
+      if (revoke) denied.add('earlier')
+      return { session: { ...origin.agent.session.header, id: 'earlier' }, events: origin.events }
+    },
+  }
+  const out = await read(seq)
+  assert.equal(out[seq].length, 1)
+  assert.equal(out[seq][0].sessionId, 'earlier')
+  assert.equal(out[seq][0].kind, 'conversation')
+  assert.doesNotMatch(JSON.stringify(out), /Secret|passage|query/)
+  revoke = true
+  assert.deepEqual(await read(seq), {})
+  denied.clear()
+  revoke = false
+  memory.files.forget(
+    'global',
+    memory.history.list(scope).map((s) => s.source)
+  )
+  assert.deepEqual(await read(seq), {})
+})
+
+test('Bond project lookups respect current grants without claiming a new origin', async (t) => {
+  const { memory, scope, ws, chat } = fixture(t)
+  memory.files.publish(memory.files.view(scope), 'Original')
+  await memory.update({ bondEnabled: true, workspaces: [ws.id] })
+  const { begin, end, call, read } = chat('bond')
+  let granted = true
+  memory.bond = {
+    isBond: (id: string) => id === 'bond',
+    origins: () => [ws.path],
+    allowed: () => granted,
+    track: () => assert.fail('no origin changes'),
+    close: async () => {},
+  } as never
+  begin()
+  call('memory_read', { workspace: ws.id, path: 'SUMMARY.md' }, { path: 'SUMMARY.md', content: 'Original' })
+  const seq = end()
+  assert.equal((await read(seq))[seq][0].workspaceId, ws.id)
+  granted = false
+  assert.deepEqual(await read(seq), {})
+})
+
+test('a single receipt uses the event window and does not need a full session snapshot', async (t) => {
+  const { memory, scope, chat } = fixture(t)
+  memory.files.publish(memory.files.view(scope), 'Now')
+  const { begin, end, tool, read, agent, events } = chat('owner')
+  for (let i = 0; i < 1000; i++) {
+    begin()
+    end()
+  }
+  const boundary = events.length
+  begin()
+  for (let i = 0; i < 4; i++) await tool('memory_read', { path: 'SUMMARY.md' })
+  const seq = end()
+  agent.session.snapshotEvents = () => assert.fail('full read')
+  agent.session.eventAt = (id) => {
+    assert.ok(id >= boundary)
+    return events[id]
+  }
+  let scans = 0
+  const view = memory.files.view.bind(memory.files)
+  memory.files.view = (...args) => {
+    scans++
+    return view(...args)
+  }
+  assert.equal((await read(seq))[seq].length, 1)
+  assert.equal(scans, 1)
+})
+
+test('a privacy receipt exposes scope status without repeating private arguments or memory', async t => {
+  const { scope, chat } = fixture(t)
+  const { begin, tool, end, read } = chat('owner')
+  begin('user', 'Forget the cobalt alias')
+  const result = await tool('memory_note', { action: 'forget', description: 'cobalt' })
+  assert.equal(result.status, 'forgotten')
+  assert.equal(result.coverage.hostHistory, 'unchanged')
+  const seq = end()
+  const items = (await read(seq))[seq]
+  assert.deepEqual(items, ['global', scope].map(scopeId =>
+    ({ kind: 'privacy', action: 'forget', state: 'complete', scopeId })))
 })

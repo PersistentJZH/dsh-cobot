@@ -1,0 +1,20 @@
+{
+  "upstream": "Memory Bond synthetic Chinese cross-session scenarios",
+  "commit": "bond-memory-v1",
+  "license": "MIT",
+  "seed": null,
+  "filesSha256": {
+    "public-input.json": "67ee9f144bcedb60a789aead8903c6563fdb081d85743eba6c0bcbe34c6c5180",
+    "gold.json": "b29115f783d678973cacb572ec0145c19456e0c2a3d748d44b2ef0aed9704968"
+  },
+  "samples": [
+    { "id": "commute-late" },
+    { "id": "commute-early" },
+    { "id": "brief-internal" },
+    { "id": "brief-client" },
+    { "id": "meeting-correction" },
+    { "id": "meeting-once" },
+    { "id": "unrelated" },
+    { "id": "linked-topics" }
+  ]
+}

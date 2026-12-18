@@ -1,0 +1,361 @@
+import { human, ref, type Segment } from './conversation-search.ts'
+import { overlaps, type Entry, type Range } from './files.ts'
+import { messageText, type Agent, type HostEvent, type Message, type Session } from './host.ts'
+import { noteBody } from './memory-tools.ts'
+import { redact } from './redact.ts'
+import type { ProjectMemory } from './service.ts'
+
+type Row = Record<string, unknown>
+type Lookup = { name: string; args: Row; results: Row[]; write?: { from: number; until: number; body: string } }
+type Workspace = { id: string; path: string; title: string }
+
+const object = (value: unknown): value is Row => !!value && typeof value === 'object' && !Array.isArray(value)
+
+function lookup(
+  name: string | undefined,
+  raw: unknown,
+  message: Message | undefined,
+  from: number,
+  until: number
+): Lookup | undefined {
+  if (!name || !['memory_read', 'memory_search', 'conversation_search', 'memory_note'].includes(name)) return
+  try {
+    const args = typeof raw === 'string' ? JSON.parse(raw) : raw
+    const out = JSON.parse(messageText(message))
+    if (!object(args) || !object(out)) return
+    if (name === 'memory_note') {
+      if ((args.action === 'private' || args.action === 'forget') && object(out.coverage) &&
+        (out.status === 'cleanup_pending' || out.status === (args.action === 'forget' ? 'forgotten' : 'private')) &&
+        Array.isArray(out.coverage.scopes)) {
+        // Discard the original arguments and all free text. Only the verified
+        // per-scope status can appear on the receipt for a blocked turn.
+        return { name: 'privacy', args: { action: args.action, workspace: args.workspace },
+          results: out.coverage.scopes.filter(object) }
+      }
+      if (
+        out.status !== 'saved' ||
+        typeof args.text !== 'string' ||
+        (args.action !== 'remember' && args.action !== 'correct')
+      )
+        return
+      return { name, args, results: [out], write: { from, until, body: noteBody(args.action, args.text) } }
+    }
+    if (out.status !== undefined) return
+    const results = name === 'memory_read' ? [out] : out.records
+    if (Array.isArray(results) && results.length) return { name, args, results: results.filter(object) }
+  } catch {
+    // A truncated tool result is not evidence of a successful lookup.
+  }
+}
+
+// Pair native calls within their turn. For PTC, the settled child event
+// carries its own structured arguments and output. Never parse script text.
+function lookups(events: HostEvent[]): Lookup[] {
+  const calls = new Map<string, HostEvent>()
+  const hits: Lookup[] = []
+  for (const event of events) {
+    const { type, data } = event
+    if (type === 'tool/call' && data.callId) calls.set(data.callId, event)
+    if (type === 'tool/ptc-dispatch' && 'parentCallId' in data && typeof data.parentCallId === 'string') {
+      const parent = calls.get(data.parentCallId)
+      if (
+        parent?.data.name !== 'run_code' ||
+        data.error ||
+        !('isError' in data) ||
+        data.isError !== false ||
+        !('subCallId' in data) ||
+        typeof data.subCallId !== 'string' ||
+        !object(data.arguments)
+      )
+        continue
+      const hit = lookup(data.name, data.arguments, data, parent.seq, event.seq)
+      if (hit) hits.push(hit)
+    }
+    if (type !== 'tool/result') continue
+    const { message } = data
+    const id = message?.source?.callId ?? message?.toolCallId ?? data.callId
+    if (!id) continue
+    const call = calls.get(id)
+    calls.delete(id)
+    if (
+      !call ||
+      data.error ||
+      message?.isError ||
+      (message?.toolCallId && message.toolCallId !== id) ||
+      call.data.step !== data.step ||
+      call.data.turn !== data.turn ||
+      (event.sourceEventSeqs && (event.sourceEventSeqs.length !== 1 || event.sourceEventSeqs[0] !== call.seq)) ||
+      typeof event.surfaceOp === 'object'
+    )
+      continue
+    const hit = lookup(call.data.name, call.data.arguments, message, call.seq, event.seq)
+    if (hit) hits.push(hit)
+  }
+  return hits
+}
+
+// Only the final reply of a completed human turn can have a receipt. Ignore
+// inherited history, automatic work and calls made before a human intervened.
+function turns(session: Session, requested: Set<number>) {
+  const snapshot = session.eventAt ? undefined : session.snapshotEvents()
+  const at = (seq: number) => (snapshot ? snapshot[seq] : session.eventAt!(seq))
+  const turns = []
+  next: for (const seq of requested) {
+    if (seq < session.inheritedEventCount || seq >= (session.seq ?? snapshot?.length ?? Infinity)) continue
+    const reply = at(seq)
+    if (reply?.type !== 'assistant/message' || !messageText(reply.data.message).trim()) continue
+    let end = seq + 1
+    let close = at(end)
+    // DSH can record filesystem changes and delivery metadata while closing
+    // the turn. An intervening step or message would make this an interim reply.
+    while (
+      close &&
+      (close.type === 'step/end' ||
+        close.type === 'workspace/changes' ||
+        close.type.startsWith('session-log-deepseek/') ||
+        close.type.startsWith('plugin:timeline/'))
+    )
+      close = at(++end)
+    if (close?.type !== 'turn/end' || close.data.reason?.kind !== 'completed') continue
+    const events: HostEvent[] = []
+    let start = seq
+    while (--start >= session.inheritedEventCount) {
+      const event = at(start)
+      if (
+        !event ||
+        event.type === 'turn/end' ||
+        event.type === 'workspace-root/change' ||
+        (event.type === 'user/message' && event.data.source?.principal !== undefined)
+      )
+        continue next
+      if (event.type === 'turn/start') {
+        if (event.data.turn !== close.data.turn) continue next
+        break
+      }
+      events.push(event)
+    }
+    if (start < session.inheritedEventCount) continue
+    const owner = events.findLastIndex(human)
+    if (owner < 0) continue
+    const hits = lookups(events.slice(0, owner).reverse())
+    if (hits.length) turns.push({ range: { sessionId: session.id, start, end }, seq, hits })
+  }
+  return turns
+}
+
+// Per batch only. A receipt must not register another Bond origin or increment
+// the file read counters. The existing turn index detects prior directories.
+function destinations(memory: ProjectMemory, agent: Agent) {
+  const { ctx, bond } = memory
+  const current = memory.scope(agent)
+  if (!current) return
+  const registry = ctx.get('workspaceRegistry')
+  const settings = memory.settings()
+  const isBond = !!bond?.isBond(agent.id)
+  const cwd = !isBond && ctx.workingDirectory.get(agent.session)
+  const local = cwd ? (registry?.list()?.find((w: Workspace) => w.path === cwd) as Workspace | undefined) : undefined
+  const projects = new Map<string, string | undefined>()
+  const masks = new Map<string, { pending: boolean; ranges: Range[] }>()
+  const mask = (id: string) => {
+    if (!masks.has(id)) masks.set(id, { pending: memory.files.pending(id), ranges: memory.ranges(id) })
+    return masks.get(id)!
+  }
+  const indexed = memory.state.db.prepare('SELECT scope FROM segments WHERE session=? AND first=?')
+  return (range: Range) => {
+    const roots = isBond ? bond!.origins(agent.id, range.start, range.end) : []
+    if (!roots.every((root) => bond!.allowed(root))) return
+    if (!isBond) {
+      const old = indexed.get(agent.id, range.start)?.scope
+      if (old ? old !== current : agent.session.header.cwd && agent.session.header.cwd !== cwd) return
+    }
+    return (args: Row) => {
+      let workspace = local,
+        project: string | undefined = current
+      if (args.workspace !== undefined) {
+        if (!isBond || typeof args.workspace !== 'string' || !settings.workspaces.includes(args.workspace)) return
+        workspace = registry?.get(args.workspace)
+        if (!workspace || !roots.includes(workspace.path)) return
+        if (!projects.has(workspace.path)) projects.set(workspace.path, memory.projects.boundId(workspace.path))
+        project = projects.get(workspace.path)
+        if (!project || !memory.active(project)) return
+      }
+      if (workspace && ctx.get('remoteAccess')?.allows({ kind: 'workspace', id: workspace.id }) === false) return
+      if (mask(project).ranges.some((r) => overlaps(r, range))) return
+      const scopeId = args.scope === 'global' ? 'global' : project
+      if (mask(scopeId).pending) return
+      return scopeId === 'global'
+        ? { scopeId, scope: 'global' }
+        : {
+            scopeId,
+            scope: 'project',
+            workspaceId: workspace?.id,
+            workspacePath: workspace?.path,
+            project: workspace?.title,
+          }
+    }
+  }
+}
+
+// Resolve the opaque search hit against its original indexed turn. The
+// client gets neither query terms nor a copy of the historical passages.
+function original(memory: ProjectMemory, scope: string, record: Row) {
+  if (typeof record.at !== 'number' || !Array.isArray(record.passages) || !record.passages.length) return
+  const rows = memory.state.db.prepare('SELECT metadata FROM segments WHERE scope=? AND at=?').all(scope, record.at)
+  for (const row of rows) {
+    const segment: Segment = JSON.parse(String(row.metadata))
+    const { source } = segment
+    if (
+      ref(scope, source.sessionId) === record.sessionRef &&
+      record.origin === source.origin &&
+      record.passages.every((p) => Number.isSafeInteger(p?.seq) && p.seq >= source.start && p.seq <= source.end) &&
+      memory.history.authorized(segment)
+    )
+      return segment
+  }
+}
+
+export async function receipts(memory: ProjectMemory, agent: Agent, sequences: number[], signal: AbortSignal) {
+  const replies = turns(agent.session, new Set(sequences))
+  if (!replies.length) return { receipts: {} }
+  let targets = destinations(memory, agent)
+  const originals = new Map<Row, Segment>()
+  const logs = new Map<string, { session: Session; events: HostEvent[] } | undefined>()
+  for (const turn of replies) {
+    if (!turn.hits.some((hit) => hit.name === 'conversation_search')) continue
+    const destination = targets?.(turn.range)
+    for (const hit of turn.hits) {
+      if (hit.name !== 'conversation_search') continue
+      const target = destination?.(hit.args)
+      if (!target) continue
+      for (const record of hit.results) {
+        const segment = original(memory, target.scopeId, record)
+        if (!segment || (segment.source.bond && segment.source.sessionId !== agent.id)) continue
+        originals.set(record, segment)
+        const id = segment.source.sessionId
+        signal.throwIfAborted()
+        if (!logs.has(id)) {
+          const session = await memory.history.session(id).catch(() => undefined)
+          logs.set(id, session && { session, events: session.snapshotEvents() })
+        }
+      }
+    }
+  }
+
+  // Recheck permissions after cold history reads. All file data comes from
+  // the current view, so deleted or changed snippets cannot resurface here.
+  if (logs.size) targets = destinations(memory, agent)
+  const views = new Map<string, { summary: string; entries: Map<string, Entry>; ranges: Range[] }>()
+  const receipts: Record<string, object[]> = {}
+  for (const turn of replies) {
+    const destination = targets?.(turn.range)
+    const items = new Map<string, Row>()
+    for (const { name, args, results, write } of turn.hits) {
+      if (name === 'privacy') {
+        const current = memory.scope(agent, typeof args.workspace === 'string' ? args.workspace : undefined)
+        if (!current) continue
+        for (const { scope, state } of results) {
+          const id = scope === 'global' ? 'global' : scope === 'project' && current !== 'global' ? current : undefined
+          if (!id || !['complete', 'rebuild_pending', 'blocked_pending'].includes(String(state))) continue
+          if (!memory.files.ranges(id).some(r => overlaps(r, turn.range))) continue
+          items.set('privacy:' + id, { kind: 'privacy', scopeId: id, action: args.action, state })
+        }
+        continue
+      }
+      const target = destination?.(args)
+      if (!target) continue
+      const { scopeId } = target
+      for (const record of results) {
+        if (name === 'conversation_search') {
+          const segment = originals.get(record)
+          if (!segment || segment.scope !== scopeId) continue
+          const { sessionId, time } = segment.source
+          const log = logs.get(sessionId)
+          if (log && memory.history.valid(log.session, segment, log.events)) {
+            items.set(scopeId + ':' + sessionId, {
+              ...target,
+              kind: 'conversation',
+              read: false,
+              sessionId,
+              time,
+              isBond: !!memory.bond?.isBond(sessionId),
+            })
+          }
+          continue
+        }
+        let view = views.get(scopeId)
+        if (!view) {
+          const { summary, entries } = memory.files.view(scopeId)
+          view = { summary, entries: new Map(entries.map((e) => [e.path, e])), ranges: memory.ranges(scopeId) }
+          views.set(scopeId, view)
+        }
+        // The tool confirms a save without returning a private file path.
+        // Match the note written during this call, never a later background
+        // extraction or an inferred preference from the same conversation.
+        if (write) {
+          const note = [...view.entries.values()].find(
+            ({ kind, source, body }) =>
+              kind === 'note' &&
+              source.sessionId === agent.id &&
+              source.start === turn.range.start &&
+              source.end >= write.from &&
+              source.end < write.until &&
+              body === write.body
+          )
+          if (!note || !memory.sourceAllowed(note.source) || view.ranges.some((r) => overlaps(r, note.source))) continue
+          const title = note.body
+          items.set(scopeId + '/' + note.path, {
+            ...target,
+            kind: 'note',
+            action: args.action,
+            entry: note.path,
+            title: (args.action === 'correct' ? title.slice('Correction: '.length) : title)
+              .split('\n')[0]
+              .slice(0, 120),
+            time: note.source.time,
+          })
+          continue
+        }
+        if (typeof record.path !== 'string') continue
+        const path = record.path
+        const read = name === 'memory_read'
+        const entry = view.entries.get(path)
+        const key = scopeId + '/' + path
+        if (
+          path === 'SUMMARY.md'
+            ? !read
+            : !entry ||
+              entry.kind === 'candidate' ||
+              !memory.sourceAllowed(entry.source) ||
+              view.ranges.some((r) => overlaps(r, entry.source))
+        )
+          continue
+        const text = redact(entry ? entry.body : view.summary)
+        const part = read ? record.content : record.excerpt
+        if (typeof part !== 'string' || !part.trim() || !text.includes(part)) continue
+        // A read can refine a search hit but never replace a confirmed save.
+        if (items.get(key)?.action) continue
+        if (read ? args.path !== path : record.time !== entry?.source.time || items.has(key)) continue
+        items.set(key, {
+          ...target,
+          read,
+          entry: path,
+          kind: entry?.kind ?? 'summary',
+          ...(entry && {
+            title: text
+              .trimStart()
+              .split('\n')[0]
+              .replace(/^#{1,6}\s+/u, '')
+              .slice(0, 120),
+            time: entry.source.time,
+          }),
+          ...(entry?.kind === 'session' && {
+            sessionId: entry.source.sessionId,
+            isBond: !!memory.bond?.isBond(entry.source.sessionId),
+          }),
+        })
+      }
+    }
+    if (items.size) receipts[turn.seq] = [...items.values()]
+  }
+  return { receipts }
+}

@@ -1,18 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { hostname } from 'node:os'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { SignatureCache } from './cache.ts'
+import { directory, readText, writeText, type State } from './state.ts'
 
-export interface AccessDomain {
-  id: string
-  profileDir: string
-  root: string
-  cwd: string
-  machine: string
-  git: boolean
-}
+export type Project = { id: string; root: string; cwd: string; git: boolean }
 
 export const digest = (value: string): string => createHash('sha256').update(value).digest('hex')
 
@@ -36,151 +28,257 @@ function gitValue(cwd: string, ...args: string[]): string | undefined {
   }
 }
 
-export function resolveDomain(
-  profileDir: string,
-  cwd: string,
-  nonGitRoots: readonly string[] = [],
-): AccessDomain | undefined {
+// This value is only a candidate hint. No repository URL or embedded credentials are persisted.
+export function gitRemoteKey(raw: string): string | undefined {
+  const input = raw.trim()
+  if (!input || input.length > 4096 || /[\s\\\u0000-\u001f]/u.test(input) || /^[a-z]:/iu.test(input)) return
+  let remote: URL
   try {
-    if (!isAbsolute(cwd) || !isAbsolute(profileDir)) return
-    cwd = realpathSync(cwd)
-    profileDir = realpathSync(profileDir)
-    if (!statSync(cwd).isDirectory() || !statSync(profileDir).isDirectory()) return
-    const machine = digest(JSON.stringify([hostname(), process.getuid?.() ?? process.env.USERNAME]))
+    if (input.includes('://')) remote = new URL(input)
+    else {
+      const scp = /^(?:[^@/:]+@)?([a-z\d.-]+):([^:][^?#]*)$/iu.exec(input)
+      if (!scp) return
+      remote = new URL('ssh://' + scp[1] + '/' + scp[2].replace(/^\/+/u, ''))
+    }
+  } catch {
+    return
+  }
+  if (!['http:', 'https:', 'ssh:', 'git:'].includes(remote.protocol) || !remote.hostname) return
+  let path = remote.pathname.replace(/^\/+|\/+$/gu, '').replace(/\.git$/iu, '')
+  if (!path) return
+  const host = remote.hostname.toLowerCase()
+  if (host === 'github.com') path = path.toLowerCase()
+  const defaultPort =
+    (remote.protocol === 'ssh:' && remote.port === '22') || (remote.protocol === 'git:' && remote.port === '9418')
+  const port = remote.port && !defaultPort ? ':' + remote.port : ''
+  return createHash('sha256')
+    .update(host + port + '/' + path)
+    .digest('hex')
+}
+
+export function repoRemoteKey(root: string): string | undefined {
+  return gitRemoteKey(gitValue(root, 'config', '--local', '--get', 'remote.origin.url') ?? '')
+}
+
+type Location = Omit<Project, 'id'> & { key: string; commonDir?: string; remote?: string }
+const projectId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
+const remoteHash = /^[a-f0-9]{64}$/
+
+// These values only identify a local checkout, never its portable project ID.
+function signature(paths: string[]) {
+  return paths
+    .map((path) => {
+      const stat = lstatSync(path, { throwIfNoEntry: false })
+      return stat ? [stat.dev, stat.ino, stat.birthtimeMs, stat.mtimeMs, stat.size].join(':') : '-'
+    })
+    .join('|')
+}
+
+export class Projects {
+  private state: State
+  private cache = new Map<string, { location: Location; watch: string[]; signature: string }>()
+
+  constructor(state: State) {
+    this.state = state
+    state.db.exec('CREATE TABLE IF NOT EXISTS project_bindings (location TEXT PRIMARY KEY, project TEXT NOT NULL)')
+  }
+
+  checkoutBase(path: string) {
+    if (this.locate(path)?.root !== path) return
+    const baseCommit = gitValue(path, 'rev-parse', '--verify', 'HEAD^{commit}')
+    if (baseCommit) return { baseCommit, baseBranch: gitValue(path, 'branch', '--show-current') || undefined }
+  }
+
+  // A shared remote or portable memory ID is insufficient for a checkout grant.
+  linkedCheckout(source: string, path: string) {
+    try {
+      const original = this.locate(source)
+      const tree = this.locate(path)
+      return path !== source && !!original?.git && original.root === source && tree?.root === path &&
+        original.key === tree.key
+    } catch {
+      return false
+    }
+  }
+
+  private locate(path: string): Location | undefined {
+    if (!isAbsolute(path)) return
+    const cwd = realpathSync.native(path)
+    if (!statSync(cwd).isDirectory()) return
+    const cached = this.cache.get(cwd)
+    if (cached && signature(cached.watch) === cached.signature) return cached.location
+
+    const watch: string[] = []
+    for (let dir = cwd; ; dir = dirname(dir)) {
+      watch.push(join(dir, '.git'))
+      if (dir === dirname(dir)) break
+    }
     const top = gitValue(cwd, 'rev-parse', '--show-toplevel')
-    let root: string, identity: string
+    let location: Location
     if (top) {
-      // Git for Windows expands 8.3 aliases such as RUNNER~1 when reporting its root.
-      // Use the same physical spelling for the membership check and the checkout identity.
-      cwd = realpathSync.native(cwd)
-      root = realpathSync.native(top)
-      // --git-common-dir predates --path-format. Some desktop PATHs select a Git
-      // that prints the unrecognized switch literally with a successful exit status.
+      const root = realpathSync.native(top)
       const common = gitValue(cwd, 'rev-parse', '--git-common-dir')
       if (!common || !inside(root, cwd)) return
-      identity = realpathSync.native(resolve(cwd, common))
+      const identity = realpathSync.native(resolve(cwd, common))
+      // Replacing a repository at the same path invalidates the local binding.
+      // A remote rename or a second worktree keeps the same common directory.
+      const { dev, ino, birthtimeNs } = statSync(identity, { bigint: true })
+      const key = `git:${digest(identity)}:${dev}:${ino}:${birthtimeNs}`
+      watch.push(identity, join(identity, 'config'))
+      location = { root, cwd, key, commonDir: identity, git: true, remote: repoRemoteKey(root) }
     } else {
-      // A broken/inaccessible Git checkout cannot be reinterpreted as a trusted non-Git root.
-      for (let dir = cwd; ; dir = dirname(dir)) {
-        if (existsSync(join(dir, '.git'))) return
-        if (dir === dirname(dir)) break
-      }
-      const allowed: string[] = []
-      for (const candidate of nonGitRoots) {
-        if (!isAbsolute(candidate)) continue
-        try {
-          const real = realpathSync(candidate)
-          if (inside(real, cwd)) allowed.push(real)
-        } catch {
-          /* unavailable configured root */
-        }
-      }
-      if (!allowed.length) return
-      root = allowed.sort((a, b) => b.length - a.length)[0]
-      identity = root
+      // A broken checkout must never fall through into an unrelated path binding.
+      if (watch.some((marker) => lstatSync(marker, { throwIfNoEntry: false }))) return
+      location = { root: cwd, cwd, key: 'path:' + cwd, git: false }
     }
-    const location = statSync(identity, { bigint: true })
-    const id = digest(
-      JSON.stringify([
-        machine,
-        profileDir,
-        top ? 'git' : 'directory',
-        identity,
-        String(location.dev),
-        String(location.ino),
-      ]),
+    this.cache.set(cwd, { location, watch, signature: signature(watch) })
+    return location
+  }
+
+  private remotes(id: string): string[] {
+    if (!projectId.test(id)) throw new Error('invalid_project')
+    const file = join(directory(this.state.directory, 'projects', id), 'project.json')
+    const data = readText(file)
+    if (!data) return []
+    const meta = JSON.parse(data)
+    if (
+      meta.id !== id ||
+      !Array.isArray(meta.remotes) ||
+      !meta.remotes.every((key: unknown) => typeof key === 'string' && remoteHash.test(key))
     )
-    return { id, profileDir, root, cwd, machine, git: Boolean(top) }
-  } catch {
-    return undefined
+      throw new Error('invalid_project_metadata')
+    return meta.remotes
   }
-}
 
-export function branchOf(domain: AccessDomain): string | undefined {
-  return domain.git ? gitValue(domain.root, 'symbolic-ref', '--quiet', '--short', 'HEAD') : undefined
-}
-
-export function checkoutOf(domain: AccessDomain) {
-  return { branch: branchOf(domain) ?? null,
-    commit: domain.git ? gitValue(domain.root, 'rev-parse', '--verify', 'HEAD') ?? null : null }
-}
-
-// --- Cached variants ---------------------------------------------------------------------
-// resolveDomain()/branchOf() above are kept exact and uncached: tests and maintenance-import.ts
-// rely on calling them directly for a guaranteed-fresh answer. The cached wrappers below exist
-// for the hot, repeated call sites (one resolution per model step, searched multiple times per
-// query) and are safe to reuse there because their signature is re-derived, cheaply, on every
-// call from exactly the filesystem facts that could change the answer - never a blind TTL.
-
-const domainCache = new SignatureCache<AccessDomain | undefined>()
-
-/** Every directory from cwd to the filesystem root, by its `.git` marker - a repo/worktree boundary. */
-function gitBoundary(cwd: string): string[] {
-  const watch = [cwd]
-  let dir = cwd
-  while (true) {
-    watch.push(join(dir, '.git'))
-    const parent = dirname(dir)
-    if (parent === dir) break
-    dir = parent
+  private matches(remote?: string) {
+    if (!remote) return []
+    return readdirSync(directory(this.state.directory, 'projects'), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && projectId.test(entry.name) && this.remotes(entry.name).includes(remote))
+      .map((entry) => entry.name)
+      .sort()
   }
-  return watch
-}
 
-// A failed Git probe must not bypass the mode of an enclosing project.
-export function outsideCheckout(cwd: string): boolean {
-  if (!isAbsolute(cwd)) return false
-  const real = realpathSync(cwd)
-  return statSync(real).isDirectory() && !gitBoundary(real).slice(1).some(marker => existsSync(marker))
-}
-
-/**
- * Cached resolveDomain(): re-validated on every call via a stat-only walk of exactly the
- * boundary a new/removed repository or worktree would touch (no process spawn), so a real cd,
- * `git init`, worktree add/remove, or clone is always seen on the next call.
- */
-export function resolveDomainCached(
-  profileDir: string,
-  cwd: string,
-  nonGitRoots: readonly string[] = [],
-): AccessDomain | undefined {
-  if (!isAbsolute(cwd) || !isAbsolute(profileDir)) return resolveDomain(profileDir, cwd, nonGitRoots)
-  let real: string
-  try {
-    real = realpathSync(cwd)
-  } catch {
-    return resolveDomain(profileDir, cwd, nonGitRoots)
+  private bound(key: string) {
+    const row = this.state.db.prepare('SELECT project FROM project_bindings WHERE location=?').get(key)
+    return row ? String(row.project) : undefined
   }
-  const key = [profileDir, real, ...nonGitRoots].join('\u0000')
-  const watch = gitBoundary(real)
-  // A launch-time Git timeout in an existing checkout says nothing about its identity.
-  // Its .git marker will not change when the executable recovers. Retry on the next lookup.
-  return domainCache.get(key, watch, () => resolveDomain(profileDir, cwd, nonGitRoots),
-    domain => domain !== undefined || !watch.slice(1).some(marker => existsSync(marker)))
-}
 
-/** The exact HEAD file this checkout's symbolic ref lives in, resolving a worktree's private gitdir. */
-function headFile(root: string): string | undefined {
-  try {
-    const marker = join(root, '.git')
-    const info = lstatSync(marker)
-    if (info.isDirectory()) return join(marker, 'HEAD')
-    if (!info.isFile()) return undefined
-    const pointer = readFileSync(marker, 'utf8').match(/^gitdir:\s*(.+?)\s*$/mu)?.[1]
-    return pointer ? join(isAbsolute(pointer) ? pointer : resolve(root, pointer), 'HEAD') : undefined
-  } catch {
-    return undefined
+  // Labelling an existing source must not bind a new workspace or project.
+  boundId(cwd: string) {
+    try {
+      const location = this.locate(cwd)
+      if (location) return this.bound(location.key)
+    } catch {
+      return
+    }
   }
-}
 
-const branchCache = new SignatureCache<string | undefined>()
+  // Listing project switches must not create folders or bind new checkouts.
+  // A unique remote match inherits its existing preference. A fresh project
+  // has no id until a write or the first actual use of its memory.
+  inspect(cwd: string): { id: string } | { id: null; remote: boolean } | { ambiguous: true } | undefined {
+    try {
+      const location = this.locate(cwd)
+      if (!location) return
+      const bound = this.bound(location.key)
+      if (bound) return { id: bound }
+      const matches = this.matches(location.remote)
+      if (matches.length > 1) return { ambiguous: true }
+      return matches.length ? { id: matches[0] } : { id: null, remote: !!location.remote }
+    } catch {
+      return
+    }
+  }
 
-/** Cached branchOf(): invalidated by this exact checkout's own HEAD file, never a blind TTL. */
-export function branchOfCached(domain: AccessDomain): string | undefined {
-  if (!domain.git) return undefined
-  const head = headFile(domain.root)
-  if (!head) return branchOf(domain)
-  return branchCache.get(domain.root, [head], () => branchOf(domain))
+  private project(location: Location, choice?: string): Project | undefined {
+    const { cwd, root, key, remote, git } = location
+    const bound = this.bound(key)
+    const candidates = bound ? [] : this.matches(remote)
+    if (choice && (bound || !candidates.includes(choice))) throw new Error('invalid_project_choice')
+    if (!choice && candidates.length > 1) return
+    const id = bound ?? choice ?? candidates[0] ?? randomUUID()
+    const remotes = this.remotes(id)
+    const file = join(this.state.directory, 'projects', id, 'project.json')
+    if (!existsSync(file) || (remote && !remotes.includes(remote))) {
+      if (remote) remotes.push(remote)
+      writeText(file, JSON.stringify({ id, remotes }, null, 2) + '\n')
+    }
+    if (!bound) {
+      // A displaced local checkout no longer owns the directory. Its files
+      // remain available for explicit reconnection if there is no remote.
+      if (location.commonDir) {
+        const path = 'git:' + location.commonDir
+        this.state.db
+          .prepare('DELETE FROM project_bindings WHERE location=? OR instr(location, ?)=1')
+          .run(path, 'git:' + digest(location.commonDir) + ':')
+      }
+      this.state.db.prepare('INSERT INTO project_bindings VALUES (?,?)').run(key, id)
+    }
+    return { id, root, cwd, git }
+  }
+
+  resolve(cwd: string): Project | undefined {
+    try {
+      const location = this.locate(cwd)
+      if (location) return this.state.write(() => this.project(location))
+    } catch {
+      return
+    }
+  }
+
+  choices(cwd: string): string[] {
+    const location = this.locate(cwd)
+    return location && !this.bound(location.key) ? this.matches(location.remote) : []
+  }
+
+  bind(cwd: string, id: string): Project {
+    const location = this.locate(cwd)
+    if (!location || !projectId.test(id)) throw new Error('invalid_project_choice')
+    return this.state.write(() => this.project(location, id)!)
+  }
+
+  private empty(id: string) {
+    if (!projectId.test(id)) return false
+    const root = directory(this.state.directory, 'projects', id)
+    return (
+      readdirSync(root).every(
+        (name) =>
+          name === 'project.json' ||
+          (['sessions', 'notes'].includes(name) && !readdirSync(directory(root, name)).length)
+      ) && !readdirSync(directory(this.state.directory, 'snapshots', id)).length
+    )
+  }
+
+  // Without a remote hint, a directory copied to a new profile has no
+  // automatic identity. Offer explicit recovery before any new work is saved.
+  unbound(cwd?: string): string[] {
+    if (cwd !== undefined) {
+      const location = this.locate(cwd)
+      if (!location || location.remote || !this.empty(this.bound(location.key) ?? '')) return []
+    }
+    const bound = new Set(
+      this.state.db
+        .prepare('SELECT project FROM project_bindings')
+        .all()
+        .map((row) => row.project)
+    )
+    return readdirSync(directory(this.state.directory, 'projects'), { withFileTypes: true })
+      .filter(
+        (item) => item.isDirectory() && projectId.test(item.name) && !bound.has(item.name) && !this.empty(item.name)
+      )
+      .map((item) => item.name)
+      .sort()
+  }
+
+  reconnect(cwd: string, id: string): Project {
+    return this.state.write(() => {
+      if (!this.unbound(cwd).includes(id)) throw new Error('invalid_project_choice')
+      const location = this.locate(cwd)!
+      this.remotes(id)
+      this.state.db.prepare('UPDATE project_bindings SET project=? WHERE location=?').run(id, location.key)
+      return this.project(location)!
+    })
+  }
 }
 
 // Stored project paths and tool schemas use slash-separated paths on every platform.
@@ -208,7 +306,7 @@ export function cleanRelative(value: string): string {
 }
 
 /** Resolve inside the active checkout. A same-tree symlink is allowed, a foreign checkout is not. */
-export function projectPath(domain: AccessDomain, rel: string): string {
+export function projectPath(domain: Pick<Project, 'root'>, rel: string): string {
   const clean = cleanRelative(rel)
   let path = domain.root
   for (const part of clean === '.' ? [] : clean.split('/')) {
@@ -236,34 +334,4 @@ export function projectPath(domain: AccessDomain, rel: string): string {
     if (path !== domain.root && existsSync(join(path, '.git'))) throw new Error('invalid_path')
   }
   return path
-}
-
-/** Walk components in filesystem order so a symlink followed by ".." cannot hide an escape. */
-export function scopedPath(domain: AccessDomain, target: string, base = domain.cwd): string {
-  if (!target || typeof target !== 'string') throw new Error('invalid_path')
-  let current = base
-  if (isAbsolute(target)) {
-    const prefix = domain.root.endsWith(sep) ? domain.root : domain.root + sep
-    if (target === domain.root) return domain.root
-    if (!target.startsWith(prefix)) throw new Error('invalid_path')
-    target = target.slice(prefix.length)
-    current = domain.root
-  }
-  for (const part of target.replaceAll(sep, '/').split('/')) {
-    if (!part || part === '.') continue
-    current = part === '..' ? dirname(current) : join(current, part)
-    if (!inside(domain.root, current)) throw new Error('invalid_path')
-    current = projectPath(domain, projectRelative(domain.root, current) || '.')
-  }
-  return current
-}
-
-/** Resolve the effective target of a file tool (or a reported Bash cwd) in this worktree. */
-export function toolPathInDomain(domain: AccessDomain, target: string, workdir = domain.cwd): boolean {
-  try {
-    scopedPath(domain, target, scopedPath(domain, workdir))
-    return true
-  } catch {
-    return false
-  }
 }

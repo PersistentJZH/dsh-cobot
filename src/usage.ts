@@ -1,0 +1,378 @@
+import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
+import type { Experiments } from './bond-context.ts'
+import { currentTurn } from './bond-projects.ts'
+import { digest } from './domain.ts'
+import type { Agent, Message, Session } from './host.ts'
+import { memoryJobs } from './model.ts'
+import { redact } from './redact.ts'
+import type { ProjectMemory } from './service.ts'
+import { measure, policyOf, report, type StreamRequest } from './usage-metrics.ts'
+
+type Kind = 'project' | 'delegated' | 'chat' | 'followup' | 'compaction' | 'extract' | 'organize' | 'clean' | 'unknown'
+type Source = { kind: Kind; scope: string; workspace: string; session: string }
+type Workspace = { id: string; title?: string; path: string; sessionIds?: string[] }
+type Chunk = {
+  type: string
+  text?: string
+  block?: { type: string; text?: string }
+  usage?: Record<string, unknown>
+  reason?: { kind: string }
+}
+const shared = { scope: 'global', workspace: '', session: '' }
+const empty = {
+  calls: 0, reports: 0, cacheReports: 0, input: 0, output: 0, hit: 0, miss: 0,
+  context: 0, retrieval: 0, prompt: 0, estimateReported: 0,
+  firstSamples: 0, firstMs: 0, durationMs: 0, prefixTokens: 0, intervalMs: 0,
+  replySamples: 0, replyMs: 0,
+  failed: 0, skipped: 0, compressions: 0,
+}
+type Counts = typeof empty
+const keys = Object.keys(empty) as (keyof Counts)[]
+type Group = Source & { date: string; route: string; change: string; gap: string } & ReturnType<typeof policyOf>
+const originalDimensions = ['date', 'kind', 'scope', 'workspace', 'session', 'route', 'change', 'gap'] as const
+const dimensions = [...originalDimensions, 'requested', 'compression', 'references', 'prune'] as const
+const columns = dimensions.map(key => '"' + key + '"')
+const noPolicy = { requested: '', compression: '', references: '', prune: '' }
+type Turn = { turn: string; at: number }
+const roundKeys = ['calls', 'reports', 'cacheReports', 'input', 'output', 'hit', 'miss', 'failed'] as const
+type Round = Pick<Counts, typeof roundKeys[number]> & {
+  date: string; at: number; kind: 'chat' | 'followup' | 'compaction'; connectorCalls: number | null
+}
+
+// Calendar dates match Bond's local daily budget. Calendar arithmetic handles
+// months, year boundaries and 23/25-hour days.
+function date(offset = 0) {
+  const day = new Date()
+  day.setDate(day.getDate() + offset)
+  return [day.getFullYear(), day.getMonth() + 1, day.getDate()].map(n => String(n).padStart(2, '0')).join('-')
+}
+
+function owner(messages: readonly Message[]) {
+  const sources = messages.map(m => m.source?.kind)
+  if (sources.includes('user')) return 'user'
+  if (sources.some(k => k === 'bond' || k === 'goal')) return 'delegated'
+  if (sources.includes('schedule')) return 'schedule'
+}
+
+function sourceOf(memory: ProjectMemory, req: StreamRequest, agent: Agent | undefined,
+  pending: readonly Message[] | undefined, isLoop: boolean): (Source & { round?: Turn }) | undefined {
+  const job = req.signal && memoryJobs.get(req.signal)
+  if (job && !isLoop && !req.sessionId && req.messages[0]?.source?.kind === 'bond-' + job.kind)
+    return { ...shared, scope: job.scope ?? 'global', kind: job.kind }
+  if (!req.sessionId) return { ...shared, kind: 'unknown' }
+  if (!agent || !memory.permissions(agent)) return
+  const session = digest(agent.id)
+  const compact = req.purpose === 'compaction'
+  const purpose = isLoop || compact
+  // A pre-step compaction can run before DSH appends the newly claimed input.
+  // Later human turns in a delegated session are ordinary project requests.
+  const actor = pending && owner(pending) || ownerFromHistory(req.messages)
+  if (memory.bond?.isBond(agent.id)) {
+    // Compaction has its own model usage, even inside a running turn.
+    if (compact) return { ...shared, session, kind: 'compaction', round: { turn: randomUUID(), at: Date.now() } }
+    if (!isLoop) return { ...shared, session, kind: 'unknown' }
+    // Preserve the original owner across tool continuations, steers and
+    // context resets. A request without a host turn remains aggregate-only.
+    const events = currentTurn(agent)
+    const first = events.findIndex(e => e.type === 'assistant/message')
+    const inputs = (first < 0 ? events : events.slice(0, first)).filter(e => e.type === 'user/message')
+    const origin = owner(inputs.map(e => e.data)) ?? actor
+    const kind = origin === 'schedule' ? 'followup' : origin === 'user' ? 'chat' : 'unknown'
+    const start = events[0]
+    const round = start?.time && kind !== 'unknown' ? { turn: String(start.seq), at: start.time } : undefined
+    return { ...shared, session, kind, round }
+  }
+  const cwd = memory.ctx.workingDirectory.get(agent.session)
+  let root = cwd
+  let kind: Kind = purpose ? 'project' : 'unknown'
+  if (purpose && memory.bond?.taskId(agent.id) && actor === 'delegated') {
+    const grant = memory.bond.workspace(agent.id)
+    if (!grant || !memory.bond.allowed(grant) || !(memory.bond.location?.(agent.id, grant, cwd) ?? cwd === grant)) return
+    root = grant
+    kind = 'delegated'
+  }
+  const workspace = digest(root)
+  // Reading an estimate must never create a project binding or memory files.
+  const scope = memory.projects.boundId(root) ?? 'workspace-' + workspace
+  return { kind, scope, workspace, session }
+}
+
+function ownerFromHistory(messages: readonly Message[]) {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]
+    if (message.role !== 'user') continue
+    const actor = owner([message])
+    if (actor) return actor
+  }
+}
+
+// Authorize the identities again at display time. No paths, titles or raw
+// conversation identifiers are stored in the accounting table. A second
+// checkout sharing the same project must not reveal a revoked checkout.
+function access(memory: ProjectMemory) {
+  const { ctx, bond } = memory
+  const registry = ctx.get('workspaceRegistry')
+  const workspaces = new Map<string, { scope: string; path: string; title: string }>()
+  const names = new Map<string, string>([['global', '']])
+  const sessions = new Set<string>()
+  const archived = new Set(registry?.archivedSessionIds ?? [])
+  const addSession = (id: string) => {
+    if (id && !archived.has(id) && memory.permits(id)) sessions.add(digest(id))
+  }
+  addSession(memory.state.get('bondSession', ''))
+  for (const agent of ctx.agents.list?.() ?? []) addSession(agent.id)
+  for (const w of (registry?.list() ?? []) as Workspace[]) {
+    if (ctx.get('remoteAccess')?.allows({ kind: 'workspace', id: w.id }) === false) continue
+    const key = digest(w.path)
+    const scope = memory.projects.boundId(w.path) ?? 'workspace-' + key
+    const title = redact(w.title ?? '').slice(0, 120)
+    workspaces.set(key, { scope, path: w.path, title })
+    if (!names.has(scope)) names.set(scope, title)
+    for (const id of w.sessionIds ?? []) addSession(id)
+  }
+  return (row: Source) => {
+    if (row.session && !sessions.has(row.session)) return
+    if (!row.workspace) return names.get(row.scope)
+    const w = workspaces.get(row.workspace)
+    if (!w || (w.scope !== row.scope && row.scope !== 'workspace-' + row.workspace)) return
+    if (row.kind === 'delegated' && !bond?.allowed(w.path)) return
+    return w.title
+  }
+}
+
+function ledger(memory: ProjectMemory) {
+  const { state } = memory
+  const { db } = state
+  // Include policy in the primary key so a live session and a restored one
+  // using different presets can never be averaged together. Preserve all
+  // earlier counters, which predate policy observations, in one transaction.
+  state.write(() => {
+    const metadata = db.prepare('PRAGMA table_info(bond_usage)').all()
+    for (const key of ['replySamples', 'replyMs']) {
+      if (metadata.length && !metadata.some(c => c.name === key))
+        db.exec('ALTER TABLE bond_usage ADD COLUMN ' + key + ' INTEGER NOT NULL DEFAULT 0')
+    }
+    const legacy = metadata.length && ['requested', 'turn'].some(key => !metadata.some(c => c.name === key))
+    if (legacy) db.exec('ALTER TABLE bond_usage RENAME TO bond_usage_legacy')
+    db.exec(`CREATE TABLE IF NOT EXISTS bond_usage (
+      ${columns.map(key => key + ' TEXT NOT NULL').join(',')},
+      ${keys.map(key => key + ' INTEGER NOT NULL').join(',')},
+      turn TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0,
+      connectorCalls INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (${columns.join(',')},turn)
+    ) WITHOUT ROWID`)
+    // Old daily counters remain totals only. No synthetic turns or connector
+    // use can be inferred from their route or cache-prefix dimensions.
+    if (legacy) db.exec(`
+      INSERT INTO bond_usage (${[...columns, ...keys].join(',')})
+      SELECT ${originalDimensions.join(',')},
+        ${metadata.some(c => c.name === 'requested') ? 'requested,compression,"references",prune'
+          : "'unknown','unconfirmed','unknown','unknown'"},${keys.join(',')} FROM bond_usage_legacy;
+      DROP TABLE bond_usage_legacy;
+    `)
+  })
+  const upsert = db.prepare(`INSERT INTO bond_usage (${[...columns, ...keys].join(',')},turn,at,connectorCalls)
+    VALUES (${[...dimensions, ...keys].map(() => '?').join(',')},?,?,?)
+    ON CONFLICT DO UPDATE SET connectorCalls=connectorCalls+excluded.connectorCalls,
+      ${keys.map(key => key + '=' + key + '+excluded.' + key).join(',')}`)
+  let lastDate = ''
+  function maintain() {
+    const today = date()
+    if (today === lastDate) return
+    if (!memory.writable()) return
+    state.write(() => {
+      if (!state.get('usageSince', '')) state.set('usageSince', today)
+      db.prepare('DELETE FROM bond_usage WHERE date < ?').run(date(-29))
+    })
+    lastDate = today
+  }
+  maintain()
+  function save(group: Group, counts: Partial<Counts>, turn?: Turn, connectorCalls = 0) {
+    if (!memory.writable()) return
+    maintain()
+    upsert.run(...dimensions.map(key => group[key]), ...keys.map(key => counts[key] ?? 0),
+      turn?.turn ?? '', turn?.at ?? 0, connectorCalls)
+  }
+  function view(args: Record<string, unknown> = {}) {
+    const days = args.days === undefined ? 7 : args.days
+    if (days !== 1 && days !== 7 && days !== 30) throw Error('invalid_input')
+    if (!memory.permits()) throw Error('unavailable')
+    maintain()
+    const today = date()
+    const since = state.get('usageSince', today)
+    const dates = Array.from({ length: days }, (_, i) => date(i + 1 - days)).filter(day => day >= since)
+    const allowed = access(memory)
+    const scopes = new Map<string, string>()
+    type Bucket = Pick<Group, 'date' | 'kind' | 'scope'>
+    const rows = new Map<string, Bucket & Counts>()
+    const rounds = new Map<string, Round>()
+    const diagnostics = new Map<string, Omit<Group, 'session' | 'workspace' | 'scope' | 'date'> & Counts>()
+    const merge = <T extends object>(map: Map<string, T & Counts>, group: T, record: Counts) => {
+      const key = JSON.stringify(group)
+      const summary = map.get(key) ?? { ...group, ...empty }
+      for (const field of keys) (summary as Counts)[field] += record[field]
+      map.set(key, summary)
+    }
+    for (const data of db.prepare('SELECT * FROM bond_usage WHERE date BETWEEN ? AND ?').iterate(dates[0] ?? today, today)) {
+      const record = data as Group & Counts & Turn & { connectorCalls: number }
+      const label = allowed(record)
+      if (label === undefined) continue
+      const { date, scope, kind, route, change, gap, requested, compression, references, prune } = record
+      scopes.set(scope, label)
+      merge(rows, { date, scope, kind }, record)
+      if (args.compact) continue
+      merge(diagnostics, { kind, route, change, gap, requested, compression, references, prune }, record)
+      if (record.turn && (kind === 'chat' || kind === 'followup' || kind === 'compaction')) {
+        const key = [record.session, record.turn, kind].join('/')
+        const round = rounds.get(key) ?? {
+          kind, date, at: record.at, calls: 0, reports: 0, cacheReports: 0, input: 0,
+          output: 0, hit: 0, miss: 0, failed: 0, connectorCalls: kind === 'compaction' ? null : 0,
+        }
+        for (const field of roundKeys) round[field] += record[field]
+        if (round.connectorCalls !== null) round.connectorCalls += record.connectorCalls
+        rounds.set(key, round)
+      }
+    }
+    return {
+      today, since, days, dates, method: 'characters',
+      scopes: [...scopes].map(([id, title]) => ({ id, title })),
+      rows: [...rows.values()], diagnostics: [...diagnostics.values()],
+      rounds: [...rounds.values()].filter(r => r.calls).sort((a, b) => b.at - a.at),
+    }
+  }
+  return { save, view }
+}
+
+const installed = new WeakMap<ProjectMemory, ReturnType<typeof ledger>>()
+const submitted = new WeakMap<Session, number>()
+const lastRequest = new WeakMap<Session, { group: Group; turn: Turn }>()
+
+// The connector may finish before the stream observer's finally block. Credit
+// the most recent request in the same host turn without adding another call.
+export function recordConnector(memory: ProjectMemory, agent: Agent, turnSeq: number) {
+  try {
+    const last = lastRequest.get(agent.session)
+    if (!last || last.turn.turn !== String(turnSeq) || !memory.writable(agent.session)) return
+    installed.get(memory)?.save(last.group, {}, last.turn, 1)
+  } catch {
+    // Usage metadata must never affect the outcome of a read.
+  }
+}
+
+// Measure unambiguous foreground submissions only. A steer can join an
+// already streaming response, and must never be timed against that response.
+export function startReply(session: Session) {
+  submitted.set(session, performance.now())
+}
+export function endReply(session: Session) {
+  submitted.delete(session)
+}
+
+export function recordIdle(memory: ProjectMemory) {
+  try {
+    installed.get(memory)?.save({
+      ...shared, ...noPolicy, date: date(), kind: 'followup', route: '', change: '', gap: '',
+      session: digest(memory.state.get('bondSession', '')),
+    }, { skipped: 1 })
+  } catch {
+    // Accounting failure cannot interfere with an idle no-op.
+  }
+}
+
+export function registerUsage(memory: ProjectMemory, settings: Experiments = {}) {
+  const prior = installed.get(memory)
+  if (prior) return { view: prior.view }
+  const { ctx } = memory
+  const table = ledger(memory)
+  installed.set(memory, table)
+  const anchor = ctx.get('profileContext')?.installAnchor
+  const sdk = anchor && createRequire(anchor)('@deepseek-ai/dsh-llm')
+  const prefixes = new WeakMap<Session, ReturnType<typeof measure>['current']>()
+  const pending = new WeakMap<Agent, Message[]>()
+  ctx.on('agent/pre-step', async ({ agent, messages }, next) => {
+    pending.set(agent, messages)
+    try {
+      return await next()
+    } finally {
+      pending.delete(agent)
+    }
+  }, { prepend: true })
+  function begin(request: StreamRequest) {
+    const agent = request.sessionId ? ctx.agents.get(request.sessionId) : undefined
+    if (!memory.writable(agent?.session)) return
+    const isLoop = sdk?.isAgentLoopRequest?.(request) ?? (!!request.sessionId && !request.purpose)
+    const origin = sourceOf(memory, request, agent, agent && pending.get(agent), isLoop)
+    if (!origin) return
+    const { round: turn, ...source } = origin
+    const previous = agent && isLoop ? prefixes.get(agent.session) : undefined
+    const metrics = measure(request, previous, Date.now())
+    if (agent && isLoop) prefixes.set(agent.session, metrics.current)
+    const group = {
+      ...source, date: date(), route: metrics.current.route, change: metrics.change,
+      ...(agent && memory.bond?.isBond(agent.id) && (isLoop || request.purpose === 'compaction')
+        ? policyOf(ctx, agent, request, settings) : noPolicy),
+      gap: !previous ? 'first' : metrics.intervalMs < 60000 ? 'minute' : metrics.intervalMs < 3600000 ? 'hour' : 'long',
+    }
+    const estimates = source.kind === 'project' ? metrics.estimates : { context: 0, prompt: 0, retrieval: 0 }
+    const start = performance.now()
+    if (agent && turn && source.kind !== 'compaction') lastRequest.set(agent.session, { group, turn })
+    let first: number | undefined
+    const submission = agent && source.kind === 'chat' ? submitted.get(agent.session) : undefined
+    let reply: number | undefined
+    let usage: ReturnType<typeof report>
+    let failed = true
+    return {
+      observe(chunk: Chunk) {
+        if (chunk.type === 'usage') usage = report(chunk.usage) ?? usage
+        if (chunk.type === 'finish') failed = ['aborted', 'error'].includes(chunk.reason?.kind ?? 'error')
+        if (first === undefined && ((chunk.type === 'text-delta' && chunk.text) ||
+          (chunk.type === 'block-end' && chunk.block?.type === 'text' && chunk.block.text))) {
+          first = Math.round(performance.now() - start)
+          if (agent && submission !== undefined && submitted.get(agent.session) === submission) {
+            reply = Math.round(performance.now() - submission)
+            endReply(agent.session)
+          }
+        }
+      },
+      finish() {
+        if (agent && !memory.permits(agent.id)) return
+        table.save(group, {
+          calls: 1, failed: Number(failed), ...usage, ...estimates,
+          estimateReported: usage ? estimates.context + estimates.retrieval + estimates.prompt : 0,
+          compressions: Number(request.purpose === 'compaction'),
+          prefixTokens: metrics.prefixTokens, intervalMs: metrics.intervalMs,
+          firstMs: first ?? 0, firstSamples: Number(first !== undefined),
+          replyMs: reply ?? 0, replySamples: Number(reply !== undefined),
+          durationMs: Math.round(performance.now() - start),
+        }, turn)
+      },
+    }
+  }
+  // Observe the actual stream attempt exactly once, including retries and
+  // errors with provider usage. Never add assistant/message usage a second time.
+  ctx.on('llm/stream', (request: StreamRequest, next: () => AsyncIterable<Chunk>) => {
+    let record: ReturnType<typeof begin>
+    try {
+      record = begin(request)
+    } catch {
+      return next()
+    }
+    if (!record) return next()
+    return (async function* () {
+      try {
+        for await (const chunk of next()) {
+          record.observe(chunk)
+          yield chunk
+        }
+      } finally {
+        try {
+          record.finish()
+        } catch {
+          // A closed or unavailable database must not fail a model call.
+        }
+      }
+    })()
+  })
+  return { view: table.view }
+}

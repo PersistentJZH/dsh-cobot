@@ -1,244 +1,237 @@
-<p align="center">
-  <img src="./client/memory-icon.svg" width="88" height="88" alt="DSH Memory Bond logo">
-</p>
-<h1 align="center">DSH Memory Bond</h1>
-<p align="center"><strong>Give DeepSeek Harness long-term memory so it understands you better and helps you work more efficiently.</strong></p>
+<h1 align="center">
+  <img src="./docs/media/readme/memory-icon.svg" width="72" alt=""><br>
+  DSH Memory Bond
+</h1>
+
+<p align="center">A plugin that adds long-term memory and a personal assistant to DeepSeek Harness</p>
+
 <p align="center">
   <a href="https://www.npmjs.com/package/dsh-memory-bond"><img src="https://img.shields.io/npm/v/dsh-memory-bond.svg" alt="npm version"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
   <a href="https://github.com/PersistentJZH/dsh-memory-bond/actions/workflows/test.yml"><img src="https://github.com/PersistentJZH/dsh-memory-bond/actions/workflows/test.yml/badge.svg" alt="Build and test status"></a>
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/LINUX%20DO-community-1c1c1e.svg" alt="LINUX DO community"></a>
 </p>
-<p align="center"><a href="./README.zh-CN.md">简体中文</a> · <a href="#quick-install">Install</a> · <a href="#features">Features</a> · <a href="#common-commands">Common commands</a> · <a href="#privacy">Privacy</a> · <a href="./docs/development/README.md">Development and release guide</a></p>
 
-Memory Bond is a local-first memory plugin for DeepSeek Harness: it remembers your lasting preferences and project agreements, brings them into new chats, and looks up details on demand. Global memories follow your current profile, while project memories apply only where they were saved. Memories stay on your machine, where you can check each entry’s source, revise it or withdraw it; when chats are idle, Bond can review duplicate agreements, and an encrypted memory package moves memories to a new computer.
+<p align="center">
+  <a href="./README.zh-CN.md">简体中文</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#memory-system">Memory system</a> ·
+  <a href="#bond-assistant">Bond assistant</a> ·
+  <a href="#logs-and-usage">Logs and usage</a> ·
+  <a href="#architecture-and-design">Architecture and design</a> ·
+  <a href="#data-and-privacy">Data and privacy</a> ·
+  <a href="#development-and-contributions">Development and contributions</a>
+</p>
 
-[![Memory Bond demo cover: the 大肥鱼 mascot asking “大肥鱼，还记得吗？”](./docs/media/memory-bond-demo-poster.jpg)](https://www.bilibili.com/video/BV1vBk9zNEhe/)
+**With Memory Bond, each new DeepSeek Harness (DSH) chat picks up where you left off.** Your communication preferences and work habits follow you from project to project. Each project keeps its own record of technical decisions and test results. Memory lives in local Markdown files, and you can trace key conclusions back to the original conversations and tool output.
 
-[▶ Watch the full walkthrough on Bilibili (4 min 41 s, Chinese narration)](https://www.bilibili.com/video/BV1vBk9zNEhe/)
+Your personal assistant **Bond** splits work across DSH project sessions in different workspaces. Tasks run in parallel in separate Git worktrees, and Bond reports progress and results in the original chat. Bond also uses your recent work and long-term memory to check discussions, reviews and test results in connected apps. It alerts you only when something needs your attention, explains why and suggests what to do next.
 
-<a id="install"></a>
+<!-- Project overview video -->
 
-## Quick install
+| Module | Feature | What you can do |
+| --- | --- | --- |
+| **Memory system** | [Memory across chats](#personal-and-project-memory) | Start a chat with your preferences and project conventions already in place. Look up commands and errors from your last investigation while background review is still running. |
+| | [Memory management and sources](#managing-memory-and-tracing-sources) | Trace conclusions to chats and tool output, review suggested preferences, correct records, restore earlier summaries or forget information by source or description. |
+| | [Local storage and permissions](#data-and-privacy) | Keep memory in local Markdown files without setting up a database or vector search service. Revoke access per workspace and enable apps individually. Forgetting affects only memory managed by the plugin. |
+| **Bond assistant** | [Everyday chat](#everyday-chat) | Review recent work and plan next steps using long-term memory. Get a heads-up when work stalls, something important changes or Bond needs a decision. |
+| | [Follow-ups and reminders](#bond-scheduling-wake-ups-and-notifications) | Get scheduled reminders and updates triggered by task events, with evidence and suggested next steps. Quiet hours and a daily limit govern automatic wake-ups. |
+| | [Tasks across workspaces](#tasks-across-workspaces) | Keep chatting while project sessions work in parallel. Bond reports progress and results back to the same chat. |
+| | [Parallel development with Git worktrees](#parallel-development-with-git-worktrees) | Give each task its own worktree and branch, build on earlier tasks and test selected changes together. Merge the result into the original local branch only after tests pass and you approve. |
+| | [External integrations](#external-integrations) | Connect Feishu, GitHub or other apps through read-only connectors. Bond verifies important changes before notifying you and includes evidence and suggested next steps. |
+| | [Chat avatars and desktop pet](#chat-avatars-and-desktop-pet) | Continue the same chat and track tasks in a mini window. Customize the portrait, character animations and Bond’s speaking style. |
+| **Logs and usage** | [Activity log](#activity-log-and-troubleshooting) | Inspect memory updates, delegated tasks and app queries. Even without a notification, see which apps Bond checked, whether queries succeeded and whether results were truncated. |
+| | [Token usage](#token-usage) | Break down usage by day, project, purpose and chat turn. See which figures are estimates and view delegated work separately. |
 
-Install in one click and get started right away, with no extra setup.
+## Quick start
 
-### Install from the command line
+Memory Bond requires **DSH 0.3.0-rc.4** or a later compatible 0.3 release. Run `dsh --version` to check your host before installing. Building from source requires **Node.js 22.18+**. See the [development guide](./docs/development/README.md) for setup instructions, then [install from source](#install-from-source).
 
-If you’re new to DeepSeek Harness Desktop, open it once to create your profile. Quit the app completely, then run this command in your terminal.
+**Memory and the Bond assistant are on by default in new profiles.** Bond can read files and delegate tasks in all workspaces registered with DSH, including those you add later. To revoke access to a workspace, turn off **Bond access** under **Settings → Workspace permissions**. Upgrades preserve your existing workspace access list.
+
+**Access to external apps is off by default.** Enable Feishu or GitHub individually in **Settings → Connected apps**. Memory is stored locally in plain text. Model calls may incur charges. See [Data and privacy](#data-and-privacy).
+
+### Install from source
+
+Open DSH Desktop once to initialize its profile, then quit DSH completely. Run the commands below in Bash or Zsh from the repository root. If your shell cannot find `dsh` on macOS, first add the bundled CLI to your path.
 
 ```sh
-dsh plugin --profile desktop add dsh-memory-bond --registry=https://registry.npmjs.org
+export PATH="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin:$PATH"
 ```
 
-Reopen DeepSeek Harness to start using Memory Bond.
+Build and install the plugin into the `desktop` profile.
 
-> If your macOS terminal can’t find `dsh`, run this command in the same terminal, then retry the installation.
+```sh
+dir="${DSH_HOME:-$HOME/.dsh}/local-packages/$(date +%Y%m%d-%H%M%S)"
+npm ci &&
+  mkdir -p "$dir" &&
+  archive=$(npm pack --silent --pack-destination "$dir") &&
+  dsh plugin --profile desktop add --offline "$dir/$archive"
+```
+
+`npm pack` rebuilds the plugin. Each build gets a timestamped directory. Reopen DSH after installation. Keep the active `.tgz` file in place because the desktop profile references it.
+
+> **Upgrading from the old database format**
 >
-> ```sh
-> export PATH="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin:$PATH"
-> ```
-
-### Install in the desktop app
-
-1. Open **Plugins → Add plugin** from the sidebar.
-2. Select **Official npm registry** and enter `dsh-memory-bond` in **Package name or address**.
-3. Click **Install**, then **Enable now**. Restart DeepSeek Harness if prompted.
-
-### Supported versions and upgrades
-
-Memory Bond declares `^0.2.2-rc.3 || ^0.3.0-alpha.1` for DeepSeek Harness. CI checks `0.2.2-rc.5` and `0.3.0-rc.1` explicitly. For the Web UI, use one of these builds. The interim `0.2.3-alpha.4` build supports the command line but lacks the browser login information the memory panel needs. See the [changelog](./CHANGELOG.md) for changes in each release.
-
-To move from DSH 0.2 to 0.3, update Memory Bond to a compatible version in your existing profile first. You can run `/project-memory backup` in each project and `/project-memory backup personal` once for global memories. Upgrade DSH, reopen the same profile and run `/project-memory status` in a previous project chat. Existing memories, revisions and snapshots stay in place without manual conversion or a version override.
-
-<a id="optional-language-models"></a>
-<a id="optional-semantic-search"></a>
-<a id="semantic-search"></a>
-
-<details>
-<summary>Semantic search: included by default, computed locally</summary>
-
-Memory Bond installs its English and Chinese embedding models with the plugin, so **Settings → Memory** shows the local index state without a separate setup step. Embedding computation runs on your machine; memories included in a chat still go to your configured model provider as usual.
-
-The models are shipped as optional npm packages. If an installer skips optional dependencies (for example with `--omit=optional`), keyword search keeps working and the status line in **Settings → Memory** says semantic search is not active; no index is built while no model is available. When a model is available, Bond indexes existing memories in the background and reports how many entries are left. Semantic results can be incomplete until indexing finishes. The [source repository](https://github.com/PersistentJZH/dsh-memory-bond) lists the model packages and their hashes.
-
-</details>
+> The first run with Markdown storage skips legacy notes, tasks and settings and leaves earlier DSH conversations unindexed. Updates that use the same Markdown format reuse the data in your current profile.
 
 ## Features
 
-Memory Bond extends what DeepSeek Harness can do through a plugin without hiding the logic where you cannot see it — visible memory, bounded context.
+### Memory system
 
-- **Auditable and debuggable.** Every memory has an ID, a revision and a source you can trace back to your original words; what each request received, a hint or the full text, whether it was cited or executed, is recorded in **Memory receipts for this turn**.
-- **Automatic capture and recall.** Bond picks up lasting preferences and project agreements from conversation and brings them into new chats. Select **Only this time** in the turn receipt to undo a one-off save. In **Settings → Memory**, open a global preference or rule’s menu and select **Use only in this project** to narrow its scope.
-- **Project memory modes.** Open **Memory Bond** next to the permissions control in the composer. **Normal mode** reads and saves memories. **Read-only mode** reads existing memories without saving new ones. **Temporary mode** does neither. Your choice covers global and project memories in every chat in this project until you switch again. Existing messages and command guards remain in place. Manage entries in **Settings → Memory**.
-- **Rules that fit the checkout.** Bond checks the worktree, branch, Make or Just targets and repository instructions before recall; revisions whose evidence no longer holds are flagged for review.
-- **Handoffs for unfinished tasks.** Choose **Hand off current task** from the Memory Bond menu in the composer to capture progress, evidence and next steps in an editable card and continue in a new chat in the same project.
-- **Jump from an answer to the original chat.** Ask “When did I say that?” and follow the link to your original words; revise or withdraw a memory by revision.
-- **Local storage and search.** Memories live in local SQLite and search by keyword; the included English and Chinese models also find related wording by meaning.
-- **Backups and transfers.** Restore a manual or scheduled snapshot, or move selected memories to another computer in a passphrase-encrypted package.
-- **Repository knowledge.** Import conventions from `AGENTS.md`, `CLAUDE.md` or Claude Code project memory after review; export shared agreements to the worktree for Git review.
+#### Personal and project memory
 
-Context has hard budgets, so more plugins and memories do not automatically make every request more expensive.
+- **Personal memory** keeps your communication and work preferences across projects, such as how you structure weekly reports and what you focus on in code reviews.
+- **Project memory** records development conventions, technical decisions and verification results. Linked worktrees in the same Git repository share this memory.
 
-## How it works
+Even during background review, [a new chat can pick up the previous discussion](#how-new-chats-pick-up-where-you-left-off) and find the errors and test results behind a technical decision.
 
-When you save a release note format, Memory Bond uses the current chat’s model to check the convention against your original wording. It stores each revision in a local SQLite database along with its source and the conditions under which it applies.
+#### Managing memory and tracing sources
 
-- **L1 · Automatic context.** When you ask for release notes in a new chat, Memory Bond can include the convention directly in the model request if it applies to the current project and worktree.
-- **L2 · On-demand search and retrieval.** If the assistant needs more detail about the format, it can search for the entry and read its current revision.
-- **L3 · Source tracing and verification.** When you ask where a memory came from, follow the linked date or phrase in the reply to see the original words highlighted in their conversation. Older replies can show **Revisit that conversation** beneath the answer. If only a saved excerpt is available, you can expand it to read it.
+The **Memory receipt** shows which records the assistant read or wrote. You can follow a conclusion from a summary back to the original chat and tool output. In the **Memory library**, you can review suggested preferences, correct records, restore an earlier version of a personal or project summary, and [forget information by source or description](#archiving-correcting-and-forgetting).
 
-Open **Memory receipts for this turn** to see which revisions the model received. [Architecture and configuration (Chinese)](./docs/architecture.zh-CN.md)
+### Bond assistant
 
-![Reviewed user statements enter local memory and reach later conversations through L1 automatic context, L2 on-demand retrieval and L3 source verification. Scheduled snapshots support local restoration, encrypted packages support cross-device transfer, and project handoff cards carry unfinished work forward.](./docs/images/bond-memory-principle-en.svg)
+#### Everyday chat
 
-DeepSeek Harness encourages “everything is a plugin”: tools, UI and background services are registered by plugins and composed into a profile. Install enough of them and the problems arrive with the features — every plugin can add something to a request, prompts grow longer, token use rises, and it is often unclear who added a passage, why, or whether it has a bound. Memory Bond is designed on that premise: extend capability, but keep the logic where you can see it.
+Bond learns how you like to communicate and work. It draws on earlier conversations and recent work to summarize progress and help you decide what to do next. **Bond lets you know when a task is blocked, something important changes or it needs your input.**
 
-- **Sources you can check.** Every memory has a stable ID and revision, anchored to your original words. Follow the date or phrase in an answer back to that message, or open older replies through **Revisit that conversation**.
-- **Delivery and usage you can check.** Memory receipts for this turn list, per model request, which revisions arrived: hint or full text, whether it was retried, cited or executed — including why a save did not happen. Settings summarizes how many sessions a memory reached, how often its body was opened and when it was last delivered.
-- **Process you can check.** Search and read are explicit tool calls, with their arguments and results in the conversation. The audit keeps coordinates such as `ID@rev`, turn and step, not prompts, raw commands or tool output.
+#### Tasks across workspaces
 
-Cost has bounds too. Memories live in local SQLite and only what matches the current task enters a request: runtime context has a row and byte budget, and entries over budget are marked **Outside the index budget**; search returns only a small set of the most relevant results; on-demand text is expanded only when read; background work such as end-of-turn review and cross-session review has its own quotas and can be turned off.
+Bond delegates subtasks to DSH project sessions in different workspaces. You can keep chatting while they run in parallel. For example, ask Bond to run frontend and backend regression tests at the same time. Bond [reports progress in the original chat](#bond-scheduling-wake-ups-and-notifications) and lists any failing tests with steps to reproduce them.
 
-More plugins and more memories therefore do not make every request more expensive by default. Plugin count adds load time and memory, but that account should not be mixed into prompt cost: context should grow only with what a turn actually uses.
+#### Parallel development with Git worktrees
 
-<a id="manage-memories"></a>
+Open the root of a Git repository in a DSH profile with the worktree service enabled.
 
-## Common commands
+Within a repository, Bond gives each parallel task its own worktree and branch. It schedules follow-up tasks according to their dependencies. Bond combines the changes you select in a fresh worktree and asks a separate project session to run the tests. The other changes stay on their own branches. **Bond merges the combined result into the original local branch only after the tests pass and you approve.**
 
-<details>
-<summary>Show the full command reference</summary>
+![Bond delegates work to three project sessions. A new session tests commits A and B together. After approval, Bond merges them into the original local branch and keeps C for separate review.](./docs/media/readme/en/worktree-integration.drawio.svg)
 
-Enter these commands in a writable project chat. `<…>` marks a value to supply, and `[…]` marks an optional argument. Use `status` to find memory IDs and revisions (`ID@rev`).
+#### External integrations
 
-| Command | What it does |
-| --- | --- |
-| `/project-memory help` | Lists command syntax. |
-| `/project-memory status` | Shows entry IDs and revisions, entries needing review, installed embedding languages and the current project's `projectMemoryMode` (`all`, `global` or `off`). |
-| `/project-memory inbox` | Lists pending suggestions and the parameters needed to review them. |
-| `/project-memory search [mode] <query>` | Searches memories. Choose `--keyword`, `--semantic` or `--hybrid`; semantic search uses the local embedding models included with the plugin. |
-| `/project-memory read <ID@rev>` | Reads an entry and its applicability conditions. |
-| `/project-memory source <ID@rev>` | Shows verifiable sources and retained quotes. |
-| `/project-memory why <ID@rev>` | Shows source evidence and the history of revisions, withdrawals and other changes. |
-| `/project-memory remember <text or JSON>` | Saves a project memory manually. Entries requiring review become pending suggestions. |
-| `/project-memory revise <ID@rev> <new text or JSON>` | Proposes a revision to an ordinary project memory; confirmation creates a new revision. Edit global memories in Settings or through conversation. |
-| `/project-memory forget <ID@rev>` | Withdraws an entry from future recall. |
-| `/project-memory undo <ID@rev>` | Undoes an automatic save of this entry, restoring an eligible earlier revision when available or withdrawing the entry otherwise. |
+Bond uses recent chats, relevant memories and the last follow-up to decide what to investigate. **It verifies progress before notifying you.** Bond skips resolved issues and items with no meaningful change. For anything that still needs your attention, it explains the impact, cites the evidence, suggests a next step and flags what remains uncertain.
 
-`read`, `source` and `why` also accept an ID without a revision to query the current version. `remember` and `revise` accept plain text or JSON with `action` (content), `when` (applicability), `paths` (project paths) and `exceptions`.
+Bond includes [read-only connectors](./src/bond-connectors.ts) for Feishu and GitHub. For Feishu, connect your account through the official DSH Feishu plugin. For GitHub, sign in with the local `gh` CLI. Then enable each app you want Bond to use in **Settings → Connected apps**. You can add connectors for **other systems** to use the same follow-up process.
+
+![Bond checks leads from Feishu, GitHub and other connected apps. It skips a release question that someone already answered and sends evidence and advice about a permission test that still fails.](./docs/media/readme/en/external-systems.drawio.svg)
+
+#### Chat avatars and desktop pet
+
+The desktop pet shares Bond’s conversation, task progress and permissions. Use its mini window to chat and follow tasks while working in other apps. You can customize the chat portrait, character animations and Bond’s speaking style.
 
 <details>
-<summary>More commands: review, structured knowledge, import/export and maintenance</summary>
+<summary>Desktop pet setup on Windows and Linux (experimental)</summary>
 
-### Review and recall settings
+Install PySide6 in a dedicated Python environment before enabling the pet. Window placement, stacking and click-through depend on the desktop environment. The Qt helper lacks Dictation, speech and automatic full-screen hiding.
 
-| Command | What it does |
-| --- | --- |
-| `/project-memory confirm <proposal-ID> <card-revision> <digest> <selection>` | Accepts suggestions. Use `all` or a JSON array such as `[{"index":0}]`; indexes start at 0. |
-| `/project-memory reject <proposal-ID> <card-revision> <digest>` | Rejects the entire suggestion card. |
-| `/project-memory usage <ID@rev> <mode>` | Sets an ordinary memory to `proactive` (proactive recall) or `on_demand` (on-demand lookup). |
-| `/project-memory pin <ID@rev>` | Pins a `proactive` entry to increase its recall priority. |
-| `/project-memory unpin <ID@rev>` | Unpins an entry. |
+Linux
 
-Use the `id`, `revision` and `digest` returned by `inbox` as the proposal ID, card revision and digest in review commands.
+```sh
+python3 -m venv ~/.dsh/bond-pet-venv
+~/.dsh/bond-pet-venv/bin/python3 -m pip install "PySide6-Essentials>=6.8,<7"
+```
 
-### Structured knowledge
+Windows PowerShell
 
-| Command | What it does |
-| --- | --- |
-| `/project-memory fact <JSON>` | Saves a project fact. Requires `action` and a nonempty `anchors` array of supporting files. |
-| `/project-memory episode <JSON>` | Saves a problem episode or resolution. Requires `action`; optional `failure` associates it with a failed command. |
-| `/project-memory reference <JSON>` | Saves a reference. Requires `action` and `source` (a project file path or HTTPS link). |
-| `/project-memory runbook <JSON>` | Saves a runbook. Requires `action`, nonempty `anchors` and `steps`. |
-| `/project-memory guard <JSON>` | Blocks matching Bash commands. Requires `action`, a command `match` and `"confirm":true`. |
-| `/project-memory episode-stats <episode-ID>` | Shows failure recurrence statistics for an episode; supply its ID without a revision. |
-
-- `anchors` points to project files, for example `[{"path":"package.json"}]`. An optional `symbol` identifies a name within a file.
-- `failure` and `match` use a command matching object, for example `{"command":"make check","workdir":"."}`.
-- `steps` requires `diagnose`, `repair`, `verify` and `basis` for diagnosis, repair, verification and supporting reasoning. `locate` and `workdir` are optional.
-- To revise an entry, use the same command type with `"replace":"<ID@rev>"` in its JSON. All types except `guard` accept `when` for applicability. After verifying a runbook in the same chat, use the corresponding `verificationCallId` and `replace` within 30 minutes to record the result; its content and supporting files must remain unchanged.
-
-### Import and export
-
-| Command | What it does |
-| --- | --- |
-| `/project-memory import [source]` | Scans repository files and creates suggestions for review. Choose `all` (default), `agents`, `claude` or `claude-memory` for all sources, `AGENTS.md`, `CLAUDE.md` or Claude Code project memory, respectively. |
-| `/project-memory import list` | Lists file import batches. |
-| `/project-memory import undo <batch-ID>` | Cancels pending suggestions from the batch and withdraws imported entries that have not been revised or pinned. |
-| `/project-memory export agents <ID@rev>` | Previews a project convention as a change to `AGENTS.md`. |
-| `/project-memory export skill <ID@rev> <name>` | Previews an export of a runbook verified through execution to `.dsh/skills/<name>/SKILL.md`. |
-| `/project-memory export apply <preview-token>` | Applies an export preview. Review the diff, then run the returned command in the same chat within 30 minutes. |
-
-After importing files, choose **Remember** or **Ignore** for each suggestion in Settings. If a next-page command is returned, run it to continue scanning. Skill names must begin with a lowercase letter, contain only lowercase letters, digits and hyphens, and be at most 63 characters long.
-
-### History, backups and cleanup
-
-| Command | What it does |
-| --- | --- |
-| `/project-memory history [chat-ID]` | Reviews eligible historical messages from the current chat or a specified chat in the same project, creating suggestions for review. |
-| `/project-memory history import <old-chat-ID>` | Explicitly reviews older messages whose association with the same project can be verified, creating suggestions for review. |
-| `/project-memory backup [personal]` | Creates a local snapshot of the current project's memories and returns its backup ID. Add `personal` to back up global memories. |
-| `/project-memory restore [personal] <backup-ID>` | Restores eligible memories from a local snapshot in the corresponding scope and reports restored and skipped counts. |
-| `/project-memory clear-quote <ID@rev>` | Removes retained quotes across the entry's revisions and managed backups, while keeping its content. |
-| `/project-memory clear <ID@rev>` | Erases the entry's content and retained sources across revisions and managed backups. |
+```powershell
+py -3 -m venv "$HOME\.dsh\bond-pet-venv"
+& "$HOME\.dsh\bond-pet-venv\Scripts\python.exe" -m pip install "PySide6-Essentials>=6.8,<7"
+```
 
 </details>
 
-</details>
+### Logs and usage
 
-## Evaluation
+#### Activity log and troubleshooting
 
-### 1. Cross-session preferences on PrefEval
+The **Activity log** records how the plugin processes memory, delegates tasks and follows up on work. Even when Bond sends no notification, you can check which apps it queried, whether each query succeeded and whether the results were truncated.
 
-Questions come from [PrefEval](https://prefeval.github.io/) (Zhao et al., ICLR 2025), a benchmark for personalized preference following. Across 500 English explicit-preference questions, DeepSeek Flash answered **473/500 (94.6%)** correctly with Memory Bond enabled and **274/500 (54.8%)** with it disabled, a **39.8-percentage-point gain**. Each question ran in a fresh chat after the user stated a preference in an earlier chat. There were no filler turns.
+#### Token usage
 
-![Correct answers on 500 paired PrefEval questions, Bond on 94.6% and Bond off 54.8%](./docs/benchmarks/prefeval-explicit/results-500.png)
+The **Token usage** panel shows daily usage for memory and the assistant. You can drill down by project, purpose and chat turn. The plugin estimates project memory input from character counts and uses model-reported figures for other usage. **Delegated work** appears separately and is excluded from the estimated total at the top.
 
-[Method, paired outcomes and topic breakdown](docs/benchmarks/prefeval-explicit/report-500.md) · [Per-question results](docs/benchmarks/prefeval-explicit/results-500.json)
+![The Token usage panel shows seven days of memory and assistant usage, the input cache hit rate and the share of tokens used for project memory input, maintenance, follow-ups, chat and compaction.](./docs/media/readme/en/token-usage.png)
 
-<a id="benchmark-results"></a>
+<p align="center"><sub>Daily token usage and breakdown by purpose over seven days (sample data)</sub></p>
 
-### 2. Repository task benchmark
+## Architecture and design
 
-A scripted assistant ran 34 repository tasks with five phrasings each on DeepSeek Harness `0.2.2-rc.5`. Each trial started in a fresh chat. The benchmark checked which Make target actually ran. Fifteen trials per configuration called for skipping execution.
+The **memory service** gives each chat context linked to its sources. **Bond** uses that history and your current goals to plan the work. **DSH project sessions** run tasks in their own workspaces and report progress to Bond. The memory service saves results that will be useful in future chats.
 
-| Search | Correct outcomes, including skips | Wrong command | Missed execution |
-| --- | ---: | ---: | ---: |
-| Keywords | 120/170 (70.6%) | 28 | 22 |
-| Keywords + English and Chinese embeddings | 137/170 (80.6%) | 32 | 1 |
+![Bond reads memory, checks connected apps, delegates tasks to workspaces A through N and reports important updates. The plugin includes Feishu and GitHub connectors and supports additional connectors.](./docs/media/readme/en/architecture.drawio.svg)
 
-The script took the first result whenever it searched. Under that policy, adding embeddings yielded 17 more correct outcomes and four more wrong commands. [Per-task results](./docs/benchmarks/repository-tasks.json) · [Method and reproduction (Chinese)](./docs/benchmark.zh-CN.md)
+### Local storage and incremental updates
 
-<a id="faq"></a>
-<a id="privacy"></a>
+**The plugin stores summaries, source records and job progress separately.** You can read and move the memory files directly and trace key conclusions back to the original records. There is no separate database or vector search service to deploy.
 
-## FAQ and privacy
+| Location | Contents | How the plugin uses them |
+| --- | --- | --- |
+| `SUMMARY.md` | Personal or project summary | Carries common conventions and key conclusions into new chats. |
+| `notes/`, `sessions/` | Notes and session summaries with source references | Preserves corrections, exceptions and verification steps for later searches or for rebuilding the main summary. |
+| `state.sqlite` | Project bindings, session index, job progress and retry times | Locates original turns and resumes unfinished background work after a restart. |
+| DSH session logs | Original conversations, tool calls and results | Checks exact wording, commands and errors when permissions allow. |
 
-**Do I need another model or a vector service?** Your configured Harness model handles capture and review. Keyword search works as soon as the plugin is enabled. English and Chinese embedding models are installed with the plugin and run locally. [Learn about semantic search](#semantic-search)
+![The assistant saves notes directly. The memory service summarizes idle sessions in the background. Both feed the main summary. New chats can also use pending notes and references to recent sessions directly.](./docs/media/readme/en/memory-flow.drawio.svg)
 
-**What stays on my machine?** Memories, retained quotes and revision history live in your Harness profile. The SQLite database (`memory-bond/memory.sqlite`) and its managed backups are unencrypted. Search runs locally. Memories and quotes included in a model request go to your configured provider. [Storage and data flow](./SECURITY.md)
+- **Notes** capture agreements and corrections immediately. Background review extracts useful details only from new turns and updates personal and project summaries in batches. On the first review of a project, a single eligible session summary can serve as the main summary, saving a model call.
+- **Preference learning** distinguishes explicit preferences from inferred habits. A preference you state explicitly can take effect at the next review. An inferred habit needs evidence from at least two independent tasks. Pending preferences stay out of new chats.
+- **Before updating a main summary**, the plugin rechecks file versions, source permissions and records of what you asked it to forget. If a write is interrupted, the plugin first tries to roll back incomplete changes. Failed background jobs retry automatically.
 
-**Does Bond make extra model calls?** Yes. Reviewing a save can send your message, the proposal, related entries and applicable repository instructions to the provider. Even when you do not ask to save anything, the default end-of-turn review can send eligible excerpts and related non-sensitive memories. Either review may include the immediately preceding assistant message from the same chat to interpret a short reply. Bond keeps the user’s reply as the source quote. Set `turnReviewBudget` to `0` to disable end-of-turn review. Cross-session duplicate review is off by default. [Model requests](./SECURITY.md#model-requests)
+### How new chats pick up where you left off
 
-**What if it remembers something incorrectly?** Open **Settings → Memory**, inspect the source, then correct or withdraw the entry. A correction creates a new revision. Withdrawing the entry stops future recall. You can also pause saving and recall in Settings.
+**A new chat can start before the main summary is up to date.** It can use freshly saved notes immediately and follow references to recent sessions to check details that have yet to reach the summary.
 
-**Can I move to another computer?** In **Settings → Memory → Snapshots and transfers**, export a passphrase-encrypted `.bondbackup` file. On the new computer, map the project directories and review the import. New exports omit retained source quotes. [Backups and transfers](./SECURITY.md#memory-packages)
+| Scenario | What happens |
+| --- | --- |
+| First use | Memory starts with new turns in writable sessions. The plugin skips bulk imports of older chats. New projects can use your existing personal preferences. |
+| New chat | When DSH runtime context is enabled, the plugin checks permissions locally and assembles summaries, excerpts from pending notes and recent references. This requires no extra model call for retrieval. |
+| Growing history | The personal and project summaries each contribute up to about 2,500 tokens automatically. The assistant reads details on demand to leave room in the first turn. |
+| DSH restart | The plugin resumes extraction, review and cleanup from saved progress. Bond reopens its chat by session ID and rechecks permissions. |
+| Lost index | The plugin rebuilds entries only for turns covered by existing session summaries and verified against DSH logs. Conversations from periods when memory was off stay out of the index. |
 
-**How does it work with an existing `AGENTS.md`?** Use `/project-memory import agents` to review the proposed entries. To share a saved project agreement with collaborators, preview its export to `AGENTS.md` and review the change in Git. [Import and export commands](#import-and-export)
+### Archiving, correcting and forgetting
 
-<a id="advanced-setup-and-development"></a>
-<a id="development"></a>
-<a id="install-from-source"></a>
-<a id="releasing-the-core-plugin"></a>
+| Action | Effect on future chats |
+| --- | --- |
+| Archive | Hide session summaries for duplicates or completed work from the default list. The files and their sources remain searchable. |
+| Correct | A new correction note can take effect immediately. You can still trace the earlier record. |
+| Exclude from memory | The plugin blocks the specified turns and skips them during future extraction and memory searches. |
+| Forget | The plugin blocks the sources it identifies, removes related records and copies from those sources, clears affected summary snapshots and rebuilds summaries as needed. |
 
-## Contributing
+**While the plugin processes a request to forget information, it pauses reads from the affected memory.** A search by description covers only personal memory and the current project. The plugin blocks copies from the same sources in other projects and removes them once it has access. Records from independent sources may still mention the same information.
 
-We welcome pull requests that improve the code, tests or documentation. For source installation, test commands and PR title conventions, see the [development and release guide](./docs/development/README.md).
+### Bond scheduling, wake-ups and notifications
 
-## License
+Each DSH profile has one long-lived Bond chat. Bond uses personal memory and information from authorized projects to break down a task. Each project session receives only the instructions relevant to its workspace.
 
-The Memory Bond core plugin is distributed under the [MIT License](./LICENSE). For the sources and licenses of the optional embedding models and their inference runtime, see the [third-party notices](./native/embeddings/NOTICE.md).
+By default, parallel tasks in the same workspace start from the same commit in separate worktrees. If one task depends on another, it can start from the earlier task’s commit. The combined result must include every selected commit. Once you approve the merge, the plugin rechecks the branch and workspace. It fast-forwards the original local branch only to the commit for which the project session reported passing tests.
 
-## Community
+**Task status reports require no extra model call.** When a task finishes, fails or needs confirmation, the plugin reports directly to the original chat without waiting for the next routine check. Project events can also wake Bond to verify progress. Bond sends an additional notification only when new evidence affects a decision or next step.
 
-This project is shared in the [LINUX DO](https://linux.do/) community.
+![Project events can trigger direct status reports. Both project events and routine checks can wake Bond to verify progress. Bond stays quiet when nothing significant changes and ends idle checks locally.](./docs/media/readme/en/bond-scheduling.drawio.svg)
+
+- **Routine checks run hourly by default.** If no tasks or plans need follow-up and no connectors are enabled, the check ends locally without calling a model or using a wake-up credit. With connectors enabled, checks can consume tokens even when Bond sends no notification.
+- **The plugin checks for duplicate assignments and notifications separately.** It stores assignment status in SQLite and checks the original project session if delivery is uncertain. It identifies duplicate task reports by session and status version, and duplicate reminders by schedule and due time.
+- **Quiet hours and a daily limit govern automatic wake-ups.** During quiet hours, Bond defers task updates. Scheduled reminders still appear in the chat without a desktop alert. Delivering a reminder on its own requires no model call.
+
+### Data and privacy
+
+- **Local memory** is separate for each DSH profile. The default desktop directory is `~/.dsh/profiles/desktop/memory-bond/`. Git worktrees share project memory through their common Git directory. After you clone a repository again, the plugin can reconnect it to existing memory if its remote URL matches exactly one project.
+- **Project memory and Bond access have separate controls.** In workspaces it can access, Bond can read files, review related chats and automatically delegate tasks. Tasks running in the original checkout can edit files there, subject to DSH sandbox and approval rules.
+- **Background review** uses the original chat’s model provider by default. Processing across providers requires additional permission. Results from connected apps enter the Bond chat and go to the selected model. The plugin skips automatic memory extraction for any turn that reads from multiple workspaces or queries an external system.
+- **Forgetting** applies only to memory the plugin manages. It cannot delete original DSH logs, external backups or content already sent to a model. See [Security and privacy](./SECURITY.md).
+
+## Development and contributions
+
+### Contributing code
+
+Contributions to the memory system and Bond assistant are welcome, as are connectors for other systems. The project code is available under the [MIT license](./LICENSE).
+
+[Development guide](./docs/development/README.md) · [Architecture (Chinese)](./docs/architecture.zh-CN.md) · [Evaluation methods (Chinese)](./docs/benchmark.zh-CN.md)
+
+### Contributing desktop pets
+
+We welcome original character packs and packs you have permission to distribute publicly. Each character needs a chat portrait and a desktop pet. Expressions and animations are optional.
+
+[Character pack creation guide](./skills/bond-avatar-creator/SKILL.md) · [Ink Dot example](./avatars/inkdot/) · [Artwork credits and license (Chinese)](./NOTICE.md)

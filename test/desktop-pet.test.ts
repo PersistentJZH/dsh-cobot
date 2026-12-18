@@ -1,0 +1,294 @@
+import assert from 'node:assert/strict'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import { test, type TestContext } from 'node:test'
+import { avatars } from '../src/avatars.ts'
+import { desktopPet, petFrame } from '../src/desktop-pet.ts'
+import { petVoice } from '../src/pet-options.ts'
+import { petPanel } from '../src/pet-panel.ts'
+import { State } from '../src/state.ts'
+import { tempDirectory } from './temp-directory.ts'
+
+const idle = { mood: 'idle', latest: 4, sessionId: 'private', notification: undefined, delegated: undefined } as const
+const copy = { 'pet.complete': 'Done', 'pet.delegated': 'Sent' }
+test('Pet reactions require a fresh authorized report; restarting and leaving quiet hours never replay it', () => {
+  const receipt = { at: 5, kind: 'complete' as const, text: 'confidential', title: 'private' }
+  const done = { ...idle, latest: 5, notification: receipt }
+  assert.deepEqual(petFrame(undefined, done, copy), { type: 'status', mood: 'idle', action: 'greeting' })
+  assert.equal(petFrame(done, done, copy), undefined)
+  assert.equal(petFrame({ ...idle, latest: 5 }, done, copy), undefined)
+  assert.equal(petFrame({ ...idle, sessionId: 'other' }, done, copy), undefined)
+  assert.deepEqual(petFrame(idle, done, copy), { type: 'status', mood: 'idle', kind: 'complete', action: 'success', bubble: 'Done' })
+  assert.deepEqual(petFrame(idle, { ...idle, latest: 6, delegated: 6, mood: 'working' }, copy),
+    { type: 'status', mood: 'working', kind: 'delegated', action: 'delegated', bubble: 'Sent' })
+  assert.deepEqual(petFrame(idle, { ...idle, mood: 'speaking' }, copy),
+    { type: 'status', mood: 'speaking', action: undefined })
+})
+
+function fixture(t: TestContext, status: Parameters<typeof desktopPet>[1] = () => idle) {
+  const state = new State(tempDirectory('pet-'))
+  const avatar = avatars(state)
+  const frames: any[] = []
+  const children: ChildProcessWithoutNullStreams[] = []
+  let allowed = true
+  const launch = async () => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      kill() { throw Error('Unexpected forced termination') },
+    }) as unknown as ChildProcessWithoutNullStreams
+    children.push(child)
+    child.stdin.on('data', bytes => {
+      const message = JSON.parse(bytes)
+      frames.push(message)
+      if (message.type === 'setup') queueMicrotask(() => child.stdout.emit('data', '{"type":"ready"}\n'))
+    })
+    child.stdin.on('finish', () => child.emit('close'))
+    return child
+  }
+  const pet = desktopPet(state, status, avatar, () => allowed, launch)
+  const call = (op: string, value?: unknown, signal = new AbortController().signal) =>
+    pet.call({ op, value, lang: 'zh' }, signal)
+  const emit = (data: object) => children.at(-1)!.stdout.emit('data', JSON.stringify(data) + '\n')
+  t.after(async () => {
+    pet.dispose()
+    // Let stdin finish and cancel the shutdown timer before the next test mocks timers.
+    await new Promise(resolve => setImmediate(resolve))
+    state.close()
+  })
+  return { state, avatar, frames, children, pet, call, emit, revoke: () => { allowed = false } }
+}
+
+test('One native child follows appearance, position, click, hide, reset, and profile restoration', async t => {
+  const { state, avatar, frames, children, pet, call, emit } = fixture(t)
+  assert.equal((await call('sync')).enabled, false)
+  assert.equal(children.length, 0)
+  await Promise.all([call('set', true), call('set', true)])
+  assert.equal(children.length, 1)
+  assert.equal(frames[0].type, 'setup')
+  const art = avatar({ op: 'get', id: 'inkdot', variant: 'pet' }, true)
+  assert.ok('idle' in art)
+  assert.equal(frames[0].idle, art.idle)
+  assert.deepEqual(frames[0].states, art.states)
+  assert.match(frames[0].states.working, /^data:image\/webp/)
+  assert.equal(frames[1].mood, 'idle')
+  assert.doesNotMatch(JSON.stringify(frames[1]), /private/)
+  assert.equal(state.get('desktopPet', false), true)
+  avatar({ op: 'motion', value: false }, false)
+  pet.artwork()
+  assert.equal(frames.at(-1).motion, true, 'Pet motion is independent of chat animation')
+  await call('options', { motion: false, locked: true, opacity: 65 })
+  assert.equal(frames.at(-1).motion, false)
+  assert.equal(frames.at(-1).options.opacity, 65)
+  assert.equal((await call('watch')).refresh, true)
+  emit({ type: 'position', x: -200, y: 83 })
+  emit({ type: 'position', x: 'wrong' })
+  assert.deepEqual(state.get('petPosition', null), { x: -200, y: 83 })
+  const pending = call('watch')
+  emit({ type: 'open' })
+  assert.equal((await pending).open, true)
+  await call('reset')
+  assert.equal(frames.at(-1).type, 'reset')
+  const next = call('watch')
+  emit({ type: 'hide' })
+  const hidden = await next
+  assert.ok(!hidden.enabled && !hidden.open)
+  assert.equal(state.get('desktopPet', true), false)
+  assert.equal(children[0].stdin.writableEnded, true)
+  state.set('desktopPet', true)
+  assert.ok((await call('sync')).enabled)
+  assert.equal(children.length, 2)
+  assert.equal(frames.at(-2).x, -200)
+  assert.equal((await call('set', false)).enabled, false)
+  assert.equal(children[1].stdin.writableEnded, true)
+})
+
+test('Only resolved theme changes reach the helper, and subsequent setups retain the current palette', async t => {
+  const { pet, frames, children, call } = fixture(t)
+  const send = (op: string, theme: string) =>
+    pet.call({ op, theme, lang: 'zh', value: true }, new AbortController().signal)
+  await send('set', 'dark')
+  assert.equal(frames[0].type, 'setup')
+  assert.equal(frames[0].theme, 'dark')
+  const before = frames.length
+  await send('theme', 'light')
+  await send('theme', 'light')
+  await send('sync', 'light')
+  await assert.rejects(send('theme', 'system'), /invalid_input/)
+  assert.deepEqual(frames.slice(before), [{ type: 'theme', theme: 'light' }])
+  assert.equal(children.length, 1)
+  await call('options', { size: 144 })
+  pet.suspend()
+  await call('sync')
+  assert.deepEqual(frames.filter(f => f.type === 'setup').map(f => f.theme), ['dark', 'light', 'light'])
+  await send('sync', 'dark')
+  assert.deepEqual(frames.at(-1), { type: 'theme', theme: 'dark' })
+})
+
+test('Pet permission checks, cancelled watches and child failure do not grant or persist access', async t => {
+  const { call, children, revoke, state, pet } = fixture(t)
+  await assert.rejects(call('set', 1), /invalid_input/)
+  await call('set', true)
+  const abort = new AbortController()
+  const watch = call('watch', undefined, abort.signal)
+  abort.abort()
+  await assert.rejects(watch, { name: 'AbortError' })
+  children[0].emit('close')
+  assert.ok((await call('sync')).failed)
+  assert.equal(children.length, 1, 'No restart loop')
+  assert.ok((await call('set', true)).enabled)
+  revoke()
+  pet.artwork()
+  assert.equal(children[1].stdin.writableEnded, true)
+  await assert.rejects(call('set', true), /read_only/)
+  assert.equal(state.get('petPosition', null), null)
+})
+
+test('Native preference patches are validated atomically and only a fixed style reaches Bond', async t => {
+  const { call, state, emit, frames } = fixture(t)
+  await call('set', true)
+  const options = { size: 120, nickname: 'test instruction', style: 'gentle', frequency: 'off', clickThrough: true }
+  await call('options', options)
+  assert.match(petVoice(state), /warm/)
+  assert.doesNotMatch(petVoice(state), /test instruction/)
+  const before = (await call('status')).options
+  for (const patch of [{ size: 79 }, { size: 193 }, { opacity: 5 }, { follow: 1 }, { talk: 'yes' },
+    { frequency: 'always' }, { unknown: true }, { nickname: 'multi\nline' }, { style: 'constructor' }])
+    await assert.rejects(call('options', { locked: true, ...patch }), /invalid_input/)
+  assert.deepEqual((await call('status')).options, before)
+  emit({ type: 'options', options: { size: 144, quiet: true } })
+  assert.deepEqual(frames.at(-1).options, { ...before, size: 144, quiet: true })
+  emit({ type: 'options', options: { follow: true } })
+  assert.equal(frames.at(-1).options.follow, true)
+  emit({ type: 'open', target: 'library' })
+  assert.equal((await call('watch')).target, 'library')
+  await call('set', false)
+  await call('set', true)
+  assert.equal((await call('status')).options.quiet, true)
+  assert.equal((await call('status')).options.follow, true)
+  emit({ type: 'options', options: { follow: false } })
+  assert.equal(frames.at(-1).options.follow, false)
+})
+
+test('A reminder is generic, snoozes for ten minutes across restart and respects quiet hours', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: Date.now() })
+  let current: ReturnType<Parameters<typeof desktopPet>[1]> = idle
+  const { call, emit, frames, state } = fixture(t, () => current)
+  await call('options', { frequency: 'off' })
+  await call('set', true)
+  current = { ...idle, latest: 5, reminder: { at: 5, kind: 'reminder' } }
+  t.mock.timers.tick(900)
+  assert.equal(frames.at(-1).unread, true)
+  assert.equal(frames.at(-1).kind, 'reminder')
+  assert.doesNotMatch(JSON.stringify(frames.at(-1)), /private/)
+  emit({ type: 'snooze' })
+  assert.equal(frames.at(-1).unread, false)
+  assert.equal(state.get('petSnooze', 0), Date.now() + 600000)
+  await call('set', false)
+  await new Promise(resolve => setImmediate(resolve))
+  await call('set', true)
+  t.mock.timers.tick(599400)
+  const bubbles = () => frames.filter(row => row.bubble)
+  assert.equal(bubbles().length, 1)
+  current = { ...current, quiet: true }
+  t.mock.timers.tick(1800)
+  assert.equal(bubbles().length, 1)
+  current = { ...current, quiet: false }
+  t.mock.timers.tick(1800)
+  assert.equal(bubbles().length, 2)
+  assert.equal(state.get('petSnooze', 0), 0)
+  await call('read')
+  assert.equal(frames.at(-1).unread, false)
+  state.set('bondLatest', 6)
+  current = { ...idle, latest: 6, reminder: { at: 6, kind: 'briefing' } }
+  await call('read', 6)
+  t.mock.timers.tick(900)
+  assert.equal(bubbles().length, 2, 'An already-read notice cannot show up on the next poll')
+  await call('set', false)
+  await new Promise(resolve => setImmediate(resolve))
+})
+
+test('A crashed helper retries three times and stops until explicitly re-enabled', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: Date.now() })
+  const { call, children } = fixture(t)
+  await call('set', true)
+  for (const delay of [1500, 5000, 15000]) {
+    const count = children.length
+    children.at(-1)!.emit('close')
+    assert.equal((await call('status')).retrying, true)
+    await new Promise(resolve => setImmediate(resolve))
+    t.mock.timers.tick(delay - 1)
+    assert.equal(children.length, count)
+    t.mock.timers.tick(1)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(children.length, count + 1)
+    assert.equal((await call('status')).enabled, true)
+  }
+  children.at(-1)!.emit('close')
+  assert.equal((await call('status')).retrying, false)
+  assert.equal((await call('sync')).failed, true)
+  assert.equal((await call('set', true)).enabled, true)
+  await call('set', false)
+  await new Promise(resolve => setImmediate(resolve))
+})
+
+test('Check-ins use local time, remain silent while busy and never repeat on restart', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: new Date(2026, 0, 5, 10).getTime() })
+  let busy = true
+  const { call, frames } = fixture(t, () => busy ? { ...idle, mood: 'working' } : idle)
+  const greetings = () => frames.filter(row => row.kind === 'greeting')
+  await call('set', true)
+  assert.equal(greetings().length, 0)
+  busy = false
+  t.mock.timers.tick(1800)
+  assert.equal(greetings().length, 1)
+  assert.equal(greetings()[0].unread, undefined)
+  await call('set', false)
+  await new Promise(resolve => setImmediate(resolve))
+  await call('set', true)
+  t.mock.timers.tick(3600000)
+  assert.equal(greetings().length, 1)
+  await call('options', { frequency: 'normal' })
+  t.mock.timers.tick(900)
+  assert.equal(greetings().length, 2)
+  await call('options', { frequency: 'off' })
+  t.mock.timers.tick(3600000)
+  assert.equal(greetings().length, 2)
+  await call('set', false)
+  await new Promise(resolve => setImmediate(resolve))
+})
+
+test('Hidden panels never fetch or send, discard late reads and do not duplicate pending commands', async () => {
+  const lifetime = new AbortController()
+  const frames: object[] = []
+  let reads = 0, commands = 0
+  const pending = Promise.withResolvers<void>()
+  const panel = petPanel({
+    async view() {
+      reads++
+      await pending.promise
+      return { enabled: true, running: true, draft: 'private', messages: [], tasks: [] }
+    },
+    async command() { commands++; await pending.promise; throw Error('/private/path') },
+  }, () => true, () => 'zh', frame => frames.push(frame), () => {}, lifetime.signal)
+  const send = () => panel.handle({ type: 'send', text: 'one' })
+  await send()
+  assert.equal(commands + reads, 0)
+  panel.display(true)
+  await panel.handle({ type: 'cancelSchedule', id: '1' })
+  assert.equal(commands, 0)
+  const sent = send()
+  await send()
+  panel.display(false)
+  await send()
+  assert.equal(reads, 1)
+  assert.equal(commands, 1)
+  pending.resolve()
+  await sent
+  assert.deepEqual(frames, [])
+  panel.display(true)
+  await send()
+  assert.deepEqual(frames.at(-1), { type: 'result', op: 'send', ok: false, error: 'unavailable' })
+  lifetime.abort()
+  assert.equal(panel.visible(), false)
+})

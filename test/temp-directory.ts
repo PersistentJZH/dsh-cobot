@@ -8,4 +8,5 @@ import { after } from 'node:test'
 const root = mkdtempSync(join(tmpdir(), 'dsh-memory-tests-'))
 after(() => rmSync(root, { recursive: true, force: true }))
 
-export const tempDirectory = (prefix: string) => realpathSync(mkdtempSync(join(root, prefix)))
+// Expand Windows short names in TEMP to match Git and project root checks.
+export const tempDirectory = (prefix: string) => realpathSync.native(mkdtempSync(join(root, prefix)))

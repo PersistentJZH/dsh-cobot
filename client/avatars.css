@@ -1,0 +1,99 @@
+.mb-avatar { display: block; object-fit: contain; flex: none; user-select: none }
+.mb-launch [data-recent=true] .mb-avatar {
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--mb-accent) 12%, var(--mb-paper));
+}
+.mb .mb-pet { min-height: 30px; padding: 0; flex: none; background: transparent; border-radius: 50% }
+@container bond-chat (max-width: 445px) {
+  .mb-chat header .mb-avatar { width: 38px; height: 38px }
+}
+
+.mb-avatar-heading {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  min-height: 28px; gap: 6px; margin-bottom: 10px
+}
+.mb .mb-avatar-heading h3 { font-size: 15px; font-weight: 600 }
+.mb-avatar-heading label {
+  display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--mb-muted)
+}
+.mb .mb-settings .mb-avatar-heading select {
+  min-height: 28px; padding: 2px 5px; font-size: 12px; color: var(--mb-text)
+}
+.mb-avatar-grid, .mb-avatar-demo {
+  display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px
+}
+.mb-avatar-grid:has(:nth-child(5)) {
+  max-height: 240px; overflow-y: auto; padding: 4px; margin: -4px
+}
+.mb-avatar-grid button:only-child { grid-column: 1 / -1 }
+.mb .mb-avatar-grid button {
+  justify-content: flex-start; gap: 10px; padding: 11px 12px; min-height: 64px;
+  background: transparent; border: 1px solid var(--mb-line); border-radius: 14px; font-size: 14px
+}
+.mb .mb-avatar-grid button[aria-pressed=true] {
+  background: color-mix(in srgb, var(--mb-primary) 8%, transparent);
+  border-color: var(--mb-primary); color: var(--mb-primary)
+}
+.mb-avatar-grid button span { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.mb-avatar-grid button svg { margin-inline-start: auto }
+.mb-avatar-grid img { display: block; object-fit: contain; flex: none }
+.mb-avatar-demo { margin-block: 22px }
+.mb-avatar-demo figure {
+  display: grid; place-items: center; grid-template-rows: 116px auto; gap: 6px; margin: 0
+}
+.mb-avatar-demo .mb-avatar { max-width: 100% }
+.mb-avatar-demo figcaption { font-size: 12px; color: var(--mb-muted); text-align: center }
+
+.mb-look-options {
+  border: 1px solid var(--mb-line); border-radius: 14px;
+  padding-inline: 16px; font-size: 14px
+}
+.mb-look-options > .mb-switch-row, .mb-pet-options > :is(.mb-switch-row, .mb-pet-scale, .mb-pet-actions) {
+  min-height: 44px; gap: 12px; font-weight: 500; border-top: 1px solid var(--mb-line)
+}
+.mb-look-options > .mb-switch-row:first-child { border: none }
+.mb-look-options svg { color: var(--mb-muted) }
+.mb-pet-scale { display: flex; align-items: center; gap: 8px; padding-block: 8px }
+.mb-pet-scale span { flex: 1 }
+.mb .mb-pet-scale input { accent-color: var(--mb-primary); width: min(37%, 218px) }
+.mb .mb-pet-scale input:enabled { cursor: pointer }
+.mb-pet-scale output {
+  flex: none; width: 54px; font-variant-numeric: tabular-nums; text-align: end;
+  color: var(--mb-muted); font-size: 13px; font-weight: 400
+}
+.mb-pet-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap }
+.mb .mb-pet-actions button {
+  max-width: 100%; text-align: start; background: transparent; gap: 6px;
+  color: var(--mb-muted); padding-inline: 0
+}
+.mb .mb-pet-actions button:enabled:hover { background: transparent; color: var(--mb-primary) }
+.mb-pet-actions [aria-expanded=true] svg { transform: rotate(90deg) }
+.mb-pet-details {
+  background: var(--mb-tint); border-radius: 10px; padding: 10px 14px 14px; margin-bottom: 12px
+}
+.mb-pet-details .mb-line input[type=text] { width: min(54%, 235px) }
+.mb-pet-toggles { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 24px }
+.mb-avatar-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding-block: 6px }
+.mb-avatar-tools small { margin: 0 }
+.mb-pet-options .mb-avatar-tools { padding-block: 0 12px }
+.mb .mb-pet-options .mb-solid { margin-block: 0 }
+.mb-avatar-manage { margin-top: 12px }
+.mb-avatars summary { color: var(--mb-muted) }
+.mb-avatars summary:hover { color: var(--mb-text) }
+.mb-avatars [role=alert], .mb-avatars [role=status] { margin-top: 8px }
+.mb-avatars details small { margin-top: 0; user-select: text }
+
+@container settings (max-width: 480px) {
+  .mb-pet-toggles { grid-template-columns: minmax(0,1fr) }
+  .mb-pet-details { padding-inline: 10px }
+  .mb .mb-pet-actions { gap: 0 10px; padding-block: 4px }
+}
+@container settings (max-width: 390px) {
+  .mb-avatar-grid, .mb-avatar-demo { gap: 8px }
+  .mb .mb-avatar-grid button { flex-direction: column; gap: 4px; padding: 8px; position: relative }
+  .mb-avatar-grid button svg { position: absolute; inset: 6px 6px auto auto }
+  .mb-avatar-demo { margin-block: 12px 18px }
+  .mb-look-options { padding-inline: 10px }
+  .mb .mb-pet-scale { gap: 6px }
+  .mb .mb-pet-scale input { width: 32% }
+}

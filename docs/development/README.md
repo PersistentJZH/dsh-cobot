@@ -1,81 +1,52 @@
-# Development and release guide
+# Developing Memory Bond
 
-[Back to the project](../../README.md) · [简体中文](./README.zh-CN.md)
+[Project overview](../../README.md) · [简体中文](./README.zh-CN.md)
 
-## Local development and testing
+## Build and test
 
-Use **Node.js 22.18 or later**. From the repository root, install the locked dependencies, build the plugin and run the test suite. The shell examples in this guide use Bash or Zsh.
+Use Node.js 22.18 or later. From the repository root, run the following commands.
 
 ```sh
 npm ci
 npm test
 ```
 
-Depending on the change, you can also run these checks.
+`npm test` rebuilds `dist/` and runs the local tests. Edit the browser components in `client/` and keep both dictionaries in `locale/` in sync. The build bundles them into a single script for DSH.
 
-- `npm run verify:models` checks keyword search alone, with one embedding model and with both the English and Chinese models installed.
-- `npm run verify:dsh -- --worktrees` uses a temporary DeepSeek Harness profile, Git and Make to check when a project agreement applies. For example, a saved `make integration` rule applies in a worktree that defines the target and is flagged for review in a worktree that lacks it.
+- `src/files.ts` owns Markdown files, snapshot recovery and erasure. `src/state.ts` stores local settings and progress.
+- `src/pipeline.ts` processes conversations and updates summaries. `src/jobs.ts` tracks retries and `src/material.ts` prepares bounded inputs by provider.
+- `src/memory-tools.ts` and `src/conversation-search.ts` enforce the current scope when reading. Continue a search with `nextOffset` even if the current page is empty.
+- `src/bond*.ts` connects Bond to the host scheduler and project sessions. `src/ui.ts` serves the authenticated settings and chat requests.
+- `client/index.js` registers the **Memory Bond** sidebar panel and the separate **Bond assistant** chat. `client/library.js` renders the folder tree, file details and chat memory preview. Receipts open the same file details. `client/settings.js` renders the shared settings page. `client/chat.js` renders the Bond chat.
 
-### Check DSH 0.2 and 0.3
+## Verify with DSH
 
-The host checks default to the macOS desktop app. For standalone DSH, set `DSH_CLI` to the executable and `DSH_INSTALL_DIR` to its package root. The following commands use Node.js 24.22.3, install both hosts in temporary directories and test the same tarball on each. The feature checks use scripted conversations and the local English and Chinese embedding models.
+Use DSH `^0.3.0-rc.4`. CI tests Bond's connectors and Git worktrees with both the minimum supported CLI version and npm's `latest` release. The [standalone CLI for rc.4](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/apps/cli/package.json) requires Node.js `^24.22.3 || >=26.13.1`. DSH Desktop includes its own runtime.
 
-```sh
-(
-  set -e
-  hosts=$(mktemp -d)
-  trap 'rm -rf "$hosts"' EXIT
-  bundle="$hosts/$(npm pack --silent --pack-destination "$hosts")"
-  for version in 0.2.2-rc.5 0.3.0-rc.1; do
-    prefix="$hosts/$version"
-    npm install --global --prefix "$prefix" pnpm@11.28.5 "@deepseek-ai/dsh@$version"
-    export DSH_CLI="$prefix/bin/dsh"
-    export DSH_INSTALL_DIR="$prefix/lib/node_modules/@deepseek-ai/dsh"
-    export DSH_EXPECT_VERSION="$version"
-    npm run verify:install -- "$bundle"
-    npm run verify:features
-  done
-  npm run verify:host-upgrade -- "$hosts/0.2.2-rc.5/lib/node_modules/@deepseek-ai/dsh" "$bundle"
-)
-```
-
-The last check installs the plugin on DSH 0.2, saves and corrects a memory, then opens that profile on 0.3. It verifies session resumption, revision history, the original quotation and project isolation, then restores the 0.2 snapshot into an empty store.
-
-To run the browser check as well, set `CHROME_BIN` to your Chrome executable and add `DSH_MEMORY_VERIFY_CHAT_SOURCE=1 npm run verify:web -- "$bundle"` inside the loop. On every push and pull request, CI runs these checks on the pinned versions and tests installation on the minimum supported version (`0.2.2-rc.3`) and npm `latest`. Scheduled and manual runs also test `next` and `alpha`.
-
-## Install from source
-
-After running `npm ci`, quit DeepSeek Harness Desktop completely. From the repository root, pack the current source and install the resulting tarball into the desktop profile.
+These checks run in disposable profiles with a scripted model. They test integration and permissions. Evaluating the quality of model decisions requires separate [benchmarks](../benchmark.zh-CN.md).
 
 ```sh
-bundle=$(npm pack --silent)
-dsh plugin --profile desktop add --offline "$PWD/$bundle"
+npm run build
+npm run verify:dsh
+npm run verify:bond
+npm run verify:bond -- --ptc
+npm run verify:bond -- --connectors
+npm run verify:bond -- --context
+npm run verify:bond -- --compression
+npm run verify:bond -- --worktrees
+npm run verify:install
+npm run verify:web
+npm run verify:desktop
 ```
 
-Reopen the app and run `/project-memory status` in a project chat to check the plugin's status.
+- The headless checks cover memory injection, cross-project isolation, private turns and erasure. The installation check also installs and removes the tarball.
+- `--worktrees` exercises concurrent DSH writes, local edit preservation, follow-up, reports, dependencies, integration, stale inputs, confirmed merge, snapshots, cleanup and revocation in a temporary repository. The Web check covers branch selection, failed tests blocking a merge and individual review.
+- The default Bond check exercises delegation, Goals, schedules and workspace revocation. The `--ptc` check enables PTC on the host and verifies that Bond can use its native task tool without access to `run_code`.
+- `--connectors` runs the shared DSH heartbeat with offline Feishu and GitHub CLI fixtures. It checks that enabling both apps adds no schedules, verifies reads and notification deduplication, and confirms that revoking access hides prior findings and preserves manual checks.
+- The Web and macOS desktop checks use a temporary profile to test the folder tree, chat memory preview, edits and restores, search and source navigation, discarding suggestions and forgetting records. They also cover project scope, workspace grants, advanced settings, steering a running conversation and silent heartbeat delivery. They use the installed macOS app by default. For standalone CLI and Web testing set `DSH_CLI` and `DSH_INSTALL_DIR` to the executable and package directory. Set `CHROME_BIN` to a Chrome executable for Web.
+- Receipt tests cover regular chats and Bond. They check that automatic context stays silent, lookups are deduplicated, explicit saves and corrections link to their notes and forgotten entries disappear.
+- Append `-- /path/to/plugin.tgz` to the installation, Web or desktop command to reuse an archive. Set `DSH_MEMORY_UI_SCREENSHOTS` to a directory to save screenshots and `DSH_MEMORY_SETTINGS_DEMO=zh` for Chinese UI checks.
 
-## Release the core plugin
+## Package
 
-Use a Conventional Commits title for PRs targeting `main`, such as `feat: add snapshot history`, `fix(backup): preserve restore counts` or `docs: clarify snapshot settings`. The scope is optional. CI checks the PR title, and commits on the working branch can use any message. Keep the PR title as the squash commit title so Release Please can identify releasable changes.
-
-1. Release Please collects releasable changes in a release PR. Review the proposed version and changelog, approve CI if GitHub prompts, and merge the PR when ready to publish.
-2. The **Release Memory Bond** workflow tags the commit, creates a GitHub Release and builds and tests the package from that commit. It verifies installation in a fresh DeepSeek Harness profile and checks that the new version can read memories and restore a snapshot created by the current npm stable version.
-3. The workflow publishes the verified tarball to npm and compares its integrity hash with the value returned by the registry. The optional embedding model packages have independent versions.
-
-The core package declares the English and Chinese model packages as optional dependencies, so a normal install fetches them. The model packages have independent versions; they change only when the pinned upstream model, its quantization, or the ONNX runtime changes.
-
-Publish them in dependency order (`runtime → en → zh`):
-
-**First time:** publish each workspace manually once (a new package needs a token and 2FA before npm Trusted Publishing can be configured):
-
-```sh
-npm publish --workspace ./native/embeddings/runtime --access public --ignore-scripts
-npm publish --workspace ./native/embeddings/en --access public --ignore-scripts
-npm publish --workspace ./native/embeddings/zh --access public --ignore-scripts
-```
-
-**After that:** run **Actions → Publish Memory Bond models** with a target and `dry_run`, or the same script locally: `npm run publish:models -- --target all --dry-run`. It verifies the tarball contents, skips versions already on npm, publishes in order, and stops at the first failure. A real upload is refused outside GitHub Actions; use `--dry-run` locally. Configure npm Trusted Publishing for each package against this workflow so no long-lived token is stored.
-
-Keep the versions in `optionalDependencies` in step with the published packages. Before a core release, the **Release Memory Bond** workflow runs `scripts/verify-published-models.mjs` against the packed manifest and fails if a declared optional model version (or its ONNX runtime) is missing from npm. The publish job repeats the check against the downloaded tarball, so an artifact retry cannot bypass it. Publish the models first, then release the core; otherwise the install would silently fall back to keyword search. Installing with `--omit=optional` still skips the models; keyword search and the rest of the plugin keep working.
-
-If verification or publication fails, open the original run in **Actions → Release Memory Bond** and choose **Re-run failed jobs**. If you fixed the publishing workflow and the original run produced a verified tarball, merge the fix and choose **Run workflow** on `main`. Enter the artifact ID from the original upload step in `retry_artifact_id` to publish that tarball.
+Run `npm pack` to rebuild and package the plugin. Test with a disposable profile before installing in a working profile. Keep private memory directories and conversation logs out of fixtures. The release workflow verifies the packed archive before publishing it.

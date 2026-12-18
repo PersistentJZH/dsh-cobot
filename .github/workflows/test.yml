@@ -25,16 +25,37 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
-      - if: runner.os == 'Linux'
-        run: npm run verify:models
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install Qt runtime libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0
+      - name: Exercise the Qt desktop assistant offscreen
+        run: |
+          python -m pip install "PySide6-Essentials>=6.8,<7"
+          python -I -B -X utf8 test/pet-qt.py
+
+  appkit:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compile the universal helper and both AppKit harnesses
+        run: |
+          mkdir -p dist
+          node scripts/build-pet.mjs
+          codesign --verify dist/BondPet
+          clang -fobjc-arc -framework Cocoa -framework ImageIO -framework CoreGraphics test/desktop-pet.m -o "$RUNNER_TEMP/pet"
+          clang -fobjc-arc -framework Cocoa test/bond-chat.m -o "$RUNNER_TEMP/chat"
 
   install:
     strategy:
       fail-fast: false
       matrix:
-        # Check the minimum and latest on every change, and pin both release lines
-        # so moving npm tags cannot silently drop 0.2 or 0.3 coverage.
-        host: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["latest","0.2.2-rc.3","0.2.2-rc.5","0.3.0-rc.1","next","alpha"]' || '["latest","0.2.2-rc.3","0.2.2-rc.5","0.3.0-rc.1"]') }}
+        # main requires install (latest). Also test the declared minimum as the npm tag advances.
+        host: ['latest', '0.3.0-rc.4']
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -57,23 +78,20 @@ jobs:
           echo "DSH_EXPECT_VERSION=$version" >> "$GITHUB_ENV"
       - name: Verify a fresh DSH profile from the tarball
         run: npm run verify:install -- "$RUNNER_TEMP"/dsh-memory-bond-*.tgz
-      - name: Check keyword and semantic recall on both supported hosts
-        if: matrix.host == '0.2.2-rc.5' || matrix.host == '0.3.0-rc.1'
-        run: npm run verify:features
-      - name: Follow a memory citation to its original message in the browser
-        if: matrix.host == '0.2.2-rc.5' || matrix.host == '0.3.0-rc.1'
-        env:
-          DSH_MEMORY_VERIFY_CHAT_SOURCE: '1'
+      - name: Check Markdown memory across projects and sessions
+        run: npm run verify:dsh
+      - name: Exercise Goal delegation and schedule delivery with native tools
+        run: npm run verify:bond
+      - name: Verify Bond's scoped tools on a PTC host
+        run: npm run verify:bond -- --ptc
+      - name: Verify connector follow-ups and revocation with offline CLI fixtures
+        run: npm run verify:bond -- --connectors
+      - name: Verify parallel worktrees, integration and cleanup
+        run: npm run verify:bond -- --worktrees
+      - name: Check erasure and tool references across real compaction
+        run: npm run verify:bond -- --context
+      - name: Check the settings and Bond in a browser
         run: CHROME_BIN="$(command -v google-chrome)" npm run verify:web -- "$RUNNER_TEMP"/dsh-memory-bond-*.tgz
-      - name: Upgrade the same profile from DSH 0.2 and restore its snapshot
-        if: matrix.host == '0.3.0-rc.1'
-        run: |
-          npm install --global --prefix "$RUNNER_TEMP/previous" --no-audit --no-fund @deepseek-ai/dsh@0.2.2-rc.5
-          npm run verify:host-upgrade -- "$RUNNER_TEMP/previous/lib/node_modules/@deepseek-ai/dsh" "$RUNNER_TEMP"/dsh-memory-bond-*.tgz
-
-      - name: Upgrade memory and restore a snapshot from the stable npm package
-        if: matrix.host == 'latest'
-        run: node scripts/verify-release-upgrade.mjs "$RUNNER_TEMP"/dsh-memory-bond-*.tgz
 
   report:
     needs: install

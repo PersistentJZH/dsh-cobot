@@ -65,7 +65,8 @@ jobs:
   verify:
     needs: release
     if: needs.release.outputs.created == 'true'
-    runs-on: ubuntu-latest
+    # Pack both macOS architectures so the desktop helper needs no local SDK.
+    runs-on: macos-latest
     permissions:
       contents: read
     steps:
@@ -84,21 +85,17 @@ jobs:
           node -e "const p = require('./package.json'); require('node:assert/strict').equal(p.name, 'dsh-memory-bond'); require('node:assert/strict').equal('v' + p.version, process.env.RELEASE_TAG)"
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
       - run: npm ci
-      - name: Verify optional model packages are published
-        run: node scripts/verify-published-models.mjs package.json
       - run: npm test
-      - run: npm run verify:models
       - name: Pack and verify the installable bundle
         run: |
           mkdir -p "$RUNNER_TEMP/release"
           npm pack --pack-destination "$RUNNER_TEMP/release"
           bundle=$(find "$RUNNER_TEMP/release" -name '*.tgz')
-          npm install --global --no-audit --no-fund pnpm@11.28.5 @deepseek-ai/dsh@latest
+          npm install --global --no-audit --no-fund pnpm@11.28.5 @deepseek-ai/dsh@0.3.0-rc.4
           export DSH_CLI="$(command -v dsh)"
           export DSH_INSTALL_DIR="$(npm root --global)/@deepseek-ai/dsh"
           export DSH_EXPECT_VERSION="$(node -p "require(process.env.DSH_INSTALL_DIR + '/package.json').version")"
           npm run verify:install -- "$bundle"
-          node scripts/verify-release-upgrade.mjs "$bundle"
       - id: artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -135,12 +132,6 @@ jobs:
           github-token: ${{ github.token }}
           merge-multiple: true
           path: bundle
-      - name: Recheck optional model packages before publishing
-        run: |
-          archive=$(find bundle -name 'dsh-memory-bond-*.tgz' -print -quit)
-          [[ -n "$archive" ]] || { echo 'No core tarball found in the downloaded artifact.' >&2; exit 1; }
-          tar -xOf "$archive" package/package.json > "$RUNNER_TEMP/core-package.json"
-          node scripts/verify-published-models.mjs "$RUNNER_TEMP/core-package.json"
       - name: Publish the verified tarball and check the registry
         env:
           RELEASE_TAG: ${{ needs.release.outputs.tag }}

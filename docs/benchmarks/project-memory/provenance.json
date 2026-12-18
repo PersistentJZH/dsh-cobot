@@ -1,0 +1,17 @@
+{
+  "upstream": "Memory Bond synthetic cross-project scenarios",
+  "commit": "project-memory-v1",
+  "license": "MIT",
+  "seed": null,
+  "filesSha256": {
+    "public-input.json": "6a038493171e5df15c37cb4dedf907a94ee906885815687c40aafb6624bfbff8",
+    "gold.json": "c0670678d0c7848a5ddf809554d7bc819f617c57ccd06b460f40ec722b23d9d4"
+  },
+  "samples": [
+    { "id": "stated" },
+    { "id": "once" },
+    { "id": "observed" },
+    { "id": "isolation" },
+    { "id": "override" }
+  ]
+}
