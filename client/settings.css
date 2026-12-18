@@ -1,0 +1,204 @@
+/* A single scroll pane keeps long project lists and the avatar catalog usable
+   in both the full window and the narrower DSH split view. */
+.mb-settings {
+  --mb-primary: var(--mb-accent);
+  --mb-pref-bg: color-mix(in srgb, var(--mb-text) 3%, var(--mb-paper));
+  min-height: 100%; display: grid; grid-template-columns: 238px minmax(0,1fr);
+  align-items: start
+}
+.mb-pref-tabs {
+  align-self: stretch; background: var(--mb-pref-bg); border-inline-end: 1px solid var(--mb-line)
+}
+.mb-pref-tabs > div { position: sticky; top: 0; padding: 26px 14px }
+.mb-pref-tabs strong { display: block; margin: 0 12px 20px; font-size: 18px; font-weight: 630 }
+.mb .mb-pref-tabs button {
+  display: flex; align-items: center; justify-content: start; gap: 11px;
+  width: 100%; min-height: 42px; margin: 3px 0; padding-inline: 12px;
+  color: var(--mb-muted); text-align: start; font-size: 14px; line-height: 1.3;
+  overflow-wrap: normal; background: transparent; border-radius: 8px
+}
+.mb .mb-pref-tabs button[aria-current], .mb .mb-pref-tabs button[aria-current]:hover {
+  color: var(--mb-primary); font-weight: 600; background: var(--mb-selection)
+}
+.mb-pref-body {
+  container: settings / inline-size; width: 100%; max-width: 910px;
+  margin-inline: auto; padding: 37px 40px 55px
+}
+.mb .mb-pref-body > h2 { font-size: 27px; font-weight: 640; letter-spacing: -.02em; line-height: 1.35 }
+.mb .mb-pref-description { font-size: 14px; color: var(--mb-muted); margin: 9px 0 25px }
+.mb-pref-body > small { margin-bottom: 16px }
+.mb-pref-notice {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 14px; margin-bottom: 18px;
+  border-radius: 9px; font-size: 13px; background: var(--mb-pref-bg); color: var(--mb-muted)
+}
+.mb .mb-pref-notice button { background: transparent; margin-inline-start: auto; padding: 0 5px; color: var(--mb-primary) }
+.mb-general .mb-switch-row { padding-block: 16px; border-bottom: 1px solid var(--mb-line) }
+.mb-general .mb-switch-row small { font-size: 13px }
+.mb-switch-row { display: flex; align-items: center; gap: 12px; padding-block: 10px; font-weight: 500 }
+.mb-switch-row > span { flex: 1 1 auto }
+.mb-switch-row > svg, .mb-workspace-row svg, .mb-quiet-hours svg { color: var(--mb-muted) }
+.mb-switch-row:has(:enabled), .mb-workspace-switch:has(:enabled) { cursor: pointer }
+:is(.mb-settings, .mb-journal) input[role=switch] {
+  position: relative; appearance: none; flex: none; width: 38px; height: 22px; padding: 0; border: 0;
+  border-radius: 16px; background: color-mix(in srgb, var(--mb-text) 27%, transparent)
+}
+:is(.mb-settings, .mb-journal) input[role=switch]:checked { background: var(--mb-primary) }
+:is(.mb-settings, .mb-journal) input[role=switch]::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+  border-radius: 50%; background: white; box-shadow: 0 1px 3px #0002
+}
+:is(.mb-settings, .mb-journal) input[role=switch]:checked::after { transform: translateX(16px) }
+
+.mb .mb-settings [data-memory=open-chat] {
+  color: var(--mb-primary); background: transparent; margin-top: 4px; padding: 0
+}
+.mb-confirm-off { margin-top: 14px; padding: 14px; background: var(--mb-tint); border-radius: 12px }
+.mb-confirm-off button + button { margin-inline-start: 8px }
+.mb .mb-confirm-off [data-memory=confirm-disable-bond] { color: white; background: #bd3933 }
+.mb-pref-group { margin-top: 28px }
+.mb-pref-group:first-child { margin-top: 0 }
+.mb .mb-pref-group h3 {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 15px; font-weight: 600; margin-bottom: 5px
+}
+.mb-workspaces {
+  --mb-cols: minmax(0,1fr) repeat(2,minmax(98px,18%)) 40px;
+  border: 1px solid var(--mb-line); border-radius: 12px; overflow: hidden
+}
+.mb-workspace { border-top: 1px solid var(--mb-line) }
+.mb-workspace-head, .mb-workspace-row {
+  display: grid; grid-template-columns: var(--mb-cols); padding-inline: 19px 10px;
+  min-height: 62px; align-items: center
+}
+.mb-workspace-head {
+  min-height: 44px; background: var(--mb-pref-bg); color: var(--mb-muted);
+  font-size: 13px; font-weight: 500; text-align: center
+}
+.mb-workspace-head > span:first-child { text-align: start }
+.mb-workspace-row:hover, .mb-workspace:has(.mb-project-details) { background: var(--mb-pref-bg) }
+/* Use one focus target for the workspace title and the disclosure arrow.
+   Both permission switches are separate controls above it. */
+.mb .mb-workspace-name {
+  display: grid; grid-area: 1 / 1 / 2 / -1; grid-template-columns: var(--mb-cols); gap: 0;
+  min-height: 100%; text-align: start; padding: 10px 0; font-size: 14px; background: transparent
+}
+.mb .mb-workspace-name:enabled:hover { background: transparent }
+.mb-workspace-name > span { display: flex; align-items: center; gap: 10px }
+.mb-workspace-name > span > span {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 550
+}
+.mb .mb-workspace-name small { margin: 0; white-space: normal }
+.mb-workspace-name > svg { grid-column: -2; justify-self: center }
+.mb-workspace-name[aria-expanded=true] > svg, .mb-quiet-hours button[aria-expanded=true] svg:last-child {
+  transform: rotate(90deg)
+}
+.mb-workspace-switch, .mb .mb-workspace-unavailable {
+  grid-area: 1 / 2; justify-self: center; display: flex; align-items: center;
+  padding: 6px; margin: 0; text-align: center
+}
+.mb-workspace-switch:last-child { grid-column: 3 }
+.mb .mb-workspace-unavailable { pointer-events: none; font-size: 12px }
+.mb-project-details { padding: 0 16px 13px 47px }
+.mb-pref-guide {
+  display: grid; grid-template-columns: minmax(68px, max-content) minmax(0,1fr);
+  gap: 6px 14px; margin: 25px 0 0; font-size: 13px; line-height: 1.7
+}
+.mb-pref-guide dt { font-weight: 550 }
+.mb-pref-guide dd { margin: 0; color: var(--mb-muted) }
+.mb-settings .mb-status:not(:empty), .mb-model-settings .mb-pref-group + .mb-pref-group {
+  border-top: 1px solid var(--mb-line); margin-top: 24px; padding-top: 15px
+}
+.mb-settings .mb-status summary { color: var(--mb-muted); padding: 3px 0 }
+.mb-settings .mb-path { user-select: text; font-family: ui-monospace, monospace; font-size: 12px }
+.mb .mb-quiet-hours > button {
+  display: flex; width: 100%; padding: 4px 0; gap: 12px; text-align: start;
+  font-size: 14px; background: transparent
+}
+.mb .mb-quiet-hours > button:hover, .mb .mb-quiet-hours > button:hover svg { color: var(--mb-primary); background: none }
+.mb-quiet-hours button span:first-of-type { flex: 1 }
+.mb-quiet-time { color: var(--mb-muted); font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums }
+.mb-quiet-hours form { margin-top: 14px }
+.mb-quiet-hours { padding-block: 8px; border-bottom: 1px solid var(--mb-line) }
+.mb .mb-settings :is(select,input[type=time],input[type=text],input[type=number]) {
+  max-width: 65%; padding: 5px 8px; min-height: 34px; border: 1px solid var(--mb-line);
+  border-radius: 8px; background: var(--mb-paper); font-size: 13px; text-overflow: ellipsis
+}
+.mb-settings .mb-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 8px 0 }
+.mb-settings .mb-fields label { font-size: 13px }
+.mb .mb-settings .mb-fields label input { display: block; width: 100%; max-width: none; margin-top: 4px }
+.mb-settings .mb-solid { margin-block: 9px 4px }
+@container hub (max-width: 880px) {
+  .mb-settings { grid-template-columns: 184px minmax(0,1fr) }
+  .mb-pref-tabs > div { padding: 22px 10px }
+  .mb-pref-body { padding: 30px 24px 44px }
+}
+@container hub (max-width: 735px) {
+  .mb-settings { display: block }
+  .mb-pref-tabs {
+    position: sticky; top: 0; z-index: 2; border-inline-end: none; border-bottom: 1px solid var(--mb-line)
+  }
+  .mb-pref-tabs > div { display: flex; flex-wrap: wrap; gap: 3px; padding: 8px 10px }
+  .mb-pref-tabs strong, .mb-pref-tabs svg { display: none }
+  .mb .mb-pref-tabs button {
+    min-height: 32px; margin: 0; font-size: 13px; padding-inline: 7px;
+    width: auto; justify-content: center; text-align: center
+  }
+  .mb-pref-body { padding: 25px 18px 48px }
+  .mb .mb-pref-body > h2 { font-size: 23px }
+  .mb-pref-body :is(input,select,button,summary) { scroll-margin-top: 96px }
+}
+@container hub (max-width: 460px) {
+  .mb-pref-tabs > div { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)) }
+  .mb .mb-pref-tabs button { padding: 3px 4px; font-size: 12px; overflow-wrap: anywhere }
+}
+@container settings (max-width: 520px) {
+  .mb-pref-group { margin-top: 22px }
+  .mb .mb-quiet-hours > button { gap: 6px }
+  .mb-project-details { padding-left: 12px }
+  .mb-workspaces { --mb-cols: minmax(0,1fr) 69px 77px 26px }
+  .mb-workspace-head, .mb-workspace-row { padding-inline: 10px 5px; min-height: 54px }
+  .mb-workspace-head { font-size: 12px; min-height: 42px; line-height: 1.35 }
+  .mb-workspace-name > span > svg { display: none }
+  .mb-workspace-name > span > span { white-space: normal; font-size: 13px }
+}
+@container settings (max-width: 390px) {
+  .mb-settings .mb-line:has(select) { flex-direction: column; align-items: stretch; gap: 5px }
+  .mb .mb-settings .mb-line select { max-width: 100% }
+  .mb-settings .mb-fields { grid-template-columns: minmax(0,1fr) }
+  .mb .mb-quiet-hours > button { display: grid; grid-template-columns: auto 1fr auto }
+  .mb-quiet-time { grid-row: 2; grid-column: 2 }
+  .mb-pref-guide { grid-template-columns: minmax(0,1fr); gap: 2px }
+  .mb-pref-guide dd { margin-bottom: 6px }
+}
+@media (forced-colors: active) {
+  .mb-settings input[role=switch] { appearance: auto }
+  .mb-settings input[role=switch]::after { display: none }
+  .mb .mb-pref-tabs button[aria-current] { text-decoration: underline }
+}
+
+.mb-connectors .mb-workspaces { margin-top: 14px }
+.mb-connectors > [role=alert], .mb-connectors > [role=status] { margin-top: 14px }
+.mb .mb-connector { padding: 14px 16px }
+.mb-connector + .mb-connector { border-top: 1px solid var(--mb-line) }
+.mb-connector i {
+  display: grid; place-items: center; flex: none; width: 36px; height: 36px;
+  background: var(--mb-tint); border-radius: 10px; color: var(--mb-muted)
+}
+.mb-connector[data-connector=feishu] i {
+  color: var(--mb-primary); background: color-mix(in srgb, currentColor 8%, transparent)
+}
+.mb-connector-source {
+  display: inline-block; margin-inline-start: 8px; border: 1px solid var(--mb-line);
+  border-radius: 5px; padding-inline: 5px; font-size: 11px; font-weight: 400; color: var(--mb-muted)
+}
+.mb-connector small { margin-top: 2px }
+.mb-connector [data-status]::before {
+  display: inline-block; content: ""; width: 6px; height: 6px; border-radius: 50%; margin-inline-end: 6px;
+  background: var(--mb-muted); vertical-align: 2px
+}
+.mb-connector :is([data-status=background],[data-status=foreground])::before { background: #199f72 }
+.mb-connectors .mb-connector-note { margin-top: 12px }
+@container settings (max-width: 440px) {
+  .mb .mb-connector { padding: 12px; gap: 8px }
+  .mb-connector i { width: 30px; height: 30px }
+}

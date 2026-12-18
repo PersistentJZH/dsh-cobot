@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { createHub } from '../client/settings.js'
+
+// Exercise the actual settings navigation and grants without signed-in apps.
+function panel(language, items) {
+  const dict = JSON.parse(readFileSync(new URL('../locale/' + language + '.json', import.meta.url))).ui
+  const settings = { bondEnabled: true, workspaces: [], quietStart: '22:00', quietEnd: '08:00' }
+  const state = []
+  let index
+  const ui = { data: { items, readOnly: false }, requests: [] }
+  const Preferences = createHub({
+    createLibrary: ({ Preferences }) => Preferences,
+    avatars: { useAvatar: () => ({}), Avatar: () => '' },
+    React: {
+      useEffect: fn => fn(),
+      useRef: () => ({ current: null }),
+      useState(initial) {
+        const slot = index++
+        if (!(slot in state)) state[slot] = typeof initial === 'function' ? initial() : initial
+        return [state[slot], value => { state[slot] = typeof value === 'function' ? value(state[slot]) : value }]
+      },
+    },
+    t: (key, args) => dict[key].replace(/\{(\w+)\}/g, (_, name) => args[name]),
+    useView(method, args) {
+      if (method === 'activity') return { data: { enabled: true } }
+      ui.source = [method, args]
+      return { data: ui.data }
+    },
+    useAction: () => ({ run(method, args) { ui.requests.push([method, args]); return true } }),
+    Problem: () => '',
+    h(type, props, ...children) {
+      if (typeof type === 'function') return type({ ...props, children })
+      const name = props?.['data-memory']
+      if (name) ui.controls[name] = props
+      if (name === 'connector-grant') ui.toggles.push(props)
+      return props?.hidden ? '' : children.flat(Infinity).filter(Boolean).join(' ')
+    },
+  })
+  ui.render = () => {
+    index = 0
+    ui.toggles = []
+    ui.controls = {}
+    return Preferences({ assistant: true, settings })
+  }
+  ui.navigate = tab => ui.controls['tab-' + tab].onClick()
+  ui.render()
+  assert.equal(ui.source, undefined)
+  assert.ok(!ui.controls.attention)
+  assert.equal(ui.controls['tab-general']['aria-current'], 'page')
+  ui.navigate('apps')
+  return ui
+}
+
+test('Connector readiness stays separate from grants, and stale access can be revoked', () => {
+  const ui = panel('zh', [
+    { id: 'feishu', source: 'dsh', connected: true, available: true, background: true, enabled: false },
+    { id: 'github', source: 'cli', connected: false, available: false, enabled: true },
+  ])
+  const text = ui.render()
+  assert.deepEqual(ui.source, ['bond', { op: 'connectors', action: 'list' }])
+  assert.match(text, /记忆和近期工作.*仅限读取.*模型.*会话/)
+  assert.match(text, /飞书.*消息上下文和关联文档.*尚未授权 Bond.*GitHub.*CI 日志.*未连接.*gh auth login/)
+  assert.match(text, /每小时.*免打扰.*每日唤醒/)
+  assert.doesNotMatch(text, /已授权 ·|默认关注|09:00/)
+  assert.deepEqual(ui.toggles.map(t => [t.checked, t.disabled]), [[false, false], [true, false]])
+  ui.toggles[0].onChange({ target: { checked: true } })
+  ui.toggles[1].onChange({ target: { checked: false } })
+  assert.deepEqual(ui.requests, [
+    ['bond', { op: 'connectors', action: 'set', id: 'feishu', value: true }],
+    ['bond', { op: 'connectors', action: 'set', id: 'github', value: false }],
+  ])
+  const [feishu, github] = ui.data.items
+  feishu.enabled = true
+  github.connected = true
+  assert.match(ui.render(), /已授权 · 对话和主动跟进时可用.*账号已变更/)
+  assert.equal(ui.toggles[1].disabled, false)
+  feishu.background = false
+  Object.assign(github, { connected: false, enabled: false })
+  assert.match(ui.render(), /仅对话中可用/)
+  assert.equal(ui.toggles[1].disabled, true)
+  ui.data.readOnly = true
+  ui.render()
+  assert.ok(ui.toggles.every(t => t.disabled))
+})
+
+test('Allowing a connector only changes its grant and keeps its scope visible', () => {
+  const github = { id: 'github', source: 'cli', connected: true, available: true, background: true, enabled: false }
+  const ui = panel('en', [github])
+  const scope = /PR diffs, files, reviews, issues, CI logs and releases/
+  assert.match(ui.render(), scope)
+  assert.match(ui.toggles[0]['aria-label'], /GitHub.*chat and during follow-ups/)
+  ui.toggles[0].onChange({ target: { checked: true } })
+  github.enabled = true
+  assert.match(ui.render(), /Authorized · Chat and follow-ups/)
+  assert.match(ui.render(), scope)
+  ui.controls['refresh-connectors'].onClick()
+  ui.render()
+  assert.deepEqual(ui.requests, [['bond', { op: 'connectors', action: 'set', id: 'github', value: true }]])
+  ui.navigate('general')
+  ui.render()
+  assert.equal(ui.controls['refresh-connectors'], undefined)
+  assert.equal(ui.controls['tab-general']['aria-current'], 'page')
+  assert.ok(ui.controls['tab-apps'])
+})

@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "id": "inkdot",
+  "name": {
+    "zh": "墨点",
+    "en": "Ink Dot"
+  },
+  "author": "Memory Bond contributors",
+  "license": "MIT",
+  "portrait": {
+    "idle": "portrait/idle.png",
+    "states": {
+      "idle": "portrait/rest.webp",
+      "thinking": "portrait/thinking.webp",
+      "speaking": "portrait/speaking.webp",
+      "working": "portrait/working.webp",
+      "waiting": "portrait/waiting.webp",
+      "sleeping": "portrait/sleeping.webp"
+    },
+    "actions": {
+      "greeting": "portrait/greeting.webp",
+      "delegated": "portrait/delegated.webp",
+      "success": "portrait/success.webp",
+      "error": "portrait/error.webp",
+      "petted": "portrait/petted.webp"
+    }
+  },
+  "pet": {
+    "idle": "pet/idle.png",
+    "states": {
+      "idle": "pet/rest.webp",
+      "thinking": "pet/thinking.webp",
+      "speaking": "pet/speaking.webp",
+      "working": "pet/working.webp",
+      "waiting": "pet/waiting.webp",
+      "sleeping": "pet/sleeping.webp"
+    },
+    "actions": {
+      "greeting": "pet/greeting.webp",
+      "delegated": "pet/delegated.webp",
+      "success": "pet/success.webp",
+      "error": "pet/error.webp",
+      "petted": "pet/petted.webp"
+    }
+  }
+}

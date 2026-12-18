@@ -1,21 +1,12 @@
-## Automatic recall and on-demand search
+Open **Memory Bond** in the sidebar. **Overview** shows memory and assistant status, recent activity and token usage for the last 7 days. If you unpin the panel, find it under **More**. Press `⌘K` or `Ctrl+K` to search memory files, settings and the last 30 days of activity.
 
-Memory Bond uses the current chat model to identify lasting preferences, facts and project agreements. It stores each memory in a local SQLite database with its source and conditions. Global preferences carry across projects. For project agreements, the plugin checks the project, branch and relevant file paths before recall.
+- In the **Memory library**, read Markdown files and edit summaries or regular notes in place. Use **···** above a file to preview chat memory, view summary history or trace a source.
+- Filter the **Activity log** by source, outcome, period and keyword. Review **Token usage** by purpose or date.
+- Open **Settings → General** to manage memory, Bond, activity logging and quiet hours. Under **Workspace permissions**, manage project memory or turn off **Bond access** for individual workspaces.
+- External app access is off by default. Enable Feishu or GitHub individually under **Connected apps**. Choose the memory model and set Bond’s run limits in **Models & limits**.
 
-The assistant searches saved memories locally by keyword. An optional Chinese or English embedding model adds semantic search, so it can find related entries even when the wording differs.
+Open **Bond assistant** in the sidebar to chat. Choose **＋ → Reference a file** or type `@` to find a file. Click the current model next to **＋** to switch models or select **Use the DSH default**. Bond saves your choice automatically and applies it on the next turn.
 
-Open **Memory Bond** next to the permissions control in the composer. Normal mode reads and saves memories. Read-only mode uses existing memories without saving new ones. Temporary mode does neither. The selection applies to all chats in the project until you change it.
+In a new profile, Bond is on by default and can read files, review related chats and automatically delegate tasks in all workspaces registered with DSH, including those you add later. Upgrades preserve your existing workspace access list. DSH sandbox and approval rules still apply. Scheduled reminders require DSH to be running.
 
-## Hand off unfinished work
-
-In the Memory Bond menu, choose **Hand off current task** to capture the goal, progress, blockers and next steps in a handoff card. You can edit the card, attach command results and relevant agreements, then load it in a new chat in the same project. If the branch or commit has changed, the plugin prompts you to recheck earlier results.
-
-Selected agreements stay out of the editable draft. When you send an intact card, Memory Bond checks the current mode and agreement versions. Temporary mode skips the agreements. The Markdown copy includes only the agreements you selected that are still available.
-
-## Memory sources and revisions
-
-Open **Settings → Memory** to check an entry’s source, revise or withdraw it, or pause saving and recall. Each revision creates a new version. In a chat, open **Memory receipts for this turn** to see what was saved and which versions reached the model.
-
-## Backups and encrypted transfers
-
-In **Settings → Memory → Snapshots and transfers**, you can take a local snapshot of global or project memories, schedule backups or restore from a snapshot. To move memories to another device, export a passphrase-encrypted `.bondbackup` file. You can map project folders, preview changes and resolve conflicts before importing.
+Memory files in the DSH profile’s `memory-bond/` folder are unencrypted. Model calls may incur charges. Selected providers may receive conversation excerpts, tool results and memory. Sending a conversation to a different memory provider requires explicit permission.

@@ -1,0 +1,10 @@
+{
+  "commute-late": "B",
+  "commute-early": "C",
+  "brief-internal": "D",
+  "brief-client": "A",
+  "meeting-correction": "C",
+  "meeting-once": "A",
+  "unrelated": "B",
+  "linked-topics": "D"
+}

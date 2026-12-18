@@ -1,0 +1,11 @@
+.mb-catalog-source, .mb-catalog li {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-block: 8px
+}
+.mb .mb-catalog-source input {
+  flex: 1 1 175px; min-width: 0; padding: 7px 10px; border-radius: 8px;
+  background: var(--mb-paper); color: var(--mb-text); border: 1px solid var(--mb-line)
+}
+.mb-catalog ul { margin: 0; padding: 0; max-height: 290px; overflow: auto; list-style: none }
+.mb-catalog li { border-top: 1px solid var(--mb-line) }
+.mb-catalog li > div { flex: 1 1 135px; min-width: 0; overflow-wrap: anywhere; user-select: text }
+.mb-avatars .mb-catalog li small { display: block; margin: 0; font-size: 12px }

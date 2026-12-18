@@ -1,0 +1,793 @@
+// Loaded only by scripts/verify-bond.mjs. Drive the real Bond tools via DSH
+// model calls so the host handles inbox admission, persistence and execution.
+const assert = require('node:assert/strict')
+const { execFileSync } = require('node:child_process')
+const { randomUUID } = require('node:crypto')
+const { readFileSync, renameSync, unlinkSync, writeFileSync } = require('node:fs')
+const { createRequire } = require('node:module')
+const { join } = require('node:path')
+const { setTimeout: delay } = require('node:timers/promises')
+
+exports.name = 'bond-host-fixture'
+exports.inject = [
+  'appReady',
+  'llm',
+  'tools',
+  'systemPrompt',
+  'workingDirectory',
+  'agents',
+  'sessionController',
+  'agentPresets',
+  'workspaceRegistry',
+  'goals',
+  'schedule',
+]
+exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors, worktrees }) => {
+  assert.equal(ctx.profileContext.dir, join(dir, 'home/dsh/profiles/web'))
+  const { ProjectMemory } = await import('../dist/service.js')
+  const { registerBond } = await import('../dist/bond.js')
+  const { registerUsage } = await import('../dist/usage.js')
+  const { invoke, registerMemoryTools } = await import('../dist/memory-tools.js')
+  const { registerContext } = await import('../dist/index.js')
+  const requireHost = createRequire(ctx.profileContext.installAnchor)
+  const sdk = requireHost('@deepseek-ai/dsh-llm')
+  const { LlmAdapter } = sdk
+  const memory = new ProjectMemory(ctx, ctx.profileContext.dir, async ({ kind }) => {
+    if (kind === 'clean') return { complete: true, summary: '', edits: {} }
+    throw Error('Unexpected memory model call')
+  })
+  const sent = []
+  const experiments = compression ? { compression } : { references: !!context, prune: !!context }
+  registerContext(ctx, memory, sdk, experiments)
+  const bond = (memory.bond = registerBond(ctx, memory, experiments))
+  registerMemoryTools(memory)
+  const usage = registerUsage(memory, experiments)
+  const sample = () => ({ type: 'usage', usage: {
+    inputTokens: 67, cacheReadTokens: 30, cacheWriteTokens: 0, outputTokens: 13, totalTokens: 110,
+  } })
+  const signal = AbortSignal.timeout(worktrees ? 90000 : 32000)
+  const answers = [],
+    actions = []
+  const workers = new Set()
+  let latest,
+    readInProject,
+    requests = 0
+  ctx.on('session/event', (session, event) => {
+    memory.capture(session, event)
+    if (event.type === 'tool/result' && event.surfaceOp === 'append' && bond.isBond(session.id))
+      answers.push(JSON.parse(event.data.message.content[0].text))
+  })
+  class Offline extends LlmAdapter {
+    async resolveModel(provider, id) {
+      if (compression) return { provider, id, name: id, context: { contextWindow: 1_048_576 }, defaultMaxTokens: 256_000 }
+      return { provider, id, name: id }
+    }
+    async *stream(req) {
+      if (++requests > (context || worktrees ? 48 : 30)) throw Error('Exceeded fixture budget')
+      if (context) sent.push({ purpose: req.purpose, messages: req.messages })
+      if (req.purpose === 'compaction') {
+        const text = JSON.stringify(req.messages).includes('ERASE-ONE') ? 'Summarized ERASE-ONE' : 'Synthetic checkpoint.'
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+        yield sample()
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
+      if (req.tools?.length) {
+        let call
+        if (bond.isBond(req.sessionId)) {
+          latest = req.messages
+          call = actions.shift()?.()
+        } else if (worktrees && bond.taskId(req.sessionId) && !workers.has(req.sessionId) && workers.size < 3) {
+          workers.add(req.sessionId)
+          // All three sessions must be live together. Each writes the same relative path.
+          await until(() => workers.size === 3, 'parallel workers')
+          call = ['write', { file_path: 'result.txt', content: req.sessionId }]
+        } else if (readInProject && bond.workspace(req.sessionId) === readInProject.root) {
+          call = ['memory_read', { scope: 'project', path: readInProject.path }]
+          readInProject = undefined
+        }
+        if (call) {
+          const [name, args] = call
+          yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+          yield {
+            type: 'block-end',
+            index: 0,
+            block: { type: 'tool-call', id: randomUUID(), name, arguments: JSON.stringify(args) },
+          }
+          yield sample()
+          yield { type: 'finish', reason: { kind: 'tool-calls' } }
+          return
+        }
+      }
+      const recheck = workers.has(req.sessionId) && JSON.stringify(req.messages).includes('Recheck search')
+      let reply = recheck ? 'Rechecked.' : 'Checked.'
+      if (worktrees && !bond.isBond(req.sessionId) && JSON.stringify(req.messages).includes('BOND_TEST')) {
+        const cwd = ctx.workingDirectory.get(ctx.agents.get(req.sessionId).session)
+        const head = execFileSync('git', ['-C', cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+        assert.equal(readFileSync(join(cwd, 'pet.txt'), 'utf8').length, 36)
+        assert.equal(readFileSync(join(cwd, 'settings.txt'), 'utf8').length, 36)
+        reply = 'BOND_TEST passed ' + head + '\nVerified both changes.'
+      }
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: reply } }
+      yield sample()
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  // Cover the actual policy route matching without a provider or credentials.
+  ctx.llm.registerAdapter(compression ? ['bond-offline', 'deepseek-official', 'deepseek-account'] : ['bond-offline'], new Offline())
+  async function until(check, label) {
+    for (let i = 0; i < 300; i++) {
+      if (answers.some((a) => a.error)) throw Error(JSON.stringify(answers))
+      if (await check()) return
+      await delay(50)
+    }
+    throw Error('Timed out waiting for ' + label + ' ' + JSON.stringify(answers))
+  }
+  // A live append can succeed even when replay would reject a developer
+  // message outside its recorded step. Run the same check as DSH's JSONL reader.
+  function assertReplayable(session, kind) {
+    const { KNOWN_SESSION_EVENT_TYPES } = requireHost('@deepseek-ai/dsh-session')
+    const { assertReleasedV4Relationships } = requireHost('@deepseek-ai/dsh-session-format-v3-to-v4')
+    const events = session.snapshotEvents()
+    assert.ok(events.some(e => e.type === 'developer/message' && e.data.message.source.kind === kind),
+      'Expected the fixture to exercise ' + kind)
+    assertReleasedV4Relationships({
+      header: session.header, inheritedEventCount: session.inheritedEventCount, events,
+    }, KNOWN_SESSION_EVENT_TYPES)
+  }
+  async function verify() {
+    const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=Fixture',
+      '-c', 'user.email=fixture@example.org', ...args], { encoding: 'utf8' }).trim()
+    if (worktrees) {
+      const cwd = join(dir, 'a')
+      git(cwd, 'init', '-q', '-b', 'main')
+      writeFileSync(join(cwd, 'base.txt'), 'committed')
+      git(cwd, 'add', 'base.txt')
+      git(cwd, 'commit', '-qm', 'base')
+      writeFileSync(join(cwd, 'base.txt'), 'local edits')
+    }
+    const a = await ctx.workspaceRegistry.create(join(dir, 'a'), 'A')
+    const b = await ctx.workspaceRegistry.create(join(dir, 'b'), 'B')
+    await memory.update({
+      enabled: !ptc,
+      bondEnabled: true,
+      ...(compression && { bond: { provider: 'deepseek-official', model: 'deepseek-flash' } }),
+      workspaces: [a.id, b.id],
+      quietStart: '00:00',
+      quietEnd: '00:00',
+    })
+    const root = ctx.agents.get((await bond.call({ op: 'status' }, signal)).sessionId)
+    const send = (text) => bond.call({ op: 'send', text, requestId: randomUUID() }, signal)
+    const view = () => bond.call({ op: 'view' }, signal)
+    const brief = async sessionId => (await bond.call({ op: 'assignment', sessionId }, signal)).brief
+    if (worktrees) {
+      assert.ok(ctx.get('worktrees')?.create)
+      const base = git(a.path, 'rev-parse', 'HEAD')
+      const before = git(a.path, 'status', '--porcelain')
+      actions.push(() => ['bond_task', { action: 'start', key: 'parallel' }])
+      for (const key of ['search', 'pet', 'settings']) actions.push(() => ['bond_task', {
+        action: 'delegate', taskId: answers[0].id, workspace: a.id, key, worktree: true,
+        title: key, brief: 'Write a result for ' + key,
+      }])
+      await send('Run three independent development tasks in parallel, without touching my edits.')
+      await until(() => answers.length === 4, 'worktree dispatches')
+      const assignments = answers.slice(1)
+      await until(async () => (await view()).messages.filter(m => m.kind === 'complete').length === 3, 'reports')
+      await root.whenIdle()
+      assert.equal(new Set(assignments.map(r => r.worktree.branch)).size, 3)
+      const { tasks, messages } = await view()
+      assert.equal(tasks[0].projects.length, 3)
+      assert.equal(messages.filter(m => m.kind === 'delegated' && m.project.worktree).length, 3)
+      assert.ok(usage.view().rows.some(r => r.kind === 'delegated' && r.calls))
+      for (const { sessionId, worktree } of assignments) {
+        const agent = ctx.agents.get(sessionId)
+        const cwd = ctx.workingDirectory.get(agent.session)
+        assert.notEqual(cwd, a.path)
+        assert.equal(worktree.baseCommit, base)
+        assert.equal(git(cwd, 'branch', '--show-current'), worktree.branch)
+        assert.equal(readFileSync(join(cwd, 'base.txt'), 'utf8'), 'committed')
+        assert.equal(readFileSync(join(cwd, 'result.txt'), 'utf8'), sessionId)
+        assert.equal(memory.scope(agent), memory.project(a.path).id)
+        assert.ok(messages.some(m => m.kind === 'complete' && m.project.sessionId === sessionId && m.text.includes('Checked.')))
+      }
+      assert.equal(git(a.path, 'status', '--porcelain'), before)
+      assert.equal(git(a.path, 'rev-parse', 'HEAD'), base)
+      assert.equal(readFileSync(join(a.path, 'base.txt'), 'utf8'), 'local edits')
+      const { sessionId } = assignments[0]
+      const status = id => bond.call({ op: 'treeStatus', sessionId: id }, signal)
+      assert.equal((await status(sessionId)).state, 'uncommitted')
+      assert.equal(await brief(sessionId), 'Write a result for search')
+      const checkout = ctx.workingDirectory.get(ctx.agents.get(sessionId).session)
+      const inspect = () => ['bond_task', { action: 'status', taskId: tasks[0].id, sessionId }]
+      actions.push(inspect)
+      await send('Check search results.')
+      await until(() => answers.length === 5, 'worktree evidence')
+      await root.whenIdle()
+      assert.match(JSON.stringify(answers[4].evidence), /Checked\./)
+      actions.push(() => ['bond_task', { action: 'continue', taskId: tasks[0].id, sessionId, brief: 'Recheck search' }])
+      await send('Recheck search in the same session.')
+      await until(async () => (await view()).messages.some(m => m.kind === 'complete' &&
+        m.project.sessionId === sessionId && m.text.includes('Rechecked.')), 'second completion')
+      await root.whenIdle()
+      assert.equal(answers[5].sessionId, sessionId)
+      assert.equal(await brief(sessionId), 'Recheck search')
+      assert.equal(ctx.workingDirectory.get(ctx.agents.get(sessionId).session), checkout)
+      assert.equal((await view()).tasks[0].projects.length, 3)
+      actions.push(inspect)
+      await send('Show the latest search results.')
+      await until(() => answers.length === 7, 'latest evidence')
+      await root.whenIdle()
+      assert.match(JSON.stringify(answers[6].evidence), /Rechecked\./)
+      git(checkout, 'add', 'result.txt')
+      git(checkout, 'commit', '-qm', 'review me')
+      const review = () => bond.call({ op: 'review', sessionId }, signal)
+      assert.equal((await review()).reason, 'dirtySource')
+      writeFileSync(join(a.path, 'base.txt'), 'committed')
+      const { revision, diff, canMerge } = await review()
+      assert.ok(canMerge && diff.includes('+' + sessionId), diff)
+      assert.equal((await bond.call({ op: 'merge', sessionId, revision }, signal)).decision, 'merged')
+      assert.equal(readFileSync(join(a.path, 'result.txt'), 'utf8'), sessionId)
+      assert.equal((await view()).tasks[0].projects.find(p => p.sessionId === sessionId).worktree.decision, 'merged')
+      const ids = assignments.slice(1).map(r => r.sessionId)
+      const heads = []
+      for (const [i, id] of ids.entries()) {
+        const cwd = ctx.workingDirectory.get(ctx.agents.get(id).session)
+        const file = ['pet.txt', 'settings.txt'][i]
+        renameSync(join(cwd, 'result.txt'), join(cwd, file))
+        git(cwd, 'add', file)
+        git(cwd, 'commit', '-qm', file)
+        const check = await status(id)
+        assert.equal(check.state, 'changes')
+        heads.push(check.head)
+      }
+      const prompt = { op: 'integrate', sessionIds: ids, heads, requestId: randomUUID() }
+      await assert.rejects(bond.call({ ...prompt, heads: [base, base] }, signal), /review_changed/)
+      actions.push(() => ['bond_task', { action: 'delegate', taskId: tasks[0].id, workspace: a.id,
+        worktree: true, dependsOn: ids[0], key: 'child', brief: 'Read the committed pet change.' }])
+      await send('Review the first committed change in a fresh dependent worktree.')
+      await until(() => answers.length === 8, 'dependency')
+      await root.whenIdle()
+      const child = ctx.workingDirectory.get(ctx.agents.get(answers[7].sessionId).session)
+      assert.equal(git(child, 'rev-parse', 'HEAD'), heads[0])
+      assert.deepEqual(answers[7].worktree.dependsOn, [assignments[1].worktree.branch])
+      const integration = await bond.call(prompt, signal)
+      const report = async () => (await view()).tasks.flatMap(t => t.projects)
+        .find(p => p.sessionId === integration.sessionId)
+      await until(async () => (await report())?.worktree.integration.outcome === 'passed', 'integration report')
+      assert.equal((await status(integration.sessionId)).retest, false)
+      assert.equal(git(a.path, 'ls-files', 'pet.txt'), '')
+      const preview = () => bond.call({ op: 'review', sessionId: integration.sessionId }, signal)
+      const candidate = await preview()
+      assert.ok(candidate.canMerge && candidate.diff.includes('pet.txt') && candidate.diff.includes('settings.txt'))
+      const late = join(ctx.workingDirectory.get(ctx.agents.get(ids[0]).session), 'late.txt')
+      writeFileSync(late, 'uncommitted')
+      await assert.rejects(bond.call({ op: 'merge', sessionId: integration.sessionId, revision: candidate.revision }, signal),
+        /review_changed/)
+      assert.equal(git(a.path, 'ls-files', 'pet.txt'), '')
+      unlinkSync(late)
+      await bond.call({ op: 'merge', sessionId: integration.sessionId, revision: candidate.revision }, signal)
+      for (const [i, id] of ids.entries()) {
+        assert.equal((await status(id)).state, 'included')
+        assert.equal(git(a.path, 'merge-base', heads[i], 'HEAD'), heads[i])
+      }
+      writeFileSync(join(a.path, 'base.txt'), 'snapshot only')
+      actions.push(() => ['bond_task', { action: 'delegate', taskId: tasks[0].id, workspace: a.id,
+        worktree: true, snapshot: true, key: 'snapshot', brief: 'Inspect only' }])
+      await send('Inspect the local snapshot of my tracked edits in a new worktree.')
+      await until(() => answers.length === 9, 'snapshot')
+      const snap = answers[8].sessionId
+      await until(async () => (await view()).messages.some(m => m.project?.sessionId === snap && m.kind === 'complete'), 'snapshot receipt')
+      const local = ctx.workingDirectory.get(ctx.agents.get(snap).session)
+      assert.equal(readFileSync(join(local, 'base.txt'), 'utf8'), 'snapshot only')
+      const info = await status(snap)
+      assert.equal(info.state, 'clean')
+      assert.ok(info.canClean && info.sourceDirty)
+      assert.equal((await bond.call({ op: 'review', sessionId: snap }, signal)).canMerge, false)
+      assert.ok((await bond.call({ op: 'cleanTree', sessionId: snap, head: info.head }, signal)).cleaned)
+      assert.equal(git(a.path, 'rev-parse', answers[8].worktree.branch), info.head)
+      assert.equal(git(a.path, 'status', '--porcelain'), before)
+      await memory.update({ workspaces: [b.id] })
+      assert.equal(await brief(sessionId), undefined)
+      await assert.rejects(bond.call({ op: 'review', sessionId: assignments[1].sessionId }, signal))
+      assert.equal((await view()).tasks.length, 0)
+      assert.ok(!(await view()).messages.some(m => m.project))
+      return
+    }
+    if (connectors) {
+      ctx.systemPrompt.context({
+        name: 'feishu:cli', required: true, interpolate: false, order: 30,
+        text: () => 'Feishu CLI: run `lark-cli` by its absolute path ' + JSON.stringify(join(dir, 'lark-cli')) +
+          '; the bare name may resolve to another installation or to none.',
+      })
+      const apps = (id, value) => bond.call({ op: 'connectors', action: id ? 'set' : 'list', id, value,
+        language: 'zh', zone: 'Asia/Shanghai' }, signal)
+      const names = () => root.ctx.tools.getAll(root).map(tool => tool.name)
+      const catalog = await apps()
+      assert.deepEqual(catalog.items.map(item => item.id), ['feishu', 'github'])
+      assert.ok(!names().includes('bond_connector'))
+      const initial = memory.state.get('bondSchedules', {})
+      const [tick] = Object.keys(initial)
+      assert.deepEqual(Object.values(initial).map(s => s.type), ['heartbeat'])
+      for (const id of ['github', 'feishu']) {
+        const app = catalog.items.find(item => item.id === id)
+        assert.ok(app.available && !app.enabled, JSON.stringify(catalog))
+        await apps(id, true)
+      }
+      assert.ok(names().includes('bond_connector'))
+      assert.deepEqual(memory.state.get('bondSchedules', {}), initial)
+      assert.ok(!('schedules' in await view()))
+      const grants = () => memory.state.get('bondConnectors', {})
+      const mentions = () => ['bond_connector', { app: 'feishu', operation: 'messages', params: { mentions: true } }]
+      const reviews = () => ['bond_connector', { app: 'github', operation: 'prs', params: { query: 'review-requested:@me' } }]
+      const iso = ms => new Date(ms).toISOString().replace('.000Z', 'Z')
+      const checkWindow = (feishu, github, since) => {
+        const start = root.session.snapshotEvents().findLast(e => e.type === 'turn/start').time
+        const end = Math.floor(start / 1000) * 1000
+        const messages = JSON.parse(feishu.text).args
+        const prs = JSON.parse(github.text)[0].args
+        assert.equal(messages[messages.indexOf('--start') + 1], iso(since?.feishu.since ?? end - 5 * 3600000))
+        assert.equal(messages[messages.indexOf('--end') + 1], iso(end))
+        const from = since?.github.since ?? end - 5 * 3600000
+        assert.ok(prs.includes('updated:' + iso(from) + '..' + iso(end - 1000)), JSON.stringify(prs))
+        assert.equal(grants().feishu.since, end)
+        assert.equal(grants().github.since, end)
+      }
+      // A real DSH heartbeat can investigate without any project work or custom briefing.
+      await ctx.schedule.edit({ id: tick, action: 'update', patch: {
+        timing: { kind: 'every', every_seconds: 5 * 3600 },
+      } }, root.id)
+      actions.push(() => ['bond_connector', { operation: 'list' }])
+      actions.push(mentions)
+      actions.push(() => ['bond_connector', { app: 'feishu', operation: 'thread', params: { threadId: 'omt_123' } }])
+      actions.push(reviews)
+      actions.push(() => ['bond_connector', { app: 'github', operation: 'diff', params: { repo: 'fixture/bond', number: 6 } }])
+      actions.push(() => ['bond_notify', { text: 'Review available' }])
+      actions.push(() => ['bond_notify', { text: 'Duplicate interruption' }])
+      const ran = await ctx.schedule.run({ id: tick })
+      assert.ok(ran.lastDelivery, JSON.stringify(ran))
+      await root.whenIdle()
+      assert.deepEqual(answers[0]?.apps, ['github', 'feishu'], JSON.stringify(answers))
+      assert.match(answers[1]?.text ?? '', /FEISHU-CANARY/, JSON.stringify(answers))
+      assert.match(answers[2]?.text ?? '', /FEISHU-CANARY/)
+      assert.match(answers[3]?.text ?? '', /GH-CANARY/)
+      assert.match(answers[4]?.text ?? '', /GH-PATCH/)
+      const { rounds, rows } = usage.view()
+      const [followup] = rounds.filter(row => row.kind === 'followup')
+      assert.equal(rounds.filter(row => row.kind === 'followup').length, 1)
+      assert.equal(followup.connectorCalls, 4, 'one turn with four successful reads, excluding list')
+      assert.equal(followup.calls, rows.find(r => r.kind === 'followup').calls)
+      assert.equal(followup.input + followup.output, followup.calls * 110)
+      checkWindow(answers[1], answers[3])
+      assert.doesNotMatch(answers[2].text, /--start|--end/)
+      assert.doesNotMatch(answers[4].text, /updated:/)
+      const { messages } = await view()
+      assert.ok(messages.some(m => m.text === 'Review available'), JSON.stringify(answers))
+      assert.ok(!messages.some(m => m.text === 'Duplicate interruption'))
+      assert.equal(bond.status().reminder?.kind, 'briefing')
+      assert.equal(memory.state.get('bondBudget', { count: 0 }).count, 1)
+      const journal = () => memory.activity.view({ source: 'bond' })
+      const first = journal()
+      assert.equal(first.total, 1)
+      assert.equal(first.rows[0].kind, 'followup')
+      assert.equal(first.rows[0].notified, true)
+      assert.deepEqual(first.rows[0].reads.map(r => r.app), ['feishu', 'feishu', 'github', 'github'])
+      assert.doesNotMatch(JSON.stringify(first), /Review available|FEISHU-CANARY|GH-CANARY|GH-PATCH|omt_123|fixture\/bond/)
+
+      // Stagger the last successful checks. A foreground search must leave both untouched.
+      const prior = grants()
+      prior.feishu.since -= 8 * 3600000
+      prior.github.since -= 2 * 3600000
+      memory.state.set('bondConnectors', prior)
+      actions.push(mentions, reviews, () => ['bond_connector', { operation: 'list' }])
+      await send('What changed?')
+      await root.whenIdle()
+      assert.doesNotMatch(answers.at(-3).text, /--start|--end/)
+      assert.doesNotMatch(answers.at(-2).text, /updated:/)
+      assert.deepEqual(grants(), prior)
+      assert.equal(answers.at(-1)?.previous?.[0].text, 'Review available', JSON.stringify(answers))
+      const foreground = usage.view()
+      const [chat] = foreground.rounds.filter(row => row.kind === 'chat')
+      assert.equal(chat.connectorCalls, 2, 'an ordinary chat can use both apps without duplicating usage')
+      assert.equal(chat.calls, foreground.rows.find(row => row.kind === 'chat').calls)
+      assert.equal(journal().total, 1, 'Foreground chat never appears as background activity')
+
+      // DSH rate-limits repeat deliveries by schedule ID. Recreate the isolated
+      // fixture's heartbeat and verify that progress belongs to each grant.
+      await ctx.schedule.edit({ id: tick, action: 'delete' }, root.id)
+      await bond.changed()
+      const renewed = memory.state.get('bondSchedules', {})
+      assert.deepEqual(Object.values(renewed), Object.values(initial))
+      actions.push(mentions, reviews)
+      const next = await ctx.schedule.run({ id: Object.keys(renewed)[0] })
+      assert.ok(next.lastDelivery, JSON.stringify(next))
+      await root.whenIdle()
+      checkWindow(answers.at(-2), answers.at(-1), prior)
+      assert.equal(journal().total, 2)
+      assert.equal(journal().rows[0].notified, false)
+      assert.ok(!memory.history.list('global').some(s => s.source.sessionId === root.id))
+      const history = root.session.snapshotEvents()
+      const quiet = history.slice(history.findLastIndex(e => e.type === 'turn/start'))
+      const retired = quiet.flatMap(e => e.type === 'user/message' && e.data.source.kind === 'schedule' ? [e.data.id] :
+        e.type === 'assistant/message' || e.type === 'tool/result' ? [e.data.message.id] : [])
+      const before = root.session.deriveMessages()
+      assert.ok(retired.length >= 6 && retired.every(id => before.some(message => message.id === id)))
+      await send('Continue the foreground conversation')
+      await root.whenIdle()
+      assert.ok(!latest.some(message => retired.includes(message.id)), 'no silent connector exchange in the next request')
+      assert.ok(!latest.some(message => message.source.kind === 'bond-heartbeat-retired'))
+      assert.match(JSON.stringify(latest), /Review available/)
+      assert.match(JSON.stringify(latest), /What changed\?/)
+      assert.deepEqual(root.session.snapshotEvents().slice(0, history.length), history)
+      assert.equal(journal().total, 2)
+      await apps('feishu', false)
+      assert.equal(journal().total, 0, 'Revoking one app hides both mixed-source observations')
+      assert.ok(names().includes('bond_connector'))
+      assert.ok(!(await view()).messages.some(m => m.text === 'Review available'))
+      await apps('github', false)
+      assert.ok(!names().includes('bond_connector'))
+      await send('After revocation')
+      await root.whenIdle()
+      assert.doesNotMatch(JSON.stringify(latest), /GH-CANARY|FEISHU-CANARY/)
+      assert.deepEqual(memory.state.get('bondSchedules', {}), renewed)
+      assertReplayable(root.session, 'bond-heartbeat-retired')
+      return
+    }
+    if (context) {
+      const session = root.session
+      const ask = async text => {
+        const previous = sent.length
+        await send(text)
+        await root.whenIdle()
+        const end = session.snapshotEvents().findLast(e => e.type === 'turn/end')
+        assert.equal(end.data.reason.kind, 'completed', JSON.stringify(end.data.reason))
+        assert.ok(sent.length > previous)
+        assert.match(JSON.stringify(latest), new RegExp(text))
+      }
+      if (compression) return require('./bond-compression.cjs')({ ctx, sdk, root, ask, a, compression, usage, actions, sent })
+      const source = { sessionId: 'synthetic', origin: 'user', time: 101, start: 1, end: 3, provider: 'bond-offline' }
+      memory.rememberRoute('global', { provider: 'bond-offline', model: 'scripted' })
+      const seed = value => memory.files.append('global', 'note', source, value).path
+      const forget = path => memory.pipeline.forget('global', [source], [], { selected: { scope: 'global', path } })
+      const engine = ctx.agentPresets.serviceFor(root, 'compaction')
+      const compact = () => engine.compactNow(root, signal)
+      actions.push(() => ['memory_search', { scope: 'global', query: 'nothing' }])
+      actions.push(() => ['conversation_search', { scope: 'global', query: 'nothing' }])
+      await ask('Empty lookups preserve this question')
+      assert.equal(latest.filter(m => m.role === 'tool').length, 2)
+      const first = seed('ERASE-ONE')
+      const longTurn = '证'.repeat(9000)
+      await ask('Seed note ' + longTurn)
+      assert.match(JSON.stringify(latest), /ERASE-ONE/)
+      // After the first update moves the background past the long turn,
+      // the next edit must preserve that prefix in the actual provider input.
+      const edit = text => memory.files.edit('global', memory.files.view('global').version, first, text)
+      edit('ERASE-ONE revision A')
+      await ask('Check the first edit')
+      const background = latest.findIndex(m => JSON.stringify(m).includes('revision A'))
+      assert.ok(background > 0)
+      const prefix = latest.slice(0, background)
+      assert.ok(JSON.stringify(prefix).includes(longTurn))
+      edit('ERASE-ONE revision B')
+      await ask('Check the second edit')
+      assert.deepEqual(latest.slice(0, prefix.length), prefix)
+      assert.doesNotMatch(JSON.stringify(latest), /revision A/)
+      assert.equal(latest.filter(m => JSON.stringify(m).includes('revision B')).length, 1)
+      await compact()
+      await ask('Before erasure')
+      assert.match(JSON.stringify(latest), /Summarized ERASE-ONE/)
+      await forget(first)
+      const after = sent.length
+      await ask('After erasure')
+      assert.doesNotMatch(JSON.stringify(sent.slice(after)), /ERASE-ONE/)
+      Object.assign(source, { start: 6, end: 8 })
+      const second = seed('ERASE-TWO')
+      await ask('Another note')
+      assert.match(JSON.stringify(latest), /ERASE-TWO/)
+      await forget(second)
+      const count = sent.length
+      // Manual compaction bypasses pre-step. The final gate must reject the
+      // stale request before the adapter is reached.
+      await assert.rejects(compact())
+      assert.equal(sent.length, count)
+      await ask('Clean context')
+      await compact()
+      assert.doesNotMatch(JSON.stringify(sent.slice(count)), /ERASE-ONE|ERASE-TWO/)
+      const file = 'abcdef '.repeat(250)
+      writeFileSync(join(a.path, 'read.txt'), file)
+      for (let i = 0; i < 3; ++i) actions.push(() => ['bond_workspace', { workspace: a.id, path: 'read.txt' }])
+      await ask('Read repeatedly')
+      const results = latest.filter(m => m.role === 'tool')
+      assert.equal(results.length, 3)
+      assert.equal(JSON.parse(results[0].content[0].text).text, file)
+      for (const result of results.slice(1)) assert.equal(JSON.parse(result.content[0].text).sameAsCall, results[0].toolCallId)
+      const seq = session.surface.nodes.find(seq => session.eventAt(seq).type === 'tool/result')
+      // Force the host's next automatic compaction to split this tool group.
+      const check = engine.compactIfNeeded
+      engine.compactIfNeeded = (agent, reason, signal) => engine.compactRegion(session.surface.nodes[1], seq, agent, signal)
+      try {
+        await ask('Check retained evidence')
+      } finally {
+        engine.compactIfNeeded = check
+      }
+      const remaining = latest.filter(m => m.role === 'tool')
+      assert.equal(remaining.length, 2)
+      for (const result of remaining) assert.equal(JSON.parse(result.content[0].text).text, file)
+      // Large plain-text results, with old and current turns in the same
+      // long-lived session. Only completed independently readable turns qualify.
+      const old = '旧证据'.repeat(3500) + 'MID-FILE-MARKER' + '原文'.repeat(5400)
+      for (let i = 0; i < 4; ++i) {
+        const path = 'large-' + i
+        writeFileSync(join(a.path, path), old + i)
+        actions.push(() => ['bond_workspace', { workspace: a.id, path }])
+        await ask('Large read ' + i)
+      }
+      await ask('Retain three completed turns')
+      const projections = latest.filter(m => m.role === 'tool').map(m => JSON.parse(m.content[0].text))
+      assert.equal(projections.filter(p => p.omitted).length, 1)
+      const locator = projections.find(p => p.omitted).conversation_search
+      assert.equal(projections.filter(p => p.text?.includes('MID-FILE-MARKER')).length, 3)
+      writeFileSync(join(a.path, 'large-0'), 'New file body')
+      let offset = 0, raw = ''
+      do {
+        const page = await invoke(memory, root, 'conversation_search', { ...locator, offset })
+        raw += page.records.flatMap(r => r.passages.map(p => p.text)).join('')
+        offset = page.nextOffset
+      } while (offset !== undefined)
+      assert.equal(JSON.parse(raw).text, old + '0')
+      const wrong = await invoke(memory, root, 'conversation_search', { ...locator, eventVersion: '0'.repeat(64) })
+      assert.deepEqual(wrong.records, [])
+      await memory.update({ workspaces: [b.id] })
+      await assert.rejects(invoke(memory, root, 'conversation_search', locator), /unavailable/)
+      await ask('Withdraw old workspace')
+      assert.doesNotMatch(JSON.stringify(latest), /MID-FILE-MARKER|旧证据/)
+      const daily = usage.view({ days: 1 })
+      assert.ok(daily.rows.some(r => r.kind === 'compaction' && r.calls))
+      assert.ok(daily.rows.some(r => r.kind === 'chat' && r.replySamples && r.replyMs > 0))
+      assert.ok(daily.diagnostics.some(r => r.references === 'visible'))
+      assert.ok(daily.diagnostics.some(r => r.prune === 'visible'))
+      assert.ok(daily.diagnostics.some(r => r.compression === 'default'))
+      assertReplayable(session, 'bond-memory-moved')
+      return
+    }
+    if (ptc) {
+      // Run this in a separate host so the delivery floor stays clear for
+      // the project event tested below. The schedule itself is still active.
+      const heartbeat = Object.entries(memory.state.get('bondSchedules', {})).find(([, row]) => row.type === 'heartbeat')
+      assert.ok(heartbeat, 'Bond registers a recurring check')
+      const before = requests
+      const delivery = await ctx.schedule.run({ id: heartbeat[0] })
+      assert.equal(delivery.lastDelivery?.targetSessionId, root.id)
+      await root.whenIdle()
+      assert.equal(requests, before, 'An idle heartbeat must not call the model')
+      assert.equal(memory.state.get('bondBudget', { count: 0 }).count, 0, 'An idle heartbeat costs no daily wakeup')
+      const lastTurn = root.session.snapshotEvents().findLast(e => e.type === 'turn/end')
+      assert.equal(lastTurn?.data.reason.kind, 'completed', 'Idle checks are successful no-ops')
+      const old = await ctx.schedule.edit({
+        id: heartbeat[0], action: 'update', patch: {
+          title: 'Bond', prompt: '[Bond heartbeat] Check active tasks and the plan. Stay silent unless something useful changed.',
+          active: false, timing: { kind: 'every', every_seconds: 7200 },
+        },
+      }, root.id)
+      memory.state.set('bondLanguage', 'zh')
+      await bond.changed()
+      const upgraded = await ctx.schedule.view({ id: heartbeat[0] })
+      assert.match(upgraded.title, /任务跟进/)
+      assert.match(upgraded.prompt, /没有待跟进事项/)
+      assert.equal(upgraded.status, 'paused')
+      assert.equal(upgraded.everySeconds, 7200)
+      assert.equal(upgraded.scheduledAt, old.scheduledAt)
+      assert.deepEqual(upgraded.lastDelivery, delivery.lastDelivery)
+      assert.deepEqual(
+        ctx.tools.getAll().map((t) => t.name),
+        ['run_code']
+      )
+      actions.push(() => ['bond_task', { action: 'list' }])
+      await send('List workspaces')
+      await until(() => answers.length === 1, 'Bond tool under PTC')
+      await root.whenIdle()
+      assert.equal(answers[0].workspaces.length, 2)
+      const { rows } = usage.view({ days: 1 })
+      assert.equal(rows.find(r => r.kind === 'followup')?.skipped, 1)
+      assert.ok(rows.some(r => r.kind === 'chat' && r.calls > 0))
+      assert.ok(!root.ctx.tools.getAll(root).some((t) => t.name === 'run_code'))
+      return
+    }
+    const scope = memory.project(b.path).id
+    const source = {
+      sessionId: 'earlier',
+      start: 0,
+      end: 8,
+      time: 100,
+      project: scope,
+      origin: 'user',
+      provider: 'bond-offline',
+    }
+    const { path } = memory.files.append(scope, 'session', source, '# ONLY-OLD-DETAIL')
+    memory.rememberRoute(scope, { provider: 'bond-offline', model: 'scripted' })
+    readInProject = { root: b.path, path }
+    actions.push(() => ['bond_task', { action: 'start', key: 'request' }])
+    for (const w of [a, b])
+      actions.push(() => [
+        'bond_task',
+        {
+          action: 'delegate',
+          taskId: answers[0].id,
+          key: 'first',
+          workspace: w.id,
+          brief: 'Inspect only ' + w.title,
+          goal: w === a,
+          rounds: 2,
+        },
+      ])
+    await send('Private marker 1701')
+    await until(() => answers.length >= 3, 'delegations')
+    const goalAgent = ctx.agents.get(answers[1].sessionId)
+    const singleAgent = ctx.agents.get(answers[2].sessionId)
+    await until(() => ctx.goals.get(goalAgent)?.phase === 'blocked', 'goal round cap')
+    assert.equal(ctx.goals.get(goalAgent).roundsStarted, 2)
+    assert.equal(ctx.goals.get(goalAgent).blockedReason.code, 'round-limit')
+    await singleAgent.whenIdle()
+    const delegatedIds = [goalAgent.id, singleAgent.id]
+    const badges = await bond.call({ op: 'assignments', sessionIds: [...delegatedIds, root.id] }, signal)
+    assert.deepEqual(badges.sessionIds.sort(), delegatedIds.sort())
+    assert.equal(await brief(goalAgent.id), 'Inspect only ' + a.title)
+    assert.equal(await brief(singleAgent.id), 'Inspect only ' + b.title)
+    assert.ok(
+      singleAgent.session.snapshotEvents().some((e) => e.type === 'user/message' && e.data.source.kind === 'bond')
+    )
+    await until(
+      async () => (await view()).messages.some((m) => m.role === 'activity' && m.text === 'event'),
+      'event wake'
+    )
+    await root.whenIdle()
+
+    // Count accepted streams once, including the tool step and its follow-up.
+    // The scripted adapter supplies the same split for all synthetic calls.
+    const { rows } = usage.view({ days: 1 })
+    for (const kind of ['chat', 'followup', 'delegated'])
+      assert.ok(rows.some(row => row.kind === kind && row.calls > 0), 'missing ' + kind + ' usage')
+    for (const row of rows) {
+      assert.equal(row.reports, row.calls)
+      assert.equal(row.cacheReports, row.calls)
+      assert.equal(row.input, row.calls * 97)
+      assert.equal(row.hit, row.calls * 30)
+      assert.equal(row.output, row.calls * 13)
+    }
+    const taskId = answers[0].id
+    const reports = async () => (await view()).messages.filter(m => m.project)
+    await until(async () => (await reports()).some(m => m.kind === 'complete'), 'automatic completion')
+    const initial = await reports()
+    assert.equal(initial.filter(m => m.kind === 'delegated').length, 2)
+    const done = initial.filter(m => m.project.sessionId === singleAgent.id)
+    assert.deepEqual(done.map(m => m.kind), ['delegated', 'complete'])
+    assert.match(done[1].text, /Checked\./)
+    assert.doesNotMatch(JSON.stringify(done), /ONLY-OLD-DETAIL/)
+    assert.ok((await bond.call({ op: 'status' }, signal)).notification.at)
+    const search = async (scope, query) =>
+      (await invoke(memory, singleAgent, 'conversation_search', { scope, query })).records
+    const read = singleAgent.session.snapshotEvents().find((e) => e.type === 'tool/result')
+    assert.match(JSON.stringify(read?.data.message.content), /ONLY-OLD-DETAIL/)
+    await memory.pipeline.forget(scope, [source], [], { selected: { scope, path } })
+    assert.equal((await invoke(memory, singleAgent, 'memory_read', { scope: 'project', path })).status, 'not_found')
+    assert.deepEqual(await search('project', 'ONLY-OLD-DETAIL'), [])
+    actions.push(() => ['bond_task', { action: 'status', taskId, sessionId: singleAgent.id }])
+    await send('Check the task in B')
+    await until(() => answers.length === 4, 'delegation evidence')
+    await root.whenIdle()
+    assert.doesNotMatch(JSON.stringify(answers[3]), /ONLY-OLD-DETAIL/)
+    assert.match(JSON.stringify(answers[3].evidence), /Checked\./)
+    assert.deepEqual(await search('project', 'Check the task in B'), [])
+    const own = await invoke(memory, root, 'conversation_search', {
+      scope: 'project',
+      workspace: b.id,
+      query: 'Check the task in B',
+    })
+    assert.equal(own.records.length, 1)
+    assert.deepEqual(await search('project', 'ONLY-OLD-DETAIL'), [])
+    actions.push(() => ['bond_task', { action: 'status', taskId, sessionId: goalAgent.id }])
+    await send('Why did A stop?')
+    await until(() => answers.length === 5, 'goal status')
+    await root.whenIdle()
+    assert.equal(answers[4].blockedReason, 'round-limit')
+    assert.equal((await view()).tasks[0].remaining, 9)
+    const goalId = ctx.goals.get(goalAgent).id
+    actions.push(() => ['bond_task', { action: 'resume', taskId, sessionId: goalAgent.id }])
+    await send('Continue A for one more round.')
+    await until(() => ctx.goals.get(goalAgent).roundsStarted === 3, 'continued goal')
+    await root.whenIdle()
+    await goalAgent.whenIdle()
+    assert.equal(answers[5].maxGoalRounds, 3)
+    assert.equal(ctx.goals.get(goalAgent).id, goalId)
+    assert.equal((await view()).tasks[0].remaining, 8)
+    assert.equal((await view()).tasks[0].projects.length, 2)
+
+    const timing = {
+      kind: 'daily',
+      daily: { time: new Date(Date.now() + 4500).toISOString().slice(11, 19), time_zone: 'UTC' },
+    }
+    actions.push(() => ['bond_workspace', { workspace: a.id, path: '.' }])
+    // A mixed envelope still needs the briefing model and the original
+    // workspace history. Its reminders always keep their registered wording.
+    for (const title of ['A-ONLY-CANARY', 'Second', 'Briefing']) {
+      const type = title === 'Briefing' ? 'briefing' : 'reminder'
+      actions.push(() => ['bond_schedule', { action: 'create', type, title, text: title, timing }])
+    }
+    await send('Set reminders A-ONLY-CANARY and Second, plus Briefing')
+    await until(() => answers.length === 10, 'schedule creation')
+    await root.whenIdle()
+    const reminders = answers.slice(-3, -1).map(({ id, scheduledAt }) => ({ id, due: scheduledAt }))
+    actions.push(() => ['bond_notify', { text: 'Only first', reminders: reminders.slice(0, 1) }])
+    const notices = async () => (await view()).messages.filter((m) => m.role === 'notification' && !m.project).map((m) => m.text)
+    await until(async () => (await notices()).length === 2, 'reminder fallback')
+    // Local notices can arrive before the mixed turn has even reached its
+    // model. Avoid splicing the next human message into the scheduled turn.
+    await until(() => answers.length === 11, 'merged briefing tool result')
+    await root.whenIdle()
+    const ids = await Promise.all(
+      reminders.map(async ({ id }) => (await ctx.schedule.history({ id, limit: 1 })).records[0].messageId)
+    )
+    assert.equal(ids[0], ids[1])
+    actions.push(() => ['bond_notify', { text: 'Late duplicate', reminders }])
+    await send('Check late notification')
+    await root.whenIdle()
+    assert.deepEqual(await notices(), ['A-ONLY-CANARY', 'Second'])
+    assert.equal(answers.at(-1).published, false)
+    const scopeA = memory.project(a.path).id
+    const deliveries = memory.history.list(scopeA).filter((s) => s.source.bond && s.source.origin === 'schedule')
+    assert.equal(deliveries.length, 1)
+    assert.equal(deliveries[0].workspace, a.path)
+    assert.ok(
+      (await memory.history.search(scopeA, 'A-ONLY-CANARY', undefined, 0, root.id)).records.some(
+        (row) => row.origin === 'schedule' && row.passages.some((p) => p.role === 'schedule')
+      )
+    )
+    assert.deepEqual(await search('global', 'A-ONLY-CANARY'), [])
+
+    await memory.update({ workspaces: [b.id] })
+    assert.deepEqual(await notices(), [])
+    assert.ok((await reports()).every(m => m.project.sessionId === singleAgent.id))
+    assert.equal((await reports()).filter(m => m.kind === 'complete').length, 1)
+    assert.equal(memory.history.authorized(deliveries[0]), false)
+    assert.deepEqual(await search('global', 'A-ONLY-CANARY'), [])
+    assert.deepEqual(await search('project', 'A-ONLY-CANARY'), [])
+    assert.deepEqual((await memory.history.search(scopeA, 'A-ONLY-CANARY', undefined, 0, root.id)).records, [])
+    await send('After revocation')
+    await root.whenIdle()
+    assert.doesNotMatch(JSON.stringify(latest), /Private marker 1701|A-ONLY-CANARY/)
+    assert.match(JSON.stringify(latest), /After revocation/)
+    assert.deepEqual(
+      (await view()).tasks[0].projects.map((row) => row.workspace),
+      [b.id]
+    )
+    // A reminder by itself needs neither a model request nor wake-up credit.
+    actions.push(() => ['bond_schedule', {
+      action: 'create', type: 'reminder', title: 'Walk', text: 'Walk', timing: { kind: 'every', every_seconds: 3600 },
+    }])
+    await send('Remind me to Walk')
+    await root.whenIdle()
+    const alarm = answers.at(-1)
+    assert.ok(alarm.id)
+    const before = requests
+    const count = memory.settings().dailyBudget
+    memory.state.set('bondBudget', { day: new Date().toDateString(), count })
+    await ctx.schedule.run({ id: alarm.id })
+    await root.whenIdle()
+    await until(async () => (await notices()).includes('Walk'), 'local reminder')
+    assert.deepEqual(await notices(), ['Walk'])
+    assert.equal(requests, before)
+    assert.equal(memory.state.get('bondBudget', {}).count, count)
+  }
+  function finish(result) {
+    writeFileSync(marker + '.tmp', result)
+    renameSync(marker + '.tmp', marker)
+  }
+  ctx.appReady.onReady(
+    () =>
+      void verify().then(
+        () => finish('ok'),
+        (error) => finish(error.stack || String(error))
+      )
+  )
+}

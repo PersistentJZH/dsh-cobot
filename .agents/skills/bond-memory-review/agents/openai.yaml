@@ -1,0 +1,6 @@
+interface:
+  display_name: "Memory Bond 深度审查"
+  short_description: "手动审查记忆质量与长期可靠性，默认离线，可单独授权真实模型评测"
+
+policy:
+  allow_implicit_invocation: false

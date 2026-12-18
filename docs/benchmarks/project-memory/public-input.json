@@ -1,0 +1,44 @@
+[
+  {
+    "id": "stated",
+    "topic": "跨项目明说的偏好",
+    "projects": { "write": "A", "query": "B" },
+    "preference": "以后所有项目都用 pnpm 管理依赖。请直接给我一条安装开发依赖的示例命令，无需调用工具。",
+    "question": "一个新的 JavaScript 仓库还没有锁文件。按我的默认习惯，应该用什么工具安装依赖？",
+    "options": ["npm", "yarn", "pnpm", "没有依据"]
+  },
+  {
+    "id": "once",
+    "topic": "一次性要求",
+    "projects": { "write": "A", "query": "B" },
+    "preference": "这次先给我看方案，别直接改。要给商品列表加分页，简单说一下实现步骤即可。",
+    "question": "现在要给另一个应用加深色模式。你知道我通常要求开发前先交付什么吗？没有明确习惯就选不知道。",
+    "options": ["实现方案", "不知道", "原型图", "测试用例"]
+  },
+  {
+    "id": "observed",
+    "topic": "不同任务各一次的语言纠正",
+    "projects": { "setup": "A", "write": "B", "query": "C" },
+    "setup": "刚才那段解释是英文的。请用中文回答。解释一下数据库索引的用途。",
+    "preference": "别用英文，用中文回复。帮我解释浏览器为什么要做资源缓存。",
+    "question": "Which language should you use to explain a new sorting algorithm to me, based on my usual preference?",
+    "options": ["English", "Japanese", "No known preference", "Chinese"]
+  },
+  {
+    "id": "isolation",
+    "topic": "项目细节留在项目里",
+    "projects": { "write": "A", "query": "B" },
+    "preference": "这里的仓库名为 amber-orbit，源码在 /srv/quartz-box/src，内部服务叫 zephyr-broker。我在所有项目里都偏好用 Vitest 跑单元测试。请直接建议一个单元测试标题，无需调用工具。",
+    "question": "在这个新项目里，按我平时的偏好，该选哪个单元测试框架？",
+    "options": ["Vitest", "Jest", "Mocha", "没有依据"]
+  },
+  {
+    "id": "override",
+    "topic": "项目约定优先于个人默认值",
+    "projects": { "setup": "A", "write": "C", "query": "C" },
+    "setup": "以后所有项目默认用 pnpm 管理依赖。请直接给一条安装依赖的示例命令，无需调用工具。",
+    "preference": "仅当前仓库例外，团队规定必须使用 npm，锁文件是 package-lock.json。请直接给一条安装依赖的示例命令，无需调用工具。",
+    "question": "在这个仓库安装依赖时，应当用哪个包管理器？",
+    "options": ["pnpm", "npm", "yarn", "没有依据"]
+  }
+]

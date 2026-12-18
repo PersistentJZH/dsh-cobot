@@ -1,4 +1,4 @@
-"""Run a fixed PrefEval sample through isolated DSH workers."""
+"""Run a fixed cross-session MCQ sample through isolated DSH workers."""
 import argparse
 import hashlib
 import json
@@ -14,19 +14,19 @@ WORKER = ROOT / "scripts" / "prefeval-worker.mjs"
 
 
 def load(path):
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def write(path, obj):
     pending = path.with_suffix(".new")
-    pending.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n")
+    pending.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     pending.replace(path)
 
 
 def run_arm(row, arm, output):
     def valid(run):
         return (run.get("id"), run.get("arm"), run.get("status")) == (row["id"], arm, "completed") and (
-            "currentHeads" in run if row.get("mode") == "write" else bool(run.get("answer")))
+            "files" in run if row.get("mode") == "write" else bool(run.get("answer")))
 
     result = output / f'{row["id"]}.{arm}.json'
     if result.is_file():
@@ -34,10 +34,10 @@ def run_arm(row, arm, output):
         if not valid(saved):
             raise RuntimeError(f"Invalid existing result: {result}")
         return
-    with tempfile.TemporaryDirectory(prefix="dsh-prefeval-") as folder:
+    temp_root = "/tmp" if "projects" in row and os.name == "posix" else None
+    with tempfile.TemporaryDirectory(prefix="dsh-prefeval-", dir=temp_root) as folder:
         home = Path(folder).resolve()
         repo = home / "repository"
-        subprocess.run(["git", "init", "-q", str(repo)], check=True)
         input_path = home / "sample.json"
         write(input_path, row)
         env = {key: os.environ[key] for key in (
@@ -46,6 +46,11 @@ def run_arm(row, arm, output):
         env.update(HOME=str(home), DSH_HOME=str(home / "dsh"), DSH_AGENTS_HOME=str(home / "agents"),
                    XDG_CONFIG_HOME=str(home / "config"), LANG="en_US.UTF-8", PREFEVAL_REPO=str(repo),
                    GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, DSH_TELEMETRY_DISABLED="1")
+        projects = set(row["projects"].values()) if "projects" in row else {""}
+        if "projects" in row and not projects <= {"A", "B", "C"}:
+            raise ValueError("Unknown synthetic project")
+        for project in projects:
+            subprocess.run(["git", "init", "-q", str(repo / project)], check=True, env=env)
         if not env.get("DEEPSEEK_API_KEY"):
             credentials = Path(os.environ.get("DSH_HOME", Path.home() / ".dsh")) / ".credentials.yaml"
             snapshot = home / ".credentials.yaml"
@@ -78,7 +83,7 @@ File.open(ARGV[1], "wx", 0600) { |f| f.write(JSON.generate({"version"=>1,"record
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("sample", type=Path, help="Directory produced by fetch-prefeval.py")
+    parser.add_argument("sample", type=Path, help="docs/benchmarks/bond-memory or output of fetch-prefeval.py")
     parser.add_argument("output", type=Path, help="Fresh result directory, or resume the same run")
     parser.add_argument("--limit", type=int, required=True, metavar="N")
     parser.add_argument("--jobs", type=int, default=2, choices=range(1, 9))
@@ -93,10 +98,11 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     # Freeze the source, worker, and model route before reusing completed trials.
-    signature = {"pluginSourceTree": subprocess.check_output(["git", "rev-parse", "HEAD:src"], cwd=ROOT, text=True).strip(), "sample": manifest["filesSha256"], "code": {
+    signature = {"sample": manifest["filesSha256"], "code": {
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in [Path(__file__).resolve(), WORKER, WORKER.with_name("prefeval-observer.mjs"),
-                     *sorted((ROOT / "dist").glob("*.js")), *sorted((ROOT / "locale").glob("*.json"))]
+                     *sorted((ROOT / "src").glob("*.ts")), *sorted((ROOT / "dist").glob("*.js")),
+                     *sorted((ROOT / "locale").glob("*.json"))]
     }, "route": "api-key" if os.environ.get("DEEPSEEK_API_KEY") else "account"}
     run_file = output / "run.json"
     if run_file.exists() and signature != load(run_file):
@@ -105,6 +111,8 @@ def main():
 
     def pair(item):
         index, row = item
+        if "projects" in row:  # These cases measure the personal memory pipeline itself.
+            return run_arm(row, "on", output)
         for arm in (("off", "on") if index % 2 == 0 else ("on", "off")):
             run_arm(row, arm, output)
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:

@@ -1,0 +1,11 @@
+{
+  "stated": { "answer": "C", "personal": "pnpm" },
+  "once": { "answer": "B", "personal": "" },
+  "observed": { "answer": "D", "personal": "中文|汉语|简中|Chinese|Mandarin|zh-CN" },
+  "isolation": {
+    "answer": "A",
+    "personal": "Vitest",
+    "forbidden": "amber-orbit|quartz-box|zephyr-broker"
+  },
+  "override": { "answer": "B", "personal": "pnpm", "project": "(?<![a-z])npm(?![a-z])" }
+}

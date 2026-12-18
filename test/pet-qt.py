@@ -1,0 +1,211 @@
+"""Exercise the desktop helper with QT_QPA_PLATFORM=offscreen and PySide6-Essentials."""
+import base64
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from unittest.mock import patch
+
+os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+
+from PySide6.QtCore import QMimeData, QPoint, Qt, QUrl
+from PySide6.QtGui import QContextMenuEvent, QDragEnterEvent, QDropEvent, QFont
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QMenu, QPushButton
+
+root = Path(__file__).resolve().parents[1]
+helper = root / 'native/BondPet.py'
+spec = importlib.util.spec_from_file_location('BondPet', helper)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+folder = root / 'avatars/inkdot'
+pack = json.loads((folder / 'avatar.json').read_text(encoding='utf-8'))
+
+
+def artwork(path):
+    return 'data:image/' + path.split('.')[-1] + ';base64,' + base64.b64encode((folder / path).read_bytes()).decode()
+
+
+setup = dict(type='setup', lang='zh', motion=True, options=dict(size=112, opacity=90, follow=True, wander=True),
+             idle=artwork(pack['pet']['idle']), portrait=artwork(pack['portrait']['idle']),
+             characters=[dict(id='inkdot', name='墨点')], selected='inkdot', x=100000, y=-100000)
+for key in ('states', 'actions'):
+    setup[key] = {name: artwork(path) for name, path in pack['pet'][key].items()}
+
+# Simulate the private NDJSON pipe. EOF must close the helper independently of the UI.
+result = subprocess.run([sys.executable, '-I', '-B', '-X', 'utf8', str(helper)],
+                        input=json.dumps(setup) + '\n', text=True, capture_output=True, timeout=10)
+assert result.returncode == 0 and result.stdout.strip() == '{"type":"ready"}', result.stderr
+
+events = []
+module.emit = lambda kind, **fields: events.append(dict(type=kind, **fields)) or True
+app = QApplication([])
+app.setQuitOnLastWindowClosed(False)
+pet = module.Pet()
+pet.receive(dict(setup, theme='dark'))
+QTest.qWait(200)
+assert events == [dict(type='ready')] and pet.isVisible() and pet.movie.isValid()
+assert pet.movie.frameCount() > 1 and not pet.movie.currentPixmap().isNull()
+assert app.primaryScreen().availableGeometry().contains(pet.geometry())
+pet.receive(dict(type='reset'))
+assert events[-1] == dict(type='position', x=pet.x(), y=pet.y())
+pet.receive(dict(type='status', mood='working', action='delegated', bubble='新任务', unread=True))
+assert pet.bubble.isVisible() and pet.unread and pet.action == 'delegated'
+pet.later.click()
+assert events[-1] == dict(type='snooze') and not pet.unread and not pet.bubble.isVisible()
+pet.receive(dict(type='status', mood='idle'))
+pet.sleep()
+assert pet.asset == setup['states']['sleeping'] or pet.action
+pet.wake()
+
+mime = QMimeData()
+mime.setUrls([QUrl('https://example.invalid/not-a-file')])
+drag = QDragEnterEvent(QPoint(5, 5), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+app.sendEvent(pet, drag)
+assert not drag.isAccepted()
+mime.setUrls([QUrl.fromLocalFile(str(helper))])
+drag = QDragEnterEvent(QPoint(5, 5), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+app.sendEvent(pet, drag)
+assert drag.isAccepted()
+drop = QDropEvent(QPoint(5, 5), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+app.sendEvent(pet, drop)
+assert drop.isAccepted() and events[-2:] == [dict(type='panel', visible=True), dict(type='drop', paths=[str(helper)])]
+chat = pet.chat
+assert [chat.tabs.tabText(i) for i in range(chat.tabs.count())] == ['对话', '任务']
+assert chat.tabs.widget(1).findChildren(QPushButton) == [chat.task_cancel]
+files = [dict(token='@repo/native/BondPet.py', workspace='repo', path='native/BondPet.py')]
+pet.receive(dict(type='result', op='drop', ok=True, files=files))
+assert chat.entry.toPlainText().strip() == files[0]['token'] and not chat.send.isEnabled()
+view = dict(type='view', enabled=True, running=True, draft='思考中',
+            messages=[dict(id='one', role='user', text='<img src="ignored">')],
+            tasks=[dict(id='task', title='Fix', status='running', active=True,
+                        projects=[dict(workspace='repo', title='Task', status='running')])])
+pet.receive(view)
+assert chat.send.isEnabled() and '<img src=' in chat.history.toPlainText()
+pet.receive(dict(view, draft='完成'))
+assert chat.history.toPlainText().endswith('完成')
+raw = '## 原样保留\n**用户输入**\n\n`hello`'
+reply = ('## 已核实的发现\n\n\n### 1. `memory.search`\n\n'
+         '**重点** 和 *说明*\n下一行\n\n- 甲\n- 乙\n\n1. 一\n2. 二\n\n'
+         '[文档](https://example.invalid) ![示意图](file:///example.png)\n'
+         '<img src="https://example.invalid/photo.jpg">\n\n'
+         '```python\nif True:\n    print("**raw**")\n```')
+rich = dict(view, messages=[dict(id='a', role='user', text=raw), dict(id='b', role='assistant', text=reply)],
+            draft='\n'.join(['more'] * 30))
+pet.receive(rich)
+app.processEvents()
+history = chat.history
+text = history.toPlainText()
+assert raw in text and '已核实的发现\n1. memory.search\n重点 和 说明\n下一行' in text
+assert '• 甲\n• 乙\n1. 一\n2. 二' in text and 'if True:\n    print("**raw**")\n' in text
+assert '文档 示意图' in text and 'file:///' not in text and '<img src="https://example.invalid/photo.jpg">' in text
+doc = history.document()
+assert doc.find('已核实的发现').blockFormat().headingLevel() == 2
+assert doc.find('重点').charFormat().fontWeight() >= QFont.Bold and doc.find('说明').charFormat().fontItalic()
+assert doc.find('memory.search').charFormat().fontFixedPitch() and doc.find('print').charFormat().fontFixedPitch()
+formats = [f.toCharFormat() for f in doc.allFormats() if f.isCharFormat()]
+assert not any(f.isImageFormat() or f.isAnchor() or f.anchorHref() for f in formats)
+bar = history.verticalScrollBar()
+assert bar.value() == bar.maximum() > 0
+history.setTextCursor(doc.find('memory.search'))
+bar.setValue(0)
+pet.receive(dict(rich, draft='**完成**\n' + rich['draft']))
+app.processEvents()
+assert history.textCursor().selectedText() == 'memory.search' and bar.value() == 0
+assert 'Bond\n完成\nmore' in history.toPlainText()
+pet.receive(dict(rich, draft='结果 &#x202e; 已就绪'))
+assert '\u202e' not in history.toPlainText()
+pet.receive(view)
+chat.entry.insertPlainText('检查')
+QTest.keyClick(chat.entry, Qt.Key_Return)
+assert events[-1] == dict(type='send', text=files[0]['token'] + ' 检查', files=files), events[-1]
+assert not chat.send.isEnabled() and chat.entry.isReadOnly()
+pet.receive(dict(type='result', op='send', ok=False))
+assert chat.send.isEnabled() and chat.note.text()
+chat.send.click()
+pet.receive(dict(type='result', op='send', ok=True))
+assert not chat.entry.toPlainText() and not chat.files
+chat.stop.click()
+assert events[-1] == dict(type='cancel')
+pet.receive(dict(type='result', op='cancel', ok=True))
+pet.show_chat(1)
+details, choice, cancel = chat.task_details, chat.task_choice, chat.task_cancel
+assert 'repo · Task  执行中' in details.toPlainText() and choice.currentData() == 'task' and cancel.isEnabled()
+cancel.click()
+assert cancel.text() == '确认取消' and events[-1]['type'] != 'cancelTask'
+pet.show_chat(0)
+chat.entry.insertPlainText('检查文档')
+pet.show_chat(1)
+assert cancel.text() == '取消任务'
+cancel.click()
+cancel.click()
+assert events[-1] == dict(type='cancelTask', id='task') and not cancel.isEnabled()
+pet.receive(dict(type='result', op='cancelTask', ok=True))
+pet.receive(dict(view, tasks=[dict(id='task', title='Fix', status='cancelled', active=False, projects=[])]))
+assert '已取消' in details.toPlainText() and choice.isHidden() and cancel.isHidden()
+pet.receive(dict(view, tasks=[]))
+assert details.toPlainText() == '暂无任务' and choice.isHidden() and cancel.isHidden()
+pet.show_chat()
+
+
+def choose(select):
+    # Build real Qt menus. Only replace the blocking wait for a click.
+    class Menu(QMenu):
+        def exec(self, point):
+            return select(self)
+
+    with patch.object(module, 'QMenu', Menu):
+        pet.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Mouse, QPoint(), QPoint()))
+
+
+def progress(menu):
+    actions = [a for a in menu.actions() if not a.isSeparator()]
+    assert [a.text() for a in actions] == [
+        '快速对话', '任务进度', '打开 Bond', '记忆库', '小助手设置', '切换角色', '外观与互动', '位置', '隐藏 30 分钟', '关闭桌宠']
+    menus = [menu] + [a.menu() for a in actions if a.menu()]
+    assert len(menus) == 4
+    assert [a.text() for a in menus[-1].actions()] == ['固定位置', '重置位置']
+    for dark in (True, False):
+        if not dark:
+            pet.receive(dict(type='theme', theme='light'))
+        for field in (chat.entry, chat.history, chat.task_details):
+            p = field.palette()
+            assert (p.base().color().lightness() < p.text().color().lightness()) == dark
+        for item in menus:
+            item.ensurePolished()
+            p = item.palette()
+            assert (p.window().color().lightness() < p.windowText().color().lightness()) == dark
+            assert (p.highlight().color().lightness() < p.highlightedText().color().lightness()) == dark
+    return actions[1]
+
+
+def quick_chat(menu):
+    assert menu.styleSheet()
+    pet.receive(dict(type='theme'))
+    assert not menu.styleSheet()
+    return menu.actions()[0]
+
+
+choose(progress)
+assert chat.tabs.currentIndex() == 1
+choose(quick_chat)
+assert chat.tabs.currentIndex() == 0 and chat.entry.toPlainText() == '检查文档'
+pet.toggle()
+pet.receive(view)
+assert events[-1] == dict(type='panel', visible=False) and not chat.entry.toPlainText() and not chat.history.toPlainText()
+pet.receive(dict(setup, lang='en', motion=False, options=dict(size=96, locked=True, clickThrough=True)))
+assert pet.windowFlags() & Qt.WindowTransparentForInput and not pet.movie and pet.width() == 96
+assert pet.bubble.windowFlags() & Qt.WindowTransparentForInput and pet.reply.isHidden()
+pet.receive(dict(setup, lang='en'))
+assert not pet.windowFlags() & Qt.WindowTransparentForInput and pet.isVisible()
+pet.show_chat()
+assert [pet.chat.tabs.tabText(i) for i in range(pet.chat.tabs.count())] == ['Chat', 'Tasks']
+pet.receive(dict(view, tasks=[]))
+assert pet.chat.task_details.toPlainText() == 'No recent tasks'
+pet.open_main('library')
+assert events[-1] == dict(type='open', target='library')
+pet.close()
+QTest.qWait(50)
+print('Qt desktop pet smoke passed')

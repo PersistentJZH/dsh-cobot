@@ -1,7 +1,7 @@
 {
   "name": "dsh-memory-bond",
   "version": "1.5.2",
-  "description": "Model-guided local memory for standing agreements and on-demand recall in DeepSeek Harness",
+  "description": "File-based memory and a proactive personal assistant for DeepSeek Harness",
   "license": "MIT",
   "author": "PersistentJZH",
   "repository": {
@@ -13,6 +13,8 @@
     "deepseek-harness",
     "dsh-plugin",
     "memory",
+    "markdown",
+    "personal-assistant",
     "sqlite"
   ],
   "type": "module",
@@ -26,26 +28,30 @@
   },
   "files": [
     "dist/",
+    "avatars/",
+    "native/BondPet.m",
+    "native/BondChat.h",
+    "native/BondPet.py",
+    "skills/bond-avatar-creator/",
     "client/memory-icon.svg",
     "cordis.patch.yml",
     "README.md",
     "README.zh-CN.md",
+    "NOTICE.md",
     "CHANGELOG.md",
     "SECURITY.md",
     "src/",
+    "docs/media/readme/",
     "docs/architecture.zh-CN.md",
-    "docs/development/README*.md",
+    "docs/bond-context-optimization.zh-CN.md",
     "docs/benchmark.zh-CN.md",
-    "docs/benchmarks/repository-tasks.json",
-    "docs/media/memory-bond-demo-poster.jpg",
-    "docs/images/bond-memory-principle.drawio",
-    "docs/images/bond-memory-principle-{en,zh}.svg",
-    "scripts/benchmark-{tasks,scenarios,bond,example,conditions,scale}.mjs",
-    "locale/",
-    "native/embeddings/NOTICE.md"
+    "docs/benchmarks/bond-memory/public-input.json",
+    "docs/benchmarks/project-memory/public-input.json",
+    "docs/development/README*.md",
+    "locale/"
   ],
   "engines": {
-    "dsh": "^0.2.2-rc.3 || ^0.3.0-alpha.1",
+    "dsh": "^0.3.0-rc.4",
     "node": ">=22.18"
   },
   "dsh": {
@@ -58,7 +64,7 @@
         "@deepseek-ai/dsh-client-ui-chat",
         "@deepseek-ai/dsh-client-connection",
         "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-client-ui-workspace"
       ]
     }
@@ -66,43 +72,26 @@
   "scripts": {
     "prebuild": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\"",
     "build": "tsc -p tsconfig.json && node scripts/build-client.mjs",
+    "avatars:check": "node scripts/check-avatars.mjs",
     "test": "npm run build && node --disable-warning=ExperimentalWarning --test test/*.test.*",
     "verify:dsh": "node scripts/verify-dsh.mjs",
-    "benchmark:tasks": "node scripts/benchmark-tasks.mjs",
-    "benchmark:scale": "node --disable-warning=ExperimentalWarning scripts/benchmark-scale.mjs",
-    "verify:tasks": "node scripts/verify-dsh.mjs --tasks",
-    "prepack": "npm run build",
-    "verify:lineage": "node scripts/verify-lineage.cjs",
+    "verify:bond": "node scripts/verify-bond.mjs",
+    "prepack": "npm run build && node scripts/build-pet.mjs",
     "verify:web": "node scripts/ui-verification/verify.mjs web",
     "verify:desktop": "node scripts/ui-verification/verify.mjs desktop",
-    "verify:features": "node scripts/verify-dsh.mjs --features",
-    "verify:maintenance": "node scripts/verify-dsh.mjs --maintenance",
-    "verify:knowledge": "node scripts/verify-knowledge.cjs",
-    "verify:install": "node scripts/verify-dsh.mjs --install-smoke",
-    "verify:host-upgrade": "node scripts/verify-dsh.mjs --host-upgrade",
-    "verify:models": "npm run build && node scripts/verify-model-packages.mjs",
-    "publish:models": "node scripts/publish-models.mjs",
-    "verify:published-models": "node scripts/verify-published-models.mjs"
+    "verify:install": "node scripts/verify-dsh.mjs --install-smoke"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": "^0.2.2-rc.3 || ^0.3.0-alpha.1",
-    "@deepseek-ai/dsh-session": "^0.2.2-rc.3 || ^0.3.0-alpha.1",
-    "@deepseek-ai/dsh-session-store": "^0.2.3-alpha.4 || ^0.3.0-alpha.1"
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-session-store": "^0.3.0-rc.4"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/dsh-llm": {
-      "optional": true
-    },
-    "@deepseek-ai/dsh-session": {
-      "optional": true
-    },
     "@deepseek-ai/dsh-session-store": {
       "optional": true
+    },
+    "@deepseek-ai/dsh-llm": {
+      "optional": true
     }
-  },
-  "optionalDependencies": {
-    "dsh-memory-bond-model-en": "1.0.0",
-    "dsh-memory-bond-model-zh": "1.0.0"
   },
   "devDependencies": {
     "@types/node": "24.10.1",
@@ -113,10 +102,5 @@
   "publishConfig": {
     "registry": "https://registry.npmjs.org/",
     "access": "public"
-  },
-  "workspaces": [
-    "native/embeddings/en",
-    "native/embeddings/zh",
-    "native/embeddings/runtime"
-  ]
+  }
 }

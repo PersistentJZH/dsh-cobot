@@ -1,7 +1,8 @@
 node_modules/
 dist/
 *.tgz
-!/releases/dsh-memory-bond-1.0.0.tgz
+__pycache__/
+*.pyc
 
 # Local verification output
 /test/results/

@@ -1,0 +1,137 @@
+.mb-journal {
+  width: min(100%,1160px); margin-inline: auto; padding: 36px var(--mb-pad) 50px;
+  --mb-primary: var(--dsw-alias-accent, #2f60f5); --hue: var(--mb-blue);
+  --journal-bond: color-mix(in srgb, #168c7b 75%, var(--mb-text));
+  --journal-warn: color-mix(in srgb, #c4751a 72%, var(--mb-text));
+  font-variant-numeric: tabular-nums; container: journal / inline-size
+}
+.mb-journal [data-source=memory] { --hue: color-mix(in srgb, #746ee1 80%, var(--mb-text)) }
+.mb-journal [data-source=bond] { --hue: var(--journal-bond) }
+.mb-journal :is([data-warn=true],[data-status=partial]) { color: var(--journal-warn); --hue: var(--journal-warn) }
+.mb-journal [data-status=failed] { color: color-mix(in srgb,#d64340 80%,var(--mb-text)) }
+.mb-journal :is(ol,li) { list-style: none; margin: 0; padding: 0 }
+.mb .mb-journal h2 { font-size: 28px; letter-spacing: -.025em; line-height: 1.35; font-weight: 650 }
+.mb-journal .mb-switch-row { padding: 0; gap: 7px; font-size: 13px; color: var(--mb-muted); margin-left: auto }
+.mb .mb-journal-settings, .mb .mb-journal-links button {
+  border: 1px solid var(--mb-line); border-radius: 8px; padding: 7px 12px; background: none; gap: 7px
+}
+.mb .mb-journal-intro { margin-top: 8px; color: var(--mb-muted) }
+.mb-journal .mb-journal-help {
+  font-size: 13px; background: var(--mb-tint); padding: 12px 15px; border-radius: 10px;
+  margin: 12px 0; line-height: 1.8; color: var(--mb-muted)
+}
+.mb-journal-help strong { color: var(--mb-text) }
+.mb-journal-filters, .mb-journal-select, .mb-journal-footer, .mb-journal-top, .mb-journal-meta, .mb-journal-links {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap
+}
+.mb-journal-filters { margin: 24px 0 18px; font-size: 13px; color: var(--mb-muted) }
+.mb-journal-filters .mb-search { flex: 0 1 265px; margin: 0 0 0 auto; height: 38px }
+.mb-journal-select {
+  height: 38px; border: 1px solid var(--mb-line); border-radius: 8px; position: relative;
+  color: var(--mb-text); background: var(--mb-paper)
+}
+.mb-journal-select:focus-within { outline: 1px solid var(--mb-accent) }
+.mb-journal-select svg { position: absolute; left: 10px; color: var(--mb-muted); pointer-events: none }
+.mb-journal-select svg:last-child { right: 10px; left: auto; transform: rotate(90deg) }
+.mb .mb-journal-select select {
+  width: 100%; height: 100%; border: none; border-radius: 8px; outline: none; appearance: none;
+  background: var(--mb-paper); padding: 0 29px 0 33px; text-overflow: ellipsis
+}
+.mb .mb-journal-filters button { background: transparent; color: var(--mb-blue); padding-inline: 4px }
+.mb-journal-feed section h3 {
+  display: flex; align-items: baseline; gap: 9px; font-size: 13px; color: var(--mb-muted); font-weight: 430;
+  margin: 26px 0 8px; line-height: 24px
+}
+.mb-journal-feed h3 strong { color: var(--mb-text); font-size: 16px; font-weight: 610 }
+.mb-journal-feed ol { border-top: 1px solid var(--mb-line) }
+.mb button.mb-journal-entry {
+  display: grid; width: 100%; padding: 15px 4px; text-align: start; gap: 15px;
+  grid-template-columns: 48px 34px minmax(0,1fr) 120px 120px 16px; background: none;
+  border-radius: 0; border-bottom: 1px solid var(--mb-line); font-weight: 400; color: var(--mb-muted)
+}
+.mb .mb-journal-entry:enabled:hover { background: var(--mb-tint) }
+.mb-journal-entry strong { font-size: 15px; font-weight: 570; color: var(--mb-text) }
+.mb-journal-action { display: grid; gap: 2px }
+.mb-journal-node {
+  width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px;
+  color: var(--hue); background: color-mix(in srgb, var(--hue) 10%, var(--mb-paper))
+}
+.mb-journal-node .mb-avatar { width: 90%; height: 90% }
+.mb-journal-status, .mb-journal-meta > span, .mb-journal-pages, .mb-journal-footer > span {
+  display: flex; align-items: center; gap: 6px
+}
+.mb-journal-status { color: var(--journal-bond); font-size: 13px }
+.mb-journal-footer { margin-top: 16px; justify-content: space-between; color: var(--mb-muted); font-size: 12px }
+.mb .mb-journal-pages button { width: 30px; border: 1px solid var(--mb-line); padding-inline: 0; background: none }
+.mb-journal .mb-journal-empty { padding: 55px 0; color: var(--mb-muted); text-align: center }
+.mb .mb-journal-drawer {
+  width: min(460px,100%); max-width: 100%; height: 100dvh; max-height: 100dvh; padding: 0 clamp(14px,4vw,28px) 26px;
+  margin: 0 0 0 auto; background: var(--mb-paper); color: var(--mb-text); border: none; box-shadow: 0 10px 50px #10193627;
+  overflow: auto; overscroll-behavior: contain; user-select: text
+}
+.mb-journal-drawer::backdrop { background: #17192d3f }
+.mb-journal-top {
+  position: sticky; top: 0; z-index: 2; background: var(--mb-paper); justify-content: space-between;
+  border-bottom: 1px solid var(--mb-line); padding: 14px 0; margin-bottom: 24px; font-size: 16px
+}
+.mb .mb-journal-top button { font-size: 21px; line-height: 1; width: 32px; padding: 0; background: none }
+.mb-journal-meta { justify-content: space-between; gap: 6px; color: var(--journal-bond); font-weight: 500; font-size: 13px }
+.mb-journal-meta > span:first-child { color: var(--hue); font-weight: 570 }
+.mb-journal-meta span span { color: var(--mb-muted); font-weight: 400 }
+.mb .mb-journal-detail h3 { margin: 20px 0 5px; font-size: 21px; letter-spacing: -.3px }
+.mb-journal-detail strong { font-weight: 600 }
+.mb-journal-result {
+  margin: 18px 0 24px; padding: 15px 17px; color: var(--hue); font-size: 14px; line-height: 1.7;
+  background: color-mix(in srgb, var(--hue) 6%, var(--mb-paper)); border-radius: 10px
+}
+.mb-journal-result p { margin-top: 3px; color: var(--mb-text) }
+.mb-journal-links { justify-content: flex-end; margin-top: 26px }
+.mb .mb-journal-links button.mb-journal-link { color: var(--mb-blue); background: var(--mb-selection); border-color: transparent }
+.mb-journal .mb-journal-steps { margin-top: 12px }
+.mb-journal-steps li {
+  position: relative; display: grid; grid-template-columns: 10px 56px 1fr; gap: 9px; align-items: start;
+  font-size: 13.5px; line-height: 21px
+}
+.mb-journal-steps li:not(:last-child) { padding-bottom: 14px }
+.mb-journal-steps li::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--hue); margin: 7px 0 0 1px }
+.mb-journal-steps li:not(:last-child)::after { content: ""; position: absolute; top: 17px; bottom: -4px; left: 4px; width: 1px; background: var(--mb-line) }
+.mb-journal-steps time { font-size: 12px; color: var(--mb-muted) }
+.mb-journal-note {
+  display: flex; gap: 7px; border-top: 1px solid var(--mb-tint); margin-top: 17px; padding-top: 13px;
+  font-size: 12px; line-height: 1.6; color: var(--mb-muted)
+}
+.mb-journal-note svg { margin-top: 2px }
+@container journal (max-width: 850px) {
+  .mb-journal-filters .mb-search { flex: 1 0 100%; order: -1 }
+  .mb button.mb-journal-entry { grid-template-columns: 44px 34px minmax(0,1fr) 100px 16px; gap: 11px }
+  .mb-journal-owner { display: none }
+}
+@container journal (max-width: 600px) {
+  .mb .mb-journal h2 { font-size: 23px }
+  .mb .mb-journal-intro { font-size: 13px }
+  .mb-journal-filters { gap: 8px; margin-top: 18px }
+  .mb-journal-select { flex: 1 1 0 }
+  .mb-journal-select svg:first-child { display: none }
+  .mb .mb-journal-select select { padding: 0 19px 0 8px; font-size: 12px }
+  .mb-journal-select svg:last-child { right: 5px }
+  .mb-journal-filters > span { flex: 1 0 54% }
+  .mb-journal-feed section h3 { margin-top: 16px }
+  .mb button.mb-journal-entry { grid-template-columns: 30px minmax(0,1fr) auto; padding: 14px 0; gap: 4px 10px }
+  .mb-journal-node { width: 30px; height: 30px; grid-area: 1/1/3; align-self: start }
+  .mb-journal-action { display: contents }
+  .mb-journal-action strong { grid-area: 1/2; font-size: 14px }
+  .mb-journal-action > span { grid-area: 2/2/auto/-1 }
+  .mb-journal-entry time { grid-area: 1/3; align-self: start; justify-self: end; font-size: 12px }
+  .mb-journal-entry > svg { display: none }
+  .mb-journal-owner { display: block; grid-area: 3/2; font-size: 12px }
+  .mb-journal-status { grid-area: 3/3; justify-self: end; max-width: 102px; font-size: 12px }
+}
+@container journal (max-width: 430px) {
+  .mb-journal .mb-use-heading { width: 100% }
+  .mb .mb-journal .mb-switch-row { margin-left: 0; margin-right: auto }
+  .mb-journal-filters .mb-journal-select { flex-basis: 44% }
+  .mb-journal-filters > span { flex-basis: 38% }
+}
+@media (pointer: coarse) {
+  .mb .mb-journal button { min-height: 44px }
+}
