@@ -1,6 +1,6 @@
 export function loadMemoryClient(dictionaries, styles, createHub, createChat, createLibrary, createReceipts, registerAssignments,
   createMentions, hasFileMention, createAvatars, createCatalog, createComposer, createTimeline, createUsage, createActivity,
-  createDashboard, parseReviewDiff) {
+  createDashboard, parseReviewDiff, createSkills) {
   const section = 'dsh-memory-bond'
   window.__ModuleLoader__.load({
     id: section,
@@ -169,10 +169,11 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       request = { tab, destination, back: back ?? (() => layout.selectPanel(previous)) }
       layout.selectPanel(hubPanel)
     }
-    const Hub = createHub({ ...ui, avatars, createLibrary, createUsage, createActivity, createDashboard, call, openBond,
+    const Hub = createHub({ ...ui, avatars, createLibrary, createUsage, createActivity, createDashboard, createSkills, call, openBond,
       getRequest: () => request, consume: current => { if (request === current) request = undefined } })
     const openLibrary = target => openHub('manage', target)
-    const Receipt = createReceipts({ ...ui, call, openLibrary, openBond })
+    const openSkills = target => openHub('skills', target)
+    const Receipt = createReceipts({ ...ui, call, openLibrary, openSkills, openBond })
     registerAssignments({ ...ui, call, avatars })
     const Chat = createChat({ ...ui, avatars, Receipt, openHub, call, createMentions, hasFileMention, createComposer, createTimeline,
       parseReviewDiff })

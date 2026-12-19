@@ -16,6 +16,8 @@ test('Chat groups nearby replies, separates days and ignores background events f
     { role: 'user', at: at(17, 0, 10) },
     { role: 'activity', at: at(17, 0, 18) },
     { role: 'assistant', at: at(17, 0, 20) },
+    { role: 'notification', at: at(17, 0, 20), skill: {} },
+    { role: 'assistant', at: at(17, 0, 20) },
   ]
   const { rows, events } = timeline(messages, now)
   assert.deepEqual(events, [messages[6]])

@@ -5,6 +5,7 @@ import { contextSafety } from '../src/context-safety.ts'
 import { contextKind } from '../src/conversation-search.ts'
 import { digest } from '../src/domain.ts'
 import { registerContext } from '../src/index.ts'
+import { trackSkillCatalog } from '../src/learned-skills.ts'
 import { invoke } from '../src/memory-tools.ts'
 import { afterStepStart, messageText, movedContextKind, retiredHeartbeatKind, type Agent, type Host, type HostEvent,
   type Message, type SurfaceEdit } from '../src/host.ts'
@@ -414,4 +415,35 @@ test('a valid old project proof migrates without withdrawing the active task', t
   memory.files.forget('global', [source])
   safety.prepare(agent, true)
   assert.doesNotMatch(JSON.stringify(visible()), /current task/)
+})
+
+test('a standalone export outside Bond does not withdraw a chat after restart', t => {
+  const { safety, agent, add, visible } = fixture(t)
+  const name = 'bond-learned-exported'
+  add('user/message', { source: { kind: 'skill-catalog', entries: [{ name, description: 'Release' }] } })
+  add('tool/call', { name: 'skill', arguments: JSON.stringify({ name }) })
+  add('tool/result', { message: { content: content('Instructions from a workspace file.') } })
+  safety.prepare(agent, true)
+  assert.match(JSON.stringify(visible()), /Instructions from a workspace file/)
+})
+
+test('a skill catalog and loaded instructions are withdrawn on source revocation or feature disable', async t => {
+  for (const revoke of [true, false]) {
+    const { memory, add, agent, visible, denied, source, safety, request, scope } = fixture(t)
+    const name = 'bond-learned-release'
+    const description = 'Check release'
+    await memory.update({ skillsEnabled: true })
+    memory.skills.propose(scope, { name, description, body: 'Check the package.' }, source, false)
+    memory.skills.change(scope, { op: 'approve', name, version: memory.skills.list(scope)[0].version })
+    safety.prepare(agent, true)
+    const entry = { source: { kind: 'skill-catalog', entries: [{ name, description }] }, content: content(description) }
+    await trackSkillCatalog(memory, agent, [entry])
+    add('user/message', entry)
+    safety.check(request)
+    if (revoke) denied.add(source.sessionId)
+    else await memory.update({ skillsEnabled: false })
+    assert.throws(() => safety.check(request), /memory_context_changed/)
+    safety.prepare(agent, true)
+    assert.doesNotMatch(JSON.stringify(visible()), /Check release/)
+  }
 })

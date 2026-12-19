@@ -1,0 +1,53 @@
+.mb-skills {
+  flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin
+}
+.mb-skills-body { width: min(100%, 960px); margin-inline: auto; padding: 28px var(--mb-pad) 48px }
+.mb .mb-skills h2 { font-size: 28px; letter-spacing: -.025em; line-height: 1.35; font-weight: 650 }
+.mb-skills [data-memory=skill-scope] { max-width: min(100%, 390px); text-overflow: ellipsis }
+.mb-skills .mb-empty button { margin-top: 14px }
+.mb-skill-intro, .mb-skill-revision > p { color: var(--mb-muted) }
+.mb-skill-notice { color: var(--mb-blue); padding: 10px 0 }
+.mb-skill-group { margin-top: 25px }
+.mb-skill-group h3 { padding-bottom: 10px; border-bottom: 1px solid var(--mb-line) }
+.mb button.mb-skill-entry {
+  width: 100%; background: transparent; border-radius: 0; border-bottom: 1px solid var(--mb-line);
+  text-align: start; padding: 16px 4px; gap: 14px; font-size: 14px
+}
+.mb-skill-entry > span:first-of-type { flex: 1 }
+.mb-skill-entry > svg:first-child { color: var(--mb-blue) }
+.mb-skill-entry > svg:last-child { color: var(--mb-muted) }
+.mb-skill-entry strong { font-weight: 560 }
+.mb-skill-entry small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px }
+.mb-skill-tag, .mb-skill-count {
+  display: inline-block; padding: 2px 8px; border-radius: 6px; font-weight: 500; font-size: 12px;
+  background: var(--mb-tint); color: var(--mb-muted); white-space: nowrap
+}
+.mb-skill-tag[data-pending=true], .mb-skill-count { background: var(--mb-selection); color: var(--mb-blue) }
+.mb-skill-count { min-width: 18px; padding: 0 4px; font-size: 11px; border-radius: 9px }
+.mb-skill-detail { user-select: text }
+.mb-skill-detail > h3 { font-size: 18px; margin-top: 9px }
+.mb-skill-revision { margin-top: 16px }
+.mb .mb-skill-revision > p { margin-bottom: 15px }
+.mb-skill-revision .mb-prose { padding-bottom: 12px; font-size: 15px }
+.mb-skill-policy, .mb-skill-before, .mb-skill-history {
+  padding: 12px 16px; margin-block: 18px; border-radius: 10px; background: var(--mb-tint)
+}
+.mb-skill-policy label { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; font-weight: 500 }
+.mb-skill-policy label + small + label { margin-top: 14px }
+.mb-skill-policy input { accent-color: var(--mb-blue) }
+.mb-skill-detail > .mb-tools { gap: 10px }
+.mb-skill-detail > .mb-tools :is([data-memory=skill-dismiss],[data-memory=skill-remove]) { margin-inline-end: auto }
+.mb-skill-detail > [role=alert] { margin-top: 12px }
+.mb-skill-editor label { display: block; font-weight: 500; margin-top: 12px }
+.mb-skill-editor :is(input,textarea) {
+  display: block; width: 100%; padding: 10px; border: 1px solid var(--mb-line); border-radius: 8px;
+  margin-top: 6px; color: inherit; background: var(--mb-paper); font-weight: 400
+}
+.mb-skill-editor textarea { resize: vertical; height: clamp(180px, 32vh, 540px); font: 14px/1.65 ui-monospace, monospace }
+.mb-skill-editor label small { text-align: end }
+@container hub (max-width: 520px) {
+  .mb .mb-skills h2 { font-size: 24px }
+  .mb-skills-body { padding-block: 15px 30px }
+  .mb button.mb-skill-entry { gap: 8px }
+  .mb-skill-entry > svg:last-child { display: none }
+}

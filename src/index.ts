@@ -10,6 +10,7 @@ import {
   type Agent, type Host, type HostEvent, type Message, type Session,
 } from './host.ts'
 import { registerMemoryTools } from './memory-tools.ts'
+import { registerLearnedSkills, trackSkillCatalog } from './learned-skills.ts'
 import { hostModel, type Sdk } from './model.ts'
 import { instructions } from './prompts.ts'
 import { ProjectMemory } from './service.ts'
@@ -22,7 +23,7 @@ export const inject = ['agents', 'workingDirectory', 'tools', 'systemPrompt', 'l
 export function registerContext(ctx: Host, memory: ProjectMemory, sdk: Sdk, experiments: Experiments = {}) {
   const safety = contextSafety(memory, sdk)
   const admission = new WeakSet<Agent>()
-  const foreignTurn = new WeakSet<Agent>()
+  const { foreignTurn } = memory
   ctx.systemPrompt.section({
     name: 'bond-memory:instructions',
     order: 20,
@@ -93,20 +94,23 @@ export function registerContext(ctx: Host, memory: ProjectMemory, sdk: Sdk, expe
   ctx.on('agent/pre-step', async ({ agent, signal, step, messages, modelSelection }, next) => {
     if (!agent || signal?.aborted) return next()
     moves.delete(agent.session)
-    if (step === 1) foreignTurn.delete(agent)
-    const prepare = (input: Message[]) => {
+    const prepare = (input: Message[], first = false) => {
+      const previous = foreignTurn.has(agent)
+      if (first) foreignTurn.delete(agent)
       if (input.some(m => m.source?.principal !== undefined)) foreignTurn.add(agent)
       const foreign = foreignTurn.has(agent)
+      if (previous !== foreign) memory.skills.changed?.()
       const allowed = admission.has(agent) && !foreign
       safety.prepare(agent, allowed, modelSelection?.provider, foreign)
       return allowed
     }
-    const before = prepare(messages)
+    const before = prepare(messages, step === 1)
     refresh(agent, before, false)
     if (experiments.prune === true) pruneTools(memory, agent.session)
     const decision = await next()
     if (decision.kind !== 'enter' || signal?.aborted || (step === 1 && !decision.messages.length)) return decision
     const after = prepare(decision.messages)
+    await trackSkillCatalog(memory, agent, decision.messages)
     projectTools(memory, agent.session, experiments)
     const message = refresh(agent, after, true)
     return message ? { ...decision, messages: [message, ...decision.messages] } : decision
@@ -145,7 +149,9 @@ export function apply(ctx: Host, config: { experiments?: Experiments } = {}) {
   memory.bond = registerBond(ctx, memory, experiments)
   registerMemoryTools(memory)
   registerAvatarSkill(ctx)
+  registerLearnedSkills(ctx, memory)
   registerUI(ctx, memory, memory.bond, registerUsage(memory, experiments))
+  memory.mcp.sync()
   ctx.on('session/event', (session, event) => memory.capture(session, event))
   ctx.effect(() => () => memory.close())
   memory.pipeline.start()

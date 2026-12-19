@@ -1,6 +1,7 @@
 import { digest } from './domain.ts'
 import type { Agent, Host, Message } from './host.ts'
 import type { Experiments } from './bond-context.ts'
+import { learnedSkillFrame } from './learned-skills.ts'
 import { tokens } from './material.ts'
 import { instructions } from './prompts.ts'
 
@@ -41,9 +42,22 @@ export function report(value: Record<string, unknown> | undefined) {
 }
 
 const tools = new Set(['memory_read', 'memory_search', 'memory_note', 'conversation_search'])
-type Region = 'system' | 'tools' | 'memory' | 'retrieval' | 'checkpoint' | 'history'
+type Region = 'system' | 'tools' | 'memory' | 'retrieval' | 'checkpoint' | 'history' | 'skill'
 type Part = { region: Region; key: string; size: number }
 type Prefix = { at: number; route: string; parts: Part[] }
+
+// Only the rows actually sent to the model count. Shared catalog instructions
+// and other providers' rows are outside the learned skills estimate.
+function catalogTokens(text: string, entries: NonNullable<Message['source']>['entries']) {
+  if (!Array.isArray(entries) || !text.includes('bond-learned-')) return 0
+  const names = new Set(entries.map(entry => entry?.name))
+  let total = 0
+  for (const line of text.split('\n')) {
+    const name = /^- `(bond-learned-[a-z0-9-]+)`: /.exec(line)?.[1]
+    if (name && names.delete(name)) total += tokens(line + '\n')
+  }
+  return total
+}
 
 type Policy = { thresholdRatio?: number; retainTokens?: number; retainRatio?: number; headroomTokens?: number }
 type Engine = {
@@ -110,6 +124,7 @@ export function measure(request: StreamRequest, previous: Prefix | undefined, at
   const parts: Part[] = []
   const route = digest(JSON.stringify([request.provider, request.model, request.reasoningEffort]))
   const estimates = { prompt: 0, context: 0, retrieval: 0 }
+  const skills = { skillCatalog: 0, skillBody: 0, skillTools: 0 }
   const append = (region: Region, text: string) => {
     const size = tokens(text)
     parts.push({ region, key: digest(text), size })
@@ -120,24 +135,33 @@ export function measure(request: StreamRequest, previous: Prefix | undefined, at
     if (text.includes(instructions)) estimates.prompt += tokens(instructions)
   }
   if (request.system) system(request.system)
-  const pending = new Set<string>()
+  const pending = new Map<string, string>()
   for (const tool of request.tools ?? []) {
     const size = append('tools', JSON.stringify(tool))
     if (tools.has(tool.name)) estimates.prompt += size
+    if (tool.name === 'memory_skill') skills.skillTools += size
   }
   for (const message of request.messages) {
     const origin = message.source?.kind
     const call = message.toolCallId ?? message.source?.callId
-    const lookup = message.role === 'tool' && call && pending.delete(call)
+    const lookup = message.role === 'tool' && call && pending.get(call)
+    if (message.role === 'tool' && call) pending.delete(call)
     for (const block of message.content) {
       const text = block.type === 'text' ? block.text ?? '' : JSON.stringify(block)
       if (message.role === 'system' || origin === 'system-prompt') system(text)
       else if (origin === 'bond-memory-context') estimates.context += append('memory', text)
-      else if (lookup) estimates.retrieval += append('retrieval', text)
+      else if (lookup === 'memory_skill') skills.skillTools += append('skill', text)
+      else if (lookup && tools.has(lookup)) estimates.retrieval += append('retrieval', text)
+      else if (origin === 'skill-catalog' && message.role === 'user') {
+        skills.skillCatalog += catalogTokens(text, message.source?.entries)
+        append('skill', text)
+      } else if ((lookup === 'skill' && !message.isError || origin === 'skill-invocation' && message.role === 'user')
+        && learnedSkillFrame(text)) skills.skillBody += append('skill', text)
       else append(origin === 'compact-checkpoint' ? 'checkpoint' : 'history', text)
       if (message.role === 'assistant' && block.type === 'tool-call' && block.id) {
         pending.delete(block.id)
-        if (block.name && tools.has(block.name)) pending.add(block.id)
+        if (block.name && (tools.has(block.name) || block.name === 'memory_skill' || block.name === 'skill'))
+          pending.set(block.id, block.name)
       }
     }
   }
@@ -154,7 +178,7 @@ export function measure(request: StreamRequest, previous: Prefix | undefined, at
     else change = parts[i]?.region ?? previous.parts[i].region
   }
   return {
-    current, change, prefixTokens, estimates,
+    current, change, prefixTokens, estimates, skills,
     intervalMs: previous ? Math.max(0, at - previous.at) : 0,
   }
 }

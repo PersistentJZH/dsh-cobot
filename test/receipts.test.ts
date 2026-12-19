@@ -67,7 +67,7 @@ function fixture(t: TestContext) {
           source: { callId },
           toolCallId: callId,
           isError,
-          content: [{ type: 'text', text: JSON.stringify(output) }],
+          content: [{ type: 'text', text: event.data.name === 'skill' ? String(output) : JSON.stringify(output) }],
         },
       })
       result.surfaceOp = 'append'
@@ -92,6 +92,42 @@ function fixture(t: TestContext) {
   }
   return { memory, ws, scope, source, chat, denied, services, agents }
 }
+
+test('native skill receipts recheck the approved body and origin without recording a second load', async (t) => {
+  const { memory, scope, source, chat, denied, ws } = fixture(t)
+  await memory.update({ skillsEnabled: true })
+  const name = 'bond-learned-release'
+  const body = 'PRIVATE instructions'
+  const rendered = ['<skill_content name="' + name + '">', '<skill_resources>',
+    'Resources for this skill are managed by provider "dsh-memory-bond-learned".',
+    'Load referenced resources only as needed.', '</skill_resources>', '',
+    '<skill_instructions>', body, '</skill_instructions>', '</skill_content>'].join('\n')
+  const { begin, end, read, call } = chat('owner')
+  memory.skills.propose(scope, { name, description: 'PRIVATE description', body }, source, false)
+  const load = (text = rendered, failed = false) => call('skill', { name }, text, failed)
+  begin()
+  load()
+  load()
+  const reply = end()
+  assert.deepEqual(await read(reply), {})
+  memory.skills.change(scope, { name, op: 'approve', version: memory.skills.list(scope)[0].version })
+  begin()
+  load(rendered, true)
+  load(rendered.replace('dsh-memory-bond-learned', 'another-provider'))
+  load(rendered.replace(body, 'stale body'))
+  const invalid = end()
+  const actual = await read(reply, invalid)
+  assert.deepEqual(actual, { [reply]: [{
+    scopeId: scope, scope: 'project', workspaceId: ws.id, workspacePath: ws.path, project: ws.title,
+    kind: 'skill', entry: name, read: true,
+  }] })
+  assert.equal(memory.skills.list(scope)[0].uses, 0)
+  denied.add(source.sessionId)
+  assert.deepEqual(await read(reply), {})
+  denied.clear()
+  memory.files.forget(scope, [source])
+  assert.deepEqual(await read(reply), {})
+})
 
 test('active lookups are scoped to the final reply, deduplicated and leave read counts unchanged', async (t) => {
   const { memory, scope, source, chat, ws } = fixture(t)

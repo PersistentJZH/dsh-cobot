@@ -322,6 +322,9 @@ test('the turn tail includes explicit writes and batches memory tools per sessio
   }
   tail('bond_task')
   assert.equal(load, undefined)
+  tail('skill')
+  assert.equal(typeof load, 'function')
+  load = undefined
   tail('memory_note')
   assert.equal(typeof load, 'function')
   tail('memory_search')
@@ -356,6 +359,63 @@ test('note lookups count as reads in both the receipt title and source list', ()
   assert.match(text, /lookupMany2 · receiptCorrected/)
   assert.match(text, /readBody.*searchHit.*receiptCorrected/)
   assert.doesNotMatch(text, /receiptSaved/)
+})
+
+test('a loaded skill opens the approved version after rechecking the receipt', async () => {
+  const skill = { scope: 'project', scopeId: 'p', kind: 'skill', entry: 'bond-learned-test', read: true }
+  const data = [skill, { scopeId: 'global', kind: 'note', entry: 'notes/a.md', read: true }]
+  let open
+  const targets = []
+  const Receipt = createReceipts({
+    ctx: { slots: { inject() {} } },
+    React: { useState: initial => [initial === '' ? 'opened' : initial, () => {}] },
+    h: (_, props, ...children) => {
+      if (props?.key === skill.entry) open = props.onClick
+      return children.flat().filter(Boolean).join(' ')
+    },
+    useView: () => ({ data }),
+    t: (key, args) => key + (args?.count || ''),
+    call: async () => ({ receipts: { 3: data } }),
+    openSkills: target => targets.push(target),
+  })
+  const text = Receipt({ sessionId: 'A', seq: 3 })
+  assert.match(text, /skillLoadedOne1 · lookupOne1/)
+  assert.match(text, /bond-learned-test.*receiptSkill/)
+  await open()
+  assert.equal(targets[0].entry, skill.entry)
+  assert.equal(targets[0].sessionId, 'A')
+  assert.equal(targets[0].proposal, false)
+  data.shift()
+  await open()
+  assert.equal(targets.length, 1)
+})
+
+test('skill review rechecks workspace, session, scope, read-only access and the feature switch', async t => {
+  const { ctx, services, ws, call, memory } = example(t)
+  const sessionId = 'owner'
+  ctx.agents = new Map([[sessionId, { session: { id: sessionId, header: { cwd: ws.path } } }]])
+  ctx.workingDirectory = { get: session => session.header.cwd }
+  const target = { workspaceId: ws.id, path: ws.path }
+  const scope = memory.project(ws.path).id
+  const name = 'bond-learned-release'
+  await call('configure', { setting: 'skillsEnabled', value: true })
+  memory.skills.propose(scope, { name, description: 'Release', body: 'Run checks.' },
+    { sessionId, start: 1, end: 4, time: 7, origin: 'user' }, false)
+  const { items: [draft] } = await call('skills', { op: 'list', sessionId })
+  const approve = { ...target, op: 'approve', scope, name, version: draft.version }
+  assert.equal((await call('skills', { op: 'counts' })).total, 1)
+  await assert.rejects(call('skills', { ...approve, scope: 'global' }))
+  services.remoteAccess = { allows: grant => grant.kind !== 'workspace' }
+  assert.equal((await call('skills', { op: 'counts' })).total, 0)
+  await assert.rejects(call('skills', { op: 'list', sessionId }))
+  await assert.rejects(call('skills', approve))
+  delete services.remoteAccess
+  services.sandboxPolicy = { resolve: () => ({ mode: 'read-only' }) }
+  await assert.rejects(call('skills', approve))
+  delete services.sandboxPolicy
+  assert.ok((await call('skills', approve)).items[0].active)
+  await call('configure', { setting: 'skillsEnabled', value: false })
+  assert.deepEqual((await call('skills', { ...target, op: 'list' })).items, [])
 })
 
 test('model routes require explicit cross-provider consent and never return adapter options', async (t) => {

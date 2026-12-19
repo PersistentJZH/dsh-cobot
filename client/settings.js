@@ -24,6 +24,7 @@ export function createHub(ui) {
     folder: 'M2.5 6a2 2 0 0 1 2-2H9l2.5 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2Z',
     moon: 'M20.9 13.35a9 9 0 1 1-10.25-10.25 9 9 0 0 0 10.25 10.25Z',
     apps: 'M8 7V3m8 4V3M5 7h14M7 7v5a5 5 0 0 0 10 0V7m-5 10v4',
+    mcp: 'M4 3h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm0 11h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1Zm3-7.5h.5M7 17.5h.5',
     feishu: 'M3 10 21 3l-7 18-4-7-7-4Zm7 4L21 3',
     github: 'M7 8v8M4.5 5.5a2.5 2.5 0 1 0 5 0 2.5 2.5 0 0 0-5 0Zm0 13a2.5 2.5 0 1 0 5 0 2.5 2.5 0 0 0-5 0Zm10 0a2.5 2.5 0 1 0 5 0 2.5 2.5 0 0 0-5 0Zm2.5-2.5V9a3 3 0 0 0-3-3h-2m2-2-2 2 2 2',
     next: 'm9 6 6 6-6 6',
@@ -212,6 +213,10 @@ export function createHub(ui) {
             onClick: () => enable(false) }, t('disableBond'))),
         bondEnabled && showChat && h('button', { type: 'button', onClick: openBond, 'data-memory': 'open-chat' }, t('goChat')),
         active && h(ActivitySetting, { disabled })),
+      h(Section, { title: t('skills.title') },
+        h(Toggle, { name: 'skillsEnabled', checked: settings.skillsEnabled, disabled: disabled || !enabled,
+          hint: t(enabled ? 'skills.enabledHint' : 'skills.memoryOff'),
+          onChange: value => save({ setting: 'skillsEnabled', value }) })),
       bondEnabled && h(Section, { title: t('prefs.notifications') },
         h('div', { className: 'mb-quiet-hours' },
           h('button', { type: 'button', 'data-memory': 'quiet', 'aria-expanded': expanded, onClick: () => expand(!expanded) },
@@ -260,10 +265,65 @@ export function createHub(ui) {
       h('small', { className: 'mb-connector-note' }, t('connectors.note')))
   }
 
+  function McpConfig({ config, name }) {
+    const [result, mark] = useState()
+    const [open, show] = useState(false)
+    React.useEffect(() => {
+      if (!result) return
+      const timer = setTimeout(() => mark(null), 3000)
+      return () => clearTimeout(timer)
+    }, [result])
+    async function copy() {
+      try {
+        await navigator.clipboard.writeText(config)
+        mark('copied')
+      } catch {
+        mark('mcp.manualCopy')
+      }
+    }
+    return h('div', { className: 'mb-mcp-config' },
+      h('button', { type: 'button', 'data-memory': 'mcp-copy', onClick: copy,
+        'aria-label': t('mcp.copy') + ' · ' + name }, t('mcp.copy')),
+      h('button', { type: 'button', 'data-memory': 'mcp-show', className: 'mb-quiet', 'aria-expanded': open,
+        onClick: () => show(!open) }, t(open ? 'mcp.hide' : 'mcp.show')),
+      result && h('small', { role: 'status' }, t(result)),
+      open && h('pre', { tabIndex: 0, dir: 'ltr' }, config))
+  }
+
+  function Mcp({ settings, save, disabled, navigate }) {
+    const { data, error } = useView('mcp', {}, 15000)
+    if (!data) return error ? h(Problem, { error }) : h('small', { role: 'status' }, t('loading'))
+    const locked = disabled || data.readOnly
+    const enabled = settings.enabled && settings.mcpEnabled && data.enabled
+    const state = !enabled ? 'off' : data.ready ? 'ready' : 'unavailable'
+    return h('section', { className: 'mb-mcp' },
+      !settings.enabled && h(Notice, { navigate }, t('mcp.memoryOff')),
+      h(Toggle, { name: 'mcpEnabled', checked: settings.mcpEnabled, hint: t('mcp.' + state),
+        disabled: locked || (!settings.enabled && !settings.mcpEnabled),
+        onChange: value => save({ setting: 'mcpEnabled', value }) }),
+      h(Section, { title: t('mcp.targets'), note: t('mcp.hint') },
+        h('div', { className: 'mb-workspaces' }, data.targets.map(row => {
+          const { workspaceId, available, granted, config } = row
+          const personal = workspaceId === undefined
+          const label = personal ? t('personalMemory') : row.title || row.path || workspaceId
+          const name = !personal && row.title && row.path ? label + ' · ' + row.path : label
+          const status = !available ? 'unavailableScope' : !granted ? 'denied' :
+            enabled && data.ready && config ? 'granted' : 'paused'
+          return h('div', { key: JSON.stringify([workspaceId, row.path]), className: 'mb-mcp-target' },
+            h(Toggle, { name: 'mcp-access', label, ariaLabel: t('mcp.allow') + ' · ' + name, checked: granted,
+              hint: [!personal && row.title && row.path, t('mcp.' + status)].filter(Boolean).join(' · '),
+              disabled: locked || (!granted && (!enabled || !available || (!personal && !row.path))),
+              onChange: value => save({ setting: 'mcpAccess', value,
+                ...(!personal && { workspaceId, ...(value && { path: row.path }) }) }) }),
+            status === 'granted' && !disabled && h(McpConfig, { name, config }))
+        }))))
+  }
+
   const tabs = {
     general: ['prefs.general', 'prefs.generalHint'],
     workspaces: ['prefs.workspaces', 'prefs.workspacesHint'],
     apps: ['prefs.apps', 'connectors.summary'],
+    mcp: ['prefs.mcp', 'mcp.summary'],
     models: ['modelsAndLimits', 'prefs.modelsHint'],
     appearance: ['appearance', 'prefs.appearanceHint'],
   }
@@ -305,6 +365,7 @@ export function createHub(ui) {
         tab === 'workspaces' && active && h(Workspaces, { ...controls, run, sessionId, navigate }),
         tab === 'apps' && active && (bondEnabled ? !settings.readOnly && h(Connectors, { disabled }) :
           h(Notice, { navigate }, t('prefs.enableApps'))),
+        tab === 'mcp' && active && h(Mcp, { ...controls, navigate }),
         visited.models && h('div', { hidden: tab !== 'models', className: 'mb-model-settings' },
           !enabled && !bondEnabled && h(Notice, { navigate }, t('enableForModels')),
           enabled && h(Section, { title: t('models') },

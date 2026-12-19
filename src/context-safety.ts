@@ -3,19 +3,20 @@ import { contextKind } from './conversation-search.ts'
 import { digest } from './domain.ts'
 import { overlaps, type Source } from './files.ts'
 import { messageText, retiredHeartbeat, type Agent, type Session } from './host.ts'
+import { learnedSkillFrame } from './learned-skills.ts'
 import type { Sdk } from './model.ts'
 import type { ProjectMemory } from './service.ts'
 import type { StreamRequest } from './usage-metrics.ts'
 
 // Persist only permissions and coordinates. A model can repeat a fact anywhere
 // after reading it, so a checkpoint inherits the union of these dependencies.
-type Grant = { scope: string; taskOnly: boolean; version: string; sources: Source[]; publication?: string }
+type Grant = { scope: string; taskOnly: boolean; skill?: boolean; version: string; sources: Source[]; publication?: string }
 type Proof = { createdAt: number; provider?: string; background?: boolean; grants: Grant[] }
 const key = (reader: string) => 'contextProof:' + reader
 const withdrawn = 'bond-withdrawn'
-const reads = new Set(['memory_read', 'memory_search', 'conversation_search'])
+const reads = new Set(['memory_read', 'memory_search', 'conversation_search', 'memory_skill'])
 
-function unverified(session: Session) {
+function unverified(memory: ProjectMemory, session: Session) {
   // Older sessions predate these proofs. Follow durable checkpoint citations
   // even after a restart. Stop at a previous withdrawal, never open raw logs
   // for sessions other than the current reader.
@@ -33,11 +34,19 @@ function unverified(session: Session) {
     if (event.type === 'user/message') {
       const kind = event.data.source?.kind
       if (kind === contextKind) return true
+      if (kind === 'skill-invocation' && learnedSkillFrame(messageText(event.data))) return true
+      if (kind === 'skill-catalog' && event.data.source?.entries?.some(e =>
+        e.name.startsWith('bond-learned-') && memory.skills.hasApproval(e.name))) return true
       if (kind === withdrawn || kind === 'bond-revoked') continue
       if (kind === 'compact-checkpoint' && !event.sourceEventSeqs?.length) return true
     }
+    if (event.type === 'tool/result' && learnedSkillFrame(messageText(event.data.message))) return true
     if (event.type === 'tool/call') {
-      if (reads.has(event.data.name ?? '')) return true
+      if (event.data.name === 'memory_skill') {
+        try {
+          if (JSON.parse(event.data.arguments ?? '').action === 'list') return true
+        } catch { return true }
+      } else if (reads.has(event.data.name ?? '')) return true
       if (event.data.name === 'bond_task') {
         try {
           if (['status', 'resume'].includes(JSON.parse(event.data.arguments ?? '').action)) return true
@@ -130,7 +139,10 @@ export function contextSafety(memory: ProjectMemory, sdk: Sdk) {
   const checked = new WeakSet<Session>()
   // A fresh proof cannot bless earlier material. If the epoch changed while a
   // tool ran, retain the old proof until the surface has actually been retired.
-  memory.trackSources = (reader, scope, sources, taskOnly = false, background = false, published) => {
+  memory.trackSkills = (reader, scope, sources) => track(reader, scope, sources, false, false, undefined, true)
+  memory.trackSources = track
+  function track(reader: string, scope: string, sources: Source[], taskOnly = false, background = false,
+    published?: Source[], skill = false) {
     const agent = ctx.agents.get(reader)
     if (!agent || !memory.permissions(agent)) throw Error('access_changed')
     const provider = route.get(agent) ?? agent.model?.current()?.provider
@@ -139,10 +151,10 @@ export function contextSafety(memory: ProjectMemory, sdk: Sdk) {
       const proof: Proof = old ?? { createdAt: agent.session.header.createdAt, provider, grants: [] }
       const before = JSON.stringify(old)
       if (background) proof.background = true
-      let grant = proof.grants.find(item => item.scope === scope && item.taskOnly === taskOnly)
+      let grant = proof.grants.find(item => item.scope === scope && item.taskOnly === taskOnly && !!item.skill === skill)
       const version = memory.files.privacyVersion(scope, grant?.version)
       if (!version || proof.createdAt !== agent.session.header.createdAt) throw Error('access_changed')
-      if (!grant) proof.grants.push(grant = { scope, version, taskOnly, sources: [] })
+      if (!grant) proof.grants.push(grant = { scope, version, taskOnly, ...(skill && { skill }), sources: [] })
       else grant.version = version
       const inherited = memory.files.inherited(scope)
       const blocked = (s: Source) => inherited.some(r => overlaps(r, s))
@@ -176,13 +188,16 @@ export function contextSafety(memory: ProjectMemory, sdk: Sdk) {
     const current = memory.scope(agent)
     const bond = memory.bond?.isBond(agent.id)
     const access = memory.bond?.contextAccess?.()
-    return proof.grants.every(({ scope, version, taskOnly, sources, publication: hash }) => {
+    return proof.grants.every(({ scope, version, taskOnly, skill, sources, publication: hash }) => {
+      if (skill && !memory.settings().skillsEnabled) return false
       if (!version || !memory.files.privacyVersion(scope, version)) return false
       if (taskOnly ? !bond || !memory.settings().bondEnabled : !current || !memory.active(scope)) return false
       if (scope !== 'global' && scope !== current &&
         !(bond && memory.bond!.roots().some(root => !connectorOrigin(root) && memory.projects.boundId(root) === scope))) return false
       const inherited = memory.files.inherited(scope)
       const allowed = (source: Source) => !inherited.some(r => overlaps(r, source)) &&
+        (!skill || !source.project || scope === source.project ||
+          (memory.active(source.project) && memory.files.observedRanges(source.project)?.every(r => !overlaps(r, source)))) &&
         memory.sourceAllowed(source, access) && (!taskOnly || memory.bond?.evidenceAllowed(source.sessionId, scope))
       if (!sources.every(allowed)) return false
       if (!hash) return true
@@ -194,7 +209,7 @@ export function contextSafety(memory: ProjectMemory, sdk: Sdk) {
     if (provider) route.set(agent, provider)
     const proof = read(agent.id)
     const invalid = proof ? !valid(agent, proof, provider) || foreign || (!admitted && proof.background)
-      : !checked.has(agent.session) && unverified(agent.session)
+      : !checked.has(agent.session) && unverified(memory, agent.session)
     if (invalid) {
       clear(agent.session, sdk)
       state.write(() => {
@@ -229,7 +244,7 @@ export function contextSafety(memory: ProjectMemory, sdk: Sdk) {
         state.get<string[]>('bondGranted', []).some(root => !roots.includes(root))) throw Error('workspace_access_changed')
     }
     if (!proof) {
-      if (background.length || (!checked.has(agent.session) && unverified(agent.session)))
+      if (background.length || (!checked.has(agent.session) && unverified(memory, agent.session)))
         throw Error('memory_context_unverified')
       return confirm
     }

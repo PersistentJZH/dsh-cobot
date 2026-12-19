@@ -104,8 +104,11 @@
 .mb-command [role=option] small { margin: 0 0 0 auto; max-width: 45%; font-size: 12px }
 .mb-command p { padding: 12px 18px }
 .mb-command-keys { text-align: end; padding: 10px 18px; color: var(--mb-muted); font-size: 12px; border-top: 1px solid var(--mb-line) }
+@container hub (max-width: 1120px) {
+  .mb-hub-title [data-memory=search-all] :is(span, kbd) { display: none }
+}
 @container hub (max-width: 990px) {
-  .mb-hub-title [data-memory=search-all] :is(span, kbd), .mb-stat .mb-spark { display: none }
+  .mb-stat .mb-spark { display: none }
   .mb-stat:has(.mb-spark) .mb-stat-value { padding-right: 0 }
   .mb-hub-title { gap: 7px; padding-inline: max(16px, var(--dsh-frame-leading-clearance, 0px)) 16px }
   .mb-hub-title h1 { font-size: 17px }
@@ -114,9 +117,12 @@
   .mb-home-body .mb-home-row { gap: 10px }
   .mb-stat-heading { gap: 6px; font-size: 14px }
 }
-@container hub (max-width: 850px) {
-  .mb-hub-modes button svg, .mb-stat-heading > svg, .mb-home-row > svg:last-child { display: none }
+@container hub (max-width: 940px) {
+  .mb-hub-modes button svg { display: none }
   .mb-hub-title button { font-size: 13px }
+}
+@container hub (max-width: 850px) {
+  .mb-stat-heading > svg, .mb-home-row > svg:last-child { display: none }
   .mb-stats { grid-template-columns: repeat(3, 1fr) }
   .mb-stat-heading { flex-wrap: wrap }
   .mb-home-body { padding-inline: 20px }
@@ -155,8 +161,10 @@
   .mb-home-row time { width: 37px; min-width: 0; font-size: 11px }
   .mb-home-row .mb-stat-icon { width: 29px; height: 29px }
 }
-@container hub (max-width: 370px) {
+@container hub (max-width: 520px) {
   .mb-hub-modes button svg { display: block }
   .mb-hub-modes button span { display: none }
+}
+@container hub (max-width: 370px) {
   .mb-hub-title h1 svg { display: none }
 }

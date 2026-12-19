@@ -1,6 +1,6 @@
 // Receipts are derived from completed tool calls. They never log assistant
 // reasoning, automatic context, or another copy of the retrieved text.
-export function createReceipts({ ctx, React, h, section, t, date, Mark, call, useView, openLibrary, openBond }) {
+export function createReceipts({ ctx, React, h, section, t, date, Mark, call, useView, openLibrary, openSkills, openBond }) {
   const pending = new Map()
   // DSH mounts a page of historical replies together. Resolve them in one
   // request per session, and release the batch immediately after dispatch.
@@ -34,8 +34,10 @@ export function createReceipts({ ctx, React, h, section, t, date, Mark, call, us
 
   function labelFor(items) {
     const writes = items.filter(item => item.action)
-    const count = items.length - writes.length
+    const skills = items.filter(item => item.kind === 'skill').length
+    const count = items.length - writes.length - skills
     const labels = new Set()
+    if (skills) labels.add(t(skills === 1 ? 'skillLoadedOne' : 'skillLoadedMany', { count: skills }))
     if (count) labels.add(t(count === 1 ? 'lookupOne' : 'lookupMany', { count }))
     for (const note of writes) labels.add(writeLabel(note))
     return [...labels].join(' · ')
@@ -64,8 +66,10 @@ export function createReceipts({ ctx, React, h, section, t, date, Mark, call, us
           return
         }
         const { entry, scopeId, workspaceId, workspacePath } = current
-        openLibrary({ entry, kind: current.kind, scopeId, workspaceId, workspacePath,
-          sessionId: current.scope === 'project' && !workspaceId ? sessionId : undefined })
+        const target = { entry, kind: current.kind, scopeId, workspaceId, workspacePath,
+          sessionId: current.scope === 'project' && !workspaceId ? sessionId : undefined }
+        if (current.kind === 'skill') return openSkills({ ...target, proposal: false })
+        openLibrary(target)
       } catch { fail(true) }
     }
 
@@ -77,9 +81,9 @@ export function createReceipts({ ctx, React, h, section, t, date, Mark, call, us
     function link(item) {
       if (item.kind === 'privacy') return h('small', { key: item.kind },
         writeLabel(item), item.state === 'rebuild_pending' && ' · ' + t('receiptRebuild'))
-      const label = item.kind === 'summary' ? t('summary') : item.title || (item.kind === 'note' && t('note')) ||
+      const label = item.kind === 'skill' ? item.entry : item.kind === 'summary' ? t('summary') : item.title || (item.kind === 'note' && t('note')) ||
         t(item.kind === 'session' ? 'session' : 'originalChat') + ' · ' + date(item.time)
-      const action = item.action ? writeLabel(item) : t(item.read ? 'readBody' : 'searchHit')
+      const action = item.kind === 'skill' ? t('receiptSkill') : item.action ? writeLabel(item) : t(item.read ? 'readBody' : 'searchHit')
       return h('button', { key: item.entry || item.sessionId, type: 'button',
         'data-memory': 'receipt-source', onClick: () => open(item) },
         h('span', null, label), h('small', null, action, ' ↗'))
@@ -100,7 +104,7 @@ export function createReceipts({ ctx, React, h, section, t, date, Mark, call, us
   function Tail({ sessionId, seq, turn }) {
     if (!turn.end || seq >= turn.end.seq || !Number.isSafeInteger(seq)) return null
     const requested = turn.steps.some(step => step.data.get('assistant-step')?.blocks.some(block =>
-      block.kind === 'tool-call' && ['memory_read', 'memory_search', 'conversation_search', 'memory_note', 'run_code'].includes(block.name)))
+      block.kind === 'tool-call' && ['memory_read', 'memory_search', 'conversation_search', 'memory_note', 'run_code', 'skill'].includes(block.name)))
     return requested ? h(Receipt, { key: sessionId + '/' + seq, sessionId, seq }) : null
   }
   const name = 'conversation.chat.turnTail'

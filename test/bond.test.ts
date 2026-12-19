@@ -2774,3 +2774,133 @@ test('quiet hours postpone results, a failed flush retries once, and revoked rep
   assert.equal((await call('status')).notification, undefined)
   assert.equal(root.id, (await call('status')).sessionId)
 })
+
+async function skillFixture(t: TestContext) {
+  const { memory: host, root, log, workspaces } = fixture(t)
+  const memory = new ProjectMemory(host.ctx, tempDirectory('bond-skills-'), async () => assert.fail('no model call'))
+  t.after(() => memory.close())
+  const get = installSessionStore(memory.state, memory)
+  const denied = new Set<string>()
+  const services = memory.ctx.get
+  memory.ctx.get = name => name === 'remoteAccess'
+    ? { allows: ({ id }) => !denied.has(id) } : services(name)
+  // DSH exposes path and title via getters on the workspace prototype.
+  const { path, id } = workspaces[0]
+  workspaces[0] = Object.create({ get path() { return path }, get title() { return 'App' } }, { id: { value: id } })
+  const scope = memory.project(path)!.id
+  memory.state.set('bondSession', root.id)
+  memory.state.set('bondLanguage', 'zh')
+  await memory.update({ skillsEnabled: true, workspaces: [id], quietStart: '00:00', quietEnd: '00:00' })
+  const bond = memory.bond = registerBond(memory.ctx, memory)
+  const call = (op: string, args = {}) => bond.call({ op, ...args }, new AbortController().signal) as Promise<any>
+  const name = 'bond-learned-release-check'
+  const propose = (sessionId: string, automatic = true) => memory.skills.propose(scope,
+    { name: automatic ? name : name + '-manual', description: 'Check release', body: 'Private instructions' },
+    { sessionId, origin: 'user', start: 0, end: 5, time: 123, provider: 'local' }, automatic)
+  return { memory, bond, call, log, scope, name, propose, path, denied, sessions: get('sessions') }
+}
+
+test('Bond delays skill reminders until after quiet hours and only delivers a draft once across retries', async t => {
+  const { memory, bond, call, log, scope, name, propose, path, sessions } = await skillFixture(t)
+  propose('manual', false)
+  propose('first')
+  await bond.changed()
+  assert.equal((await call('view')).skillSuggestions, undefined)
+  assert.equal(log.length, 0)
+  const now = new Date()
+  const hour = (delta: number) => String((now.getHours() + delta + 24) % 24).padStart(2, '0') + ':00'
+  await memory.update({ quietStart: hour(-1), quietEnd: hour(2) })
+  propose('second')
+  await bond.changed()
+  const pending = await call('view')
+  assert.equal(pending.skillSuggestions.length, 1)
+  assert.deepEqual(pending.tasks, [])
+  assert.deepEqual(pending.messages, [])
+  assert.equal(log.length, 0)
+  assert.equal(bond.status().reminder, undefined)
+  sessions.flush = async () => false
+  await memory.update({ quietEnd: hour(-1) })
+  assert.equal(log.length, 1)
+  assert.deepEqual((await call('view')).messages, [])
+  assert.equal(bond.status().reminder, undefined)
+  sessions.flush = async () => true
+  await bond.changed()
+  const delivered = await call('view', { cursor: pending.cursor })
+  const [card] = delivered.skillSuggestions
+  assert.equal(card.workspaceTitle, 'App')
+  assert.equal(card.name, name)
+  assert.equal(delivered.messages.length, 1)
+  assert.deepEqual(delivered.messages[0].skill, card)
+  assert.match((await call('status')).preview.text, /Check release/)
+  const at = bond.status().latest
+  assert.deepEqual(bond.status().reminder, { kind: 'skill', at })
+  assert.equal(bond.status().activeCount, 0)
+  assert.deepEqual(log[0].data, { keys: ['skill/' + card.id], text: '', workspaces: [] })
+  await memory.update({ skillsEnabled: false })
+  const disabled = await call('view', { cursor: delivered.cursor })
+  assert.equal(disabled.reset, true)
+  assert.deepEqual(disabled.messages, [])
+  assert.equal(disabled.skillSuggestions, undefined)
+  assert.equal(bond.status().reminder, undefined)
+  await memory.update({ skillsEnabled: true })
+  await bond.changed()
+  assert.equal(log.length, 1)
+  assert.equal(bond.status().latest, at)
+  const action = { id: card.id, version: card.version, action: 'review' }
+  assert.deepEqual((await call('skillSuggestion', action)).destination,
+    { workspaceId: 'A', workspacePath: path, scopeId: scope, entry: name, version: card.version, proposal: true })
+  await call('skillSuggestion', { ...action, action: 'dismiss' })
+  assert.deepEqual((await call('view')).messages, [])
+  assert.equal((await call('view')).skillSuggestions, undefined)
+  assert.equal((await call('status')).preview, undefined)
+  assert.equal(memory.skills.list(scope).length, 1)
+  propose('third')
+  propose('fourth')
+  await bond.changed()
+  await assert.rejects(call('skillSuggestion', { ...action, action: 'dismiss' }), /conflict/)
+  const [next] = (await call('view')).skillSuggestions
+  assert.notEqual(next.id, card.id)
+  assert.equal(log.length, 2)
+  memory.skills.change(scope, { op: 'approve', name, version: next.version })
+  assert.equal((await call('view')).skillSuggestions, undefined)
+  assert.equal(bond.status().reminder, undefined)
+})
+
+test('Bond rechecks skill sources and grants before showing or acting on a delivered suggestion', async t => {
+  const { propose, bond, call, denied, memory } = await skillFixture(t)
+  propose('first')
+  propose('second')
+  await bond.changed()
+  const { cursor, skillSuggestions: [card] } = await call('view')
+  for (const id of ['second', 'A']) {
+    denied.add(id)
+    const hidden = await call('view', { cursor })
+    assert.equal(hidden.reset, true)
+    assert.deepEqual(hidden.messages, [])
+    assert.equal(hidden.skillSuggestions, undefined)
+    assert.equal((await call('status')).preview, undefined)
+    assert.equal(bond.status().reminder, undefined)
+    for (const action of ['review', 'dismiss'])
+      await assert.rejects(call('skillSuggestion', { id: card.id, version: card.version, action }), /conflict/)
+    denied.clear()
+  }
+  assert.equal(memory.skills.suggestions().length, 1)
+})
+
+test('Revoking a skill source during flush leaves no unread reminder and does not duplicate the journal on retry', async t => {
+  const { propose, bond, call, denied, sessions, log } = await skillFixture(t)
+  propose('first')
+  propose('second')
+  sessions.flush = async () => { denied.add('first'); return true }
+  await bond.changed()
+  assert.equal(log.length, 1)
+  assert.equal(bond.status().latest, 0)
+  assert.equal(bond.status().reminder, undefined)
+  denied.clear()
+  assert.deepEqual((await call('view')).messages, [])
+  sessions.flush = async () => true
+  await bond.changed()
+  assert.equal(log.length, 1)
+  assert.equal((await call('view')).messages.length, 1)
+  assert.equal(bond.status().reminder?.kind, 'skill')
+})

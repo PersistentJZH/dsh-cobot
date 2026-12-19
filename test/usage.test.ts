@@ -116,6 +116,45 @@ test('memory share includes only the plugin fragments actually present in ordina
   assert.deepEqual(store.view().scopes, [{ id: scope, title: 'Visible' }])
 })
 
+test('skill inputs count only published rows and native loads, without inflating memory or reported totals', async t => {
+  const { send, row, memory, denied } = fixture(t)
+  const name = 'bond-learned-release'
+  const line = '- `' + name + '`: 检查版本'
+  const catalog = {
+    role: 'user', source: { kind: 'skill-catalog', entries: [{ name, description: '检查版本' }] },
+    content: text(['<available_skills>', line, '- `bond-learned-missing`: skip',
+      '- `bond-avatar-creator`: skip', '</available_skills>'].join('\n')),
+  }
+  const body = ['<skill_content name="' + name + '">', '<skill_resources>',
+    'Resources for this skill are managed by provider "dsh-memory-bond-learned".',
+    'Load referenced resources only as needed.', '</skill_resources>', '',
+    '<skill_instructions>', 'PRIVATE-STEP', '</skill_instructions>', '</skill_content>'].join('\n')
+  const tool = { name: 'memory_skill', description: 'Manage skills' }
+  const result = (id: string, value: string) => ({ role: 'tool', toolCallId: id, content: text(value) })
+  const messages = [
+    input('user', body), catalog, { role: 'assistant', content: [
+      { type: 'tool-call', name: 'skill', id: 'a' }, { type: 'tool-call', name: 'other', id: 'b' },
+      { type: 'tool-call', name: 'skill', id: 'c' }, { type: 'tool-call', name: 'skill', id: 'd' },
+      { type: 'tool-call', name: tool.name, id: 'e' },
+    ] },
+    result('a', body), result('b', body), result('c', body.replace('dsh-memory-bond-learned', 'other')),
+    { ...result('d', body), isError: true }, result('e', 'draft saved'), result('a', body),
+  ]
+  for (let n = 0; n < 2; n++) await send({ sessionId: 'ordinary', messages, tools: [tool] })
+  const r = row('project')
+  assert.equal(r.skillCatalog, 2 * tokens(line + '\n'))
+  assert.equal(r.skillBody, 2 * tokens(body))
+  assert.equal(r.skillTools, 2 * (tokens(JSON.stringify(tool)) + tokens('draft saved')))
+  assert.deepEqual([r.estimateReported, r.retrieval, r.prompt, r.context], [0, 0, 0, 0])
+  assert.deepEqual([r.input, r.output], [290, 40])
+  await send({ sessionId: 'delegate', messages: [input('bond'),
+    { ...input('skill-invocation', body), source: { kind: 'skill-invocation', name } }] })
+  assert.equal(row('delegated').skillBody, tokens(body))
+  assert.doesNotMatch(JSON.stringify(memory.state.db.prepare('SELECT * FROM bond_usage').all()), /PRIVATE|release|检查版本/)
+  denied.add('grant')
+  assert.equal(row('delegated'), undefined)
+})
+
 test('usage rounds retain the original turn through retries, steers and connector reads without duplicating totals', async t => {
   const { agents, memory, send, store, row, denied } = fixture(t)
   const agent = agents.get('bond') as Agent
@@ -315,12 +354,13 @@ test('pre-experiment daily rows survive migration and retain unknown strategy me
   await previous.send({ sessionId: 'bond', messages: [input('user')] })
   const db = previous.memory.state.db
   const old = db.prepare('PRAGMA table_info(bond_usage)').all()
-    .map(c => c.name).filter(key => !['requested', 'compression', 'references', 'prune'].includes(key))
+    .map(c => c.name).filter(key => !['requested', 'compression', 'references', 'prune', 'skillCatalog', 'skillBody', 'skillTools'].includes(key))
   db.exec(`CREATE TABLE old_usage AS SELECT ${old.join(',')} FROM bond_usage;
     DROP TABLE bond_usage; ALTER TABLE old_usage RENAME TO bond_usage;`)
   const restored = fixture(t, { compression: 'balanced' }, profile)
   assert.equal(restored.store.view().diagnostics[0].requested, 'unknown')
   assert.equal(restored.row('chat').input, 145)
+  assert.equal(restored.row('chat').skillBody, 0)
   await restored.send({ sessionId: 'bond', messages: [input('user')] })
   assert.equal(restored.store.view().diagnostics.length, 2)
   assert.equal(restored.row('chat').input, 290)

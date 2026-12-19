@@ -6,6 +6,7 @@ import type { Agent, Host, HostEvent } from '../src/host.ts'
 import { type Model, type Request } from '../src/model.ts'
 import { ProjectMemory } from '../src/service.ts'
 import { contextSafety } from '../src/context-safety.ts'
+import { registerLearnedSkills } from '../src/learned-skills.ts'
 import { invoke } from '../src/memory-tools.ts'
 import { tokens } from '../src/material.ts'
 import { bounded, redact } from '../src/redact.ts'
@@ -2662,4 +2663,159 @@ test('long erasure instructions at the beginning, middle and end retain user wor
     owner.finish()
     assert.equal(m.files.read(scope, note.path), undefined)
   }
+})
+
+const procedure = {
+  name: 'release-check',
+  description: 'Check release readiness',
+  body: '1. Run npm test.\n2. Inspect the package.',
+}
+
+test('automatic skills piggyback on extraction and never enter the summary or a new session before approval', async t => {
+  const { fixture, m, scope, chat, calls } = setup(t)
+  fixture.model = async () => ({ summary: '# Verified', skillHint: procedure })
+  async function complete(id: string) {
+    const c = chat(id)
+    c.begin('Check this release.')
+    c.finish('Tests and package checks passed.')
+    await c.extract()
+  }
+  await complete('off')
+  assert.doesNotMatch(calls[0].system, /skillHint/)
+  await m.update({ skillsEnabled: true })
+  await complete('first')
+  assert.equal(m.skills.list(scope).length, 0)
+  await complete('second')
+  assert.equal(calls.length, 3)
+  assert.match(calls[1].system, /skillHint/)
+  assert.deepEqual((calls[2].input as any).skillNames, ['bond-learned-release-check'])
+  const [item] = m.skills.list(scope)
+  assert.equal(item.draft?.body, procedure.body)
+  assert.deepEqual(item.draft?.sources.map(s => s.sessionId), ['first', 'second'])
+  assert.equal(item.active, undefined)
+  assert.doesNotMatch(m.context(chat('new').agent), /Inspect the package|release-check/)
+  m.skills.change(scope, { op: 'approve', name: item.name, version: item.version })
+  fixture.model = async () => ({ summary: '# Updated', skillHint: { ...procedure, body: 'Use the new validation script.' } })
+  await complete('third')
+  await complete('fourth')
+  assert.equal(m.skills.list(scope)[0].active?.body, procedure.body)
+  assert.match(m.skills.list(scope)[0].draft!.body, /new validation/)
+  await m.update({ skillsEnabled: false })
+  await complete('opt-out')
+  assert.doesNotMatch(calls.at(-1)!.system, /skillHint/)
+  assert.deepEqual(m.skills.list(scope), [])
+  await m.update({ skillsEnabled: true })
+  assert.match(m.skills.list(scope)[0].draft!.body, /new validation/)
+  assert.equal(m.skills.list(scope)[0].active?.body, procedure.body)
+})
+
+test('an optional suggestion cannot bypass privacy or fail normal extraction', async t => {
+  const { fixture, m, scope, chat, calls } = setup(t)
+  await m.update({ skillsEnabled: true })
+  const c = chat('s')
+  c.begin('Learn this procedure')
+  c.finish()
+  fixture.model = async () => ({ summary: '# OK', skillHint: { ...procedure, name: '../invalid' } })
+  await c.extract()
+  assert.equal(m.files.view(scope).entries[0].body, '# OK')
+  c.begin('Private session')
+  c.finish()
+  fixture.model = async req => {
+    if (req.kind !== 'extract') return { complete: true, summary: '', edits: {} }
+    return { summary: 'Hidden', private: [(req.input as any).turns[0].start], skillHint: procedure }
+  }
+  await c.extract()
+  assert.deepEqual(m.skills.names(scope), [])
+  assert.equal(calls.filter(c => c.kind === 'extract').length, 2)
+  const interrupted = chat('aborted')
+  interrupted.begin('Incomplete process')
+  interrupted.emit('turn/end', { turn: 1, reason: { kind: 'interrupted' } })
+  fixture.model = async () => ({ summary: '# Incomplete', skillHint: procedure })
+  await interrupted.extract()
+  assert.doesNotMatch(calls.at(-1)!.system, /skillHint/)
+  assert.deepEqual(m.skills.names(scope), [])
+})
+
+test('the native skill catalog prefers this project, bounds automatic entries and rechecks cached lookups', async t => {
+  const { m, scope, chat } = setup(t)
+  let provider: any
+  registerLearnedSkills({
+    inject(_, mount) {
+      mount({ skills: { registerProvider(create: Function) { provider = create({ invalidate() {} }) } } })
+    },
+  } as Host, m)
+  await m.update({ skillsEnabled: true })
+  function approve(target: string, name: string, body: string) {
+    m.skills.propose(target, { name, body, description: '发布步骤'.repeat(18) },
+      { sessionId: 'author', origin: 'user', start: 1, end: 3, time: 100 }, false)
+    const item = m.skills.list(target).find(s => s.name === name)!
+    m.skills.change(target, { name, op: 'approve', version: item.version })
+  }
+  const lookup = (agent: Agent) => ({ cwd: agent.session.header.cwd, scope: agent })
+  const here = lookup(chat('reader').agent)
+  const elsewhere = lookup(chat('another', tempDirectory('other-')).agent)
+  const name = 'bond-learned-release'
+  approve('global', name, 'portable')
+  approve(scope, name, 'project')
+  const [candidate] = await provider.list(here)
+  assert.equal(candidate.content, undefined)
+  assert.equal((await provider.get(candidate, here)).content, 'project')
+  assert.equal(await provider.get(candidate, elsewhere), undefined)
+  m.foreignTurn.add(here.scope)
+  assert.deepEqual(await provider.list(here), [])
+  assert.equal(await provider.get(candidate, here), undefined)
+  m.foreignTurn.delete(here.scope)
+  const [personal] = await provider.list(elsewhere)
+  assert.equal((await provider.get(personal, elsewhere)).content, 'portable')
+  assert.deepEqual(await provider.list({ ...here, host: 'remote' }), [])
+  m.skills.change(scope, { name, op: 'mode', mode: 'off', version: m.skills.list(scope)[0].version })
+  assert.deepEqual(await provider.list(here), [])
+  assert.equal(await provider.get(candidate, here), undefined)
+  for (let i = 0; i < 12; i++) approve(scope, name + '-' + i, 'steps')
+  const entries = await provider.list(here)
+  const automatic = entries.filter((s: any) => s.invocation.modelInvocable)
+  assert.equal(entries.length, 12)
+  assert.ok(automatic.length && automatic.length < entries.length)
+  assert.ok(entries.every((s: any) => s.invocation.userInvocable))
+  assert.ok(automatic.reduce((sum: number, s: any) => sum + tokens(s.name + s.description) + 3, 0) <= 500)
+})
+
+test('only an explicit human turn may draft a skill, and forgetting the earlier procedure removes it', async t => {
+  const { m, scope, chat, calls } = setup(t)
+  const c = chat('s')
+  const save = () => c.tool('memory_skill', { action: 'propose', ...procedure })
+  await assert.rejects(save(), /unavailable/)
+  await m.update({ skillsEnabled: true })
+  await assert.rejects(save(), /direct_user_required/)
+  c.begin('Do the release checks.')
+  c.finish('Done.')
+  c.begin('Learn that process.')
+  assert.equal((await save()).status, 'draft')
+  assert.equal(calls.length, 0)
+  const [item] = m.skills.list(scope)
+  assert.equal(item.draft?.sources[0].start, 0)
+  assert.deepEqual((await c.tool('memory_skill', { action: 'list' })).records, [])
+  m.skills.change(scope, { op: 'approve', name: item.name, version: item.version })
+  const list = (await c.tool('memory_skill', { action: 'list' })).records
+  assert.equal(list[0].name, item.name)
+  assert.equal(list[0].body, undefined)
+  c.finish()
+  await m.pipeline.forget(scope, [{ sessionId: 's', start: 0, end: 3 }], [])
+  assert.deepEqual(m.skills.list(scope), [])
+  assert.equal(m.state.db.prepare('SELECT count(*) AS n FROM learned_skills').get()!.n, 0)
+})
+
+test('skill instructions do not become fresh evidence but execution outcomes do', async t => {
+  const { m, chat, calls } = setup(t)
+  const c = chat('s')
+  c.begin('Run the release checks.')
+  c.emit('tool/call', { name: 'skill', callId: '1', arguments: '{"name":"bond-learned-release-check"}' })
+  c.emit('tool/result', { message: { toolCallId: '1', content: [{ type: 'text', text: 'private procedure' }] } })
+  c.emit('tool/call', { name: 'shell', callId: '2', arguments: '{"command":"npm test"}' })
+  c.emit('tool/result', { message: { toolCallId: '2', content: [{ type: 'text', text: '47 tests passed' }] } })
+  c.finish()
+  await c.extract()
+  const input = JSON.stringify(calls[0].input)
+  assert.doesNotMatch(input, /private procedure|bond-learned/)
+  assert.match(input, /47 tests passed/)
 })

@@ -94,8 +94,8 @@ export function createTimeline(t) {
         tail.message = message
         continue
       }
-      const continued = !separator && !previous.project && !message.project && role !== 'user' &&
-        previous.role !== 'user' && Math.floor(previous.at / 60000) === Math.floor(at / 60000)
+      const continued = !separator && !previous.project && !message.project && !previous.skill && !message.skill &&
+        role !== 'user' && previous.role !== 'user' && Math.floor(previous.at / 60000) === Math.floor(at / 60000)
       rows.push({ message, separator, continued })
     }
     return { rows, events }

@@ -52,6 +52,8 @@ Investigate before interrupting. Follow the strongest lead far enough to verify 
 On a routine check, call bond_notify once with the important change, why it matters to this user, evidence links where available and a specific recommendation. Separate verified facts from inferences and state important gaps. Skip unchanged, already resolved or low-value updates. No empty reports, recurring error notices or activity lists. Never take write actions during this investigation.`
 
 type Notice = { text: string; keys: string[]; workspaces: string[] } & Partial<Report>
+type SkillCard = { id: string; version: string; name: string; description: string; workspaceTitle: string; update: boolean }
+type ReminderKind = ScheduleNotice | 'skill'
 type ActivityMasks = { global: Range[]; projects: Map<string, Range[] | null> }
 type Background = {
   kind: 'followup' | 'briefing'
@@ -68,7 +70,7 @@ type Status = {
   mood: 'idle' | 'thinking' | 'speaking' | 'working' | 'waiting'
   notification?: { at: number; kind: Report['kind'] }
   delegated?: number
-  reminder?: { at: number; kind: ScheduleNotice }
+  reminder?: { at: number; kind: ReminderKind }
   enabled?: boolean
   quiet?: boolean
   activeCount?: number
@@ -81,13 +83,15 @@ type ViewMessage = {
   summary?: string
   details?: string
   lookup?: boolean
+  skill?: SkillCard
 } & Partial<Report>
 const lookupCall = (event: HostEvent) =>
   event.type === 'tool/call' &&
-  ['memory_read', 'memory_search', 'conversation_search', 'memory_note', 'run_code'].includes(event.data.name ?? '')
+  ['memory_read', 'memory_search', 'conversation_search', 'memory_note', 'memory_skill', 'run_code'].includes(event.data.name ?? '')
 export function conversation(session: Session, allowed: (path: string) => boolean, from = 0, to = session.seq,
   visible: (notice: Notice) => boolean = () => true, scanFloor = 0,
-  include: (start: number, end: number) => boolean = () => true) {
+  include: (start: number, end: number) => boolean = () => true,
+  suggestion?: (key: string) => { text: string; skill: SkillCard } | undefined) {
   const messages: ViewMessage[] = []
   const snapshot = session.eventAt && to !== undefined ? undefined : session.snapshotEvents()
   const at = (index: number) => (snapshot ? snapshot[index] : session.eventAt!(index))
@@ -137,9 +141,15 @@ export function conversation(session: Session, allowed: (path: string) => boolea
     if (type === notification) {
       const notice = data as Notice
       if (notice.owner !== undefined) foreground = false
-      if (notice.workspaces.every(allowed) && visible(notice) && include(seq, seq))
-        messages.push({ ...stamp, role: 'notification', text: notice.text,
-          ...(notice.project && { project: notice.project, kind: notice.kind, ...reportView(notice) }) })
+      if (!notice.workspaces.every(allowed) || !visible(notice) || !include(seq, seq)) continue
+      // Only the opaque revision key is in the journal. Never replay an
+      // obsolete card after review, erasure or loss of access.
+      const key = notice.keys?.[0]
+      if (key?.startsWith('skill/')) {
+        const card = suggestion?.(key)
+        if (card) messages.push({ ...stamp, role: 'notification', ...card })
+      } else messages.push({ ...stamp, role: 'notification', text: notice.text,
+        ...(notice.project && { project: notice.project, kind: notice.kind, ...reportView(notice) }) })
     }
   }
   return messages
@@ -160,20 +170,21 @@ function previewText(input: string) {
   return chars.length > 96 ? chars.slice(0, 95).join('') + '…' : text
 }
 
-type Cursor = { grants: string; access?: string; seq: number; revision?: number; key?: number; offset?: number; running?: boolean }
+type Cursor = { grants: string; access?: string; skills?: string; seq: number; revision?: number; key?: number; offset?: number; running?: boolean }
 
 function grantKey(session: Session, roots: string[]) {
   return digest(JSON.stringify([session.id, session.header.createdAt, roots.sort()]))
 }
 
 function page(agent: Agent, args: Args, roots: string[], stream: BondStream, history: (from: number, to: number) => ViewMessage[],
-  access: string) {
+  access: string, skills?: string) {
   const session = agent.session
   const grants = grantKey(session, roots)
   const end = session.seq ?? session.snapshotEvents().length
   const cursor = args.cursor as Cursor | undefined
   const seq = cursor?.seq ?? -1
-  const reset = cursor?.grants !== grants || cursor.access !== access || !Number.isSafeInteger(seq) || seq < 0 || seq > end
+  const reset = cursor?.grants !== grants || cursor.access !== access || cursor.skills !== skills ||
+    !Number.isSafeInteger(seq) || seq < 0 || seq > end
   const before = !reset && args.before !== undefined ? Number(args.before) : undefined
   if (before !== undefined) check(Number.isSafeInteger(before) && before >= 0 && before <= seq, 'invalid_cursor')
   const backwards = reset || before !== undefined
@@ -187,6 +198,7 @@ function page(agent: Agent, args: Args, roots: string[], stream: BondStream, his
     cursor: {
       grants,
       access,
+      skills,
       seq: head,
       revision: session.seq === undefined ? undefined : stream.revision,
       running: agent.status === 'running',
@@ -343,7 +355,7 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
   const live = () => (starting ??= start().finally(() => (starting = undefined)))
 
   let handoff: { at: number; sessionId: string } | undefined
-  let reminder: { at: number; kind: ScheduleNotice; sessionId: string; workspaces: string[] } | undefined
+  let reminder: { at: number; kind: ReminderKind; sessionId: string; workspaces: string[]; skill?: string } | undefined
   function markLatest(kind?: Report['kind'], sessionId?: string) {
     const at = Math.max(Date.now(), state.get('bondLatest', 0) + 1)
     state.set('bondLatest', at)
@@ -376,7 +388,7 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
       // Failure to observe a receipt cannot undo publication or trigger a retry.
     }
   }
-  async function publish(text: string, keys: string[], workspaces: string[], report?: Report, notice?: ScheduleNotice,
+  async function publish(text: string, keys: string[], workspaces: string[], report?: Report, notice?: ReminderKind,
     current?: () => boolean | Promise<boolean>) {
     const agent = await live()
     if (current) check(await current())
@@ -405,6 +417,7 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
     const run = notice === 'briefing' ? background : undefined
     if (run) run.publishing = true
     check(await ctx.get('sessions').flush(agent.session), 'publication_failed')
+    if (notice === 'skill') return // Notify only after the durable receipt is recorded.
     if (run || report || notice === 'reminder') observePublication(agent.session, keys, fresh ? nextSeq : undefined, run)
     if (fresh && (!report || report.kind === 'progress')) {
       const at = markLatest(report?.kind, report?.project.sessionId)
@@ -412,6 +425,44 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
       // them on a desktop later or persist any extra copy of the content.
       if (notice) reminder = quiet(memory.settings()) ? undefined : { at, kind: notice, sessionId: agent.id, workspaces }
     }
+  }
+
+  function suggestions() {
+    const settings = memory.settings()
+    if (!enabled() || !settings.enabled || !settings.skillsEnabled) return []
+    const drafts = memory.skills.suggestions()
+    if (!drafts.length) return []
+    const workspaces = projectsApi.workspaces().map(({ id, path, title }) =>
+      ({ id, path, title, scope: memory.projects.boundId(path) }))
+    return drafts.flatMap(({ scope, description, ...draft }) => {
+      const workspace = workspaces.find(w => w.scope === scope)
+      if (!workspace) return []
+      const workspaceTitle = previewText(workspace.title || workspace.path.split(/[\\/]/).pop() || workspace.id)
+      const card = { ...draft, workspaceTitle, description: previewText(description) || draft.name }
+      return [{ key: 'skill/' + draft.id, scope, workspace, card }]
+    })
+  }
+
+  // Reuse the normal delivery loop and its receipts. Quiet hours leave
+  // proposals pending. One per poll avoids a burst on resuming.
+  async function remindSkill(previous: number) {
+    const sessionId = id()
+    // Give task updates and scheduled reminders priority on the same poll.
+    const canSend = () => !!sessionId && open() && !quiet(memory.settings()) && state.get('bondLatest', 0) === previous
+    if (!canSend()) return
+    const next = suggestions().find(s => !ledger.sent('skill', s.card.id))
+    if (!next) return
+    const { key, card } = next
+    const current = () => canSend() && trusted(ctx.agents.get(sessionId)) && !ledger.sent('skill', card.id) &&
+      suggestions().some(s => s.key === key && s.card.version === card.version)
+    await publish('', [key], [], undefined, 'skill', current)
+    state.write(() => {
+      // A review, opt-out or access change can race the session flush.
+      if (!current()) return
+      ledger.record('skill', card.id)
+      reminder = { at: markLatest(), kind: 'skill', sessionId, workspaces: [], skill: key }
+    })
+    stream.notify()
   }
   async function deliver(row: Handoff) {
     if (!permitted(row) || projectsApi.creating.has(row.sessionId)) return
@@ -468,6 +519,7 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
     'memory_read',
     'memory_search',
     'memory_note',
+    'memory_skill',
     'conversation_search',
   ])
   function tool(
@@ -867,9 +919,11 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
   function poll() {
     if (closed || !writable() || !controller() || !ctx.get('workspaceRegistry')) return
     return (checking ??= (async () => {
+      const previous = state.get('bondLatest', 0)
       await Promise.all([projectsApi.reconcile(), schedules.fallback()])
       await reportChanges()
       if (!closed) await schedules.submit(ledger.watching())
+      if (!closed && memory.settings().skillsEnabled) await remindSkill(previous)
     })()
       .catch(() => ctx.logger.warn('Bond will retry pending work.'))
       .finally(() => (checking = undefined)))
@@ -955,14 +1009,15 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
       notification: alert && row && permitted(row) ? { at: alert.at, kind: alert.kind } : undefined,
       delegated: assigned && permitted(assigned) ? handoff?.at : undefined,
       reminder: notify && reminder && sessionId && reminder.sessionId === sessionId &&
-        reminder.workspaces.every(allowed) && trusted(ctx.agents.get(sessionId))
+        reminder.workspaces.every(allowed) && trusted(ctx.agents.get(sessionId)) &&
+        (!reminder.skill || suggestions().some(s => s.key === reminder?.skill))
         ? { at: reminder.at, kind: reminder.kind } : undefined,
     }
   }
 
   // Use the same visibility rules for the full chat, sidebar and pet. An
   // assistant message can start on a later page than its foreground owner.
-  function history(session: Session, roots: string[], masks?: ActivityMasks) {
+  function history(session: Session, roots: string[], masks?: ActivityMasks, pending?: ReturnType<typeof suggestions>) {
     const allowed = new Set(roots)
     const erased = (masks?.global ?? memory.ranges('global')).filter(r => r.sessionId === session.id)
     return {
@@ -970,7 +1025,15 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
       read: (from: number, to: number, floor = 0) =>
         conversation(session, path => allowed.has(path), from, to, notice => visible(notice, masks), floor, (start, end) =>
           !erased.some(r => r.start <= end && start <= r.end) &&
-          (start === end || ledger.origins(session.id, start, end).every(path => allowed.has(path)))),
+          (start === end || ledger.origins(session.id, start, end).every(path => allowed.has(path))), key => {
+          const skill = (pending ??= suggestions()).find(s => s.key === key)?.card
+          if (!skill || !ledger.sent('skill', skill.id)) return
+          const zh = (state.get('bondLanguage', '') || Intl.DateTimeFormat().resolvedOptions().locale).startsWith('zh')
+          const workflow = skill.description.replace(/[.。]$/u, '')
+          const text = zh ? `我把 ${skill.workspaceTitle} 里「${workflow}」的步骤整理好了，要看看吗？`
+            : `I wrote up the steps for “${workflow}” in ${skill.workspaceTitle}. Want to take a look?`
+          return { text, skill }
+        }),
     }
   }
 
@@ -1047,6 +1110,21 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
       const brief = enabled() && await projectsApi.assignment(field(args.sessionId))
       return brief && enabled() ? { brief } : {}
     }
+    if (args.op === 'skillSuggestion') {
+      check(enabled() && sessionId && memory.permits(sessionId), 'unavailable')
+      check(args.action === 'review' || args.action === 'dismiss', 'invalid_input')
+      const found = suggestions().find(s => s.card.id === args.id)
+      check(found && found.card.version === args.version, 'conflict')
+      const { scope, workspace, card } = found
+      if (args.action === 'review') return { destination: {
+        workspaceId: workspace.id, workspacePath: workspace.path, scopeId: scope,
+        entry: card.name, version: card.version, proposal: true,
+      } }
+      check(writable(), 'read_only')
+      memory.skills.change(scope, { op: 'dismiss', name: card.name, version: card.version })
+      stream.notify()
+      return {}
+    }
     if (args.op === 'view') {
       if (!enabled()) return { messages: [], tasks: [], running: false }
       const agent = sessionId ? await resolve(sessionId) : undefined
@@ -1069,7 +1147,7 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
             const offset = cursor.key === draft.key && Number.isSafeInteger(start) && start > 0 && start <= length
               ? start : 0
             return {
-              cursor: { grants, access: cursor.access, seq: cursor.seq, running: true, revision: stream.revision,
+              cursor: { grants, access: cursor.access, skills: cursor.skills, seq: cursor.seq, running: true, revision: stream.revision,
                 key: draft.key, offset: length },
               patch: { offset, text: draft.text.slice(offset) },
             }
@@ -1090,12 +1168,17 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
         else if (resultSeq !== null && resultSeq >= 0 && memory.hidden(sessionId, resultSeq, path, erasures))
           denied.push('result/' + sessionId)
       }
-      const chat = agent && history(agent.session, roots)
+      // Revalidate suggestions on full pages alongside tasks, never per streamed token.
+      const pending = agent ? suggestions() : []
+      const skills = pending.length
+        ? digest(JSON.stringify(pending.map(({ card }) => [card, ledger.sent('skill', card.id)]))) : undefined
+      const chat = agent && history(agent.session, roots, undefined, pending)
       return {
         sessionId,
         running: agent?.status === 'running' && !released(agent) && !!directUser(agent),
-        ...(agent && chat ? page(agent, args, roots, stream, chat.read, digest(JSON.stringify([denied, chat.erased])))
+        ...(agent && chat ? page(agent, args, roots, stream, chat.read, digest(JSON.stringify([denied, chat.erased])), skills)
           : { messages: [], reset: true }),
+        ...(pending.length && { skillSuggestions: pending.map(s => s.card) }),
         tasks: projectsApi.tasks(true),
       }
     }

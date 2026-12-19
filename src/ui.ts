@@ -119,6 +119,8 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
     let changes: SettingsUpdate
     switch (input.setting) {
       case 'enabled':
+      case 'skillsEnabled':
+      case 'mcpEnabled':
       case 'bondEnabled':
         check(typeof input.value === 'boolean')
         changes = { [input.setting]: input.value }
@@ -136,6 +138,14 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
         const { id } = workspace(input)
         changes = { workspace: { id, granted: input.value } }
         break
+      }
+      case 'mcpAccess': {
+        check(typeof input.value === 'boolean')
+        const id = input.workspaceId === undefined ? undefined : field(input.workspaceId)
+        if (id && input.value) workspace(input)
+        if (!id) check(input.path === undefined)
+        memory.mcp.access(id, input.value)
+        return
       }
       case 'memory':
       case 'bond':
@@ -174,6 +184,10 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
       }
       locked ||= readOnly(agent.session)
       cwd = host.workingDirectory.get(agent.session)
+      if (method === 'skills') {
+        const registered = host.get('workspaceRegistry')?.list().find((w: Workspace) => w.path === cwd)
+        if (registered) check(allowed('workspace', registered.id), 'project_unavailable')
+      }
     } else if (input.workspaceId !== undefined) {
       cwd = workspace(input).path
     } else check(input.scope === 'global')
@@ -201,6 +215,17 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
         else check(!preview.remote && memory.projects.unbound().includes(field(input.projectId)), 'project_unavailable')
       }
       id = memory.project(cwd)?.id
+    }
+    if (method === 'skills') {
+      check(id, 'project_unavailable')
+      const { skills } = memory
+      const enabled = memory.settings().skillsEnabled && memory.active(id)
+      if (input.op !== 'list') {
+        check(!locked, 'read_only')
+        check(input.scope === id && enabled, 'project_unavailable')
+        skills.change(id, input)
+      }
+      return { scope: id, readOnly: locked, enabled, available: !!skills.changed, items: enabled ? skills.list(id) : [] }
     }
     if (method === 'library') {
       check(id && (cwd !== undefined || input.scope === 'global'), 'project_unavailable')
@@ -260,7 +285,8 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
       result = avatar(input, readOnly())
       if (['select', 'motion', 'remove', 'import'].includes(String(input.op))) pet?.artwork()
     } else if (method === 'bond') {
-      if (typeof input.op !== 'string' || !['status', 'view', 'assignments', 'assignment'].includes(input.op))
+      if (!(input.op === 'skillSuggestion' && input.action === 'review') &&
+        (typeof input.op !== 'string' || !['status', 'view', 'assignments', 'assignment'].includes(input.op)))
         check(!readOnly(), 'read_only')
       const view = await bond.call(input, signal)
       // The client retains the last full view's name and model across text patches.
@@ -297,6 +323,25 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
         const id = input.id === undefined ? undefined : limit(input.id, Number.MAX_SAFE_INTEGER)
         result = memory.activity.view({ days, source, offset, status, query, id })
       }
+    } else if (method === 'mcp') {
+      result = memory.mcp.view(workspaces(), readOnly())
+    } else if (method === 'skills' && input.op === 'counts') {
+      const rows: { scope: string; workspaceId?: string; count: number }[] = []
+      const seen = new Set<string>()
+      const count = (scope: string, workspaceId?: string) => {
+        if (seen.has(scope) || !memory.active(scope)) return
+        seen.add(scope)
+        const n = memory.skills.list(scope).filter(item => item.draft).length
+        if (n) rows.push({ scope, workspaceId, count: n })
+      }
+      if (memory.settings().skillsEnabled) {
+        count('global')
+        for (const w of workspaces()) {
+          const scope = memory.projects.boundId(w.path)
+          if (scope) count(scope, w.id)
+        }
+      }
+      result = { total: rows.reduce((sum, row) => sum + row.count, 0), rows }
     } else if (method === 'usage') {
       check(usage, 'unavailable')
       check(input.days === undefined || input.days === 1 || input.days === 7 || input.days === 30)
@@ -354,6 +399,8 @@ export function registerUI(ctx: Host, memory: ProjectMemory, bond: Bond, usage?:
       'scope',
       'library',
       'receipts',
+      'skills',
+      'mcp',
       'activity',
       'usage',
       'project',

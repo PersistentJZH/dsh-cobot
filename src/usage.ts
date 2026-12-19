@@ -23,6 +23,7 @@ const shared = { scope: 'global', workspace: '', session: '' }
 const empty = {
   calls: 0, reports: 0, cacheReports: 0, input: 0, output: 0, hit: 0, miss: 0,
   context: 0, retrieval: 0, prompt: 0, estimateReported: 0,
+  skillCatalog: 0, skillBody: 0, skillTools: 0,
   firstSamples: 0, firstMs: 0, durationMs: 0, prefixTokens: 0, intervalMs: 0,
   replySamples: 0, replyMs: 0,
   failed: 0, skipped: 0, compressions: 0,
@@ -149,7 +150,7 @@ function ledger(memory: ProjectMemory) {
   // earlier counters, which predate policy observations, in one transaction.
   state.write(() => {
     const metadata = db.prepare('PRAGMA table_info(bond_usage)').all()
-    for (const key of ['replySamples', 'replyMs']) {
+    for (const key of ['replySamples', 'replyMs', 'skillCatalog', 'skillBody', 'skillTools']) {
       if (metadata.length && !metadata.some(c => c.name === key))
         db.exec('ALTER TABLE bond_usage ADD COLUMN ' + key + ' INTEGER NOT NULL DEFAULT 0')
     }
@@ -315,6 +316,9 @@ export function registerUsage(memory: ProjectMemory, settings: Experiments = {})
       gap: !previous ? 'first' : metrics.intervalMs < 60000 ? 'minute' : metrics.intervalMs < 3600000 ? 'hour' : 'long',
     }
     const estimates = source.kind === 'project' ? metrics.estimates : { context: 0, prompt: 0, retrieval: 0 }
+    // Visible skill fragments are a separate projection of existing inputs.
+    // They must never contribute a second time to reported assistant usage.
+    const skills = source.kind === 'unknown' ? undefined : metrics.skills
     const start = performance.now()
     if (agent && turn && source.kind !== 'compaction') lastRequest.set(agent.session, { group, turn })
     let first: number | undefined
@@ -338,7 +342,7 @@ export function registerUsage(memory: ProjectMemory, settings: Experiments = {})
       finish() {
         if (agent && !memory.permits(agent.id)) return
         table.save(group, {
-          calls: 1, failed: Number(failed), ...usage, ...estimates,
+          calls: 1, failed: Number(failed), ...usage, ...estimates, ...skills,
           estimateReported: usage ? estimates.context + estimates.retrieval + estimates.prompt : 0,
           compressions: Number(request.purpose === 'compaction'),
           prefixTokens: metrics.prefixTokens, intervalMs: metrics.intervalMs,

@@ -25,6 +25,7 @@ import {
   tokens,
 } from './material.ts'
 import { delays, errorCode, Jobs, type Job } from './jobs.ts'
+import { skillText } from './learned-skills.ts'
 import * as prompts from './prompts.ts'
 import { bounded, redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
@@ -124,6 +125,7 @@ export class Pipeline {
     return this.run('recover', async () => {
       this.m.activity.maintain()
       if (!this.m.active('global') || !this.m.writable()) return
+      this.m.skills.purge()
       await this.m.history.recover().catch((error) => this.m.warn(error, 'global', 'history'))
       for (const scope of this.m.files.scopes().reverse()) {
         if (!this.m.active(scope)) continue
@@ -331,13 +333,18 @@ export class Pipeline {
             !notes.some(n => n.path === e.path && n.hash === e.hash))) throw Error('access_changed')
         }
         const { previews, turns, tools } = extractionInput(input, check)
+        const learn = !localOnly && scope !== 'global' && !source.bond && source.origin !== 'schedule' &&
+          this.m.settings().skillsEnabled && group.every(s => events[s.source.end - events[0].seq]?.data.reason?.kind === 'completed') &&
+          !events.some(e => e.seq >= source.start && e.seq <= source.end && e.data.name === 'memory_skill')
+        const skillNames = learn ? this.m.skills.names(scope, source.provider ?? base.route.provider) : []
         check()
         const answer = await this.model({
           ...base, check,
           kind: 'extract',
-          system: prompts.extract(personal),
+          system: prompts.extract(personal, learn),
           tools,
-          input: { scope: scope === 'global' ? 'personal' : 'project', source: modelSource(source), turns: previews },
+          input: { scope: scope === 'global' ? 'personal' : 'project', source: modelSource(source), turns: previews,
+            ...(skillNames.length && { skillNames }) },
         })
         check()
         const affected = (key: string) => {
@@ -379,6 +386,14 @@ export class Pipeline {
           return count
         })
         if (added === undefined) return
+        // A malformed optional suggestion must never retry a successful extraction.
+        if (learn && answer.skillHint && typeof answer.skillHint === 'object') {
+          try {
+            this.m.skills.propose(scope, skillText(answer.skillHint as Record<string, unknown>), publishedSource, true)
+          } catch (error) {
+            this.m.warn(error, scope, 'skill', id)
+          }
+        }
         attempt.sources = undefined
         this.m.activity.record(() => ({
           kind: 'extract', scope, started: attempt.started, sources: [publishedSource],
@@ -707,6 +722,7 @@ export class Pipeline {
         if (route) this.m.rememberRoute(target, route)
       }
     })
+    this.m.skills.purge()
     if (requests.length || selected || blocked.some((r) => this.m.bond?.isBond(r.sessionId))) this.m.bond?.clearPlan()
     return this.cleanTargets(scopes, requests[0] && { range: requests[0], description })
   }
@@ -772,6 +788,7 @@ export class Pipeline {
           multipleTurns: (s) => turns(s).length > 1,
         })
         history.finishBlocked(scope, blocked)
+        this.m.skills.purge()
         for (const source of reextract) {
           const surviving = turns(source).filter((s) => history.authorized(s))
           if (surviving.length) {

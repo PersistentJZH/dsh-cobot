@@ -399,6 +399,21 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
           merge && button('merge', () => ask({ op: 'merge', revision: data.revision }), true)))))
   }
 
+  function SkillSuggestion({ skill, actions, chat }) {
+    const { name, workspaceTitle, description, update } = skill
+    const label = t(update ? 'skills.suggestUpdate' : 'skills.suggestNew', { workspace: workspaceTitle })
+    return h('div', { className: 'mb-skill-suggestion', role: 'group', 'aria-label': label, title: chat ? undefined : name },
+      !chat && h('strong', null, label),
+      h('p', { dir: 'auto' }, chat ? t(update ? 'skills.chatUpdate' : 'skills.chatNew', {
+        workspace: workspaceTitle, description: description.replace(/[.。]$/u, ''),
+      }) : description),
+      h('div', null,
+        h('button', { type: 'button', 'data-memory': 'skill-review', disabled: actions.busy,
+          onClick: () => actions.suggestion(skill, 'review') }, t('skills.review')),
+        h('button', { type: 'button', 'data-memory': 'skill-dismiss', disabled: actions.disabled,
+          onClick: () => actions.suggestion(skill, 'dismiss') }, t('skills.dismiss'))))
+  }
+
   function Activity({ data, events, actions, close, error }) {
     const { disabled, perform } = actions
     const back = useRef(null)
@@ -432,6 +447,9 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
           h(Problem, { error }),
           h('button', { type: 'button', 'data-memory': 'chat-journal', onClick: () => openHub('activity') },
             icon('clock'), t('journal.shortcut'), icon('open', 14)),
+          !!data.skillSuggestions?.length && h('section', null,
+            h('h3', null, t('skills.suggestions')),
+            data.skillSuggestions.map(skill => h(SkillSuggestion, { key: skill.id, skill, actions }))),
           h('h3', null, t('tasks')),
           data.tasks.length ? data.tasks.map(task => h('article', { key: task.id },
             h('div', { className: 'mb-line' },
@@ -518,6 +536,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       !user && !continued && h(Avatar, { avatar: { idle }, still: true, size: 31 }),
       h('div', { className: 'mb-message-content' },
         h('div', { className: 'mb-message-body' },
+          message.skill ? h(SkillSuggestion, { skill: message.skill, actions, chat: true }) :
           shortcut ? h('button', { type: 'button', className: 'mb-tree-receipt', 'aria-controls': cardId(shortcut),
             onClick: () => {
               const card = document.getElementById(cardId(shortcut))
@@ -676,7 +695,13 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       }
       return sent
     }
-    const actions = { disabled, perform, review: select, ...trees }
+    function suggestion({ id, version }, action) {
+      return run(async () => {
+        const result = await call('bond', { op: 'skillSuggestion', action, id, version })
+        if (action === 'review') openHub('skills', result.destination)
+      })
+    }
+    const actions = { busy, disabled, perform, suggestion, review: select, ...trees }
     function row({ message, continued, separator, worktrees, shortcut, reports }) {
       const project = message.project && (projects.get(message.project.sessionId) || message.project)
       const group = (worktrees || shortcut)?.map(p => ({ ...p, ...projects.get(p.sessionId), title: p.title || projects.get(p.sessionId)?.title }))
@@ -687,7 +712,8 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
           follow: message === last && message.reveal ? follow : undefined,
           title: message.project?.title || project?.title, workspace: project?.workspaceTitle || project?.workspace,
           worktrees: worktrees && group, reports, shortcut: shortcut && group, worktree: project?.worktree,
-          actions: (group || (project?.worktree && [project]))?.every(p => projects.get(p.sessionId)?.worktree) ? actions : undefined,
+          actions: message.skill || (group || (project?.worktree && [project]))?.every(p => projects.get(p.sessionId)?.worktree)
+            ? actions : undefined,
           status: project?.status, sessionId: data.running && message === last ? undefined : data.sessionId }))
     }
     return h('section', { className: 'mb mb-chat', lang: t('language'), 'aria-label': title },
