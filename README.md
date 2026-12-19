@@ -23,9 +23,9 @@
   <a href="#development-and-contributions">Development and contributions</a>
 </p>
 
-**With Memory Bond, each new DeepSeek Harness (DSH) chat picks up where you left off.** Your communication preferences and work habits follow you from project to project. Each project keeps its own record of technical decisions and test results. Memory lives in local Markdown files, and you can trace key conclusions back to the original conversations and tool output.
+**With Memory Bond, each new DeepSeek Harness (DSH) chat picks up where you left off.** Your preferences follow you across projects. Each project keeps its own record of decisions and test results. Memory lives in local Markdown files, with links back to the original chats and tool output. Other local AI clients can [read the memory you authorize through MCP](#read-memory-from-an-mcp-client).
 
-Your personal assistant **Bond** splits work across DSH project sessions in different workspaces. Tasks run in parallel in separate Git worktrees, and Bond reports progress and results in the original chat. Bond also uses your recent work and long-term memory to check discussions, reviews and test results in connected apps. It alerts you only when something needs your attention, explains why and suggests what to do next.
+Your personal assistant **Bond** delegates work across DSH workspaces, runs tasks in parallel in separate Git worktrees and reports back in the original chat. It checks discussions, reviews and test results in connected apps and alerts you when a decision needs your attention. When you repeat a workflow, Bond can suggest [turning it into a skill](#turn-workflows-into-skills) for future project chats.
 
 <!-- Project overview video -->
 
@@ -33,8 +33,10 @@ Your personal assistant **Bond** splits work across DSH project sessions in diff
 | --- | --- | --- |
 | **Memory system** | [Memory across chats](#personal-and-project-memory) | Start a chat with your preferences and project conventions already in place. Look up commands and errors from your last investigation while background review is still running. |
 | | [Memory management and sources](#managing-memory-and-tracing-sources) | Trace conclusions to chats and tool output, review suggested preferences, correct records, restore earlier summaries or forget information by source or description. |
+| | [Read-only MCP](#read-memory-from-an-mcp-client) | Let other local clients read summaries and notes from personal memory or one project. Revoke access at any time. |
 | | [Local storage and permissions](#data-and-privacy) | Keep memory in local Markdown files without setting up a database or vector search service. Revoke access per workspace and enable apps individually. Forgetting affects only memory managed by the plugin. |
 | **Bond assistant** | [Everyday chat](#everyday-chat) | Review recent work and plan next steps using long-term memory. Get a heads-up when work stalls, something important changes or Bond needs a decision. |
+| | [Skill learning](#turn-workflows-into-skills) | Ask for a draft or review suggestions from recurring tasks. Approve a workflow for one project or reuse it across projects. |
 | | [Follow-ups and reminders](#bond-scheduling-wake-ups-and-notifications) | Get scheduled reminders and updates triggered by task events, with evidence and suggested next steps. Quiet hours and a daily limit govern automatic wake-ups. |
 | | [Tasks across workspaces](#tasks-across-workspaces) | Keep chatting while project sessions work in parallel. Bond reports progress and results back to the same chat. |
 | | [Parallel development with Git worktrees](#parallel-development-with-git-worktrees) | Give each task its own worktree and branch, build on earlier tasks and test selected changes together. Merge the result into the original local branch only after tests pass and you approve. |
@@ -49,7 +51,7 @@ Memory Bond requires **DSH 0.3.0-rc.4** or a later compatible 0.3 release. Run `
 
 **Memory and the Bond assistant are on by default in new profiles.** Bond can read files and delegate tasks in all workspaces registered with DSH, including those you add later. To revoke access to a workspace, turn off **Bond access** under **Settings → Workspace permissions**. Upgrades preserve your existing workspace access list.
 
-**Access to external apps is off by default.** Enable Feishu or GitHub individually in **Settings → Connected apps**. Memory is stored locally in plain text. Model calls may incur charges. See [Data and privacy](#data-and-privacy).
+**Skill learning and local MCP are off by default.** You can enable each separately in Settings. Access to external apps also starts disabled. Enable Feishu or GitHub individually in **Settings → Connected apps**. Memory is stored locally in plain text. Model calls may incur charges. See [Data and privacy](#data-and-privacy).
 
 ### Install from source
 
@@ -90,11 +92,44 @@ Even during background review, [a new chat can pick up the previous discussion](
 
 The **Memory receipt** shows which records the assistant read or wrote. You can follow a conclusion from a summary back to the original chat and tool output. In the **Memory library**, you can review suggested preferences, correct records, restore an earlier version of a personal or project summary, and [forget information by source or description](#archiving-correcting-and-forgetting).
 
+#### Read memory from an MCP client
+
+Local AI clients can query Memory Bond over [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio). The first time you enable the service, no client has access until you grant it.
+
+1. Keep DSH running. The client needs Node.js 22.18 or later on its path.
+2. Open **Memory Bond → Settings → Read-only MCP** and turn on **Enable local MCP**.
+3. Grant access to a single project or your personal memory. If a project is unavailable, open it in DSH and check its memory binding and settings.
+4. Select **Copy configuration**. Merge the generated entry into your client's `mcpServers`, or copy its `command`, `args` and `env` into the corresponding fields. Reload the client and ask it to look up a previous project decision.
+
+![Read-only MCP settings with separate grants for personal memory and bblog. Each has its own Copy configuration button. The dsh-memory project remains inaccessible.](./docs/media/readme/en/mcp-settings.png)
+
+| Tool | What it reads |
+| --- | --- |
+| `memory_summary` | The published summary |
+| `memory_search` | Literal `query` matches in the summary, session summaries and regular notes |
+| `memory_read` | A document identified by a `path` returned by search or by `SUMMARY.md` |
+
+Each configuration grants access to one scope. Queries leave memory and read counts unchanged and exclude raw chats, pending candidates and skills. If a result includes `nextOffset`, pass it as `offset` in the next request to continue.
+
+**The configuration contains a read credential. Keep it private and out of version control.** Turning off the service preserves grants. Revoking a grant immediately cuts off all clients using that configuration.
+
 ### Bond assistant
 
 #### Everyday chat
 
 Bond learns how you like to communicate and work. It draws on earlier conversations and recent work to summarize progress and help you decide what to do next. **Bond lets you know when a task is blocked, something important changes or it needs your input.**
+
+#### Turn workflows into skills
+
+Turn on **Enable skill learning** in **Memory Bond → Settings → General**. After a release check, ask in the project chat, “Turn the checks we just ran into a skill.” Open **Skills** to review the draft.
+
+The assistant can also spot recurring workflows. Suppose you run release checks in two separate tasks in the same project. If both tasks finish, use the same model provider and yield the same workflow name, the assistant may draft a skill or suggest an update. With Bond enabled and authorized for that workspace, you can see suggestions in chat and **Tasks and activity**. Choose **Review suggestion** to open the draft or **Dismiss** to remove it. Suggestions do not count toward task limits.
+
+![Bond offers to learn a pre-release access check in chat. The Tasks and activity panel shows the same suggestion with actions to review or dismiss it.](./docs/media/readme/en/skill-suggestion.png)
+
+- **Review before use.** Check the sources, trigger and steps. Approval saves a project skill by default. At first review, you can remove project-specific details and save a personal skill for use across projects. Access to the original sources is still required.
+- **Use it in project chats.** In automatic mode, the assistant can load the steps on demand. To select a skill explicitly, put its full command on the first line of a project message, for example `/bond-learned-release-check`. You can switch individual skills to manual use or disable them.
+- **Manage skills.** The Skills page shows load counts and lets you edit, restore, delete or export a `SKILL.md` file. Turning skill learning off pauses drafting, reminders and use. Saved skills and drafts stay in your profile.
 
 #### Tasks across workspaces
 
@@ -149,7 +184,7 @@ The **Activity log** records how the plugin processes memory, delegates tasks an
 
 #### Token usage
 
-The **Token usage** panel shows daily usage for memory and the assistant. You can drill down by project, purpose and chat turn. The plugin estimates project memory input from character counts and uses model-reported figures for other usage. **Delegated work** appears separately and is excluded from the estimated total at the top.
+The **Token usage** panel breaks down daily usage by project, purpose and chat turn. Project memory input is estimated from character counts. Delegated work is shown separately. Estimates for the skill catalog, loaded instructions and skill management tools are shown without adding them to the total a second time. Suggestions reuse the background review request and can add input and output tokens. Delivering skill reminders and answering local MCP queries require no extra model call.
 
 ![The Token usage panel shows seven days of memory and assistant usage, the input cache hit rate and the share of tokens used for project memory input, maintenance, follow-ups, chat and compaction.](./docs/media/readme/en/token-usage.png)
 
@@ -159,7 +194,7 @@ The **Token usage** panel shows daily usage for memory and the assistant. You ca
 
 The **memory service** gives each chat context linked to its sources. **Bond** uses that history and your current goals to plan the work. **DSH project sessions** run tasks in their own workspaces and report progress to Bond. The memory service saves results that will be useful in future chats.
 
-![Bond reads memory, checks connected apps, delegates tasks to workspaces A through N and reports important updates. The plugin includes Feishu and GitHub connectors and supports additional connectors.](./docs/media/readme/en/architecture.drawio.svg)
+![Memory Bond architecture. Authorized local MCP clients have read-only access to memory. Bond checks connected apps, delegates work and reports progress. Project sessions draft skills and load approved instructions on demand.](./docs/media/readme/en/architecture.drawio.svg)
 
 ### Local storage and incremental updates
 
@@ -169,10 +204,13 @@ The **memory service** gives each chat context linked to its sources. **Bond** u
 | --- | --- | --- |
 | `SUMMARY.md` | Personal or project summary | Carries common conventions and key conclusions into new chats. |
 | `notes/`, `sessions/` | Notes and session summaries with source references | Preserves corrections, exceptions and verification steps for later searches or for rebuilding the main summary. |
-| `state.sqlite` | Project bindings, session index, job progress and retry times | Locates original turns and resumes unfinished background work after a restart. |
+| `skills/`, `skill-drafts/`, `skill-history/` | Approved skills, drafts and earlier versions | Stores project and personal workflows for review and restoration. |
+| `state.sqlite` | Project bindings, session index, job progress, skill approvals and MCP credentials | Resumes work after a restart and checks skill versions and access. |
 | DSH session logs | Original conversations, tool calls and results | Checks exact wording, commands and errors when permissions allow. |
 
-![The assistant saves notes directly. The memory service summarizes idle sessions in the background. Both feed the main summary. New chats can also use pending notes and references to recent sessions directly.](./docs/media/readme/en/memory-flow.drawio.svg)
+Under `memory-bond/` in the current profile, project skills live in `projects/<project-id>/skills/<name>/SKILL.md` and personal skills in `global/skills/<name>/SKILL.md`. Editing an approved file directly requires a new review. Copying the file alone does not transfer its approval.
+
+![Notes and session summaries feed the main summary and new chats. The separate MCP query path returns summaries and regular notes from one authorized scope.](./docs/media/readme/en/memory-flow.drawio.svg)
 
 - **Notes** capture agreements and corrections immediately. Background review extracts useful details only from new turns and updates personal and project summaries in batches. On the first review of a project, a single eligible session summary can serve as the main summary, saving a model call.
 - **Preference learning** distinguishes explicit preferences from inferred habits. A preference you state explicitly can take effect at the next review. An inferred habit needs evidence from at least two independent tasks. Pending preferences stay out of new chats.
@@ -186,6 +224,7 @@ The **memory service** gives each chat context linked to its sources. **Bond** u
 | --- | --- |
 | First use | Memory starts with new turns in writable sessions. The plugin skips bulk imports of older chats. New projects can use your existing personal preferences. |
 | New chat | When DSH runtime context is enabled, the plugin checks permissions locally and assembles summaries, excerpts from pending notes and recent references. This requires no extra model call for retrieval. |
+| Skill use | Project assistants select automatic skills from a catalog of about 500 tokens and load instructions only when needed. Project skills take priority over personal skills of the same name. Space is limited and the assistant may miss a match. |
 | Growing history | The personal and project summaries each contribute up to about 2,500 tokens automatically. The assistant reads details on demand to leave room in the first turn. |
 | DSH restart | The plugin resumes extraction, review and cleanup from saved progress. Bond reopens its chat by session ID and rechecks permissions. |
 | Lost index | The plugin rebuilds entries only for turns covered by existing session summaries and verified against DSH logs. Conversations from periods when memory was off stay out of the index. |
@@ -209,18 +248,20 @@ By default, parallel tasks in the same workspace start from the same commit in s
 
 **Task status reports require no extra model call.** When a task finishes, fails or needs confirmation, the plugin reports directly to the original chat without waiting for the next routine check. Project events can also wake Bond to verify progress. Bond sends an additional notification only when new evidence affects a decision or next step.
 
-![Project events can trigger direct status reports. Both project events and routine checks can wake Bond to verify progress. Bond stays quiet when nothing significant changes and ends idle checks locally.](./docs/media/readme/en/bond-scheduling.drawio.svg)
+![Project events can trigger reports or wake Bond to verify progress. Idle checks end locally. Automatic skill drafts trigger review reminders without waking the model.](./docs/media/readme/en/bond-scheduling.drawio.svg)
 
 - **Routine checks run hourly by default.** If no tasks or plans need follow-up and no connectors are enabled, the check ends locally without calling a model or using a wake-up credit. With connectors enabled, checks can consume tokens even when Bond sends no notification.
 - **The plugin checks for duplicate assignments and notifications separately.** It stores assignment status in SQLite and checks the original project session if delivery is uncertain. It identifies duplicate task reports by session and status version, and duplicate reminders by schedule and due time.
+- **Bond sends one reminder per automatic skill draft.** After quiet hours, Bond checks permissions and makes sure the draft still needs review. The desktop pet, if enabled, only announces that a draft is ready. Approving or dismissing it clears the suggestion from chat and the task panel.
 - **Quiet hours and a daily limit govern automatic wake-ups.** During quiet hours, Bond defers task updates. Scheduled reminders still appear in the chat without a desktop alert. Delivering a reminder on its own requires no model call.
 
 ### Data and privacy
 
 - **Local memory** is separate for each DSH profile. The default desktop directory is `~/.dsh/profiles/desktop/memory-bond/`. Git worktrees share project memory through their common Git directory. After you clone a repository again, the plugin can reconnect it to existing memory if its remote URL matches exactly one project.
 - **Project memory and Bond access have separate controls.** In workspaces it can access, Bond can read files, review related chats and automatically delegate tasks. Tasks running in the original checkout can edit files there, subject to DSH sandbox and approval rules.
+- **MCP has independent grants.** Linked worktrees share project memory. Give configurations only to trusted clients, since they may send query results to their own models.
 - **Background review** uses the original chat’s model provider by default. Processing across providers requires additional permission. Results from connected apps enter the Bond chat and go to the selected model. The plugin skips automatic memory extraction for any turn that reads from multiple workspaces or queries an external system.
-- **Forgetting** applies only to memory the plugin manages. It cannot delete original DSH logs, external backups or content already sent to a model. See [Security and privacy](./SECURITY.md).
+- **Forgetting** removes the records managed by the plugin and any skills, drafts and revisions linked to the source. Original DSH logs, exported files, results already saved by external clients and content already sent to models are outside this cleanup. See [Security and privacy](./SECURITY.md).
 
 ## Development and contributions
 

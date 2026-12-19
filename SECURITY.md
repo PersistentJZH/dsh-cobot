@@ -24,6 +24,18 @@ During publication or snapshot restoration, a temporary `.publication.json` cont
 
 If DSH denies access to a source session, the plugin withholds the affected summary and blocks access to snapshots that include that source. It can rebuild the summary from accessible files. This does not remove files from disk. If the local progress database is lost, the plugin only reindexes original turns covered by existing session summaries. It skips unverified history, including work still awaiting extraction.
 
+## Learned skills
+
+Skill learning is off by default. With skill learning enabled, project extraction may include names of previously observed workflows. Review the instructions and their sources before approving any new skill or update. Remove sensitive or project-specific details before sharing a personal skill across projects. Approved names and short descriptions can enter a project model's catalog. Loading a skill sends its instructions to the model. The host's existing tool permissions still apply.
+
+Bond keeps drafts, approved instructions and revisions under the local profile. Disabling learning preserves them. Forgetting a source range also applies to linked skills and revisions. Exported copies, original chat logs and content already sent to a model remain outside this cleanup.
+
+## Local MCP access
+
+The optional MCP server uses stdio and a local Unix socket or Windows named pipe. It opens no network port. The generated client configuration contains a bearer token for one project or personal memory. Keep the configuration private, including its environment variables. Anyone with a copy and access to the local endpoint can use that grant. A project grant covers its shared project memory, including linked worktrees.
+
+The running DSH host checks the grant, current project binding, source permissions and erasure masks for each query. The client cannot select a different scope or read arbitrary files through the tools. Revoking access blocks subsequent calls, including those from an already connected client. Copies already received by other clients and providers are outside Bond's control.
+
 ## Forgetting
 
 Ask the assistant to keep this turn or several previous turns in the current chat only, or to forget previously saved information. Once the model submits the request, the plugin records and blocks the specified event ranges. Cleanup can continue in the background. Only scopes awaiting cleanup are suspended. Explicit forgetting clears their rollback snapshots. A private turn unrelated to saved content leaves snapshots intact. Personal erasure masks overlapping source ranges in other projects immediately once those ranges are known. Physical cleanup of those records waits for project and source access. A change to any published source during cleanup withdraws its summary for a rebuild.

@@ -28,6 +28,7 @@ These checks run in disposable profiles with a scripted model. They test integra
 ```sh
 npm run build
 npm run verify:dsh
+npm run verify:dsh -- --skills
 npm run verify:bond
 npm run verify:bond -- --ptc
 npm run verify:bond -- --connectors
@@ -40,6 +41,7 @@ npm run verify:desktop
 ```
 
 - The headless checks cover memory injection, cross-project isolation, private turns and erasure. The installation check also installs and removes the tarball.
+- `--skills` exercises approval, native loading, project isolation, manual invocation and disabling. It also reports estimated input tokens for each scenario.
 - `--worktrees` exercises concurrent DSH writes, local edit preservation, follow-up, reports, dependencies, integration, stale inputs, confirmed merge, snapshots, cleanup and revocation in a temporary repository. The Web check covers branch selection, failed tests blocking a merge and individual review.
 - The default Bond check exercises delegation, Goals, schedules and workspace revocation. The `--ptc` check enables PTC on the host and verifies that Bond can use its native task tool without access to `run_code`.
 - `--connectors` runs the shared DSH heartbeat with offline Feishu and GitHub CLI fixtures. It checks that enabling both apps adds no schedules, verifies reads and notification deduplication, and confirms that revoking access hides prior findings and preserves manual checks.
