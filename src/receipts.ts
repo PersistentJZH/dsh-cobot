@@ -4,6 +4,8 @@ import { messageText, type Agent, type HostEvent, type Message, type Session } f
 import { noteBody } from './memory-tools.ts'
 import { redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
+import type { SkillItem } from './skill-store.ts'
+import { learnedSkillFrame } from './learned-skills.ts'
 
 type Row = Record<string, unknown>
 type Lookup = { name: string; args: Row; results: Row[]; write?: { from: number; until: number; body: string } }
@@ -18,9 +20,14 @@ function lookup(
   from: number,
   until: number
 ): Lookup | undefined {
-  if (!name || !['memory_read', 'memory_search', 'conversation_search', 'memory_note'].includes(name)) return
+  if (!name || !['memory_read', 'memory_search', 'conversation_search', 'memory_note', 'skill'].includes(name)) return
   try {
     const args = typeof raw === 'string' ? JSON.parse(raw) : raw
+    if (name === 'skill') {
+      const frame = learnedSkillFrame(messageText(message))
+      if (frame && object(args) && args.name === frame.name) return { name, args: {}, results: [frame] }
+      return
+    }
     const out = JSON.parse(messageText(message))
     if (!object(args) || !object(out)) return
     if (name === 'memory_note') {
@@ -245,11 +252,28 @@ export async function receipts(memory: ProjectMemory, agent: Agent, sequences: n
   // the current view, so deleted or changed snippets cannot resurface here.
   if (logs.size) targets = destinations(memory, agent)
   const views = new Map<string, { summary: string; entries: Map<string, Entry>; ranges: Range[] }>()
+  const skills = new Map<string, SkillItem[]>()
   const receipts: Record<string, object[]> = {}
   for (const turn of replies) {
     const destination = targets?.(turn.range)
     const items = new Map<string, Row>()
     for (const { name, args, results, write } of turn.hits) {
+      if (name === 'skill') {
+        // Match the currently authorised, approved body in project-first
+        // order. Reading a receipt must never count as a skill invocation.
+        for (const scope of ['project', 'global']) {
+          const target = destination?.({ scope })
+          if (!target) break
+          const { scopeId } = target
+          if (!skills.has(scopeId)) skills.set(scopeId, memory.skills.list(scopeId, true))
+          const item = skills.get(scopeId)!.find(s => s.name === results[0].name)
+          if (!item?.active) continue
+          if (item.mode !== 'off' && item.active.body === results[0].body)
+            items.set('skill:' + item.name, { ...target, kind: 'skill', entry: item.name, read: true })
+          break
+        }
+        continue
+      }
       if (name === 'privacy') {
         const current = memory.scope(agent, typeof args.workspace === 'string' ? args.workspace : undefined)
         if (!current) continue

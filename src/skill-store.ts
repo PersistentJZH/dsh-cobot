@@ -1,0 +1,429 @@
+import { randomUUID } from 'node:crypto'
+import { lstatSync, rmdirSync, unlinkSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { digest } from './domain.ts'
+import { overlaps, type Source } from './files.ts'
+import { redact } from './redact.ts'
+import type { ProjectMemory } from './service.ts'
+import { directory, readText, writeText } from './state.ts'
+
+export type SkillText = { name: string; description: string; body: string }
+export type SkillRevision = SkillText & { time: number; sources: Source[]; automatic?: boolean; external?: true }
+type Mode = 'auto' | 'manual' | 'off'
+export type SkillItem = {
+  name: string
+  version: string
+  mode: Mode
+  active?: SkillRevision
+  draft?: SkillRevision
+  canPromote?: boolean
+  history: SkillRevision[]
+  uses: number
+  lastUsed?: number
+}
+
+type Revision = { id: string; hash: string; time: number; sources: Source[]; automatic?: boolean }
+type RecordData = {
+  version: string
+  mode: Mode
+  seeds?: Source[]
+  active?: Revision
+  draft?: Revision
+  history: Revision[]
+  uses: number
+  lastUsed?: number
+}
+type Row = { scope: string; name: string; data: string }
+const initial = (): RecordData => ({ version: '', mode: 'auto', history: [], uses: 0 })
+const validName = (name: unknown): name is string => typeof name === 'string' && name.length <= 64 &&
+  /^bond-learned-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && redact(name) === name
+const validMode = (mode: unknown): mode is Mode => mode === 'auto' || mode === 'manual' || mode === 'off'
+const task = (s: Source) => s.taskId ? 'task:' + s.taskId : 'session:' + s.sessionId
+
+function text(name: string, description: unknown, body: unknown): SkillText {
+  if (!validName(name) || typeof description !== 'string' || typeof body !== 'string' ||
+    description.length > 512 || body.length > 8000) throw Error('invalid_input')
+  const summary = redact(description.trim())
+  const content = redact(body.trim().replace(/\r\n?/g, '\n'))
+  if (!summary || summary.length > 512 || /[\0-\x1f\x7f]/.test(summary) || !content ||
+    content.length > 8000 || content.includes('\0')) throw Error('invalid_input')
+  return { name, description: summary, body: content }
+}
+
+function markdown(input: SkillText) {
+  return '---\nname: ' + input.name + '\ndescription: ' + JSON.stringify(input.description) + '\n---\n\n' + input.body + '\n'
+}
+
+function parse(name: string, raw: string, revision: Revision): SkillRevision {
+  const match = /^---\r?\nname: (.+)\r?\ndescription: (.+)\r?\n---\r?\n/.exec(raw)
+  if (!match || match[1] !== name) throw Error('invalid_skill')
+  const description = match[2].startsWith('"') ? JSON.parse(match[2]) : match[2]
+  return { ...text(name, description, raw.slice(match[0].length).trim()),
+    sources: revision.sources, time: revision.time, automatic: revision.automatic }
+}
+
+// Only the body and description live in SKILL.md. The profile ledger holds
+// provenance and approval hashes, never executable instructions.
+export class SkillStore {
+  private memory: ProjectMemory
+  changed?: () => void
+
+  constructor(memory: ProjectMemory) {
+    this.memory = memory
+    memory.state.db.exec(`CREATE TABLE IF NOT EXISTS learned_skills (
+      scope TEXT, name TEXT, data TEXT NOT NULL, PRIMARY KEY(scope, name))`)
+  }
+
+  private rows(scope?: string) {
+    const db = this.memory.state.db
+    return (scope === undefined ? db.prepare('SELECT * FROM learned_skills').all()
+      : db.prepare('SELECT * FROM learned_skills WHERE scope=? ORDER BY name').all(scope)) as Row[]
+  }
+
+  private load(scope: string, name: string): RecordData | undefined {
+    const row = this.memory.state.db.prepare('SELECT data FROM learned_skills WHERE scope=? AND name=?').get(scope, name)
+    if (row) return JSON.parse(String(row.data))
+  }
+
+  hasApproval(name: string) {
+    return !!this.memory.state.db.prepare(
+      "SELECT 1 FROM learned_skills WHERE name=? AND json_extract(data, '$.active') IS NOT NULL LIMIT 1"
+    ).get(name)
+  }
+
+  private save(scope: string, name: string, data: RecordData) {
+    const db = this.memory.state.db
+    if (!data.active && !data.draft) {
+      // History is only reachable through a current item. Don't leave
+      // orphaned copies after a dismissal or erasure.
+      for (const r of data.history) this.remove(scope, name, r.id)
+      if (!data.seeds?.length) {
+        db.prepare('DELETE FROM learned_skills WHERE scope=? AND name=?').run(scope, name)
+        return
+      }
+      data = { ...initial(), seeds: data.seeds }
+    }
+    data.version = randomUUID()
+    db.prepare('INSERT OR REPLACE INTO learned_skills VALUES (?,?,?)').run(scope, name, JSON.stringify(data))
+  }
+
+  private path(scope: string, name: string, slot: string, create = false) {
+    if (!validName(name) || !/^[a-zA-Z0-9_-]+$/.test(scope)) throw Error('invalid_input')
+    const parts = scope === 'global' ? [scope] : ['projects', scope]
+    if (slot !== 'active' && slot !== 'draft' && !/^[a-f0-9-]{36}$/.test(slot)) throw Error('invalid_input')
+    parts.push(slot === 'active' ? 'skills' : slot === 'draft' ? 'skill-drafts' : 'skill-history', name)
+    let dir = this.memory.state.directory
+    if (create) dir = directory(dir, ...parts)
+    else for (const part of parts) {
+      dir = join(dir, part)
+      const stat = lstatSync(dir, { throwIfNoEntry: false })
+      if (stat && !stat.isDirectory()) throw Error('unsafe_directory')
+    }
+    return join(dir, slot === 'active' || slot === 'draft' ? 'SKILL.md' : slot + '.md')
+  }
+
+  private remove(scope: string, name: string, slot: string) {
+    const file = this.path(scope, name, slot)
+    if (readText(file) === undefined) return
+    unlinkSync(file)
+    try { rmdirSync(dirname(file)) } catch { /* Keep unrelated files and other history revisions. */ }
+  }
+
+  private write(scope: string, value: SkillText, slot: 'active' | 'draft', sources: Source[], automatic = false) {
+    const raw = markdown(value)
+    writeText(this.path(scope, value.name, slot, true), raw)
+    return { id: randomUUID(), time: Date.now(), sources, hash: digest(raw), ...(automatic && { automatic }) }
+  }
+
+  // Cache ledgers only inside the synchronous read transaction. A personal
+  // skill promoted from a project still depends on that project's permissions.
+  private access(scope: string, allowed: (s: Source) => boolean) {
+    const m = this.memory
+    const ranges = new Map<string, ReturnType<typeof m.files.observedRanges>>()
+    return (s: Source) => {
+      if (scope !== 'global' && s.project !== scope || !allowed(s)) return false
+      for (const id of new Set(['global', s.project ?? scope])) {
+        if (!ranges.has(id)) ranges.set(id, m.active(id) ? m.files.observedRanges(id) : null)
+        const mask = ranges.get(id)
+        if (!mask || mask.some(r => overlaps(r, s))) return false
+      }
+      return true
+    }
+  }
+
+  private writable(sources: Source[]) {
+    const m = this.memory
+    return m.writable() && sources.every(s => m.writable(m.ctx.agents.get(s.sessionId)?.session))
+  }
+
+  private item(name: string, scope: string, data: RecordData, allowed: (s: Source) => boolean, activeOnly = false):
+    SkillItem | undefined {
+    const { mode, uses, lastUsed } = data
+    const read = (slot: string, r: Revision) => {
+      if (!r.sources.every(allowed)) throw Error('access_changed')
+      const raw = readText(this.path(scope, name, slot))
+      if (!raw) throw Error('unavailable')
+      return { hash: digest(raw), value: parse(name, raw, r) }
+    }
+    const current = data.active && read('active', data.active)
+    // External edits never inherit the old approval. An edited file may be
+    // reviewed again but is not discoverable as an active skill.
+    const active = current && current.hash === data.active?.hash ? current.value : undefined
+    if (activeOnly && !active) return
+    let pending
+    if (!activeOnly && data.draft) {
+      // Unavailable proposal sources must not prevent disabling the approved version.
+      try { pending = read('draft', data.draft) } catch { if (!active) return }
+    }
+    const draft = pending?.value ?? (!active && current ? { ...current.value, external: true as const } : undefined)
+    if (!active && !draft) return
+    const history: SkillRevision[] = []
+    const versions: string[] = []
+    if (!activeOnly) for (const r of data.history) {
+      // A damaged or inaccessible old version must not hide the current
+      // approval. Include the visible ordering in the owner's review token.
+      try {
+        const saved = read(r.id, r)
+        if (saved.hash !== r.hash) continue
+        history.push(saved.value)
+        versions.push(r.id)
+      } catch { continue }
+    }
+    const version = digest(JSON.stringify([data.version, current?.hash, pending?.hash, versions]))
+    const canPromote = !!pending && !data.active && scope !== 'global'
+    return { name, version, mode, active, draft, canPromote, history, uses, lastUsed }
+  }
+
+  list(scope: string, activeOnly = false): SkillItem[] {
+    const m = this.memory
+    return m.readMemory(check => {
+      if (!m.settings().skillsEnabled || !m.active(scope)) return []
+      const allowed = this.access(scope, check)
+      return this.rows(scope).flatMap(row => {
+        try {
+          const item = this.item(row.name, scope, JSON.parse(row.data), allowed, activeOnly)
+          return item ? [item] : []
+        } catch { return [] } // A missing, modified or unavailable record cannot grant access.
+      })
+    })
+  }
+
+  // Only pending automatic revisions can generate a Bond notification. Its
+  // identity survives mode changes and retries, unlike an owner's edit token.
+  suggestions() {
+    const m = this.memory
+    return m.readMemory(check => {
+      if (!m.settings().skillsEnabled) return []
+      const rows = m.state.db.prepare(`SELECT * FROM learned_skills
+        WHERE json_valid(data) AND json_extract(data, '$.draft.automatic') = 1 ORDER BY scope, name`).all() as Row[]
+      const access = new Map<string, (s: Source) => boolean>()
+      return rows.flatMap(({ scope, name, data }) => {
+        try {
+          const row: RecordData = JSON.parse(data)
+          if (!row.draft || scope === 'global' || row.mode === 'off' || !m.active(scope)) return []
+          if (!access.has(scope)) access.set(scope, this.access(scope, check))
+          const item = this.item(name, scope, row, access.get(scope)!)
+          if (!item?.draft?.automatic || item.draft.external || digest(markdown(item.draft)) !== row.draft.hash) return []
+          return [{ id: row.draft.id, scope, name, version: item.version, update: !!item.active,
+            description: item.draft.description }]
+        } catch { return [] }
+      })
+    })
+  }
+
+  names(scope: string, provider?: string): string[] {
+    const m = this.memory
+    return m.readMemory(check => {
+      if (!m.settings().skillsEnabled || !m.active(scope)) return []
+      const allowed = this.access(scope, check)
+      const names = []
+      for (const { name, data } of this.rows(scope)) {
+        let row: RecordData
+        try { row = JSON.parse(data) } catch { continue }
+        const sources = [row.draft?.sources, row.active?.sources]
+        const visible = (s: Source) => (!provider || s.provider === provider) && allowed(s)
+        if (row.mode !== 'off' && (row.seeds?.some(visible) || sources.some(group => group?.length && group.every(visible))))
+          names.push(name)
+        if (names.length === 8) break
+      }
+      return names
+    })
+  }
+
+  propose(scope: string, input: SkillText, source: Source, automatic: boolean) {
+    const m = this.memory
+    const value = text(input.name, input.description, input.body)
+    const { name } = value
+    const saved = m.readMemory(check => {
+      if (!m.settings().skillsEnabled || !m.active(scope)) return false
+      if (scope !== 'global' && source.project && source.project !== scope) throw Error('access_changed')
+      if (!source.project && scope !== 'global') source = { ...source, project: scope }
+      if (!this.writable([source])) throw Error('read_only')
+      // Creating a draft may be the first write in a newly bound project.
+      if (source.project) m.files.ranges(source.project)
+      const allowed = this.access(scope, check)
+      if (!allowed(source)) throw Error('access_changed')
+      const row = this.load(scope, name) ?? initial()
+      if (automatic && (row.draft || row.mode === 'off')) return false
+      if (row.draft) throw Error('conflict')
+      if (row.active) {
+        const current = this.item(name, scope, row, allowed)
+        if (!current?.active) throw Error('conflict')
+        if (automatic && row.active.hash === digest(markdown(value))) return false
+      }
+      const sources = [source]
+      if (automatic) {
+        if ([row.active, ...row.history].some(r => r?.sources.some(s => task(s) === task(source)))) return false
+        // One delegated task may have many sessions and retries. Retain
+        // coordinates only until another independent task supplies the steps.
+        const seed = row.seeds?.find(s => s.provider === source.provider)
+        if (!seed) {
+          ;(row.seeds ??= []).push(source)
+          this.save(scope, name, row)
+          return false
+        }
+        if (!allowed(seed) || task(seed) === task(source)) return false
+        sources.unshift(seed)
+      }
+      delete row.seeds
+      row.draft = this.write(scope, value, 'draft', sources, automatic)
+      this.save(scope, name, row)
+      return true
+    })
+    if (saved) this.changed?.()
+  }
+
+  change(scope: string, input: Record<string, unknown>) {
+    const m = this.memory
+    const { name, op, mode, personal } = input
+    if (!validName(name) || (mode !== undefined && !validMode(mode)) ||
+      (personal !== undefined && typeof personal !== 'boolean')) throw Error('invalid_input')
+    m.readMemory(check => {
+      if (!m.settings().skillsEnabled || !m.active(scope)) throw Error('unavailable')
+      const row = this.load(scope, name)
+      if (!row) throw Error('unavailable')
+      const allowed = this.access(scope, check)
+      const item = this.item(name, scope, row, allowed)
+      if (!item || item.version !== input.version) throw Error('conflict')
+      // Ignoring an update leaves the current approval and its history untouched.
+      const affected = op === 'mode' ? [row.active] :
+        op === 'dismiss' && row.active && item.draft && !item.draft.external ? [row.draft] :
+        [row.active, row.draft, ...row.history]
+      const sources = affected.flatMap(r => r?.sources ?? [])
+      if (!sources.every(allowed)) throw Error('access_changed')
+      if (!this.writable(sources)) throw Error('read_only')
+      if (op === 'remove') {
+        if (row.active) this.remove(scope, name, 'active')
+        if (row.draft) this.remove(scope, name, 'draft')
+        for (const r of row.history) this.remove(scope, name, r.id)
+        this.save(scope, name, initial())
+        return
+      }
+      if (op === 'dismiss' && item.draft) {
+        if (row.draft && !item.draft.external) {
+          this.remove(scope, name, 'draft')
+          delete row.draft
+        } else {
+          this.remove(scope, name, 'active')
+          delete row.active
+        }
+      } else if (op === 'mode' && validMode(mode) && item.active) {
+        row.mode = mode
+      } else if (op === 'approve' || op === 'restore') {
+        const restore = op === 'restore'
+        const value = restore ? typeof input.index === 'number' && item.history[input.index] : item.draft ?? item.active
+        if (!value) throw Error('invalid_input')
+        const next = restore ? value : text(name, input.description ?? value.description, input.body ?? value.body)
+        if (personal) {
+          if (restore || !item.canPromote) throw Error('invalid_input')
+          if (this.load('global', name)) throw Error('conflict')
+          const promoted = initial()
+          promoted.mode = mode ?? row.mode
+          promoted.active = this.write('global', next, 'active', value.sources)
+          this.save('global', name, promoted)
+        } else {
+          if (item.active && row.active) {
+            const raw = readText(this.path(scope, name, 'active'))
+            if (!raw || digest(raw) !== row.active.hash) throw Error('conflict')
+            writeText(this.path(scope, name, row.active.id, true), raw)
+            row.history.unshift(row.active)
+          }
+          row.active = this.write(scope, next, 'active', value.sources)
+          row.mode = mode ?? row.mode
+          while (row.history.length > 5) this.remove(scope, name, row.history.pop()!.id)
+        }
+        if (!restore && item.draft && !item.draft.external && row.draft) {
+          this.remove(scope, name, 'draft')
+          delete row.draft
+        }
+      } else throw Error('invalid_input')
+      this.save(scope, name, row)
+    })
+    this.changed?.()
+  }
+
+  used(scope: string, name: string) {
+    const m = this.memory
+    m.readMemory(check => {
+      if (!m.writable() || !m.settings().skillsEnabled || !m.active(scope)) return
+      const row = this.load(scope, name)
+      if (!row?.active || row.mode === 'off' || !this.writable(row.active.sources)) return
+      if (!this.item(name, scope, row, this.access(scope, check), true)?.active) return
+      row.uses++
+      row.lastUsed = Date.now()
+      // Invocations don't invalidate an owner's in-progress review.
+      m.state.db.prepare('UPDATE learned_skills SET data=? WHERE scope=? AND name=?').run(JSON.stringify(row), scope, name)
+    })
+  }
+
+  private purgeRow({ scope, name, data }: Row, forgotten: (s: Source) => boolean) {
+    const row: RecordData = JSON.parse(data)
+    let dirty = false
+    if (row.seeds) {
+      const remaining = row.seeds.filter(s => !forgotten(s))
+      dirty = remaining.length !== row.seeds.length
+      row.seeds = remaining
+    }
+    const retire = (r: Revision, slot: string) => {
+      if (!r.sources.some(forgotten) || !this.writable(r.sources) ||
+        !r.sources.every(s => this.memory.sourceAllowed(s))) return false
+      this.remove(scope, name, slot)
+      dirty = true
+      return true
+    }
+    if (row.active && retire(row.active, 'active')) delete row.active
+    if (row.draft && retire(row.draft, 'draft')) delete row.draft
+    row.history = row.history.filter(r => !retire(r, r.id))
+    if (dirty) this.save(scope, name, row)
+    return dirty
+  }
+
+  // Read paths apply the masks immediately. A locked file or invalid path
+  // should delay only its own cleanup, never the main erasure queue.
+  purge() {
+    const m = this.memory
+    try {
+      if (!m.writable()) return
+      const changed = m.state.write(() => {
+        let any = false
+        const ranges = new Map<string, ReturnType<ProjectMemory['ranges']>>()
+        const forgotten = (s: Source) => {
+          const id = s.project ?? 'global'
+          if (!ranges.has(id)) ranges.set(id, m.ranges(id))
+          return ranges.get(id)!.some(r => overlaps(r, s))
+        }
+        for (const row of this.rows()) {
+          try {
+            if (this.purgeRow(row, forgotten)) any = true
+          } catch (error) {
+            m.warn(error, row.scope, 'skill_cleanup')
+          }
+        }
+        return any
+      })
+      if (changed) this.changed?.()
+    } catch (error) {
+      m.warn(error, 'global', 'skill_cleanup')
+    }
+  }
+}

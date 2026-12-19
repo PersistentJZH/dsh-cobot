@@ -5,6 +5,8 @@ export interface Message {
   role?: string
   source?: {
     kind?: string
+    name?: string
+    entries?: readonly { name: string; description: string }[]
     taskId?: string
     goalId?: string
     provider?: string

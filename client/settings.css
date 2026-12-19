@@ -198,6 +198,15 @@
 }
 .mb-connector :is([data-status=background],[data-status=foreground])::before { background: #199f72 }
 .mb-connectors .mb-connector-note { margin-top: 12px }
+.mb-mcp .mb-workspaces { margin-top: 14px }
+.mb-mcp-target { padding: 4px 16px }
+.mb-mcp-target + .mb-mcp-target { border-top: 1px solid var(--mb-line) }
+.mb-mcp-config { padding-bottom: 10px }
+.mb-mcp-config .mb-quiet { margin-inline-start: 6px; color: var(--mb-primary) }
+.mb-mcp-config pre {
+  user-select: text; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; padding: 12px;
+  background: var(--mb-pref-bg); border-radius: 8px; font: 12px/1.65 ui-monospace, monospace
+}
 @container settings (max-width: 440px) {
   .mb .mb-connector { padding: 12px; gap: 8px }
   .mb-connector i { width: 30px; height: 30px }

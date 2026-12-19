@@ -88,6 +88,15 @@
 .mb-message [data-markdown-variant=compact] td { text-wrap: balance }
 .mb-message [data-markdown-variant=compact] td:last-child { padding-inline-end: 5px }
 
+.mb-message .mb-skill-suggestion p { white-space: pre-line; overflow-wrap: anywhere }
+.mb-activity .mb-skill-suggestion {
+  margin-bottom: 10px; padding: 12px 14px; border: 1px solid var(--mb-line); border-radius: 13px; line-height: 1.55
+}
+.mb-skill-suggestion strong { font-weight: 550 }
+.mb-activity .mb-skill-suggestion p { margin-top: 4px; font-size: 13px }
+.mb-skill-suggestion > div { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px }
+.mb-skill-suggestion [data-memory=skill-dismiss] { color: var(--mb-muted); background: transparent }
+
 .mb-task-line { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; margin-top: 12px }
 .mb-project { line-height: 1.5; max-width: 100% }
 .mb-project button {

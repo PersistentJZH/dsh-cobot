@@ -38,6 +38,11 @@ function slice(events: HostEvent[], range: Pick<Range, 'start' | 'end'>) {
 
 function derivedCall({ name, arguments: args }: HostEvent['data']) {
   if (name?.startsWith('memory_') || name === 'conversation_search') return true
+  if (name === 'skill') {
+    try {
+      return String((typeof args === 'string' ? JSON.parse(args) : args)?.name).startsWith('bond-learned-')
+    } catch { return true }
+  }
   if (name !== 'bond_task' && name !== 'bond_schedule') return false
   try {
     const { action } = typeof args === 'string' ? JSON.parse(args) : args

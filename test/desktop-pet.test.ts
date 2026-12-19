@@ -26,6 +26,15 @@ test('Pet reactions require a fresh authorized report; restarting and leaving qu
     { type: 'status', mood: 'speaking', action: undefined })
 })
 
+test('A new skill reminder gets one generic bubble outside quiet hours', () => {
+  const card = { ...idle, latest: 5, reminder: { at: 5, kind: 'skill' as const } }
+  const labels = { 'pet.skill': 'Review a skill in Bond' }
+  assert.deepEqual(petFrame(idle, card, labels),
+    { type: 'status', mood: 'idle', kind: 'skill', action: 'greeting', bubble: labels['pet.skill'] })
+  assert.equal(petFrame(card, card, labels), undefined)
+  assert.equal(petFrame(idle, { ...card, quiet: true }, labels), undefined)
+})
+
 function fixture(t: TestContext, status: Parameters<typeof desktopPet>[1] = () => idle) {
   const state = new State(tempDirectory('pet-'))
   const avatar = avatars(state)

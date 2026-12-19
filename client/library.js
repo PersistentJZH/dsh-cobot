@@ -1,9 +1,10 @@
 // This module is bundled into the offline DSH client. The server resolves every
 // workspace, session and entry again, including on edits and restores.
 export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem, Status, Preferences, createUsage, createActivity,
-  call, avatars, useView, useAction, openBond, getRequest, consume, createDashboard }) {
+  call, avatars, useView, useAction, openBond, getRequest, consume, createDashboard, createSkills }) {
   const { useState, useEffect } = React
   const paths = {
+    skills: 'M4 5a2 2 0 1 1 4 0 2 2 0 1 1-4 0ZM4 19a2 2 0 1 1 4 0 2 2 0 1 1-4 0ZM16 12a2 2 0 1 1 4 0 2 2 0 1 1-4 0ZM6 7v10m2-12h3c4 0 2 7 5 7-3 0-1 7-5 7H8',
     overview: 'M3 3h7v7H3zM14 3h7v10h-7zM3 14h7v7H3zM14 17h7v4h-7z',
     cross: 'M6 6l12 12M18 6 6 18',
     usage: 'M4 4v16h17M8 16v-5m5 5V4m5 12V8',
@@ -466,6 +467,7 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
   }
 
   const Usage = createUsage({ React, h, t, Problem, useView, icon })
+  const Skills = createSkills({ React, h, t, date, Problem, useView, useAction, call, icon, Source, Text })
   const Activity = createActivity({ React, h, t, Problem, useView, useAction, icon, call, avatars, openBond })
   const { Header, Overview } = createDashboard({ React, h, t, Mark, Problem, useView, avatars, icon, Usage, Activity })
   function destination(target, settings) {
@@ -476,10 +478,11 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
   }
 
   function Shelf({ settings, session, request, render }) {
-    const [initial, point] = useState(request?.destination)
+    const [initial, point] = useState(request?.tab === 'manage' ? request.destination : undefined)
     const assistant = request?.tab === 'assistant'
     const journal = request?.tab === 'activity'
-    const first = assistant ? 'settings' : journal ? 'activity' : request?.tab === 'manage' ? 'library' : 'overview'
+    const first = assistant ? 'settings' : journal ? 'activity' : request?.tab === 'manage' ? 'library' :
+      request?.tab === 'skills' ? 'skills' : 'overview'
     // Keep drafts and navigation local to each page when switching modes.
     const [view, visit] = useState({ active: first, [first]: journal ? { source: 'bond' } : {} })
     const prefs = view.active === 'settings'
@@ -487,6 +490,7 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
     const [drawer, display] = useState(false)
     const [place, move] = useState(() => destination(initial, settings))
     const shelf = React.useRef()
+    const { data: counts } = useView(settings.enabled && settings.skillsEnabled ? 'skills' : null, { op: 'counts' }, 30000)
     function navigate(name, detail) {
       visit(last => ({ ...last, active: name, [name]: detail ?? last[name] ?? {} }))
     }
@@ -503,10 +507,13 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
     const onSettings = tab => navigate('settings', { tab })
     const routes = { navigate, settings, onSettings, openLibrary }
     return h('div', { className: 'mb-shelf', 'data-drawer': drawer, ref: shelf },
-      h(Header, { ...routes, active: view.active, drawer, display, canLeave, assistant, journal,
+      h(Header, { ...routes, active: view.active, drawer, display, canLeave, assistant, journal, pending: counts?.total,
+        editingSkill: () => !!shelf.current?.querySelector('[data-memory=skill-editor]'),
         back: request?.back && (assistant ? openBond : request.back) }),
       view.active === 'overview' && h(Overview, routes),
       view.library && h(Bookcase, { settings, session, initial, render, place, move, display, hidden: !library }),
+      view.skills && h(Skills, { settings, session, render, counts, onSettings, active: view.active === 'skills',
+        initial: first === 'skills' ? request.destination : undefined }),
       view.activity && h(Activity, { active: view.active === 'activity', initialSource: journal ? 'bond' : 'all',
         openLibrary, canLeave, bondEnabled: settings.bondEnabled, request: view.activity, onSettings }),
       view.usage && h(Usage, { active: view.active === 'usage', request: view.usage }),

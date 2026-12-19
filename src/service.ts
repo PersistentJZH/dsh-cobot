@@ -6,14 +6,18 @@ import { Files, overlaps, type Entry, type Range, type Source } from './files.ts
 import type { Agent, Host, HostEvent, Session } from './host.ts'
 import { errorCode } from './jobs.ts'
 import { byTime, contextSummary, excerpt, tokens } from './material.ts'
+import { MemoryMcp } from './mcp-server.ts'
 import type { Model, ModelRoute } from './model.ts'
 import { Pipeline } from './pipeline.ts'
 import { redact } from './redact.ts'
 import { State } from './state.ts'
+import { SkillStore } from './skill-store.ts'
 
 export type Settings = {
   enabled: boolean
   bondEnabled: boolean
+  skillsEnabled: boolean
+  mcpEnabled: boolean
   workspaces: string[]
   dailyBudget: number
   taskBudget: number
@@ -23,12 +27,14 @@ export type Settings = {
   memory?: ModelRoute
   allowCrossProvider: boolean
 }
-type Preferences = Partial<Settings> & { excludedWorkspaces?: string[] }
+type Preferences = Partial<Settings> & { excludedWorkspaces?: string[]; skillSuggestions?: boolean }
 export type SettingsUpdate = Partial<Settings> & { workspace?: { id: string; granted: boolean } }
 
 const defaults: Omit<Settings, 'workspaces'> = {
   enabled: true,
   bondEnabled: true,
+  skillsEnabled: false,
+  mcpEnabled: false,
   dailyBudget: 24,
   taskBudget: 12,
   quietStart: '23:00',
@@ -64,11 +70,15 @@ export class ProjectMemory {
   readonly history: History
   readonly activity: ActivityLog
   readonly pipeline: Pipeline
+  readonly skills: SkillStore
+  readonly mcp = new MemoryMcp(this)
+  readonly foreignTurn = new WeakSet<Agent>()
   readonly stop = new AbortController()
   bond?: Bond
   // Only the model-facing path records provenance. Library previews are read-only.
   trackSources?: (reader: string, scope: string, sources: Source[], taskOnly?: boolean, background?: boolean,
     publication?: Source[]) => void
+  trackSkills?: (reader: string, scope: string, sources: Source[]) => void
 
   constructor(ctx: Host, profile: string, model: Model) {
     this.ctx = ctx
@@ -77,6 +87,7 @@ export class ProjectMemory {
     this.projects = new Projects(this.state)
     this.history = new History(this)
     this.activity = new ActivityLog(this)
+    this.skills = new SkillStore(this)
     this.pipeline = new Pipeline(this, model)
   }
 
@@ -93,10 +104,12 @@ export class ProjectMemory {
   }
 
   settings(): Settings {
-    const { workspaces, excludedWorkspaces = [], ...values } = this.state.get<Preferences>('preferences', {})
+    const { workspaces, excludedWorkspaces = [], skillSuggestions, ...values } = this.state.get<Preferences>('preferences', {})
     const { ctx } = this
     return {
       ...defaults, ...values,
+      // Keep legacy opt-outs until the owner explicitly enables the combined feature.
+      ...(skillSuggestions === false && { skillsEnabled: false }),
       // Existing profiles can have an explicit list, including an empty one.
       // Resolve new profiles lazily so unrelated settings never enumerate workspaces.
       get workspaces() {
@@ -110,6 +123,7 @@ export class ProjectMemory {
     // Persist only overrides. Saving a snapshot of the registry would exclude future workspaces.
     this.state.write(() => {
       const saved = this.state.get<Preferences>('preferences', {})
+      if ('skillsEnabled' in changes) delete saved.skillSuggestions
       if (workspace) {
         const explicit = saved.workspaces !== undefined
         const key = explicit ? 'workspaces' : 'excludedWorkspaces'
@@ -120,6 +134,8 @@ export class ProjectMemory {
       }
       this.state.set('preferences', { ...saved, ...changes })
     })
+    if ('enabled' in changes || 'mcpEnabled' in changes) this.mcp.sync()
+    this.skills.changed?.()
     if ('memory' in changes || changes.enabled) this.pipeline.retry()
     await this.bond?.changed()
   }
@@ -143,6 +159,7 @@ export class ProjectMemory {
   enable(scope: string, enabled: boolean) {
     if (scope === 'global') throw Error('use_profile_setting')
     this.state.set('enabled:' + scope, enabled)
+    this.skills.changed?.()
     if (enabled) this.pipeline.retry(scope)
   }
 
@@ -329,6 +346,7 @@ export class ProjectMemory {
 
   async close() {
     this.stop.abort()
+    this.mcp.close()
     await Promise.all([this.pipeline.close(), this.bond?.close()])
     this.state.close()
   }

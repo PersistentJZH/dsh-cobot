@@ -18,7 +18,7 @@ type Language = 'zh' | 'en'
 
 const effects = {
   delegated: 'delegated', complete: 'success', failed: 'error', attention: undefined, progress: undefined,
-  reminder: 'greeting', briefing: 'greeting',
+  reminder: 'greeting', briefing: 'greeting', skill: 'greeting',
 }
 
 // A status projection can be sampled while the renderer is minimized. Never

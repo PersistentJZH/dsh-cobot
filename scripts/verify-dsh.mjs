@@ -6,12 +6,16 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { State } from '../src/state.ts'
+import { digest } from '../src/domain.ts'
+import { ProjectMemory } from '../src/service.ts'
 import { instructions } from '../src/prompts.ts'
 import { copyVerificationBundle } from './verification-bundle.mjs'
 
 const [mode, archive] = process.argv.slice(2)
 const installed = mode === '--install-smoke'
-if ((mode && !installed) || process.argv.length > 4) throw Error('Expected --install-smoke [path/to/archive.tgz]')
+const skillsOnly = mode === '--skills'
+if ((mode && !installed && !skillsOnly) || (archive && !installed) || process.argv.length > 4)
+  throw Error('Expected --skills or --install-smoke [path/to/archive.tgz]')
 const packageName = 'dsh-memory-bond'
 const project = fileURLToPath(new URL('../', import.meta.url))
 const resources = join(process.env.DSH_APP ?? '/Applications/DeepSeek Harness.app', 'Contents/Resources')
@@ -151,11 +155,79 @@ function run(
 }
 
 function tool(repo, text, name, args) {
-  const turn = run(repo, text, { calls: [{ name, args }], write: name === 'memory_note' })
+  const turn = run(repo, text, { calls: [{ name, args }], write: name === 'memory_note' || name === 'memory_skill' })
   assert.equal(turn.results.length, 1)
   const result = turn.results[0]
   assert.equal(result.error, false, result.text)
   return { ...turn, value: JSON.parse(result.text) }
+}
+
+async function verifySkills() {
+  mkdirSync(profile, { recursive: true, mode: 0o700 })
+  // Share only the disposable headless profile. The scripted model can propose,
+  // but only the test acting as the owner can approve and change the mode.
+  const memory = new ProjectMemory({ get() {}, agents: new Map() }, profile, () => { throw Error('unexpected call') })
+  try {
+    const name = 'bond-learned-release-check'
+    const body = 'Verify synthetic release target RC-SKILL-487.'
+    // Compare only identifiable input fragments. The scripted adapter does
+    // not measure a provider cache, invoice, or the model's choice of skill.
+    const samples = []
+    function sample(label, calls = []) {
+      const turn = run(repoA, 'Check the release.', { calls })
+      const stats = memory.state.db.prepare(
+        'SELECT SUM(skillBody) AS body, SUM(skillCatalog) AS catalog, SUM(skillTools) AS tools FROM bond_usage WHERE session=?'
+      ).get(digest(turn.session))
+      samples.push({ label, requests: turn.requests.length, ...stats })
+      return turn
+    }
+    if (skillsOnly) sample('disabled')
+    await memory.update({ skillsEnabled: true })
+    const proposed = tool(repoA, 'Learn this release procedure.', 'memory_skill', {
+      action: 'propose', name, description: 'Check a synthetic release.', body,
+    })
+    assert.equal(proposed.value.status, 'draft')
+    const scope = memory.project(repoA).id
+    const [draft] = memory.skills.list(scope)
+    assert.equal(draft.draft.body, body)
+    assert.ok(!sample('no approved skills').requests[0].skills.includes(name))
+    memory.skills.change(scope, { op: 'approve', name, version: draft.version })
+    if (skillsOnly) {
+      for (let i = 1; i <= 9; i++) {
+        const other = 'bond-learned-check-' + i
+        memory.skills.propose(scope, { name: other, description: 'Check another fixture ' + i, body }, draft.draft.sources[0], false)
+        const row = memory.skills.list(scope).find(s => s.name === other)
+        memory.skills.change(scope, { op: 'approve', name: other, version: row.version })
+      }
+      sample('10 visible, no load')
+    }
+    const loaded = sample('load one', [{ name: 'skill', args: { name } }])
+    assert.ok(loaded.requests[0].skills.includes(name))
+    assert.ok(loaded.results.some(r => !r.error && r.text.includes(body)))
+    const counted = samples.at(-1)
+    assert.ok(counted.body > 0 && counted.catalog > 0 && counted.tools > 0, JSON.stringify(counted))
+    if (skillsOnly) {
+      assert.deepEqual(samples.map(s => s.requests), [1, 1, 1, 2])
+      assert.deepEqual(samples.map(s => s.body > 0), [false, false, false, true])
+      assert.equal(samples[0].tools, 0)
+      assert.ok(samples[2].catalog > 0 && samples[2].catalog <= 500)
+      console.table(samples)
+    }
+    assert.ok(!run(repoB, 'Hello.').requests[0].skills.includes(name))
+    const active = memory.skills.list(scope).find(s => s.name === name)
+    assert.equal(active.uses, 1)
+    memory.skills.change(scope, { op: 'mode', name, mode: 'manual', version: active.version })
+    const manual = run(repoA, '/' + name)
+    assert.ok(!manual.requests[0].skills.includes(name))
+    assert.ok(manual.requests[0].invoked.includes(body))
+    assert.ok(memory.skills.list(scope).find(s => s.name === name).uses > active.uses)
+    await memory.update({ skillsEnabled: false })
+    const off = run(repoA, '/' + name).requests[0]
+    assert.ok(!off.tools.includes('memory_skill') && !off.invoked.includes(body))
+    stage('Learned skill approval, native loading, project isolation, explicit invocation and disable')
+  } finally {
+    await memory.close()
+  }
 }
 
 function verify() {
@@ -278,7 +350,7 @@ try {
   }
   if (installed) installPackage()
   else copyVerificationBundle(bundle)
-  if (!installed) {
+  if (!installed && !skillsOnly) {
     const input = join(trial, 'case.json'),
       output = join(trial, 'result.json')
     writeFileSync(
@@ -319,7 +391,8 @@ try {
     assert.deepEqual(report.querySummaries, { global: 'Default to pnpm test.' })
     stage('DSH extracts, verifies and adopts a personal preference, keeping project evidence local')
   }
-  const session = verify()
+  const session = skillsOnly ? undefined : verify()
+  if (!installed) await verifySkills()
   if (installed) {
     const manifest = plugin('remove', packageName)
     assert.ok(!manifest.dependencies?.[packageName])

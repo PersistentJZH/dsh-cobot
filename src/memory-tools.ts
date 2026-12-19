@@ -2,6 +2,7 @@ import { connectorOrigin } from './bond-ledger.ts'
 import { exposed, human, sourceRef } from './conversation-search.ts'
 import { overlaps } from './files.ts'
 import { messageText, registerConditionalTool, type Agent, type Execution } from './host.ts'
+import { skillRequest } from './learned-skills.ts'
 import { redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
 
@@ -142,6 +143,10 @@ export async function invoke(memory: ProjectMemory, agent: Agent, name: string, 
     memory.bond.track(agent, root)
   }
   if (name === 'memory_note') return note(memory, agent, current, target, args, track)
+  if (name === 'memory_skill') {
+    if (current !== target) throw Error('invalid_scope')
+    return skillRequest(memory, agent, current, args, track)
+  }
   const offset = position(args.offset ?? 0)
   const query = args.query === undefined ? '' : input(args.query)
   if (name === 'conversation_search') {
@@ -219,7 +224,7 @@ export function registerMemoryTools(memory: ProjectMemory) {
         description,
         parameters: {
           type: 'object',
-          properties: { scope, workspace, ...properties },
+          properties: { ...(name !== 'memory_skill' && { scope }), workspace, ...properties },
           required,
           additionalProperties: false,
         },
@@ -245,6 +250,7 @@ export function registerMemoryTools(memory: ProjectMemory) {
       },
       (agent) => {
         try {
+          if (name === 'memory_skill' && !memory.settings().skillsEnabled) return false
           return !!agent && !!memory.scope(agent) && (name !== 'memory_note' || memory.writable(agent.session))
         } catch {
           return false
@@ -276,6 +282,15 @@ export function registerMemoryTools(memory: ProjectMemory) {
           'Only for explicit restatement of all missing erasure requests.',
       },
       description: string,
+    },
+    ['action']
+  )
+  tool(
+    'memory_skill',
+    'List workflows or, on user request, draft one for review. Supply kebab-case name, short trigger description, Markdown steps/checks and relevant previousTurns count. No secrets or new authority.',
+    {
+      action: { type: 'string', enum: ['list', 'propose'] },
+      name: string, description: string, body: string, previousTurns: number,
     },
     ['action']
   )

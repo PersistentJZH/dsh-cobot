@@ -16,7 +16,7 @@ exports.apply = function verify(ctx) {
   if (spec.completePrompt)
     ctx.systemPrompt.section({ name: 'verification-complete', order: 0, complete: true, text: marker })
   const read = ['memory_read', 'memory_search', 'conversation_search']
-  const edit = ['memory_note']
+  const edit = ['memory_note', 'memory_skill']
   ctx.tools.guard((exec) => {
     if (
       spec.memoryEnabled &&
@@ -24,7 +24,8 @@ exports.apply = function verify(ctx) {
       !exec.parent &&
       exec.agent.session.header.origin !== 'subagent' &&
       ctx.workingDirectory.get(exec.agent.session) === spec.repo &&
-      (read.includes(exec.name) || (spec.write && edit.includes(exec.name)))
+      (read.includes(exec.name) || (spec.write && edit.includes(exec.name)) ||
+        (exec.name === 'skill' && exec.arguments?.name === 'bond-learned-release-check'))
     )
       return
     return 'This tool is outside the memory verification fixture.'
@@ -52,7 +53,9 @@ exports.apply = function verify(ctx) {
     const system = text((m) => m.role === 'system')
     const complete = system.includes(marker)
     const memoryGuide = system.includes(spec.instructions)
-    note({ type: 'request', tools, index, background, complete, memoryGuide })
+    const skills = text((m) => m.source?.kind === 'skill-catalog')
+    const invoked = text((m) => m.source?.kind === 'skill-invocation')
+    note({ type: 'request', tools, index, background, complete, memoryGuide, skills, invoked })
     if (!spec.memoryEnabled && tools.some((name) => read.includes(name) || edit.includes(name)))
       throw Error('Unexpected memory after disabling or removing the plugin')
     return next()

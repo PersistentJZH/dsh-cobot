@@ -21,8 +21,9 @@ export function createUsage({ React, h, t, Problem, useView, icon }) {
   }
   const assistant = ['followup', 'chat', 'compaction']
   const maintenance = ['extract', 'organize', 'clean']
+  const skillFields = ['skillCatalog', 'skillBody', 'skillTools']
   const fields = ['calls', 'reports', 'cacheReports', 'input', 'output', 'hit', 'miss', 'failed',
-    'context', 'retrieval', 'prompt', 'estimateReported', 'skipped']
+    'context', 'retrieval', 'prompt', 'estimateReported', 'skipped', ...skillFields]
   function sum(rows, kinds) {
     const totals = Object.fromEntries(fields.map(key => [key, 0]))
     for (const row of rows) {
@@ -244,6 +245,7 @@ export function createUsage({ React, h, t, Problem, useView, icon }) {
       partial && h('small', null, meter(chart ? 'subtotalNote' : 'noShares')),
       h('div', { className: 'mb-use-aux' },
         btn('tokens', { 'aria-haspopup': 'dialog', onClick: () => open('tokens') }, icon('usage', 15), l('tokens'), icon('next', 14)),
+        h(SkillInput, { data, open }),
         h(Other, { data, open })))
   }
 
@@ -349,6 +351,22 @@ export function createUsage({ React, h, t, Problem, useView, icon }) {
       !!stats.skipped && note(count('skipped', stats.skipped)))
   }
 
+  // This is a view into already submitted prompts, including replays and
+  // delegated work. It is separate from the additive memory + Bond chart.
+  function SkillInput({ data, open }) {
+    const input = r => skillFields.reduce((n, key) => n + (r[key] ?? 0), 0)
+    const rows = data.rows.filter(r => input(r) > 0)
+    const total = sum(rows)
+    const value = amount(input(total), true)
+    if (open) return rows.length ? btn('skillInput', { 'aria-haspopup': 'dialog', onClick: () => open('skillInput') },
+      l('skillInput'), ' ', value, icon('next', 14)) : null
+    return h(React.Fragment, null,
+      summary(value + ' token', l('estimatedInput'), l('skillNote')),
+      card(l('byContent'), breakdownList(skillFields.map(key => [key, total[key]])), { expanded: true, glyph: 'context' }),
+      card(l('byScope'), byScope(rows, scopesOf(data)).map(({ id, name, totals }) =>
+        line(name, amount(input(totals), true), id)), { expanded: true, glyph: 'workspace' }))
+  }
+
   function Other({ data, open }) {
     const delegated = sum(data.rows, ['delegated'])
     const other = sum(data.rows, ['unknown'])
@@ -374,6 +392,7 @@ export function createUsage({ React, h, t, Problem, useView, icon }) {
         h('p', null, l('rules2'))),
       card(l('memory'), note(l('rules1')), { expanded: true }),
       card(l('bond'), note(l('assistantNote')), { expanded: true, glyph: 'context' }),
+      card(l('skillInput'), note(l('skillNote')), { glyph: 'context' }),
       card(l('connectors'), note(l('connectedNote')), { glyph: 'connector' }))
   }
 
@@ -398,6 +417,7 @@ export function createUsage({ React, h, t, Problem, useView, icon }) {
     round ? h(RoundDetail, { data, kind, source, setKind: changeKind, setSource }) :
       kind === 'tokens' ? h(AssistantDetail, { total: totals.bond }) :
       kind === 'help' ? h(Help, { totals }) :
+      kind === 'skillInput' ? h(SkillInput, { data }) :
       kind === 'other' ? h(Other, { data }) : h(ScopeDetail, { data, kind, filter, setFilter }))
   }
 

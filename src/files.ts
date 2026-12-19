@@ -273,6 +273,14 @@ function renewMasks(log: Ledger, ranges: Range[]) {
 const covers = (local: Range, r: Range) =>
   local.sessionId === r.sessionId && local.start <= r.start && local.end >= r.end
 
+function inheritedRanges(log: Ledger, global: Ledger) {
+  const seen = new Set(log.acknowledged)
+  return global.ranges.filter(r => {
+    const id = global.generations?.[JSON.stringify(r)]
+    return id ? !seen.has(id) : !log.ranges.some(l => covers(l, r))
+  })
+}
+
 function providersOf(value: unknown): string[] {
   if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || !item))
     throw new Error('invalid_baseline')
@@ -445,6 +453,45 @@ export class Files {
     }
   }
 
+  // Unlike a normal view, this projection never creates a directory,
+  // recovers a publication or advances read counts. Iterate under readMemory
+  // so the source permissions and the two ledgers belong to one read.
+  *observedDocuments(scope: string, allowed: (source: Source) => boolean, exact?: string) {
+    const dir = this.observedDir(scope)
+    const root = scope === 'global' ? dir : this.observedDir('global')
+    if (!dir || !root) throw Error('unavailable')
+    const ledger = ledgerAt(dir)
+    const global = dir === root ? ledger : ledgerAt(root)
+    if (ledger.pending || global.pending) throw Error('unavailable')
+    const inherited = dir === root ? [] : inheritedRanges(ledger, global)
+    if (!exact || exact === summaryFile) {
+      const file = join(dir, summaryFile)
+      if (this.visible(scope, baselineAt(dir).publishedSources, allowed, inherited)) {
+        const body = readText(file)
+        if (body !== undefined)
+          yield { path: summaryFile, kind: 'summary' as const, time: lstatSync(file).mtimeMs, body }
+      }
+      if (exact) return
+    }
+    for (const folder of ['sessions', 'notes']) {
+      if (exact && !exact.startsWith(folder + '/')) continue
+      const base = join(dir, folder)
+      if (!signature(base, true)) continue
+      for (const name of readdirSync(base)) {
+        const path = folder + '/' + name
+        if ((exact && path !== exact) || !markdown.test(path) || redact(path) !== path) continue
+        const file = join(base, name)
+        const cached = this.cache.get(scope)?.files.get(path)
+        const item = cached && cached.signature === signature(file) ? cached : parse(scope, path, readText(file) ?? '')
+        if (!item || item.kind === 'candidate' || item.archived === 'heartbeat') continue
+        const { kind, source, body, cleaned } = item
+        if (!allowed(source) || inherited.some(r => overlaps(r, source)) ||
+          (!cleaned && ledger.ranges.some(r => overlaps(r, source)))) continue
+        yield { path, kind, time: source.time, body }
+      }
+    }
+  }
+
   // Resolve the link only on click. A normal view would open a write
   // transaction and scan unrelated documents in the project.
   observedSession(scope: string, ref: Range & { time: number }) {
@@ -490,13 +537,7 @@ export class Files {
   // "cleaned" flag authority over a newly blocked interval.
   inherited(scope: string, local?: Ledger): Range[] {
     if (scope === 'global') return []
-    const log = local ?? ledgerAt(this.dir(scope))
-    const global = ledgerAt(this.dir('global'))
-    const seen = new Set(log.acknowledged)
-    return global.ranges.filter(r => {
-      const id = global.generations?.[JSON.stringify(r)]
-      return id ? !seen.has(id) : !log.ranges.some(l => covers(l, r))
-    })
+    return inheritedRanges(local ?? ledgerAt(this.dir(scope)), ledgerAt(this.dir('global')))
   }
 
   private acknowledge(log: Ledger, accepted: Range[]) {

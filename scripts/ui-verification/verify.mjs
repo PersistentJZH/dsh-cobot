@@ -509,7 +509,8 @@ async function verifyLibrary(moduleRoot, profile, { sessionId, workspaceId, arch
     await shown(topic)
     assert.equal(files.view(project).summary, summary)
     assert.deepEqual(await library.locator('.mb-hub-modes button').evaluateAll(buttons => buttons.map(b => b.dataset.memory)),
-      ['overview', 'library', 'activity', 'usage'])
+      ['overview', 'library', 'skills', 'activity', 'usage'])
+    if (mode === 'web') await verifySkills(moduleRoot, profile, project, source(2))
     await click('activity')
     await control('activity-days').selectOption('30')
     await control('activity-source').selectOption('memory')
@@ -870,12 +871,177 @@ async function verifyLibrary(moduleRoot, profile, { sessionId, workspaceId, arch
     await control('edit').waitFor()
     await backFromHub()
     await corrected.locator('[data-memory="receipt"]').waitFor()
+    if (mode === 'web') await verifySkillReminder(moduleRoot, profile, project, source(2))
     const heartbeat = Object.entries(state.get('bondSchedules', {})).find(([, row]) => row.type === 'heartbeat')
     assert.ok(heartbeat, 'Enabling Bond registers its recurring check')
     return { personalTitle: title, ordinaryNote: body, heartbeatId: heartbeat[0] }
   } finally {
     state.close()
   }
+}
+
+async function verifySkills(moduleRoot, profile, project, source) {
+  const { ProjectMemory } = require(join(moduleRoot, 'dist/service.js'))
+  const memory = new ProjectMemory({ get() {}, agents: new Map() }, profile, () => assert.fail())
+  const click = key => hubControl(key).click()
+  const toggle = async (key, enabled) => {
+    await click(key)
+    await hubControl(key).and(page.locator(enabled ? ':checked' : ':not(:checked)')).waitFor()
+  }
+  const name = 'bond-learned-check-preview'
+  const description = copy('检查预览环境的访问范围', 'Check preview access before publishing')
+  const body = copy('确认预览链接仅限团队访问。', 'Check that only the team can open the preview.')
+  const updated = copy('核对团队成员和预览有效期。', 'Review the team members and preview expiry.')
+  try {
+    await click('skills')
+    await click('skill-settings')
+    await expectSettings('general')
+    assert.equal(await hubControl('skillsEnabled').isChecked(), false)
+    await toggle('skillsEnabled', true)
+    memory.skills.propose(project, { name, description, body }, source, false)
+    await toggle('skillsEnabled', false)
+    await hubControl('skills').locator('b').waitFor({ state: 'hidden' })
+    await toggle('skillsEnabled', true)
+    await hubControl('skills').locator('b').filter({ hasText: '1' }).waitFor()
+    await click('skills')
+    await click('skill-proposal')
+    await click('skill-edit')
+    await hubControl('skill-body').fill(updated)
+    await click('skill-preview')
+    await hubControl('skill-editor').getByText(updated).waitFor()
+    await hubControl('skill-mode').selectOption('manual')
+    await screenshot(hub(), 'skill-review')
+    const previous = page.viewportSize()
+    await page.setViewportSize({ width: 470, height: 740 })
+    await narrow('.mb-skills', 'skills-narrow', 235)
+    await page.setViewportSize(previous)
+    await click('skill-approve')
+    await click('skill-open')
+    await hub().getByText(t('skills.manualHint', { name })).waitFor()
+    const [download] = await Promise.all([page.waitForEvent('download'), click('skill-export')])
+    assert.equal(download.suggestedFilename(), 'SKILL.md')
+    assert.equal(readFileSync(await download.path(), 'utf8'),
+      '---\nname: ' + name + '\ndescription: ' + JSON.stringify(description) + '\n---\n\n' + updated + '\n')
+    await hubControl('skill-mode').selectOption('off')
+    await hub().getByText(t('skills.offHint')).waitFor()
+    await click('skill-edit')
+    await hubControl('skill-body').fill(body)
+    await click('skill-approve')
+    await click('skill-open')
+    await hub().locator('.mb-skill-history > summary').click()
+    await click('skill-restore')
+    await click('skill-confirm')
+    await until(() => memory.skills.list(project)[0]?.active?.body === updated, 'skill restoration')
+    await click('skill-open')
+    await click('skill-remove')
+    await click('skill-confirm')
+    await hub().getByText(t('skills.empty')).waitFor()
+    assert.deepEqual(memory.skills.list(project), [])
+    await click('settings')
+    await toggle('skillsEnabled', false)
+    await settingsTab('workspaces')
+  } finally {
+    await memory.close()
+  }
+}
+
+// General settings have enabled Bond, granted bblog and disabled quiet hours.
+// Two unrelated offline sessions supply evidence without running a model.
+async function verifySkillReminder(moduleRoot, profile, project, source) {
+  const chat = page.locator('.mb-chat')
+  const message = chat.locator('.mb-log .mb-skill-suggestion')
+  const pending = chat.locator('.mb-activity .mb-skill-suggestion')
+  const suggestion = {
+    name: 'bond-learned-preview-access',
+    description: copy('发布前检查预览环境的访问范围', 'Check preview access before publishing'),
+    body: copy('确认预览链接仅限团队访问。', 'Check that only the team can open the preview.'),
+  }
+  await launcher().click()
+  await chat.locator('[data-memory="chat-settings"]').click()
+  await hubControl('skillsEnabled').click()
+  await hubControl('skillsEnabled').and(page.locator(':checked:enabled')).waitFor()
+  const { ProjectMemory } = require(join(moduleRoot, 'dist/service.js'))
+  const memory = new ProjectMemory({ get() {}, agents: new Map() }, profile, () => assert.fail())
+  try {
+    for (const sessionId of ['preview-a', 'preview-b'])
+      memory.skills.propose(project, suggestion, { ...source, sessionId }, true)
+    await hubControl('open-chat').click()
+    await message.filter({ hasText: suggestion.description }).waitFor({ timeout: 25_000 })
+    assert.equal(await message.locator('p').textContent(),
+      t('skills.chatNew', { workspace: 'bblog', description: suggestion.description }))
+    assert.equal(await message.locator('strong').count(), 0)
+    assert.equal(await message.evaluate(node => getComputedStyle(node).borderWidth), '0px')
+    assert.ok(!(await message.innerText()).includes(suggestion.body))
+    await screenshot(chat, 'chat-skill')
+    await message.locator('[data-memory="skill-review"]').click()
+    await hubControl('skill-approve').waitFor()
+    await hub().locator('.mb-skill-detail').filter({ hasText: suggestion.body }).waitFor()
+    await backFromHub()
+    await chat.locator('[data-memory="chat-activity"]').click()
+    await pending.filter({ hasText: suggestion.description }).waitFor()
+    assert.equal(await pending.locator('strong').textContent(), t('skills.suggestNew', { workspace: 'bblog' }))
+    assert.equal(await pending.locator('p').textContent(), suggestion.description)
+    assert.ok(await pending.evaluate(node => parseFloat(getComputedStyle(node).borderTopWidth) > 0))
+    await chat.getByText(t('emptyTasks')).waitFor()
+    await screenshot(chat, 'chat-skill-activity')
+    await pending.locator('[data-memory="skill-dismiss"]').click()
+    await pending.waitFor({ state: 'detached' })
+    await message.waitFor({ state: 'detached' })
+    assert.deepEqual(memory.skills.list(project), [])
+  } finally {
+    await memory.close()
+  }
+  await chat.locator('[data-memory="chat-back"]').click()
+  await chat.locator('[data-memory="chat-settings"]').click()
+  await hubControl('skillsEnabled').click()
+  await hubControl('skillsEnabled').and(page.locator(':not(:checked)')).waitFor()
+}
+
+async function verifyMcp(change) {
+  await settingsTab('mcp')
+  const service = hubControl('mcpEnabled')
+  const rows = hub().locator('.mb-mcp-target')
+  const personal = rows.filter({ hasText: t('personalMemory') })
+  const project = rows.filter({ hasText: 'bblog' })
+  const access = row => row.locator('[data-memory="mcp-access"]')
+  assert.equal(await service.isChecked(), false)
+  assert.ok(await access(project).isDisabled())
+  await change(service, true)
+  await hub().getByText(t('mcp.ready')).waitFor({ timeout: 25000 })
+  assert.equal(await hubControl('mcp-copy').count(), 0)
+  for (const row of [personal, project]) {
+    await change(access(row), true)
+    const show = row.locator('[data-memory="mcp-show"]')
+    await show.waitFor()
+    assert.equal(await rows.locator('pre').count(), 0)
+    await show.click()
+    // Keep credentials in the temporary renderer, out of snapshots and logs.
+    let valid
+    try {
+      valid = await row.locator('pre').evaluate((node, personal) => {
+        try {
+          const entries = Object.entries(JSON.parse(node.textContent).mcpServers)
+          const [name, config] = entries[0]
+          return entries.length === 1 && (name === 'bond-personal') === personal &&
+            config.command === 'node' && config.args[0].endsWith('mcp-stdio.js') &&
+            !!config.env.BOND_MCP_ENDPOINT && !!config.env.BOND_MCP_TOKEN
+        } catch { return false }
+      }, row === personal)
+    } finally {
+      await show.click()
+      await rows.locator('pre').waitFor({ state: 'detached' })
+    }
+    assert.ok(valid, 'A grant provides exactly one scoped MCP configuration')
+  }
+  assert.equal(await hubControl('mcp-copy').count(), 2)
+  await screenshot(hub(), 'mcp-settings')
+  await change(access(project), false)
+  await personal.locator('[data-memory="mcp-copy"]').waitFor()
+  assert.equal(await hubControl('mcp-copy').count(), 1)
+  await change(service, false)
+  await hubControl('mcp-copy').waitFor({ state: 'hidden' })
+  assert.ok(await access(personal).isChecked(), 'Disabling MCP preserves remaining grants')
+  await change(access(personal), false)
 }
 
 async function verifySettings(workspaceId, archiveWorkspaceId) {
@@ -904,6 +1070,7 @@ async function verifySettings(workspaceId, archiveWorkspaceId) {
   await hubControl('project-scopes').waitFor()
   assert.equal(await project.isChecked(), true)
   assert.equal(await grant.isDisabled(), true, 'A disabled assistant cannot use a workspace grant')
+  if (mode === 'web') await verifyMcp(change)
   await settingsTab('general')
   assert.equal(await toggle(t('enabled')).isChecked(), true)
   assert.equal(await toggle(t('bondEnabled')).isChecked(), false)
@@ -1753,7 +1920,7 @@ try {
   const records = await verifyLibrary(moduleRoot, profile, seed)
   await verifyUI(records, seed.sessionId)
   console.log('Verified sidebar and plugin navigation, independent settings, connector grants, token usage, library context restoration, receipts, chat layout, drafts, workspace access, file references, steering, streaming, cancellation, silent scheduled turns, task activity, completion reports and history scrolling' +
-    (mode === 'web' ? ', parallel worktrees, review, merge and discard' : '') + ' with DSH ' + hostVersion)
+    (mode === 'web' ? ', skill review, export and reminders, read-only MCP grants, parallel worktrees, review, merge and discard' : '') + ' with DSH ' + hostVersion)
 } catch (error) {
   if (page) {
     await screenshot(page, 'failure').catch(() => {})

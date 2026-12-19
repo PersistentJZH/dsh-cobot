@@ -7,12 +7,14 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
     h('button', { type: 'button', 'data-memory': name, onClick, ...props }, ...children)
   const pages = [
     ['overview', 'hub.overview', 'overview'], ['library', 'manageMemory', 'book'],
+    ['skills', 'skills.title', 'skills'],
     ['activity', 'journal.title', 'history'], ['usage', 'usage.title', 'usage'], ['settings', 'settings', 'settings'],
   ]
   const categories = [
-    ['general', 'prefs.general', 'enabled', 'bondTitle', 'journal.record', 'quiet'],
+    ['general', 'prefs.general', 'enabled', 'bondTitle', 'journal.record', 'quiet', 'skillsEnabled'],
     ['workspaces', 'prefs.workspaces', 'prefs.useMemory', 'prefs.bondAccess', 'access'],
     ['apps', 'prefs.apps', 'connectors.github', 'connectors.feishu', 'connectors'],
+    ['mcp', 'prefs.mcp', 'mcpEnabled', 'mcp.targets'],
     ['models', 'modelsAndLimits', 'budget', 'memoryModel'],
     ['appearance', 'appearance', 'desktopPet', 'chatPortrait'],
   ]
@@ -111,7 +113,7 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
       h('div', { className: 'mb-command-keys' }, l('keys')))
   }
 
-  function Header({ active, drawer, display, assistant, journal, back, canLeave, ...routes }) {
+  function Header({ active, drawer, display, assistant, journal, back, canLeave, editingSkill, pending, ...routes }) {
     const [search, show] = useState(false)
     const [blocked, block] = useState(false)
     const header = useRef()
@@ -128,26 +130,29 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
       return () => window.removeEventListener('keydown', key, true)
     }, [search])
     function tab([name, label, glyph]) {
+      const count = name === 'skills' && pending > 0
+      const title = t(label) + (count ? ' · ' + t('skills.pending', { count: pending }) : '')
       return button(name, () => { block(false); routes.navigate(name) }, {
-        key: name, 'aria-current': active === name ? 'page' : undefined, title: t(label), 'aria-label': t(label),
-      }, icon(glyph, 17), h('span', null, t(label)))
+        key: name, 'aria-current': active === name ? 'page' : undefined, title, 'aria-label': title,
+      }, icon(glyph, 17), h('span', null, t(label)), count && h('b', { className: 'mb-skill-count' }, pending))
     }
     const backLabel = t(assistant || journal ? 'returnToBond' : 'back')
     return h(React.Fragment, null,
       h('header', { className: 'mb-hub-title', ref: header, 'data-window-drag': true },
         back && button(assistant ? 'open-chat' : 'hub-back', () => {
-          if (!canLeave()) { routes.navigate('library'); block(true) }
+          if (editingSkill()) { routes.navigate('skills'); block('skills.editing') }
+          else if (!canLeave()) { routes.navigate('library'); block('journal.editing') }
           else back()
         }, { title: backLabel, 'aria-label': backLabel }, icon('back', 20)),
         h('h1', null, h(Mark, { size: 30 }), t('hubTitle')),
         active === 'library' && button('explorer', () => display(!drawer), {
           'aria-expanded': drawer, 'aria-label': t('scope'), title: t('scope') }, icon('sidebar', 18)),
-        h('nav', { className: 'mb-hub-modes', 'aria-label': t('hubTitle') }, pages.slice(0, 4).map(tab)),
+        h('nav', { className: 'mb-hub-modes', 'aria-label': t('hubTitle') }, pages.slice(0, -1).map(tab)),
         h('div', { className: 'mb-hub-tools' },
           button('search-all', () => show(true), { title: l('searchAll'), 'aria-label': l('searchAll') },
             icon('search', 16), h('span', null, l('search')), h('kbd', null, /Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K')),
-          tab(pages[4]))),
-      blocked && h('button', { className: 'mb-blocked', onClick: () => block(false) }, t('journal.editing'), icon('cross')),
+          tab(pages.at(-1)))),
+      blocked && h('button', { className: 'mb-blocked', onClick: () => block(false) }, t(blocked), icon('cross')),
       search && h(Search, { ...routes, close: () => show(false) }))
   }
 

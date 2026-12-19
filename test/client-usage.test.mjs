@@ -100,6 +100,23 @@ test('Memory combines project estimates and maintenance, with shares based on ma
   assert.equal(ui.controls.scope.value, '')
 })
 
+test('skill details separate repeated inputs from the additive chart and respect the chosen day', () => {
+  const ui = panel('zh', [
+    row('project', { scope: 'a', context: 80, input: 2000, skillCatalog: 36, skillBody: 540 }),
+    row('delegated', { scope: 'b', input: 1010, skillCatalog: 48, skillBody: 200 }),
+    row('chat', { input: 480, output: 20, skillTools: 100 }),
+    row('project', { date: dates[0], scope: 'a', input: 100, skillCatalog: 20 }),
+  ])
+  assert.match(ui.text('sum'), /580/)
+  assert.match(ui.text('skillInput'), /944/)
+  ui.click('day-' + today)
+  ui.click('skillInput')
+  assert.match(ui.text('drawer'), /924 token .*目录条目 84 .*技能正文 740 .*管理工具.*100/)
+  assert.match(ui.text('drawer'), /Alpha ≈ 576.*Beta ≈ 248/)
+  assert.match(ui.text('sum'), /580/)
+  assert.equal(panel('en', [row('chat', { input: 30 })]).controls.skillInput, undefined)
+})
+
 test('The selected series sets a common denominator for the chart, category shares and drilldown', () => {
   const ui = panel('zh', [
     row('project', { context: 150, input: 6000, estimateReported: 150 }),
