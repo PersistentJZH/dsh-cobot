@@ -127,6 +127,8 @@ Bond merges the result into the original local branch only after the tests pass 
 
 #### Chat avatars and desktop pet
 
+The chat portrait and desktop pet default to [Whale Girl](./NOTICE.md) (CC BY-NC-SA 4.0, noncommercial use only). The pet starts automatically in the desktop app. Use **Settings → Appearance** to turn it off or switch to Ink Dot or another character. Saved preferences are preserved.
+
 The desktop pet shares Bond’s conversation, task progress and permissions with the main DSH window. Its appearance reflects whether Bond is working, thinking or resting. Use the mini window to receive reminders, continue the conversation and check on tasks.
 
 Use the [`bond-avatar-creator` skill](./skills/bond-avatar-creator/SKILL.md) to create chat avatars and desktop pets from reference images. With an image generation tool, you can also start from a text prompt. Import a character pack and switch characters in **Settings → Appearance**. Windows and Linux support is experimental and requires PySide6.

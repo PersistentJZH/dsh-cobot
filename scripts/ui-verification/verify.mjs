@@ -14,6 +14,8 @@ import { zipAvatar } from '../../skills/bond-avatar-creator/scripts/pack.mjs'
 const mode = process.argv[2] ?? 'web'
 assert.ok(['web', 'desktop'].includes(mode), 'Use web or desktop')
 const nativePet = mode === 'desktop' && process.platform === 'darwin'
+const defaultAvatar = 'whale-girl'
+const petRequest = request => request.url().endsWith('/api/memory-bond/pet') && request.method() === 'POST'
 const nickname = nativePet ? 'Bond Jr.' : ''
 const require = createRequire(import.meta.url)
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'playwright-core')
@@ -276,6 +278,7 @@ async function verifyWelcome() {
   const input = chat.getByRole('textbox')
   await input.waitFor()
   assert.ok(await input.isEditable(), 'A fresh install is ready to chat')
+  await chat.locator(`header [data-avatar="${defaultAvatar}"]`).waitFor()
   assert.equal(await start.count(), 0)
   assert.equal(await chat.locator('[data-memory="chat-example"]').count(), 3)
   await screenshot(page, 'bond-welcome')
@@ -296,6 +299,11 @@ async function verifyWelcome() {
   await expectSettings('general')
   const enabled = hubControl('bondEnabled')
   assert.ok(await enabled.isChecked(), 'Bond is on by default')
+  // Check the untouched profile before exercising Bond's off/on cycle.
+  await settingsTab('appearance')
+  await hubControl('avatar-' + defaultAvatar).and(page.locator('[aria-pressed=true]')).waitFor()
+  if (nativePet) await hubControl('desktopPet').and(page.locator(':checked:enabled')).waitFor()
+  else assert.equal(await hubControl('desktopPet').count(), 0)
   await settingsTab('workspaces')
   const grants = hubControl('workspace-grant')
   await grants.nth(1).waitFor()
@@ -1168,21 +1176,21 @@ async function verifySettings(workspaceId, archiveWorkspaceId) {
       Promise.all(images.map(async img => { await img.decode(); return img.src })))
     assert.equal(head !== body, distinct, 'Preview uses the correct pair of images')
   }
-  await pair('inkdot', 'idle')
+  await pair(defaultAvatar, 'idle')
   assert.equal(await hubControl('avatar-logo').count(), 0)
   if (nativePet) {
-    await toggle(t('desktopPet')).waitFor()
-    assert.equal(await toggle(t('desktopPet')).isChecked(), false)
+    await toggle(t('desktopPet')).and(settings.locator(':checked:enabled')).waitFor()
+    await change(t('desktopPet'), false)
+    await hubControl('pet-preferences').waitFor({ state: 'hidden' })
     // Only the throwaway renderer changes palettes. The system appearance
     // stays untouched, so sending the OS preference here would fail.
     const theme = () => page.evaluate(() => document.documentElement.style.colorScheme)
     const scheme = await theme()
-    const petRequest = op => page.waitForRequest(request => request.url().endsWith('/api/memory-bond/pet') &&
-      request.method() === 'POST' && request.postDataJSON().payload.op === op)
-    const [setup] = await Promise.all([petRequest('set'), change(t('desktopPet'), true)])
+    const waitForPet = op => page.waitForRequest(request => petRequest(request) && request.postDataJSON().payload.op === op)
+    const [setup] = await Promise.all([waitForPet('set'), change(t('desktopPet'), true)])
     assert.equal(setup.postDataJSON().payload.theme, scheme)
     for (const colorScheme of [scheme === 'dark' ? 'light' : 'dark', scheme]) {
-      const [update] = await Promise.all([petRequest('theme'), page.emulateMedia({ colorScheme })])
+      const [update] = await Promise.all([waitForPet('theme'), page.emulateMedia({ colorScheme })])
       assert.equal(await theme(), colorScheme)
       assert.equal(update.postDataJSON().payload.theme, colorScheme)
     }
@@ -1221,8 +1229,10 @@ async function verifySettings(workspaceId, archiveWorkspaceId) {
     await expand(hubControl('pet-preferences'), false)
     await hubControl('pet-reset').click()
     await toggle(t('desktopPet')).and(settings.locator(':enabled')).waitFor()
-    console.log('Verified native pet startup, light and dark themes, preferences, click-through recovery and reset')
+    console.log('Verified automatic native pet startup, restart, light and dark themes, preferences, click-through recovery and reset')
   } else assert.equal(await toggle(t('desktopPet')).count(), 0)
+  await choose('inkdot')
+  await pair('inkdot', 'idle')
   await hubControl('avatar-demo').selectOption('thinking')
   await pair('inkdot', 'thinking')
   if (nativePet) {
@@ -1251,25 +1261,14 @@ async function verifySettings(workspaceId, archiveWorkspaceId) {
   await hubControl('avatar-remove').click()
   await hubControl('avatar-confirm').click()
   await hubControl('avatar-local-test').waitFor({ state: 'hidden' })
-  await pair('inkdot', 'idle')
+  await pair(defaultAvatar, 'idle')
   await hubControl('avatar-manage').click()
   await screenshot(settings.locator('.mb-avatars'), 'avatars')
-  if (process.env.DSH_MEMORY_AVATAR_SAMPLE) {
-    await hubControl('avatar-manage').click()
-    await file.setInputFiles(process.env.DSH_MEMORY_AVATAR_SAMPLE)
-    await hubControl('avatar-whale-girl').and(settings.locator('[aria-pressed=true]')).waitFor()
-    await pair('whale-girl', 'idle')
-    await hubControl('avatar-manage').click()
-    await choose('inkdot')
-    await pair('inkdot', 'idle')
-    await choose('whale-girl')
-    await pair('whale-girl', 'idle')
-    await hubControl('avatar-demo').selectOption('working')
-    await pair('whale-girl', 'working')
-    await screenshot(settings.locator('.mb-avatars'), 'avatar-imported')
-    await hubControl('avatar-demo').selectOption('idle')
-    await pair('whale-girl', 'idle')
-  }
+  await hubControl('avatar-demo').selectOption('working')
+  await pair(defaultAvatar, 'working')
+  await screenshot(settings.locator('.mb-avatars'), 'avatar-working')
+  await hubControl('avatar-demo').selectOption('idle')
+  await pair(defaultAvatar, 'idle')
   await panel.locator('.mb-prefs-scroll').evaluate(node => { node.scrollTop = 0 })
   await screenshot(panel, 'settings-appearance')
   if (nativePet) {
@@ -1406,8 +1405,7 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
   assert.equal(await chat.locator('header h2').textContent(), chatTitle)
   assert.equal(await chat.locator('.mb-welcome h2').textContent(), t('bondHello', { name }))
   assert.equal(await input.getAttribute('placeholder'), t('write', { name }))
-  const selected = process.env.DSH_MEMORY_AVATAR_SAMPLE ? 'whale-girl' : 'inkdot'
-  const headerAvatar = chat.locator(`header [data-avatar="${selected}"]`)
+  const headerAvatar = chat.locator(`header [data-avatar="${defaultAvatar}"]`)
   await headerAvatar.waitFor()
   assert.equal(await headerAvatar.getAttribute('width'), '48')
   await verifyChatLayout(chat)
@@ -1492,7 +1490,7 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
   assert.equal(await launcher().getAttribute('title'), chatTitle)
   assert.equal(await launcher().getAttribute('aria-label'), chatTitle)
   await launcher().locator('time').waitFor()
-  const recentAvatar = launcher().locator(`[data-avatar="${selected}"]`)
+  const recentAvatar = launcher().locator(`[data-avatar="${defaultAvatar}"]`)
   assert.equal(await recentAvatar.getAttribute('width'), '40')
   await chat.locator('header [data-mood=idle]').waitFor()
   assert.ok((await recentAvatar.getAttribute('src')) === (await headerAvatar.getAttribute('src')))
@@ -1565,7 +1563,7 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
   // DSH temporarily replaces trailing decorations with row actions on hover.
   await input.hover()
   const badge = delegatedRow.locator('[data-memory="assignment-badge"]')
-  const staticImage = `img[data-avatar="${selected}"][data-mood="still"]`
+  const staticImage = `img[data-avatar="${defaultAvatar}"][data-mood="still"]`
   const badgePortrait = badge.locator(staticImage)
   await badgePortrait.waitFor()
   assert.equal(await badge.getAttribute('aria-label'), t('assignment'))
@@ -1895,12 +1893,16 @@ try {
   await until(() => existsSync(marker), 'the isolated example session')
   const seed = JSON.parse(readFileSync(marker, 'utf8'))
   assert.ok(!seed.error, seed.error)
+  const webPetRequests = []
   if (mode === 'web') {
     const url = await until(() => output.match(/https?:\/\/[^\s<>]+\?token=[^\s<>]+/)?.[0], 'the browser launch URL')
     browser = await chromium.launch({ executablePath: chrome, headless: true })
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 },
       locale: lang === 'en' ? 'en-US' : 'zh-CN' })
     page = await context.newPage()
+    page.on('request', request => {
+      if (petRequest(request)) webPetRequests.push(request.postDataJSON().payload.op)
+    })
     await page.goto(url, { waitUntil: 'domcontentloaded' })
   } else {
     browser = await chromium.connectOverCDP('http://127.0.0.1:' + endpointPort)
@@ -1921,6 +1923,7 @@ try {
   await verifyWelcome()
   const records = await verifyLibrary(moduleRoot, profile, seed)
   await verifyUI(records, seed.sessionId)
+  if (mode === 'web') assert.deepEqual(webPetRequests, [], 'Web never contacts the desktop pet service')
   console.log('Verified sidebar and plugin navigation, independent settings, connector grants, token usage, library context restoration, receipts, chat layout, drafts, workspace access, file references, steering, streaming, cancellation, silent scheduled turns, task activity, completion reports and history scrolling' +
     (mode === 'web' ? ', skill review, export and reminders, read-only MCP grants, parallel worktrees, review, merge and discard' : '') + ' with DSH ' + hostVersion)
 } catch (error) {

@@ -41,7 +41,10 @@ function fixture(t: TestContext, status: Parameters<typeof desktopPet>[1] = () =
   const frames: any[] = []
   const children: ChildProcessWithoutNullStreams[] = []
   let allowed = true
+  let enabled = true
+  let runtime = true
   const launch = async () => {
+    if (!runtime) throw Error('pet_runtime')
     const child = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
       kill() { throw Error('Unexpected forced termination') },
@@ -55,7 +58,7 @@ function fixture(t: TestContext, status: Parameters<typeof desktopPet>[1] = () =
     child.stdin.on('finish', () => child.emit('close'))
     return child
   }
-  const pet = desktopPet(state, status, avatar, () => allowed, launch)
+  const pet = desktopPet(state, status, avatar, () => allowed, launch, undefined, () => enabled)
   const call = (op: string, value?: unknown, signal = new AbortController().signal) =>
     pet.call({ op, value, lang: 'zh' }, signal)
   const emit = (data: object) => children.at(-1)!.stdout.emit('data', JSON.stringify(data) + '\n')
@@ -65,11 +68,59 @@ function fixture(t: TestContext, status: Parameters<typeof desktopPet>[1] = () =
     await new Promise(resolve => setImmediate(resolve))
     state.close()
   })
-  return { state, avatar, frames, children, pet, call, emit, revoke: () => { allowed = false } }
+  return { state, avatar, frames, children, pet, call, emit, revoke: () => { allowed = false },
+    assistant: (value: boolean) => { enabled = value }, install: (value: boolean) => { runtime = value } }
 }
+
+test('Desktop sync starts one pet with the chat character by default and remembers opt-outs', async t => {
+  const { state, avatar, frames, children, call, emit } = fixture(t)
+  assert.equal((await call('status')).enabled, false)
+  assert.equal(children.length, 0)
+  const [first, second] = await Promise.all([call('sync'), call('sync')])
+  assert.ok(first.enabled && second.enabled)
+  assert.equal(children.length, 1)
+  const current = avatar({ op: 'current' }, true)
+  assert.ok('selected' in current && current.selected === 'whale-girl')
+  const head = avatar({ op: 'get', id: current.selected, variant: 'portrait' }, true)
+  const body = avatar({ op: 'get', id: current.selected, variant: 'pet' }, true)
+  assert.ok('idle' in head && 'idle' in body && head.idle !== body.idle)
+  assert.equal(frames[0].selected, current.selected)
+  assert.equal(frames[0].portrait, head.idle)
+  assert.equal(frames[0].idle, body.idle)
+  assert.deepEqual(frames[0].characters[0], { id: current.selected, name: '蓝色大肥鱼' })
+  assert.equal(state.get('desktopPet', undefined), undefined, 'Startup leaves the preference unset')
+  emit({ type: 'hide' })
+  assert.equal((await call('sync')).enabled, false)
+  assert.equal(children.length, 1)
+  await call('set', true)
+  await call('set', false)
+  assert.equal((await call('sync')).enabled, false)
+  assert.equal(children.length, 2)
+})
+
+test('Default startup respects assistant and write access and does not retry a missing runtime', async t => {
+  const { call, children, assistant, install, revoke, pet } = fixture(t)
+  assistant(false)
+  assert.equal((await call('sync')).enabled, false)
+  await assert.rejects(call('set', true), /assistant_disabled/)
+  assistant(true)
+  install(false)
+  const result = await call('sync')
+  assert.ok(result.failed && !result.retrying && !result.enabled)
+  install(true)
+  assert.ok((await call('sync')).failed)
+  assert.equal(children.length, 0)
+  assert.ok((await call('set', true)).enabled)
+  pet.suspend()
+  revoke()
+  await assert.rejects(call('sync'), /read_only/)
+  assert.equal(children.length, 1)
+})
 
 test('One native child follows appearance, position, click, hide, reset, and profile restoration', async t => {
   const { state, avatar, frames, children, pet, call, emit } = fixture(t)
+  state.set('desktopPet', false)
+  avatar({ op: 'select', id: 'inkdot' }, false)
   assert.equal((await call('sync')).enabled, false)
   assert.equal(children.length, 0)
   await Promise.all([call('set', true), call('set', true)])
@@ -217,10 +268,10 @@ test('A reminder is generic, snoozes for ten minutes across restart and respects
   await new Promise(resolve => setImmediate(resolve))
 })
 
-test('A crashed helper retries three times and stops until explicitly re-enabled', async t => {
+test('A crashed default helper retries three times and stops until explicitly re-enabled', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: Date.now() })
   const { call, children } = fixture(t)
-  await call('set', true)
+  await call('sync')
   for (const delay of [1500, 5000, 15000]) {
     const count = children.length
     children.at(-1)!.emit('close')

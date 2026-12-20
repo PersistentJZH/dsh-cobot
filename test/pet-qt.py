@@ -20,7 +20,7 @@ helper = root / 'native/BondPet.py'
 spec = importlib.util.spec_from_file_location('BondPet', helper)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-folder = root / 'avatars/inkdot'
+folder = root / 'avatars/whale-girl'
 pack = json.loads((folder / 'avatar.json').read_text(encoding='utf-8'))
 
 
@@ -30,7 +30,7 @@ def artwork(path):
 
 setup = dict(type='setup', lang='zh', motion=True, options=dict(size=112, opacity=90, follow=True, wander=True),
              idle=artwork(pack['pet']['idle']), portrait=artwork(pack['portrait']['idle']),
-             characters=[dict(id='inkdot', name='墨点')], selected='inkdot', x=100000, y=-100000)
+             characters=[dict(id=pack['id'], name=pack['name']['zh'])], selected=pack['id'], x=100000, y=-100000)
 for key in ('states', 'actions'):
     setup[key] = {name: artwork(path) for name, path in pack['pet'][key].items()}
 
