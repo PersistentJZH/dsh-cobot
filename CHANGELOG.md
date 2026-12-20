@@ -1,5 +1,25 @@
 # Changelog
 
+## [2.0.0](https://github.com/PersistentJZH/dsh-memory-bond/compare/v1.5.2...v2.0.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **memory:** Require DSH ^0.3.0-rc.4. The first Markdown setup skips legacy notes, tasks and settings and leaves earlier DSH chats unindexed.
+
+### Features
+
+* add skill learning, Bond review reminders and read-only MCP access ([#46](https://github.com/PersistentJZH/dsh-memory-bond/issues/46)) ([241e945](https://github.com/PersistentJZH/dsh-memory-bond/commit/241e9450673c99eb650bcdd8acc001f618578447))
+* **bond:** support confirmed Feishu replies and GitHub actions in chat ([#47](https://github.com/PersistentJZH/dsh-memory-bond/issues/47)) ([7982463](https://github.com/PersistentJZH/dsh-memory-bond/commit/7982463ad3befa36564d59d58b6aa783d5ac22ca))
+* **memory:** move memory to Markdown and add the Bond assistant ([#44](https://github.com/PersistentJZH/dsh-memory-bond/issues/44)) ([a957b4c](https://github.com/PersistentJZH/dsh-memory-bond/commit/a957b4c231202f635bb750af70f444cfc3869bf1))
+
+
+### Bug Fixes
+
+* **bond:** make scheduled follow-ups, project handoffs and memory recovery reliable ([#48](https://github.com/PersistentJZH/dsh-memory-bond/issues/48)) ([28a0dde](https://github.com/PersistentJZH/dsh-memory-bond/commit/28a0dde0869e1428093ac2b698bc51df18085534))
+* **bond:** preserve acceptance checks, context and follow-up results ([#50](https://github.com/PersistentJZH/dsh-memory-bond/issues/50)) ([00c7756](https://github.com/PersistentJZH/dsh-memory-bond/commit/00c775610beda541d4dfc5d630a29862c356f072))
+* **bond:** use confirmed connector results for follow-ups and drafts ([#49](https://github.com/PersistentJZH/dsh-memory-bond/issues/49)) ([203bfed](https://github.com/PersistentJZH/dsh-memory-bond/commit/203bfed2bb835aad9b262593a4fd56dde1758fa2))
+
 ## [1.5.2](https://github.com/PersistentJZH/dsh-memory-bond/compare/v1.5.1...v1.5.2) (2026-12-13)
 
 
