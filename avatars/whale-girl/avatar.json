@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "id": "whale-girl",
+  "name": {
+    "zh": "蓝色大肥鱼",
+    "en": "Whale Girl"
+  },
+  "author": "上善无形 · ZipZipPipe · Memory Bond",
+  "license": "CC BY-NC-SA 4.0",
+  "source": "https://www.bilibili.com/opus/1231977657712771073 · https://www.bilibili.com/video/BV1tE9XBbErS/",
+  "portrait": {
+    "actions": {
+      "delegated": "portrait/delegated.webp",
+      "error": "portrait/error.webp",
+      "greeting": "portrait/greeting.webp",
+      "petted": "portrait/petted.webp",
+      "success": "portrait/success.webp"
+    },
+    "idle": "portrait/idle.webp",
+    "states": {
+      "idle": "portrait/rest.webp",
+      "sleeping": "portrait/sleeping.webp",
+      "speaking": "portrait/speaking.webp",
+      "thinking": "portrait/thinking.webp",
+      "waiting": "portrait/waiting.webp",
+      "working": "portrait/working.webp"
+    }
+  },
+  "pet": {
+    "actions": {
+      "delegated": "pet/delegated.webp",
+      "error": "pet/error.webp",
+      "greeting": "pet/greeting.webp",
+      "petted": "pet/petted.webp",
+      "success": "pet/success.webp"
+    },
+    "idle": "pet/idle.webp",
+    "states": {
+      "idle": "pet/rest.webp",
+      "sleeping": "pet/sleeping.webp",
+      "speaking": "pet/speaking.webp",
+      "thinking": "pet/thinking.webp",
+      "waiting": "pet/waiting.webp",
+      "working": "pet/working.webp"
+    }
+  }
+}

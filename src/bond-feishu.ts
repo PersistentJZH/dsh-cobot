@@ -3,13 +3,23 @@ import { check, field } from './bond-ledger.ts'
 export const feishuHelp = 'feishu: chats {query?} (omit for recent DMs and groups), messages {query?,chatId?,start?,end?,mentions?,direct?} (oc_... chatId, ISO timestamps with offset, boolean mentions of me or DMs), message {messageId} (om_...), thread {threadId} (om_... or omt_..., newest replies first). ' +
   'For linked Feishu documents use doc {token,keyword?} with the token after /docx/ or wiki {token} with the token after /wiki/ then doc with its docx obj_token. Never pass a URL. Lists accept limit 1-30.'
 
+const validToken = (token: unknown): token is string => typeof token === 'string' && /^[a-zA-Z0-9]{1,128}$/.test(token)
+
+// Only the docx identifier on the resolved node can be passed on to doc.
+// Other token fields, including similarly named fields in content, stay masked.
+export function documentNode(result: unknown) {
+  const data = (result as { data?: unknown })?.data ?? result
+  const node = ((data as { node?: unknown })?.node ?? data) as { obj_type?: string; obj_token?: unknown }
+  if (node?.obj_type === 'docx' && validToken(node.obj_token)) return node
+}
+
 export async function feishuRead(operation: string, params: Record<string, unknown>,
   run: (args: string[]) => Promise<unknown>): Promise<unknown> {
   const validate = (...keys: string[]) => check(Object.keys(params).every(k => keys.includes(k)), 'invalid_input')
   const user = ['--as', 'user', '--format', 'json']
   if (operation === 'wiki' || operation === 'doc') {
     const { token, keyword } = params
-    check(typeof token === 'string' && /^[a-zA-Z0-9]{1,128}$/.test(token), 'invalid_input')
+    check(validToken(token), 'invalid_input')
     if (operation === 'wiki') {
       validate('token')
       return run(['wiki', '+node-get', ...user, '--node-token', token])

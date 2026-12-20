@@ -24,6 +24,7 @@ export type ActivityRead = {
   operation: string
   at: number
   status: 'ok' | 'failed' | 'truncated'
+  empty?: boolean
   from?: number
   to?: number
 }
@@ -95,7 +96,7 @@ function matches(item: NonNullable<ReturnType<ReturnType<typeof visibility>>>['i
       const subject = name('subject.' + (subjects[r.operation] ?? r.operation))
       apps.add(app)
       categories.add(subject)
-      parts.push(app + ' · ' + name('op.' + r.operation), subject, name('read.' + r.status))
+      parts.push(app + ' · ' + name('op.' + r.operation), subject, name('read.' + (r.empty && r.status === 'ok' ? 'empty' : r.status)))
     }
     if (item.kind === 'followup' && apps.size) {
       const app = list.format(apps)
@@ -116,7 +117,8 @@ const operations = {
 // model arguments, search text, output, notification bodies or errors.
 function readsOf(reads?: ActivityRead[]) {
   return reads?.filter(r => operations[r.app]?.includes(r.operation))
-    .map(({ app, operation, at, status, from, to }) => ({ app, operation, at, status, from, to }))
+    .map(({ app, operation, at, status, from, to, empty }) =>
+      ({ app, operation, at, status, from, to, ...(empty === true && { empty }) }))
 }
 
 function metadata(event: Activity) {

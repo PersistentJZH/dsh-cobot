@@ -3,6 +3,7 @@ import { exposed, human, sourceRef } from './conversation-search.ts'
 import { overlaps } from './files.ts'
 import { messageText, registerConditionalTool, type Agent, type Execution } from './host.ts'
 import { skillRequest } from './learned-skills.ts'
+import { unmarkedSummary } from './material.ts'
 import { redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
 
@@ -171,7 +172,7 @@ export async function invoke(memory: ProjectMemory, agent: Agent, name: string, 
       const path = input(args.path)
       const view = path === 'SUMMARY.md' ? memory.files.context(target, allowed, true) : undefined
       const entry = view ? undefined : memory.files.read(target, path, true)
-      const body = view?.summary ?? entry?.body
+      const body = view ? unmarkedSummary(view.summary) : entry?.body
       if (body === undefined) return { status: 'not_found' }
       const text = redact(body)
       const sourceOffset = position(args.sourceOffset ?? 0)
@@ -200,15 +201,17 @@ export async function invoke(memory: ProjectMemory, agent: Agent, name: string, 
     const page = matches.slice(0, 12)
     if (page.length) {
       track()
-      memory.trackSources?.(agent.id, target, page.map(e => e.source))
+      const published = page.find(e => e.kind === 'summary')
+      memory.trackSources?.(agent.id, target, page.flatMap(e => e.kind === 'summary' ? [] : [e.source]),
+        false, false, published?.sources)
     }
     return {
-      records: page.map(({ path, source, kind, excerpt }) => ({
-        path,
-        ...(kind === 'session' && (!source.bond || source.sessionId === agent.id)
-          && { sourceRef: sourceRef(target, source) }),
-        time: source.time,
-        excerpt,
+      records: page.map(hit => ({
+        path: hit.path,
+        ...(hit.kind === 'session' && (!hit.source.bond || hit.source.sessionId === agent.id)
+          && { sourceRef: sourceRef(target, hit.source) }),
+        time: hit.time,
+        excerpt: hit.excerpt,
       })),
       nextOffset: matches.length > 12 ? offset + 12 : undefined,
     }
@@ -266,7 +269,7 @@ export function registerMemoryTools(memory: ProjectMemory) {
   )
   tool(
     'memory_search',
-    'Literal search of summaries and notes. Omit query for recent entries.',
+    'Literal search of session summaries, notes and SUMMARY.md. Omit query for recent sessions and notes.',
     { query: string, offset: number }
   )
   tool(

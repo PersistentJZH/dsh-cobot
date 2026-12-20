@@ -81,6 +81,47 @@ function setup(t: TestContext) {
   return { fixture, m, open, scope, chat, calls, services }
 }
 
+test('a restarted extractor replays policy over the full cold log and learns only post-fork turns', async t => {
+  const { m, open, chat, scope, services, calls } = setup(t)
+  const c = chat('fork')
+  const { session } = c.agent
+  session.inheritedEventCount = 4
+  c.begin('inherited fact')
+  c.finish()
+  c.emit('session/end-seed', {})
+  c.begin('local fact')
+  c.finish()
+  c.emit('sandbox/mode', { mode: 'read-only' })
+  ;(m.ctx.agents as Map<string, Agent>).delete(session.id)
+  await m.close()
+  services.sessionQuery = { readSession: async (id: string) => ({
+    session: { ...session.header, id }, inheritedEventCount: 4, events: session.snapshotEvents(),
+  }) }
+  let checks = 0
+  services.sandboxPolicy = {
+    resolve({ session: log }: { session?: Agent['session'] }) {
+      if (!log) return { mode: 'workspace-write' }
+      checks++
+      assert.equal(log.inheritedEventCount, 4)
+      assert.equal(log.seq, session.snapshotEvents().length)
+      assert.deepEqual(log.snapshotEvents(4, 5), [log.eventAt!(4)])
+      return { mode: log.eventAt!(log.seq! - 1)!.data.mode }
+    },
+  }
+  const cold = open()
+  await cold.pipeline.extract(scope, session.id)
+  assert.equal(calls.length, 0)
+  assert.equal(cold.history.list(scope, true).length, 1)
+  checks = 0
+  c.emit('sandbox/mode', { mode: 'workspace-write' })
+  await cold.pipeline.extract(scope, session.id)
+  assert.ok(checks > 1)
+  assert.equal(cold.history.list(scope, true).length, 0)
+  assert.equal(calls.length, 1)
+  assert.match(JSON.stringify(calls[0].input), /local fact/)
+  assert.doesNotMatch(JSON.stringify(calls[0].input), /inherited fact/)
+})
+
 test('unpublished progress switches from log reference to session path and survives failed publication', async (t) => {
   const { fixture, m, scope, chat, calls } = setup(t)
   const first = chat('s'),
@@ -1958,8 +1999,8 @@ test('a reviewed public statement replaces the draft everywhere while its quote 
   assert.equal(read.content, statement)
   const search = await reader.tool('memory_search', { scope: 'global', query: 'pnpm' })
   assert.deepEqual(
-    search.records.map((r: any) => r.excerpt),
-    [statement]
+    search.records.map((r: any) => [r.path, r.excerpt]),
+    [[note.path, statement], ['SUMMARY.md', statement]]
   )
   assert.doesNotMatch(readFileSync(join(m.state.directory, 'global', note.path), 'utf8'), /A-QL5/)
 })
@@ -2677,6 +2718,16 @@ test('automatic skills piggyback on extraction and never enter the summary or a 
   async function complete(id: string) {
     const c = chat(id)
     c.begin('Check this release.')
+    if (id === 'second') {
+      c.emit('tool/call', { name: 'memory_skill', callId: 'lookup', arguments: '{"action":"list"}' })
+      c.emit('tool/result', { message: { toolCallId: 'lookup', content: [{ type: 'text', text: 'private catalog' }] } })
+    }
+    if (id === 'third') {
+      c.emit('tool/call', { name: 'run_code', callId: 'parent', arguments: 'private catalog' })
+      for (const type of ['tool/ptc-dispatch-start', 'tool/ptc-dispatch'])
+        c.emit(type, { name: 'memory_skill', parentCallId: 'parent', arguments: { action: 'list' } } as never)
+      c.emit('tool/result', { message: { toolCallId: 'parent', content: [{ type: 'text', text: 'private catalog' }] } })
+    }
     c.finish('Tests and package checks passed.')
     await c.extract()
   }
@@ -2688,6 +2739,8 @@ test('automatic skills piggyback on extraction and never enter the summary or a 
   await complete('second')
   assert.equal(calls.length, 3)
   assert.match(calls[1].system, /skillHint/)
+  assert.match(calls[2].system, /skillHint/)
+  assert.doesNotMatch(JSON.stringify(calls[2].input), /memory_skill|private catalog/)
   assert.deepEqual((calls[2].input as any).skillNames, ['bond-learned-release-check'])
   const [item] = m.skills.list(scope)
   assert.equal(item.draft?.body, procedure.body)
@@ -2697,6 +2750,8 @@ test('automatic skills piggyback on extraction and never enter the summary or a 
   m.skills.change(scope, { op: 'approve', name: item.name, version: item.version })
   fixture.model = async () => ({ summary: '# Updated', skillHint: { ...procedure, body: 'Use the new validation script.' } })
   await complete('third')
+  assert.match(calls.at(-1)!.system, /skillHint/)
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)!.input), /private catalog/)
   await complete('fourth')
   assert.equal(m.skills.list(scope)[0].active?.body, procedure.body)
   assert.match(m.skills.list(scope)[0].draft!.body, /new validation/)
@@ -2707,6 +2762,22 @@ test('automatic skills piggyback on extraction and never enter the summary or a 
   await m.update({ skillsEnabled: true })
   assert.match(m.skills.list(scope)[0].draft!.body, /new validation/)
   assert.equal(m.skills.list(scope)[0].active?.body, procedure.body)
+})
+
+test('an explicit skill proposal or malformed call still suppresses automatic drafting', async t => {
+  const { fixture, m, scope, chat, calls } = setup(t)
+  await m.update({ skillsEnabled: true })
+  fixture.model = async () => ({ summary: 'Done', skillHint: procedure })
+  for (const args of ['{"action":"propose"}', '{"action":', '{}']) {
+    const c = chat('s' + calls.length)
+    c.begin('Learn this procedure.')
+    c.emit('tool/call', { name: 'memory_skill', arguments: '{"action":"list"}' })
+    c.emit('tool/call', { name: 'memory_skill', arguments: args })
+    c.finish()
+    await c.extract()
+    assert.doesNotMatch(calls.at(-1)!.system, /skillHint/)
+  }
+  assert.deepEqual(m.skills.names(scope), [])
 })
 
 test('an optional suggestion cannot bypass privacy or fail normal extraction', async t => {

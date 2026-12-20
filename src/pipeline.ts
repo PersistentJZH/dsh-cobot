@@ -2,7 +2,7 @@ import { quietCheck } from './bond-schedule.ts'
 import { human, type Segment } from './conversation-search.ts'
 import { digest } from './domain.ts'
 import { erasureInput } from './erasure-input.ts'
-import { messageText } from './host.ts'
+import { messageText, type HostEvent } from './host.ts'
 import { overlaps, type Archive, type Decision, type Entry, type Range, type Source, type View } from './files.ts'
 import { markdown, type Model, type ModelRoute } from './model.ts'
 import {
@@ -32,6 +32,20 @@ import type { ProjectMemory } from './service.ts'
 
 const requestKey = (scope: string, r: Range) => JSON.stringify(['forget', scope, r.sessionId, r.start])
 const betweenTurns = new Set(['agent/inbox/spliced', 'plugin:timeline/report', 'session-log-deepseek/delivery-accepted'])
+
+// Listing approved skills is read-only. Explicit proposals and ambiguous
+// calls must not produce a second, automatic draft from the same evidence.
+function blocksSkillHint({ type, data }: HostEvent) {
+  if (data.name !== 'memory_skill') return false
+  if (!['tool/call', 'tool/ptc-dispatch-start', 'tool/ptc-dispatch'].includes(type)) return true
+  try {
+    const args = typeof data.arguments === 'string' ? JSON.parse(data.arguments) : data.arguments
+    return args?.action !== 'list'
+  } catch {
+    return true
+  }
+}
+
 type RequestSource = { scope: string; provider?: string; restateMissing?: boolean }
 type Attempt = { started: number; sources?: () => Source[] }
 type Hint = { range: Range; description?: string }
@@ -335,7 +349,7 @@ export class Pipeline {
         const { previews, turns, tools } = extractionInput(input, check)
         const learn = !localOnly && scope !== 'global' && !source.bond && source.origin !== 'schedule' &&
           this.m.settings().skillsEnabled && group.every(s => events[s.source.end - events[0].seq]?.data.reason?.kind === 'completed') &&
-          !events.some(e => e.seq >= source.start && e.seq <= source.end && e.data.name === 'memory_skill')
+          !events.some(e => e.seq >= source.start && e.seq <= source.end && blocksSkillHint(e))
         const skillNames = learn ? this.m.skills.names(scope, source.provider ?? base.route.provider) : []
         check()
         const answer = await this.model({

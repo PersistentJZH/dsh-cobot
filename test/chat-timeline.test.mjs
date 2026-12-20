@@ -36,9 +36,11 @@ test('Worktree receipts share one card per task and workspace, even if a result 
     receipt('worker', 'other', 'server'), { ...receipt('review'), project: { taskId: 'other', workspace: 'server' } }]
   const { rows } = timeline(messages, now)
   assert.deepEqual(rows.map(r => r.worktrees?.map(p => p.sessionId)),
-    [['search', 'pet', 'settings'], undefined, ['tests'], ['lint'], ['worker'], undefined])
-  assert.equal(rows[0].message, messages[2])
-  assert.equal(rows[0].reports.get('search'), messages[2])
+    [undefined, undefined, ['search', 'pet', 'settings', 'tests'], ['lint'], ['worker'], undefined])
+  assert.equal(rows[0].shortcut, rows[2].worktrees)
+  assert.equal(rows[1].message, messages[4])
+  assert.equal(rows[2].message, messages[5])
+  assert.equal(rows[2].reports.get('search'), messages[2])
 })
 
 const tree = (sessionId, kind = 'delegated', extra = {}) => ({
@@ -83,6 +85,10 @@ test('An older receipt page is optional and missing permissions never reuse an e
   const projects = new Map([a, b, tree('snapshot', 'delegated', { snapshot: true })].map(m => [m.project.sessionId, m.project]))
   const latest = timeline([result], now, projects).rows
   assert.deepEqual(latest[0].worktrees, [a.project, b.project])
+  const partial = timeline([b, { ...a, kind: 'complete', at: at(18, 10, 0) }, result], now, projects).rows
+  assert.equal(partial.length, 1)
+  assert.deepEqual(partial[0].worktrees, [a.project, b.project])
+  assert.equal(partial[0].reports.size, 2)
   assert.equal(timeline([a, b, result], now, projects).rows.length, 1)
   assert.equal(timeline([result], now, new Map()).rows[0].worktrees, undefined)
   assert.deepEqual(timeline([], now, new Map()).rows, [])
@@ -117,4 +123,14 @@ test('A check in the source checkout keeps the batch below its report, without j
   }
   const reply = { role: 'assistant', text: 'Other information', at: report.at }
   assert.ok(timeline([...messages, reply], now).rows.some(r => r.message === report))
+})
+
+test('a foreground caveat replaces only the generic handoff and retains the project link', () => {
+  const project = { taskId: 't', sessionId: 'one', workspace: 'docs' }
+  const receipt = { role: 'notification', kind: 'delegated', at: now.getTime(), project, text: 'Sent' }
+  const caveat = { role: 'assistant', at: now.getTime(), text: 'The second assignment failed.' }
+  const { rows } = timeline([receipt, caveat], now)
+  assert.equal(rows.length, 1)
+  assert.deepEqual(rows[0].message, { ...caveat, project })
+  assert.equal(timeline([receipt, { role: 'user', at: now.getTime() }, caveat], now).rows.length, 3)
 })

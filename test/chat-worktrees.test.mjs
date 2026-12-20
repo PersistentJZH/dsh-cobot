@@ -210,9 +210,40 @@ test('Integration sends only selected committed work with matching heads and no 
   assert.deepEqual(ui.actions, [{ op: 'integrate', sessionIds: ['a', 'c'], heads: ['head-a', 'head-c'], requestId: request.requestId }])
 })
 
+test('A steer can hide a summary without hiding the reviewed commit or splitting the task at a reminder', async t => {
+  const ui = await panel(t, { mail: { state: 'changes' }, csv: { state: 'changes', status: 'ended' } })
+  ui.data.messages.splice(1, 0, { role: 'user', text: '提醒我明天检查', at: Date.now(), id: 3 })
+  ui.data.messages.push({ role: 'notification', project: ui.projects[1], kind: 'attention', at: Date.now(),
+    text: '请打开任务会话查看。', id: 4 })
+  const view = await ui.render()
+  assert.match(view, /提醒我明天检查.*请打开任务会话查看。.*已完成 2\/2/)
+  assert.equal(ui.controls('integrate').length, 1)
+  assert.equal(ui.controls('select').length, 2)
+  await ui.click('integrate')
+  assert.deepEqual(ui.actions[0].sessionIds, ['mail', 'csv'])
+  assert.deepEqual(ui.actions[0].heads, ['head-mail', 'head-csv'])
+  ui.review = { canMerge: true, diff: '+csv', revision: 'reviewed' }
+  ui.controls('review')[1].onClick()
+  await ui.render()
+  await ui.click('merge')
+  assert.equal(ui.actions.length, 1)
+  await ui.click('confirm')
+  assert.deepEqual(ui.actions[1], { op: 'merge', sessionId: 'csv', revision: 'reviewed' })
+})
+
+test('Missing evidence never bypasses Git status or the reviewed merge verdict', async t => {
+  const ui = await panel(t, { mail: { state: 'changes' }, csv: { state: 'wrongBranch', status: 'ended' } })
+  assert.match(await ui.render(), /分支不一致.*保存改动.*work\/csv.*feature.*恢复.*刷新/)
+  assert.equal(ui.controls('integrate').length, 0)
+  ui.review = { canMerge: false, reason: 'wrongBranch' }
+  ui.controls('review')[1].onClick()
+  assert.match(await ui.render(), /请先保存改动/)
+  assert.equal(ui.controls('merge').length, 0)
+})
+
 test('The integration result retains its test provenance and merges only after review and confirmation', async t => {
   const ui = await panel(t, { result: { state: 'changes', tree: { integration: { count: 2, outcome: 'passed' } } } })
-  assert.match(await ui.render(), /任务会话报告测试通过.*审阅并合并到 feature/)
+  assert.match(await ui.render(), /任务会话报告测试通过.*核对测试命令和覆盖范围.*确认后才会合并到 feature.*审阅并合并到 feature/)
   ui.review = { canMerge: true, diff: '+done', revision: 'exact' }
   await ui.click('review')
   await ui.click('merge')

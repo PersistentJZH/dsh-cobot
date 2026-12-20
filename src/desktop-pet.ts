@@ -60,6 +60,7 @@ export function desktopPet(state: State, status: Bond['status'], avatar: ReturnT
   const wake = () => { for (const done of listeners) done() }
   const changed = () => { dirty = true; wake() }
   const active = () => !disposed && allowed() && enabled()
+  const wanted = () => state.get('desktopPet', true)
 
   function stop() {
     const current = child
@@ -78,13 +79,13 @@ export function desktopPet(state: State, status: Bond['status'], avatar: ReturnT
     }
     wake()
   }
-  function fail() {
+  function fail(retryable = true) {
     failed = true
     stop()
-    if (active() && state.get('desktopPet', false) && attempts < 3) {
+    if (retryable && active() && wanted() && attempts < 3) {
       retry = setTimeout(() => {
         retry = undefined
-        if (active() && state.get('desktopPet', false)) {
+        if (active() && wanted()) {
           failed = false
           void ensure().then(changed)
         }
@@ -244,8 +245,9 @@ export function desktopPet(state: State, status: Bond['status'], avatar: ReturnT
     if (starting) return starting
     if (child || failed || !active()) return
     const { signal } = controller = new AbortController()
-    starting = start(signal).catch(() => {
-      if (!signal.aborted) fail()
+    starting = start(signal).catch(error => {
+      // A missing Qt environment needs installation before an explicit retry.
+      if (!signal.aborted) fail(error?.message !== 'pet_runtime')
     }).finally(() => {
       if (!signal.aborted) starting = undefined
     })
@@ -304,7 +306,7 @@ export function desktopPet(state: State, status: Bond['status'], avatar: ReturnT
           retry = undefined
           attempts = 0
         }
-        if (op === 'set' ? value : state.get('desktopPet', false)) {
+        if (op === 'set' ? value : wanted()) {
           if (op === 'set') check(enabled(), 'assistant_disabled')
           await ensure()
           if (op === 'set' && child && active()) state.set('desktopPet', true)

@@ -104,7 +104,7 @@ export async function worktreeGit(ctx: Host, agent: Agent, source: string, tree:
 }
 
 type Inspection = {
-  state: 'clean' | 'changes' | 'uncommitted' | 'included' | 'unavailable'
+  state: 'clean' | 'changes' | 'uncommitted' | 'included' | 'unavailable' | 'wrongBranch'
   head: string
   originalHead: string
   originalBranch: string
@@ -122,7 +122,8 @@ export async function inspectWorktree(ctx: Host, agent: Agent, source: string, t
     info.originalHead = original.head
     info.originalBranch = original.branch
     info.sourceDirty = original.changes.length > 0
-    if (task.branch !== tree.branch || task.branch === original.branch) return { ...info, state: 'unavailable' }
+    if (task.branch !== tree.branch || task.branch === original.branch ||
+      (tree.baseBranch && original.branch !== tree.baseBranch)) return { ...info, state: 'wrongBranch' }
     if (task.changes.length) return { ...info, state: 'uncommitted' }
     if (task.busy || !(await ancestor(tree.baseCommit, task.head))) return { ...info, state: 'unavailable' }
     const atBase = task.head === tree.baseCommit

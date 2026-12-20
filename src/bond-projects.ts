@@ -13,7 +13,7 @@ import type { Args } from './bond-schedule.ts'
 import { redact } from './redact.ts'
 import { inspectWorktree, prepareIntegration, reviewWorktree } from './bond-review.ts'
 import { prepareSnapshot } from './bond-snapshot.ts'
-import { cleanWorktree, integrationBrief } from './bond-worktrees.ts'
+import { changesCheckout, cleanWorktree, integrationBrief } from './bond-worktrees.ts'
 
 function sameCheckout(events: HostEvent[], tree?: Worktree) {
   const changes = events.filter(e => e.type === 'workspace-root/change')
@@ -132,9 +132,15 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       !registry()?.archivedSessionIds?.includes(row.sessionId)
     )
   }
-  function location(sessionId: string, source: string, cwd: string) {
+  function location(sessionId: string, source: string, cwd: string, historical = false) {
     const tree = ledger.worktree(sessionId)
-    return tree ? cwd === tree.path && memory.projects.linkedCheckout(source, cwd) : cwd === source
+    if (!tree) return cwd === source
+    if (cwd !== tree.path) return false
+    if (!tree.cleaned) return memory.projects.linkedCheckout(source, cwd)
+    // A removed checkout must never authorize work, even if the path is reused.
+    if (!historical || tree.decision !== 'merged') return false
+    const row = ledger.find(sessionId)
+    return !!row && row.path === source && row.status === 'complete' && visibleSession(row)
   }
   function current(row: Dispatch, agent: Agent) {
     return (
@@ -199,8 +205,15 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     const agent = ctx.agents.get(sessionId)
     const title = agent && (ctx.get('sessionTitle')?.get(agent.session)?.title || titles.get(agent))
     const workspaceTitle = registry()?.get(workspace)?.title || workspace
-    return { sessionId, taskId, workspace, workspaceTitle, title: title ? redact(title) : workspaceTitle, ...checkout(sessionId),
-      status: resultSeq === -1 ? 'ended' : status }
+    const { worktree } = checkout(sessionId)
+    // Keep the dispatch lifecycle intact for retry and Git review. The owner
+    // sees the result of the tests, even when the host turn itself completed.
+    const integration = worktree?.integration
+    if (status === 'complete' && integration && integration.outcome !== 'passed')
+      status = integration.outcome === 'failed' ? 'failed' : 'ended'
+    else if (status === 'complete' && resultSeq === -1) status = 'ended'
+    return { sessionId, taskId, workspace, workspaceTitle, title: title ? redact(title) : workspaceTitle,
+      ...(worktree && { worktree }), status }
   }
   function visibleTask(task: Task, ui = false, available = workspaces(), liveOnly = false) {
     const rows = ledger.projects(task.id)
@@ -386,6 +399,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     const target = await resolve(sessionId)
     check(current(row, target) && idle(target), 'review_unavailable')
     const status = await inspectWorktree(ctx, target, path, tree, signal)
+    check(status.state !== 'wrongBranch', 'worktree_branch_changed')
     check(status.state === 'changes' && status.originalBranch === tree.baseBranch &&
       current(row, target) && idle(target) && inputRow(sessionId, path), 'review_changed')
     return { row, tree, head: status.head }
@@ -436,7 +450,9 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       try {
         await cleanWorktree(ctx, target, row.path, tree, status.head, signal, () => valid() && idle(target) &&
           !ctx.agents.list?.().some(a => a !== target && ctx.workingDirectory.get(a.session) === tree.path))
-        ledger.saveWorktree(row, { ...tree, cleaned: true })
+        // An owner may already have landed the exact commits outside Bond.
+        ledger.saveWorktree(row, { ...tree, cleaned: true,
+          ...(!tree.decision && status.head !== tree.baseCommit && { decision: 'merged' }) })
         return { cleaned: true }
       } catch {
         throw Error('clean_unavailable')
@@ -488,6 +504,25 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
   function objective(brief: string, isolated: boolean) {
     return 'Delegated by Bond. Verify the result. Give a concise final answer in the user’s language with changes, checks and blockers.\n' +
       (isolated ? 'DSH already placed you in a dedicated Git worktree. Stay on this branch and in this checkout. Leave any requested edits as a local commit for review unless the user asked otherwise. Never push, change the source checkout, or merge back. If a commit is blocked, report it and keep the edits here.\n' : '') + brief
+  }
+  const teamRule = 'Use the DSH Team board. Create independent tasks with team_task_create, coordinate subagents ' +
+    'with distinct owners and write scopes, and record verified outcomes with team_task_update. ' +
+    'Run the combined checks yourself. Report blocked or unavailable capabilities.\n'
+  function branchRule(tree: Worktree) {
+    return '\nDSH already checked out ' + JSON.stringify(tree.branch) + '. This is the only assigned branch. ' +
+      'Do not create, switch or rename branches or worktrees, even if the brief suggests another name. ' +
+      'For implementation, verify git status and report the local commit ID or why the work remains uncommitted.'
+  }
+  function checkBrief(brief: string) {
+    // Reject explicit setup directions before reserving a session. A retry
+    // with just the project work can reuse both the key and the budget.
+    const conflict = brief.split(/[，,。.!?！？；;\n]/u).some(part => {
+      const clause = part.trim()
+      return /^(?:请)?(?:工作)?分支名(?:称)?\s*(?:用|为|设为|[:：=])\s*[`"'\w/-]/u.test(clause) ||
+        /^(?:请)?(?:新建|创建|切换到)\s*(?:工作)?分支\s*[`"'\w/-]/u.test(clause) ||
+        /^(?:please )?(?:create|switch to|check out) (?:a |the )?(?:new )?branch\s+[`"'\w/-]/iu.test(clause)
+    })
+    check(!changesCheckout(brief) && !conflict, 'worktree_branch_managed')
   }
   function visibleSession(row: Dispatch, available = workspaces()) {
     return permitted(row, available) && registry().get(row.workspace)?.sessionIds.includes(row.sessionId)
@@ -552,7 +587,9 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     if (typeof text !== 'string') return
     const prefix = [objective('', !!tree), 'Delegated by Bond. Verify current state and report evidence, changes and blockers.\n']
       .find(value => text.startsWith(value))
-    return redact(text.slice(prefix?.length ?? 0)).trim() || undefined
+    const header = prefix && text.startsWith(prefix + teamRule) ? prefix + teamRule : prefix
+    const suffix = tree && branchRule(tree)
+    return redact(text.slice(header?.length ?? 0, suffix && text.endsWith(suffix) ? -suffix.length : undefined)).trim() || undefined
   }
 
   function createAssignment(taskId: string, text: string) {
@@ -618,6 +655,12 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       owner: direct.seq,
       language: /[\u3400-\u9fff]/u.test(messageText(direct.data)) ? 'zh' : state.get('bondLanguage', 'en'),
     } : undefined
+    check(args.team === undefined || typeof args.team === 'boolean', 'invalid_input')
+    const teams = args.team && ctx.get('agentTeams')
+    if (args.team) {
+      check(task.source === 'user' && direct && !args.snapshot, 'direct_request_required')
+      check(teams?.setEnabled && teams.isEnabled, 'team_unavailable')
+    }
     const goal = args.goal === true
     if (goal) check(task.source === 'user' && task.seq === direct?.seq, 'direct_request_required')
     const rounds = goal ? Number(args.rounds ?? Math.min(task.remaining, 4)) : 1
@@ -625,6 +668,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     track(agent, w.path)
     check(args.worktree === undefined || typeof args.worktree === 'boolean', 'invalid_input')
     check(args.snapshot === undefined || typeof args.snapshot === 'boolean', 'invalid_input')
+    if (args.worktree) checkBrief(brief)
     if (args.snapshot) check(args.worktree && direct && !args.dependsOn && !goal, 'direct_request_required')
     let parent
     if (args.dependsOn !== undefined) {
@@ -654,6 +698,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     const { sessionId } = row
     const ready = () =>
       valid() && ledger.active(row) && permitted(row) && (!goal || directUser(agent)?.seq === task.seq) &&
+      (!teams || directUser(agent)?.seq === direct?.seq) &&
       (!parent || !!inputRow(parent.row.sessionId, w.path))
     let issuing = false
     creating.add(sessionId)
@@ -663,6 +708,13 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       check(result?.sessionId === sessionId && ready())
       const target = await resolve(sessionId)
       check(ready() && current(row, target) && !target.session.snapshotEvents().some((e) => e.type === 'turn/start'))
+      if (teams) {
+        // Set the mode on this new root only, before its first prompt. Never
+        // enable it globally or change the mode of an existing assignment.
+        await teams.setEnabled(target, true, signal)
+        check(ready() && teams.isEnabled(target) && current(row, target) &&
+          !target.session.snapshotEvents().some(e => e.type === 'turn/start'))
+      }
       if (base) {
         const pinned = ledger.reservation(row)?.base
         check(pinned)
@@ -701,7 +753,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       check(ready() && current(row, target) && !target.session.snapshotEvents().some((e) => e.type === 'turn/start'))
       // The project's own provider supplies its memory. Never serialize the
       // Bond transcript or the task's other workspaces into the target.
-      const text = objective(brief, !!base)
+      const text = objective(teams ? teamRule + brief : brief, !!base) + (base ? branchRule(ledger.worktree(sessionId)!) : '')
       const useGoal =
         goal &&
         goals()?.create &&
@@ -720,7 +772,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
         ledger.delivered(row, 'message', msg.id, receipt)
       }
       check((await ctx.get('sessions')?.flush?.(target.session)) !== false && ready())
-      return { sessionId, status: ledger.find(sessionId)?.status, mode: useGoal ? 'goal' : 'single', ...checkout(sessionId) }
+      return { sessionId, status: ledger.find(sessionId)?.status, mode: useGoal ? 'goal' : 'single', ...(teams && { team: true }), ...checkout(sessionId) }
     } catch {
       if (issuing) ledger.update(row, 'uncertain', true)
       else ledger.unsent(row, creator)
@@ -848,6 +900,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       return {
         tasks: tasks(),
         worktreeAvailable: !!ctx.get('worktrees')?.create,
+        teamAvailable: !!ctx.get('agentTeams')?.setEnabled,
         workspaces: available.map(({ id, path, title }) => ({ id, path, title })),
         plan: readPlan(),
       }
@@ -883,13 +936,14 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       const target = await resolve(row.sessionId)
       const tree = ledger.worktree(row.sessionId)
       check(tree && !tree.decision && !tree.cleaned && !tree.snapshot && !merging.has(row.path) && current(row, target) && valid() &&
-        owner.seq > task.seq && directUser(agent)?.seq === owner.seq &&
-        memory.projects.checkoutBase(tree.path)?.baseBranch === tree.branch, 'worktree_unavailable')
+        owner.seq > task.seq && directUser(agent)?.seq === owner.seq, 'worktree_unavailable')
+      check(memory.projects.checkoutBase(tree.path)?.baseBranch === tree.branch, 'worktree_branch_changed')
       check(target.status === 'idle' && !target.inbox?.nextTurn.length && !target.inbox?.nextStep.length &&
         goals()?.get(target)?.phase !== 'active', 'still_running')
       const brief = redact(field(args.brief, 16000))
+      checkBrief(brief)
       const msg = createAssignment(task.id, objective(tree.integration
-        ? brief + '\n' + integrationBrief([], state.get('bondLanguage', 'en')) : brief, true))
+        ? brief + '\n' + integrationBrief([], state.get('bondLanguage', 'en')) : brief, true) + branchRule(tree))
       if (ledger.continueWork(row, owner.seq, msg.id)) {
         if (tree.integration) ledger.saveWorktree(row, { ...tree, integration: { inputs: tree.integration.inputs } })
         try {

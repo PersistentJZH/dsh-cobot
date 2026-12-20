@@ -1,4 +1,4 @@
-import { unmarkedSummary } from './material.ts'
+import { originalOffset, unmarkedSummary } from './material.ts'
 import { redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
 
@@ -35,8 +35,10 @@ export function queryMemory(memory: ProjectMemory, scope: string, tool: string, 
           const end = boundary(text, start + contentLimit)
           return { path, kind, time, content: text.slice(start, end), ...(end < text.length && { nextOffset: end }) }
         }
-        const index = text.toLowerCase().indexOf(needle)
-        if (index < 0) continue
+        const lower = text.toLowerCase()
+        const hit = lower.indexOf(needle)
+        if (hit < 0) continue
+        const index = originalOffset(text, lower, hit)
         const excerpt = text.slice(boundary(text, Math.max(0, index - 120)), boundary(text, index + 380))
         hits.push({ path, kind, time, excerpt })
       }

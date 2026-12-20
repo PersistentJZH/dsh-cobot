@@ -4,6 +4,7 @@ Open **Memory Bond** in the sidebar. **Overview** shows memory and assistant sta
 - Turn on skill learning in **Settings → General** (off by default). After a task, ask your assistant to “learn this workflow as a skill”. Bond also suggests recurring workflows in chat and **Tasks and activity**. Review sources and steps in **Skills**. Choose automatic or manual use, disable a skill, restore a version or export `SKILL.md`.
 - Filter the **Activity log** by source, outcome, period and keyword. Review **Token usage** by purpose or date.
 - Open **Settings → General** to manage memory, Bond, activity logging and quiet hours. Under **Workspace permissions**, manage project memory or turn off **Bond access** for individual workspaces.
+- The chat portrait and desktop pet default to Whale Girl. The desktop app starts the pet automatically. Switch characters or turn the pet off in **Settings → Appearance**.
 - In **Settings → Read-only MCP**, enable local MCP and authorize each project or personal memory separately. The configuration contains a local read-only credential. Do not share it or commit it to a repository.
 - External app access is off by default. Enable Feishu or GitHub individually under **Connected apps**. Optional write access requires approval in chat for each reply, issue closure, release or workflow dispatch. Choose the memory model and set Bond’s run limits in **Models & limits**.
 

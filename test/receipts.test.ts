@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import type { Agent, Host, HostEvent } from '../src/host.ts'
+import { queryMemory } from '../src/mcp-query.ts'
 import { invoke } from '../src/memory-tools.ts'
 import { ProjectMemory } from '../src/service.ts'
 import { uiDispatcher } from '../src/ui.ts'
@@ -92,6 +93,76 @@ function fixture(t: TestContext) {
   }
   return { memory, ws, scope, source, chat, denied, services, agents }
 }
+
+test('DSH and MCP find manual summary edits, and receipts recheck the visible publication', async t => {
+  const { memory, scope, source, chat, denied } = fixture(t)
+  const { begin, end, tool, read } = chat('reader')
+  const { files } = memory
+  const path = 'SUMMARY.md'
+  const query = '报名名单'
+  files.edit(scope, files.view(scope).version, path, '报名名单导出要带活动日期')
+  const search = () => tool('memory_search', { query })
+  begin()
+  const [hit] = (await search()).records
+  assert.deepEqual({ ...hit, kind: 'summary' }, (queryMemory(memory, scope, 'memory_search', { query }) as any).records[0])
+  assert.equal(hit.excerpt, (await tool('memory_read', { path })).content)
+  end()
+
+  files.append(scope, 'session', source, 'Export settings')
+  files.publish(files.view(scope), '<!-- bond-provider:0123456789abcdef -->\n报名名单 password=private-value')
+  const track = t.mock.fn()
+  memory.trackSources = track
+  begin()
+  const [updated] = (await search()).records
+  assert.equal(updated.excerpt.trim(), '报名名单 password=[REDACTED]')
+  assert.equal(updated.sourceRef, undefined)
+  assert.deepEqual(track.mock.calls[0].arguments[5], [source])
+  for (const query of ['bond-provider', 'private-value', '活动日期'])
+    assert.deepEqual((await tool('memory_search', { query })).records, [])
+  const reply = end()
+  const [receipt] = (await read(reply))[reply]
+  assert.equal(receipt.kind, 'summary')
+  assert.equal(receipt.read, false)
+  denied.add(source.sessionId)
+  assert.deepEqual(await read(reply), {})
+  begin()
+  assert.deepEqual((await search()).records, [])
+})
+
+test('search excerpts keep the original match when lowercasing expands the prefix', async t => {
+  const { memory, scope, source, chat } = fixture(t)
+  const { begin, end, tool, read } = chat('reader')
+  const text = 'İstanbul '.repeat(200) + 'release'
+  const entry = memory.files.append(scope, 'session', source, text)
+  memory.files.publish(memory.files.view(scope), text)
+  begin()
+  const { records } = await tool('memory_search', { query: 'release' })
+  assert.deepEqual(records.map((hit: any) => hit.path), [entry.path, 'SUMMARY.md'])
+  for (const hit of records) assert.equal(hit.excerpt, text.slice(text.indexOf('release') - 160))
+  const mcp = queryMemory(memory, scope, 'memory_search', { query: 'release' }) as any
+  assert.equal(mcp.records.length, 2)
+  for (const hit of mcp.records) assert.equal(hit.excerpt, text.slice(text.indexOf('release') - 120))
+  const reply = end()
+  assert.deepEqual((await read(reply))[reply].map(item => item.entry), [entry.path, 'SUMMARY.md'])
+})
+
+test('summary matches paginate after precise session references without duplicates', async t => {
+  const { memory, scope, source, chat } = fixture(t)
+  const { files } = memory
+  for (let i = 0; i < 12; i++)
+    files.append(scope, 'session', { ...source, time: i, sessionId: 's' + i }, 'Release evidence')
+  files.publish(files.view(scope), 'Release summary')
+  const { tool } = chat('reader')
+  const page = (offset = 0) => tool('memory_search', { query: 'release', offset })
+  const first = await page()
+  assert.equal(first.records.length, 12)
+  assert.ok(first.records.every((hit: any) => hit.sourceRef))
+  assert.equal(first.nextOffset, 12)
+  const second = await page(first.nextOffset)
+  assert.deepEqual(second.records.map((hit: any) => hit.path), ['SUMMARY.md'])
+  assert.equal(second.nextOffset, undefined)
+  assert.deepEqual((await page(13)).records, [])
+})
 
 test('native skill receipts recheck the approved body and origin without recording a second load', async (t) => {
   const { memory, scope, source, chat, denied, ws } = fixture(t)

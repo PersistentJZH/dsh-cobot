@@ -99,17 +99,19 @@ Bond uses recent conversations, long-term memory and task status to track progre
 
 Authorize apps in **Settings → Connected apps**. Bond checks Feishu messages and GitHub activity, verifies important changes and suggests next steps. Feishu uses the official DSH connector. The built-in GitHub connector uses your local GitHub CLI (`gh`) account. You can add [custom connectors](./src/bond-connectors.ts) for other systems.
 
-**Background checks are read-only.** To reply to a Feishu message, close a GitHub issue, publish a release or trigger a workflow, enable write access separately for that app and confirm each action in chat.
+Each routine check looks for Feishu mentions, GitHub review requests and issues involving you in the apps you enabled. Bond can follow a lead back to its discussion and inspect authorized workspace code. Queries have independent checkpoints and large result sets can take several checks to process. Activity distinguishes skipped checks, searches with no matches and failed reads.
+
+**Background checks are read-only.** To reply to a Feishu message, close a GitHub issue, publish a release or trigger a workflow, enable write access separately for that app and confirm each action in chat. When GitHub returns a run ID, Bond checks that exact run on subsequent routine checks and watches for issue feedback in the repository for seven days. Verify live behavior separately. If the dispatch has no run ID, check Actions manually.
 
 #### Tasks across workspaces
 
 Bond plans work around the task goal, project memory and workspace permissions. The model identifies which tasks can run in parallel and which depend on earlier results. Each project session receives only the instructions relevant to its workspace. The model selects authorized DSH tools and adjusts its plan as results come in.
 
-**Bond coordinates work across sessions.** It schedules project sessions in different workspaces, uses DSH worktrees for parallel development in the same repository and collects the results. **DSH agent teams coordinate work within a session.** When enabled, several agents can collaborate on subtasks in a single project session.
+**Bond coordinates work across sessions.** It schedules project sessions in different workspaces, uses DSH worktrees for parallel development in the same repository and collects the results. **DSH agent teams coordinate work within a session.** When the host supports Team mode, you can ask Bond to enable the shared task board for a new assignment. The setting applies only to that project session.
 
 #### Parallel development with Git worktrees
 
-Bond schedules parallel tasks within a repository through the native DSH worktree service. Enable the service in DSH and open the root of the Git repository as a workspace.
+Bond schedules parallel tasks within a repository through the native DSH worktree service. Enable the service in DSH and open the root of the Git repository as a workspace. DSH creates and assigns each branch. Describe the changes and acceptance tests in the brief. If a worker moves off its branch, preserve its edits and bring the intended commits back to the assigned branch before refreshing the review.
 
 - **Parallel tasks** start from the same commit by default. Each gets its own worktree and branch so tasks can edit files independently.
 - **Dependent tasks** can start from a prerequisite task’s commit and build on its changes.
@@ -124,6 +126,8 @@ Bond merges the result into the original local branch only after the tests pass 
 </p>
 
 #### Chat avatars and desktop pet
+
+The chat portrait and desktop pet default to [Whale Girl](./NOTICE.md) (CC BY-NC-SA 4.0, noncommercial use only). The pet starts automatically in the desktop app. Use **Settings → Appearance** to turn it off or switch to Ink Dot or another character. Saved preferences are preserved.
 
 The desktop pet shares Bond’s conversation, task progress and permissions with the main DSH window. Its appearance reflects whether Bond is working, thinking or resting. Use the mini window to receive reminders, continue the conversation and check on tasks.
 
@@ -161,7 +165,7 @@ While background processing is still underway, a new chat can use [references to
 
 #### Managing memory and tracing sources
 
-Memory Bond organizes local Markdown files in a directory tree. It periodically extracts useful information from new conversations, updates the main summaries and archives session summaries for duplicate or completed work. A new session automatically loads up to about 2,500 tokens each from the personal and project summaries. For more detail, the assistant searches notes, session summaries and original records on demand.
+Memory Bond organizes local Markdown files in a directory tree. It periodically extracts useful information from new conversations, updates the main summaries and archives session summaries for duplicate or completed work. A new session automatically loads up to about 2,500 tokens each from the personal and project summaries. For more detail, the assistant searches notes, session summaries and original records on demand. Keyword searches with `memory_search` also cover the current `SUMMARY.md` and prioritize individual records with precise sources.
 
 The **Memory receipt** shows which records the assistant read or wrote. You can follow a conclusion from a summary back to the original chat and tool output. In the **Memory library**, you can review suggested preferences, correct records, restore an earlier version of a personal or project summary, and [forget information by source or description](#archiving-correcting-and-forgetting).
 

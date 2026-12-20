@@ -44,7 +44,7 @@ exports.apply = (ctx, config) => {
   const personalReads = [['memory_read', { scope: 'global', path: 'SUMMARY.md' }]]
   let saved = false
   let correction
-  let workspaceId, delegateStep = 0, parallelStep = 0, parallelTask
+  let workspaceId, docsTask, delegateStep = 0, parallelStep = 0, parallelTask
   let readingFile = false
   class Offline extends LlmAdapter {
     async listModels(provider) { return [await this.resolveModel(provider, 'fixture')] }
@@ -120,10 +120,17 @@ exports.apply = (ctx, config) => {
         if (delegateStep === 2) {
           const result = ctx.agents.get(req.sessionId).session.snapshotEvents().findLast(e => e.type === 'tool/result')
           const taskId = JSON.parse(result.data.message.content[0].text).id
+          docsTask = taskId
           return yield* call('bond_task', { action: 'delegate', key: 'readme', taskId, workspace: workspaceId,
             title: spec.delegation.title, brief: spec.delegation.brief })
         }
-        return yield* reply('Redundant dispatch acknowledgement.')
+        if (delegateStep === 3) return yield* call('bond_task', {
+          action: 'delegate', key: 'sample', taskId: docsTask, workspace: 'missing', worktree: true, brief: 'Check the sample',
+        })
+        const result = ctx.agents.get(req.sessionId).session.snapshotEvents().findLast(e => e.type === 'tool/result')
+        if (JSON.parse(result.data.message.content[0].text).error !== 'workspace_unavailable')
+          throw Error('Expected the second delegation to fail')
+        return yield* reply(spec.delegation.caveat)
       }
       if (text === spec.delegation.followUp) return yield* reply(spec.delegation.answer)
       if (text === 'Check status') {
