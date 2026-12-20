@@ -51,8 +51,6 @@ Memory Bond 致力于以尽可能低的 Token 开销，为 AI 提供**清晰、�
 
 ## 快速开始
 
-Memory Bond 支持 **DSH 0.3.0-rc.4 及后续兼容的 0.3 版本**。通过包名安装的是 npm 已发布版本。如需使用当前分支尚未发布的功能，请从源码安装。
-
 ### 在 DSH Desktop 中安装
 
 1. 打开 DeepSeek Harness 桌面版，在侧边栏选择 **插件 → 添加插件**。
@@ -188,9 +186,12 @@ Memory Bond 使用树形目录管理本地 Markdown 文件，定期从新增对�
 
 用量面板按天、项目、用途和对话轮次展示 Token 消耗，区分记忆整理、主动跟进和日常对话，单独列出委派给项目会话的用量。
 
-![Token 用量面板显示近 7 天的记忆与助手开销、输入缓存命中率，以及项目记忆输入、后台维护、主动跟进、日常对话和会话压缩的用量占比。](./docs/media/readme/zh-CN/token-usage.png)
-
-<p align="center"><sub>近 7 天的 Token 用量趋势与用途占比（示例数据）</sub></p>
+<p align="center">
+  <a href="./docs/media/readme/zh-CN/token-usage.png">
+    <img src="./docs/media/readme/zh-CN/token-usage.png" width="640" alt="Token 用量面板显示近 7 天的记忆与助手开销、输入缓存命中率，以及项目记忆输入、后台维护、主动跟进、日常对话和会话压缩的用量占比。">
+  </a><br>
+  <sub>近 7 天的 Token 用量趋势与用途占比（示例数据）</sub>
+</p>
 
 项目记忆输入按字符数估算。技能目录、加载的步骤和技能管理工具也会显示输入估算，不重复计入总量。自动建议复用会话整理请求，可能增加输入和输出。投递技能提醒和响应本机 MCP 查询无需额外调用模型。
 
