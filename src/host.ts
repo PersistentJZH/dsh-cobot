@@ -117,6 +117,7 @@ export interface Execution {
   signal?: AbortSignal
   callId: string
   arguments: unknown
+  concludeTurn?(): void
 }
 export interface Host {
   agents: { get(id: string): Agent | undefined; list?(): Agent[] }

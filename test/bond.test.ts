@@ -3115,6 +3115,54 @@ test('forgetting a source turn invalidates a write preview, including its ID and
   await assert.rejects(call({ op: 'connectorDecision', action: 'approve', id: next.id }), /access_changed/)
 })
 
+test('deferred action results reach the owner once without spending a wakeup or leaking to remote inputs',
+  { skip: process.platform === 'win32' }, async t => {
+    const { state, memory, root, log, tools, listeners, config, ledger } = fixture(t)
+    installSessionStore(state, memory)
+    const sdk = join(state.directory, 'node_modules', '@deepseek-ai', 'dsh-llm')
+    mkdirSync(sdk)
+    writeFileSync(join(sdk, 'index.js'), 'exports.createUserMessage = m => ({ id: "result", ...m })')
+    const saved = process.env
+    process.env = { ...saved, PATH: state.directory }
+    t.after(() => { process.env = saved })
+    writeFileSync(join(state.directory, 'gh'), '#!/bin/sh\nif [ "$1" = api ]; then echo 101; fi\n', { mode: 0o700 })
+    const origin = 'connector:result'
+    state.set('bondConnectors', { github: { origin, identity: digest('github.com/101'), write: 'grant' } })
+    const bond = registerBond(memory.ctx, memory)
+    t.after(() => bond.close())
+    log.push(start, user)
+    const tool = tools.flatMap(provider => provider.getAll(root)).find(t => t.name === 'bond_connector')
+    const params = { action: 'release', repo: 'demo/app', tag: 'v2', text: 'Private notes' }
+    const { id } = JSON.parse(await tool.execute({ operation: 'propose', app: 'github', params }, { agent: root }))
+    await bond.call({ op: 'connectorDecision', action: 'approve', id }, new AbortController().signal)
+    const wake = { source: { kind: 'bond-result' }, content: [] }
+    const step = async (...messages: Message[]) => (await listeners.get('agent/pre-step')({ agent: root, messages },
+      () => ({ kind: 'enter', messages }))).messages
+    const foreign = { source: { kind: 'user', principal: 'remote' } }
+    log.push({ ...start, seq: 3 })
+    assert.deepEqual(await step(foreign), [foreign])
+    config.quietStart = new Date().toTimeString().slice(0, 5)
+    config.quietEnd = new Date(Date.now() + 3600000).toTimeString().slice(0, 5)
+    assert.deepEqual(await step(wake), [])
+    config.quietEnd = config.quietStart
+    config.dailyBudget = 0
+    assert.deepEqual(await step(wake), [])
+    const admitted = await step(wake, user.data)
+    assert.deepEqual(admitted.map(m => m.source.kind), ['bond-result', 'user'])
+    assert.match(admitted[0].content[0].text, /"tag":"v2"/)
+    assert.doesNotMatch(JSON.stringify(admitted), /Private notes|bond_notify/)
+    for (const data of admitted) {
+      const event = { type: 'user/message', data, seq: log.length + 1 }
+      log.push(event)
+      listeners.get('session/event')(root.session, event)
+    }
+    assert.deepEqual(ledger.origins(root.id, 5, 5), [origin])
+    config.dailyBudget = 1
+    assert.deepEqual(await step(wake), [])
+    assert.deepEqual(await step(user.data), [user.data])
+    assert.equal(state.get('bondBudget', null), null)
+  })
+
 test('a shared tick preserves local work until the first external read, and carries its origin across a steer',
   { skip: process.platform === 'win32' }, async t => {
     const { state, memory, root, log, scheduler, schedule, listeners, ledger, tools, config, api } = fixture(t)

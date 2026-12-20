@@ -39,6 +39,8 @@ type Proposal = {
   expires: number
   scope: string
   grant: string
+  owner: number
+  unread?: boolean
   preview?: string
   runId?: number
   status: 'pending' | 'running' | 'done' | 'uncertain'
@@ -58,9 +60,8 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
   const proposals = new Map<string, Proposal>()
   const continuations = new Map<string, { cursor: Cursor; token: string }>()
   const writable = () => Object.entries(grants()).filter(([, grant]) => grant.write).map(([id]) => id)
-  function changes(scope: string, track?: (origin: string) => void) {
+  function* active(scope: string) {
     const current = grants()
-    const items = []
     for (const [id, item] of proposals) {
       const grant = current[item.change.app]
       if (item.scope !== scope || grant?.write !== item.grant ||
@@ -68,13 +69,40 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
         proposals.delete(id)
         continue
       }
-      track?.(grant.origin)
-      items.push({ id, ...item.change, status: item.status, ...(item.runId && { runId: item.runId }), ...(!track && item.preview && { preview: item.preview }) })
+      yield { id, item, origin: grant.origin }
     }
-    return items
+  }
+  function changes(scope: string, track?: (origin: string) => void) {
+    return [...active(scope)].map(({ id, item, origin }) => {
+      track?.(origin)
+      return { id, ...item.change, status: item.status, ...(item.runId && { runId: item.runId }), ...(!track && item.preview && { preview: item.preview }) }
+    })
   }
 
-  async function propose(args: Args, scope: string, track: (origin: string) => void, signal: AbortSignal) {
+  // Share the cards' lifetime and revocation checks. Only the first turn
+  // that actually receives a result consumes it. Never replay draft bodies.
+  function results(scope: () => string, automatic: boolean) {
+    if (![...proposals.values()].some(item => item.unread)) return
+    const cards = [...active(scope())]
+    // A single request can produce several cards. Let the owner review them
+    // at their own pace. A direct question always gets the partial results.
+    const waiting = new Set(cards.filter(({ item }) => item.status === 'pending' || item.status === 'running')
+      .map(({ item }) => item.owner))
+    const batch = cards.filter(({ item }) => item.unread && (!automatic || !waiting.has(item.owner)))
+    if (!batch.length || (automatic && !batch.some(({ item }) => item.status === 'done'))) return
+    return {
+      origins: new Set(batch.map(row => row.origin)),
+      facts: batch.map(({ item: { change, status, runId } }) => {
+        const { text, ...target } = change as Change & { text?: string }
+        return { ...target, status, ...(runId && { runId }) }
+      }),
+      consume() {
+        for (const { item } of batch) delete item.unread
+      },
+    }
+  }
+
+  async function propose(args: Args, scope: string, track: (origin: string) => void, signal: AbortSignal, owner = 0) {
     const change = changeFor(args.app, args.params)
     const grant = grants()[change.app]
     check(open() && grant?.write, 'connector_write_disabled')
@@ -94,7 +122,7 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
     if (prior) return { id: prior.id, status: prior.status }
     check(items.length < 12, 'too_many_proposals')
     const id = randomUUID()
-    proposals.set(id, { scope, grant: grant.write, change, preview, expires: Date.now() + lifetime, status: 'pending' })
+    proposals.set(id, { scope, grant: grant.write, change, preview, owner, expires: Date.now() + lifetime, status: 'pending' })
     return { id, status: 'pending' }
   }
 
@@ -149,7 +177,10 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
       if (submitted) throw Error('connector_write_failed')
       throw error
     } finally {
-      if (submitted) item.expires = Date.now() + lifetime
+      if (submitted) {
+        item.unread = true
+        item.expires = Date.now() + lifetime
+      }
       changed()
     }
   }
@@ -370,5 +401,5 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
       }
     }
   }
-  return { settings, read, origins, enabled, followUp, writable, changes, propose, decide, deploymentAccess, deployments, recordChecks }
+  return { settings, read, origins, enabled, followUp, writable, changes, results, propose, decide, deploymentAccess, deployments, recordChecks }
 }

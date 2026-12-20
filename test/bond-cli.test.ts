@@ -432,13 +432,27 @@ test('a write grant permits a preview only, approval binds the exact app, payloa
   await approve(item.id)
   assert.deepEqual(feishu(), ['im', '+messages-reply', '--as', 'user', '--format', 'json', '--message-id', 'om_a',
     '--idempotency-key', item.id, '--msg-type', 'text', '--content', '{"text":"@file"}'])
+  const results = (automatic = true) => apps.results(() => 'session', automatic)
+  const batch = results()!
+  assert.deepEqual(batch.origins, new Set(apps.origins()))
+  assert.deepEqual(batch.facts, [
+    { app: 'github', ...close, status: 'done' },
+    { app: 'github', action: 'release', repo, tag: 'v1.1.0', status: 'done' },
+    { app: 'github', action: 'deploy', repo, workflow: 'deploy.yml', ref: 'v1.1.0', status: 'done' },
+    { app: 'feishu', action: 'reply', messageId: 'om_a', status: 'done' },
+  ])
+  batch.consume()
+  assert.equal(results(false), undefined)
   const failed = await propose({ ...reply, messageId: 'om_b' }, 'feishu')
   writeFileSync(lark, `#!/bin/sh
 if [ "$1" = auth ]; then echo '{"appId":"app","identities":{"user":{"available":true,"verified":true,"openId":"ou_1"}}}'
 else echo '{"code":7,"ok":true,"data":{"message_id":"om_b"}}'; fi
 `)
   await assert.rejects(approve(failed.id), /connector_write_failed/)
+  assert.equal(results(), undefined)
+  assert.deepEqual(results(false)?.facts, [{ app: 'feishu', action: 'reply', messageId: 'om_b', status: 'uncertain' }])
   await approve(failed.id, 'dismiss')
+  assert.equal(results(false), undefined)
   const next = await propose({ ...close, number: 24 })
   stub(gh, 102)
   await assert.rejects(approve(next.id), /connector_unavailable/)
@@ -462,6 +476,39 @@ else echo '{"code":7,"ok":true,"data":{"message_id":"om_b"}}'; fi
   await assert.rejects(approve(last.id), /conflict/)
   assert.equal(apps.changes('session').at(-1)?.status, 'uncertain')
   assert.deepEqual(apps.changes('other'), [])
+})
+
+test('automatic results wait for sibling decisions, direct questions see partial progress', posix, async t => {
+  const bin = tempDirectory('bond-results-')
+  const state = new State(bin)
+  const saved = process.env
+  process.env = { ...saved, PATH: bin }
+  t.after(() => { process.env = saved; state.close() })
+  stub(join(bin, 'gh'), 101)
+  const apps = connectors(host(), state, () => true)
+  const scope = () => 'chat'
+  const enable = (action: string, value = true) => apps.settings({ action, id: 'github', value }, signal, () => {})
+  await enable('set')
+  await enable('write')
+  const propose = (tag: string, owner: number) => apps.propose({ app: 'github',
+    params: { action: 'release', repo: 'demo/app', tag, text: 'Private notes' } }, scope(), () => {}, signal, owner)
+  const decide = (id: string, action = 'approve') => apps.decide({ action, id }, scope, signal, () => {})
+  const first = await propose('v1', 1)
+  const second = await propose('v2', 1)
+  const third = await propose('v3', 1)
+  await propose('unrelated', 2)
+  await decide(first.id)
+  assert.equal(apps.results(scope, true), undefined)
+  const partial = apps.results(scope, false)!
+  assert.deepEqual(partial.facts, [{ app: 'github', action: 'release', repo: 'demo/app', tag: 'v1', status: 'done' }])
+  await decide(second.id)
+  await decide(third.id, 'dismiss')
+  assert.equal(apps.results(scope, true)?.facts.length, 2)
+  partial.consume()
+  assert.deepEqual(apps.results(scope, true)?.facts, [{ app: 'github', action: 'release', repo: 'demo/app', tag: 'v2', status: 'done' }])
+  await enable('write', false)
+  await enable('write')
+  assert.equal(apps.results(scope, false), undefined)
 })
 
 test('a dispatch survives unrelated grant changes but remains bound to its session and GitHub account', posix, async t => {
@@ -542,6 +589,7 @@ while [ ! -f "$0.continue" ]; do /bin/sleep 0.02; done
   }
   assert.deepEqual(await proposal(), { id, status: 'done' })
   clock.mock.mockImplementation(() => now + 1_220_000)
+  assert.equal(apps.results(() => 'chat', false), undefined)
   assert.deepEqual(apps.changes('chat'), [])
   await assert.rejects(decide('approve'), /access_changed/)
 })

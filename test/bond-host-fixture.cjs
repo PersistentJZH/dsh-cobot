@@ -126,9 +126,9 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
   }
   // Cover the actual policy route matching without a provider or credentials.
   ctx.llm.registerAdapter(compression ? ['bond-offline', 'deepseek-official', 'deepseek-account'] : ['bond-offline'], new Offline())
-  async function until(check, label) {
+  async function until(check, label, expectedError) {
     for (let i = 0; i < 300; i++) {
-      if (answers.some((a) => a.error)) throw Error(JSON.stringify(answers))
+      if (answers.some((a) => a.error && a.error !== expectedError)) throw Error(JSON.stringify(answers))
       if (await check()) return
       await delay(50)
     }
@@ -444,17 +444,43 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       const change = { action: 'close', repo: 'fixture/bond', number: 23 }
       await bond.call({ op: 'connectors', action: 'write', id: 'github', value: true }, signal)
       actions.push(() => ['bond_connector', { app: 'github', operation: 'propose', params: change }])
-      await send('Close issue #23 in fixture/bond')
+      await send('Close issue #23 in fixture/bond, then draft a reply for review.')
       await root.whenIdle()
       const { id } = answers.at(-1)
       assert.ok(id)
       assert.deepEqual((await view()).connectorChanges, [{ id, app: 'github', ...change, status: 'pending' }])
       assert.equal(existsSync(writes), false)
+      // Capture the very first model input after approval, before any tool
+      // could look up a status. The result itself cannot authorize a write.
+      const results = () => latest.filter(m => m.source.kind === 'bond-result')
+        .flatMap(m => JSON.parse(m.content[0].text.split('\n')[0].slice('[Bond action results] '.length)))
+      const draft = 'Thanks for the report. Issue #23 is now closed.'
+      const beforeApproval = requests
+      let delivered
+      actions.push(() => {
+        delivered = results()
+        return ['bond_connector', { app: 'github', operation: 'propose', params: { ...change, number: 24 } }]
+      }, () => ['bond_notify', { text: draft }])
       const approve = () => bond.call({ op: 'connectorDecision', action: 'approve', id }, signal)
       assert.deepEqual(await approve(), { status: 'done' })
       await assert.rejects(approve(), /conflict/)
+      await until(() => delivered, 'automatic action follow-up', 'direct_request_required')
+      await root.whenIdle()
+      assert.equal(requests, beforeApproval + 2, 'no invisible model summary after the two scripted tool calls')
+      assert.deepEqual(delivered, [{ app: 'github', ...change, status: 'done' }])
+      assert.equal(answers.at(-2)?.error, 'direct_request_required')
+      const activity = journal()
+      assert.equal(activity.total, 3)
+      assert.equal(activity.rows[0].notified, true)
+      assert.deepEqual(activity.rows[0].reads, [], 'no routine scans on approval')
       assert.equal(readFileSync(writes, 'utf8'), JSON.stringify(['issue', 'close', '23', '--repo', change.repo]) + '\n')
-      assert.equal((await view()).connectorChanges[0].status, 'done')
+      const after = await view()
+      assert.deepEqual(after.connectorChanges, [{ id, app: 'github', ...change, status: 'done' }])
+      assert.equal(after.messages.filter(m => m.text === draft).length, 1)
+      await send('Make the draft shorter.')
+      await root.whenIdle()
+      assert.deepEqual(results(), delivered)
+      assert.ok(JSON.stringify(latest).includes(draft))
 
       const deployment = { action: 'deploy', repo: 'fixture/bond', workflow: 'deploy.yml', ref: 'main' }
       actions.push(() => ['bond_connector', { app: 'github', operation: 'propose', params: deployment }])
@@ -462,6 +488,12 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       await root.whenIdle()
       const dispatch = answers.at(-1).id
       await bond.call({ op: 'connectorDecision', action: 'approve', id: dispatch }, signal)
+      // A foreground turn arriving first consumes the same queued evidence.
+      const beforeQuestion = requests
+      await send('Which run did that start?')
+      await root.whenIdle()
+      assert.equal(requests, beforeQuestion + 1)
+      assert.deepEqual(results(), [...delivered, { app: 'github', ...deployment, status: 'done', runId: 731 }])
       assert.equal((await view()).connectorChanges.find(item => item.id === dispatch).runId, 731)
       assert.equal(grants().github.deployments[0].completed, undefined)
       // No scripted tools at all. A real tick must supply new issue evidence
@@ -537,6 +569,8 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       await send('After revocation')
       await root.whenIdle()
       assert.doesNotMatch(JSON.stringify(latest), /GH-CANARY|FEISHU-CANARY/)
+      assert.deepEqual(results(), [])
+      assert.ok(!JSON.stringify(latest).includes(draft))
       assert.deepEqual(memory.state.get('bondSchedules', {}), replacement)
       assertReplayable(root.session, 'bond-heartbeat-retired')
       return

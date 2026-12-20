@@ -12,7 +12,7 @@ export const writeHelp = 'Only on a direct user request, operation propose prepa
   '{action:"close",repo,number} issue, {action:"release",repo,tag,text} notes for an existing remote tag, or ' +
   '{action:"deploy",repo,workflow,ref} dispatch an existing .yml workflow without inputs. ' +
   'Nothing is executed until the user clicks the individual confirmation. Stop and ask them to review. ' +
-  'Use list for recent statuses. Never infer success from a proposal or equate dispatch with deployment. Verify runs before proposing dependent actions.'
+  'Reconcile drafts with later results before reuse. Never infer success from a proposal or equate dispatch with deployment. Verify runs before proposing dependent actions.'
 
 export function changeFor(app: unknown, raw: unknown): Change {
   check(raw && typeof raw === 'object' && !Array.isArray(raw), 'invalid_input')
