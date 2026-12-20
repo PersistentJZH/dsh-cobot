@@ -1,67 +1,77 @@
 <h1 align="center">
   <img src="./docs/media/readme/memory-icon.svg" width="72" alt=""><br>
-  DSH Memory Bond
+  Memory Bond
 </h1>
 
-<p align="center">A plugin that adds long-term memory and a personal assistant to DeepSeek Harness</p>
+<p align="center">跨会话记忆 · 主动跟进 · 跨工作区任务编排</p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/dsh-memory-bond"><img src="https://img.shields.io/npm/v/dsh-memory-bond.svg" alt="npm version"></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
-  <a href="https://github.com/PersistentJZH/dsh-memory-bond/actions/workflows/test.yml"><img src="https://github.com/PersistentJZH/dsh-memory-bond/actions/workflows/test.yml/badge.svg" alt="Build and test status"></a>
-  <a href="https://linux.do/"><img src="https://img.shields.io/badge/LINUX%20DO-community-1c1c1e.svg" alt="LINUX DO community"></a>
+  <a href="https://www.npmjs.com/package/dsh-memory-bond"><img src="https://img.shields.io/npm/v/dsh-memory-bond.svg" alt="npm 版本"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT 许可证"></a>
+  <a href="https://github.com/PersistentJZH/dsh-memory-bond/actions/workflows/test.yml"><img src="https://github.com/PersistentJZH/dsh-memory-bond/actions/workflows/test.yml/badge.svg" alt="构建与测试状态"></a>
+  <a href="https://linux.do/"><img src="https://img.shields.io/badge/LINUX%20DO-community-1c1c1e.svg" alt="LINUX DO 社区"></a>
 </p>
 
 <p align="center">
-  <a href="./README.zh-CN.md">简体中文</a> ·
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#memory-system">Memory system</a> ·
-  <a href="#bond-assistant">Bond assistant</a> ·
-  <a href="#logs-and-usage">Logs and usage</a> ·
-  <a href="#architecture-and-design">Architecture and design</a> ·
-  <a href="#data-and-privacy">Data and privacy</a> ·
-  <a href="#development-and-contributions">Development and contributions</a>
+  <a href="./README.en.md">English</a> ·
+  <a href="#功能概览">功能概览</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#日志与用量">日志与用量</a> ·
+  <a href="#架构和原理">架构和原理</a> ·
+  <a href="#数据与隐私">数据与隐私</a> ·
+  <a href="#开发与贡献">开发与贡献</a>
 </p>
 
-**With Memory Bond, each new DeepSeek Harness (DSH) chat picks up where you left off.** Your preferences follow you across projects. Each project keeps its own record of decisions and test results. Memory lives in local Markdown files, with links back to the original chats and tool output. Other local AI clients can [read the memory you authorize through MCP](#read-memory-from-an-mcp-client).
+Memory Bond 是一款为 DeepSeek Harness（DSH）打造的**开源长期记忆与个人助手插件**。
 
-Your personal assistant **Bond** delegates work across DSH workspaces, runs tasks in parallel in separate Git worktrees and reports back in the original chat. It checks discussions, reviews and test results in connected apps and alerts you when a decision needs your attention. When you repeat a workflow, Bond can suggest [turning it into a skill](#turn-workflows-into-skills) for future project chats.
+Memory Bond 致力于以尽可能低的 Token 开销，为 AI 提供**清晰、可追溯的长期记忆**。其记忆系统借鉴了 [**Claude Code 的自动记忆设计**](https://code.claude.com/docs/en/memory#auto-memory)，使用本地 Markdown 文件分层组织记忆，并按需读取详细记录。
 
-<!-- Project overview video -->
+在此基础上，Memory Bond 新增了**记忆自动整理、摘要长度控制和来源追溯**三项能力。在架构上，Memory Bond 简洁而组件职责清晰（[见总架构](#总架构)）：插件不设计复杂架构或硬编码逻辑来限制大模型能力，而是**充分借助大模型自身的能力**，力求将插件在 DSH 中的体验做到极致。
 
-| Module | Feature | What you can do |
-| --- | --- | --- |
-| **Memory system** | [Memory across chats](#personal-and-project-memory) | Start a chat with your preferences and project conventions already in place. Look up commands and errors from your last investigation while background review is still running. |
-| | [Memory management and sources](#managing-memory-and-tracing-sources) | Trace conclusions to chats and tool output, review suggested preferences, correct records, restore earlier summaries or forget information by source or description. |
-| | [Read-only MCP](#read-memory-from-an-mcp-client) | Let other local clients read summaries and notes from personal memory or one project. Revoke access at any time. |
-| | [Local storage and permissions](#data-and-privacy) | Keep memory in local Markdown files without setting up a database or vector search service. Revoke access per workspace and enable apps individually. Forgetting affects only memory managed by the plugin. |
-| **Bond assistant** | [Everyday chat](#everyday-chat) | Review recent work and plan next steps using long-term memory. Get a heads-up when work stalls, something important changes or Bond needs a decision. |
-| | [Skill learning](#turn-workflows-into-skills) | Ask for a draft or review suggestions from recurring tasks. Approve a workflow for one project or reuse it across projects. |
-| | [Follow-ups and reminders](#bond-scheduling-wake-ups-and-notifications) | Get scheduled reminders and updates triggered by task events, with evidence and suggested next steps. Quiet hours and a daily limit govern automatic wake-ups. |
-| | [Tasks across workspaces](#tasks-across-workspaces) | Keep chatting while project sessions work in parallel. Bond reports progress and results back to the same chat. |
-| | [Parallel development with Git worktrees](#parallel-development-with-git-worktrees) | Give each task its own worktree and branch, build on earlier tasks and test selected changes together. Merge the result into the original local branch only after tests pass and you approve. |
-| | [External integrations](#external-integrations) | Connect Feishu and GitHub for follow-ups and individually confirmed writes. Bond verifies important changes before notifying you and includes evidence and suggested next steps. |
-| | [Chat avatars and desktop pet](#chat-avatars-and-desktop-pet) | Continue the same chat and track tasks in a mini window. Customize the portrait, character animations and Bond’s speaking style. |
-| **Logs and usage** | [Activity log](#activity-log-and-troubleshooting) | Inspect memory updates, delegated tasks and app queries. Even without a notification, see which apps Bond checked, whether queries succeeded and whether results were truncated. |
-| | [Token usage](#token-usage) | Break down usage by day, project, purpose and chat turn. See which figures are estimates and view delegated work separately. |
+相比一些以调度智能体为核心、整体架构较重的多智能体（Multi-Agent）编排框架，Memory Bond 更为轻量。Memory Bond 直接基于 DSH 原生能力进行优化：**以项目会话为调度单位**，合理运用工作树、智能体团队协作等原生机制。因此，**子任务的执行过程更可控**，也更贴合 DSH 原生用户的使用习惯。开发者无需额外维护智能体运行环境，即可在现有 DSH 工作流中协调多个项目，提升效率。
 
-## Quick start
+个人助手 Bond 能够**主动跟进已授权的外部系统**（如飞书、GitHub、钉钉等）。通过分析群组讨论和 Issue 等信息，个人助手可以识别需求，结合项目记忆与现有代码分析影响范围、梳理任务依赖，并提出可执行的开发方案。
 
-Memory Bond requires **DSH 0.3.0-rc.4** or a later compatible 0.3 release. Run `dsh --version` to check your host before installing. Building from source requires **Node.js 22.18+**. See the [development guide](./docs/development/README.md) for setup instructions, then [install from source](#install-from-source).
+<!-- B 站项目演示视频发布后，在此添加封面和播放链接。 -->
 
-**Memory and the Bond assistant are on by default in new profiles.** Bond can read files and delegate tasks in all workspaces registered with DSH, including those you add later. To revoke access to a workspace, turn off **Bond access** under **Settings → Workspace permissions**. Upgrades preserve your existing workspace access list.
+## 功能概览
 
-**Skill learning and local MCP are off by default.** You can enable each separately in Settings. Access to external apps also starts disabled. Enable Feishu or GitHub individually in **Settings → Connected apps**. Memory is stored locally in plain text. Model calls may incur charges. See [Data and privacy](#data-and-privacy).
+- **[长期记忆](#个人记忆与项目记忆)**　跨会话保留个人偏好和项目约定，通过[增量整理与按需检索](#记忆管理与来源追溯)控制 Token 开销。
+- **[主动跟进](#主动跟进与定时提醒)**　任务受阻或需要决策时，Bond 可通过[桌面宠物](#聊天头像与桌面宠物)提醒用户并给出处理建议。
+- **[外部系统集成](#外部系统集成)**　跟进飞书消息和 GitHub 动态，经授权并逐项确认后可回复消息、关闭 Issue 或发布版本。
+- **[跨工作区调度](#跨工作区任务调度)**　按任务依赖协调 DSH 原生项目会话并汇总结果，单个会话内支持智能体团队协作。
+- **[并行开发](#git-worktree-并行开发)**　在独立工作树中并行开发，集成测试通过并经用户确认后，将所选改动合回本地原分支。
+- **[技能学习](#技能学习与复用)**　从重复任务中提取工作流程并生成技能草稿，审核后可在一个或多个项目中复用。
+- **[MCP 只读访问](#通过-mcp-只读访问记忆)**　其他本机 AI 客户端可在授权范围内读取个人或项目记忆的摘要和便签。
+- **[活动日志](#活动日志与故障排查)与[用量统计](#token-用量统计)**　追溯记忆整理、任务委派和外部查询记录，按项目、用途和对话轮次查看 Token 消耗。
 
-### Install from source
+## 快速开始
 
-Open DSH Desktop once to initialize its profile, then quit DSH completely. Run the commands below in Bash or Zsh from the repository root. If your shell cannot find `dsh` on macOS, first add the bundled CLI to your path.
+### 在 DSH Desktop 中安装
+
+1. 打开 DeepSeek Harness 桌面版，在侧边栏选择 **插件 → 添加插件**。
+2. 在 **包名或地址** 中输入 `dsh-memory-bond`，将 **安装源** 设为 **npm 官方源**。
+3. 点击 **安装**，完成后选择 **立即启用**。如提示需要重启，请重新打开 DSH。
+4. 在侧边栏打开 **Memory Bond**，进入插件主页。
+
+### 通过命令行安装到桌面版
+
+首次使用时，先启动一次 DSH Desktop 以初始化 `desktop` 配置，然后完全退出应用。使用[桌面版自带的命令行工具](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.zh.md)运行以下命令，安装完成后重新打开 DSH。
+
+```sh
+dsh plugin --profile desktop add dsh-memory-bond --registry=https://registry.npmjs.org
+```
+
+若 macOS 终端找不到 `dsh` 或默认使用独立安装的 CLI，请先在当前终端执行以下命令，再运行安装命令。
 
 ```sh
 export PATH="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin:$PATH"
 ```
 
-Build and install the plugin into the `desktop` profile.
+<details>
+<summary>从源码安装当前分支到 DSH Desktop（Bash 或 Zsh）</summary>
+
+准备 **Node.js 22.18+**，确认桌面版已完成首次启动并完全退出。在仓库根目录运行以下命令，使用 npm 构建插件，再通过桌面版自带的 `dsh` 安装到 `desktop` 配置。
 
 ```sh
 dir="${DSH_HOME:-$HOME/.dsh}/local-packages/$(date +%Y%m%d-%H%M%S)"
@@ -71,214 +81,227 @@ npm ci &&
   dsh plugin --profile desktop add --offline "$dir/$archive"
 ```
 
-`npm pack` rebuilds the plugin. Each build gets a timestamped directory. Reopen DSH after installation. Keep the active `.tgz` file in place because the desktop profile references it.
+重新打开 DSH。桌面版会引用生成的 `.tgz` 文件，请保留安装包。更多环境说明见[开发指引](./docs/development/README.zh-CN.md)。
 
-> **Upgrading from the old database format**
->
-> The first run with Markdown storage skips legacy notes, tasks and settings and leaves earlier DSH conversations unindexed. Updates that use the same Markdown format reuse the data in your current profile.
-
-## Features
-
-### Memory system
-
-#### Personal and project memory
-
-- **Personal memory** keeps your communication and work preferences across projects, such as how you structure weekly reports and what you focus on in code reviews.
-- **Project memory** records development conventions, technical decisions and verification results. Linked worktrees in the same Git repository share this memory.
-
-Even during background review, [a new chat can pick up the previous discussion](#how-new-chats-pick-up-where-you-left-off) and find the errors and test results behind a technical decision.
-
-#### Managing memory and tracing sources
-
-The **Memory receipt** shows which records the assistant read or wrote. You can follow a conclusion from a summary back to the original chat and tool output. In the **Memory library**, you can review suggested preferences, correct records, restore an earlier version of a personal or project summary, and [forget information by source or description](#archiving-correcting-and-forgetting).
-
-#### Read memory from an MCP client
-
-Local AI clients can query Memory Bond over [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio). The first time you enable the service, no client has access until you grant it.
-
-1. Keep DSH running. The client needs Node.js 22.18 or later on its path.
-2. Open **Memory Bond → Settings → Read-only MCP** and turn on **Enable local MCP**.
-3. Grant access to a single project or your personal memory. If a project is unavailable, open it in DSH and check its memory binding and settings.
-4. Select **Copy configuration**. Merge the generated entry into your client's `mcpServers`, or copy its `command`, `args` and `env` into the corresponding fields. Reload the client and ask it to look up a previous project decision.
-
-![Read-only MCP settings with separate grants for personal memory and bblog. Each has its own Copy configuration button. The dsh-memory project remains inaccessible.](./docs/media/readme/en/mcp-settings.png)
-
-| Tool | What it reads |
-| --- | --- |
-| `memory_summary` | The published summary |
-| `memory_search` | Literal `query` matches in the summary, session summaries and regular notes |
-| `memory_read` | A document identified by a `path` returned by search or by `SUMMARY.md` |
-
-Each configuration grants access to one scope. Queries leave memory and read counts unchanged and exclude raw chats, pending candidates and skills. If a result includes `nextOffset`, pass it as `offset` in the next request to continue.
-
-**The configuration contains a read credential. Keep it private and out of version control.** Turning off the service preserves grants. Revoking a grant immediately cuts off all clients using that configuration.
-
-### Bond assistant
-
-#### Everyday chat
-
-Bond learns how you like to communicate and work. It draws on earlier conversations and recent work to summarize progress and help you decide what to do next. **Bond lets you know when a task is blocked, something important changes or it needs your input.**
-
-#### Turn workflows into skills
-
-Turn on **Enable skill learning** in **Memory Bond → Settings → General**. After a release check, ask in the project chat, “Turn the checks we just ran into a skill.” Open **Skills** to review the draft.
-
-The assistant can also spot recurring workflows. Suppose you run release checks in two separate tasks in the same project. If both tasks finish, use the same model provider and yield the same workflow name, the assistant may draft a skill or suggest an update. With Bond enabled and authorized for that workspace, you can see suggestions in chat and **Tasks and activity**. Choose **Review suggestion** to open the draft or **Dismiss** to remove it. Suggestions do not count toward task limits.
-
-![Bond offers to learn a pre-release access check in chat. The Tasks and activity panel shows the same suggestion with actions to review or dismiss it.](./docs/media/readme/en/skill-suggestion.png)
-
-- **Review before use.** Check the sources, trigger and steps. Approval saves a project skill by default. At first review, you can remove project-specific details and save a personal skill for use across projects. Access to the original sources is still required.
-- **Use it in project chats.** In automatic mode, the assistant can load the steps on demand. To select a skill explicitly, put its full command on the first line of a project message, for example `/bond-learned-release-check`. You can switch individual skills to manual use or disable them.
-- **Manage skills.** The Skills page shows load counts and lets you edit, restore, delete or export a `SKILL.md` file. Turning skill learning off pauses drafting, reminders and use. Saved skills and drafts stay in your profile.
-
-#### Tasks across workspaces
-
-Bond delegates subtasks to DSH project sessions in different workspaces. You can keep chatting while they run in parallel. For example, ask Bond to run frontend and backend regression tests at the same time. Bond [reports progress in the original chat](#bond-scheduling-wake-ups-and-notifications) and lists any failing tests with steps to reproduce them.
-
-#### Parallel development with Git worktrees
-
-Open the root of a Git repository in a DSH profile with the worktree service enabled.
-
-Within a repository, Bond gives each parallel task its own worktree and branch. It schedules follow-up tasks according to their dependencies. Bond combines the changes you select in a fresh worktree and asks a separate project session to run the tests. The other changes stay on their own branches. **Bond merges the combined result into the original local branch only after the tests pass and you approve.**
-
-![Bond delegates work to three project sessions. A new session tests commits A and B together. After approval, Bond merges them into the original local branch and keeps C for separate review.](./docs/media/readme/en/worktree-integration.drawio.svg)
-
-#### External integrations
-
-Bond uses recent chats, relevant memories and the last follow-up to decide what to investigate. **It verifies progress before notifying you.** Bond skips resolved issues and items with no meaningful change. For anything that still needs your attention, it explains the impact, cites the evidence, suggests a next step and flags what remains uncertain.
-
-Bond includes [connectors](./src/bond-connectors.ts) for Feishu and GitHub. For Feishu, connect your account through the official DSH Feishu plugin. For GitHub, sign in with the local `gh` CLI. Then enable each app you want Bond to use in **Settings → Connected apps**. You can add connectors for **other systems** to use the same follow-up process.
-
-**Write access is separate and off by default.** Existing grants retain their read access. Enable writes per app and ask directly in Bond chat. Review the target and content on each card before approving it. Routine checks and briefings remain read-only. Turning writes off invalidates pending requests. It cannot undo submitted changes.
-
-- Feishu supports plain-text replies as the signed-in user. Bond fetches the original message and shows a short excerpt when available. Check its ID and the full reply.
-- GitHub supports closing an issue, publishing a release for an existing remote tag, and dispatching an existing `workflow_dispatch` workflow that needs no additional inputs. For example, ask Bond to publish v1.1.0 for demo/signup and run deploy.yml at that tag. Deployment depends on your workflow. Check the result in Actions before requesting follow-up messages or issue closure.
-- Your account needs permission for each operation. Cards expire after ten minutes or on host restart. If the outcome is uncertain, check the app before retrying.
-
-![Bond checks leads from Feishu, GitHub and other connected apps. It skips a release question that someone already answered and sends evidence and advice about a permission test that still fails.](./docs/media/readme/en/external-systems.drawio.svg)
-
-#### Chat avatars and desktop pet
-
-The desktop pet shares Bond’s conversation, task progress and permissions. Use its mini window to chat and follow tasks while working in other apps. You can customize the chat portrait, character animations and Bond’s speaking style.
-
-<details>
-<summary>Desktop pet setup on Windows and Linux (experimental)</summary>
-
-Install PySide6 in a dedicated Python environment before enabling the pet. Window placement, stacking and click-through depend on the desktop environment. The Qt helper lacks Dictation, speech and automatic full-screen hiding.
-
-Linux
-
-```sh
-python3 -m venv ~/.dsh/bond-pet-venv
-~/.dsh/bond-pet-venv/bin/python3 -m pip install "PySide6-Essentials>=6.8,<7"
-```
-
-Windows PowerShell
-
-```powershell
-py -3 -m venv "$HOME\.dsh\bond-pet-venv"
-& "$HOME\.dsh\bond-pet-venv\Scripts\python.exe" -m pip install "PySide6-Essentials>=6.8,<7"
-```
+从旧数据库格式升级时，插件不会导入旧便签、任务和设置，也不会为历史对话建立索引。使用同一 Markdown 格式的版本会沿用当前配置中的数据。
 
 </details>
 
-### Logs and usage
+## 功能列表
 
-#### Activity log and troubleshooting
+### Bond 个人助手
 
-The **Activity log** records how the plugin processes memory, delegates tasks and follows up on work. Even when Bond sends no notification, you can check which apps it queried, whether each query succeeded and whether the results were truncated.
+#### 主动跟进与定时提醒
 
-#### Token usage
+Bond 结合近期对话、长期记忆和任务状态跟进工作进度。任务完成、执行受阻或需要用户确认时，系统将结果汇总至原对话。用户也可在对话中指定提醒时间和事项。自动唤醒和桌面通知受[免打扰时段与每日额度](#bond-的任务调度唤醒与通知)限制。
 
-The **Token usage** panel breaks down daily usage by project, purpose and chat turn. Project memory input is estimated from character counts. Delegated work is shown separately. Estimates for the skill catalog, loaded instructions and skill management tools are shown without adding them to the total a second time. Suggestions reuse the background review request and can add input and output tokens. Delivering skill reminders and answering local MCP queries require no extra model call.
+#### 外部系统集成
 
-![The Token usage panel shows seven days of memory and assistant usage, the input cache hit rate and the share of tokens used for project memory input, maintenance, follow-ups, chat and compaction.](./docs/media/readme/en/token-usage.png)
+在 **设置 → 应用连接** 中授权后，Bond 会主动跟进飞书消息和 GitHub 项目动态，核实重要变化并提出处理建议。飞书通过 DSH 官方连接器接入，GitHub 使用内置连接器（`gh`），其他系统可通过[自定义连接器](./src/bond-connectors.ts)接入。
 
-<p align="center"><sub>Daily token usage and breakdown by purpose over seven days (sample data)</sub></p>
+**后台跟进仅限读取。** 回复飞书消息、关闭 Issue、发布版本或触发工作流，均需单独开启写入权限，并在对话中逐项确认。
 
-## Architecture and design
+#### 跨工作区任务调度
 
-The **memory service** gives each chat context linked to its sources. **Bond** uses that history and your current goals to plan the work. **DSH project sessions** run tasks in their own workspaces and report progress to Bond. The memory service saves results that will be useful in future chats.
+Bond 将任务目标、项目记忆和工作区权限作为编排依据。大模型分析任务依赖，判断哪些工作可以并行，哪些需要等待前置任务完成。每个项目会话仅接收与所在工作区相关的任务说明。执行过程中，模型可在授权范围内自主选择 DSH 原生工具，根据工具返回的结果调整后续步骤。
 
-![Memory Bond architecture. Authorized local MCP clients have read-only access to memory. Bond checks connected apps, delegates work and reports progress. Project sessions draft skills and load approved instructions on demand.](./docs/media/readme/en/architecture.drawio.svg)
+**Bond 负责跨会话调度**，协调不同工作区的项目会话，基于 DSH 工作树安排同一仓库内的并行开发，并汇总各项任务的结果。**DSH 智能体团队负责会话内协作**，启用后可在单个项目会话中组织多个智能体共同完成子任务。
 
-### Local storage and incremental updates
+#### Git worktree 并行开发
 
-**The plugin stores summaries, source records and job progress separately.** You can read and move the memory files directly and trace key conclusions back to the original records. There is no separate database or vector search service to deploy.
+Bond 基于 DSH 官方工作树服务调度同一仓库内的并行任务。使用前需在 DSH 中启用该服务，并将 Git 仓库根目录作为工作区打开。
 
-| Location | Contents | How the plugin uses them |
+- **并行任务**默认从同一提交创建各自的工作树和分支，避免同时修改同一工作目录。
+- **有依赖关系的任务**可基于前置任务的提交创建工作树，保留已有改动。
+- **集成验证**支持在同一任务、同一工作区中选取多项已提交的改动。执行 **集成并测试** 后，Bond 在新的工作树中集成所选提交，并委派独立会话运行测试。未选中的分支保留供单独审阅。
+
+测试通过且经用户确认后，插件才会将集成结果合回本地原分支。
+
+<p align="center">
+  <a href="./docs/media/readme/zh-CN/worktree-integration.drawio.svg">
+    <img src="./docs/media/readme/zh-CN/worktree-integration.drawio.svg" width="760" alt="Bond 将任务拆分并委派给三个项目会话，组合 A、B 的提交并委派新会话测试。用户确认后合入本地原分支，C 保留供单独审阅。">
+  </a>
+</p>
+
+#### 聊天头像与桌面宠物
+
+桌宠与 DSH 主窗口共享助手会话、任务进度和权限，可显示工作、思考和休息等状态。用户可通过桌面迷你窗口接收提醒、继续对话和查看任务进展。
+
+仓库提供 [`bond-avatar-creator` Skill](./skills/bond-avatar-creator/SKILL.md)，支持根据参考图制作头像和桌宠，也可配合绘图工具根据提示词生成角色。角色包导入后可在设置中切换。Windows 和 Linux 目前为实验性支持，需[配置 PySide6](./README.en.md#chat-avatars-and-desktop-pet)。
+
+### 记忆系统
+
+#### 个人记忆与项目记忆
+
+- **个人记忆**跨项目保存沟通偏好、工作习惯及通用的评审要求。
+- **项目记忆**按项目保存开发规范、技术决策和验证结果。同一 Git 仓库的关联工作树共享项目记忆。
+
+后台整理完成前，新会话仍可通过[近期会话引用](#冷启动与跨会话接续)查阅原始讨论、命令报错和验证结果。
+
+#### 记忆管理与来源追溯
+
+Memory Bond 使用树形目录管理本地 Markdown 文件，定期从新增对话中提取有效信息、更新总摘要，并归档重复或已完成事项的会话摘要。新会话自动载入的个人总摘要和项目总摘要各限约 2,500 Token。需要更多细节时，助手按需分层检索便签、会话摘要和原始记录。
+
+**记忆回执**列出助手查阅和写入的记录，支持从关键结论追溯到原始对话和工具输出。记忆库支持审核候选偏好、更正记录、恢复总摘要历史版本，以及[按来源或描述遗忘指定内容](#归档更正与遗忘)。
+
+#### 通过 MCP 只读访问记忆
+
+其他本机 AI 客户端可通过 [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio) 只读访问已授权的个人记忆或单个项目记忆。首次启用服务时默认不授予任何访问权限。
+
+<details>
+<summary>连接本机客户端，查看可用工具和授权范围</summary>
+
+1. 保持 DSH 运行，确保客户端能运行 Node.js 22.18 或更高版本。
+2. 进入 **Memory Bond → 设置 → MCP 只读访问**，打开 **启用本机 MCP 服务**。
+3. 只授权需要的项目或个人记忆。若项目不可用，先在 DSH 打开该项目，检查项目关联和记忆开关。
+4. 点击 **复制配置**，将生成的服务条目合并到客户端的 `mcpServers`。如果客户端使用表单，分别填写 `command`、`args` 和 `env`。重新加载客户端后，可调用下列工具验证访问权限。
+
+<p align="center">
+  <a href="./docs/media/readme/zh-CN/mcp-settings.png">
+    <img src="./docs/media/readme/zh-CN/mcp-settings.png" width="760" alt="MCP 只读访问设置示例。个人记忆和 bblog 已分别授权，dsh-memory 仍未授权。每个已授权范围都有独立的复制配置按钮。">
+  </a>
+</p>
+
+| 工具 | 用途 |
+| --- | --- |
+| `memory_summary` | 读取已发布的总摘要 |
+| `memory_search` | 用 `query` 在总摘要、会话摘要和普通便签中查找文字 |
+| `memory_read` | 传入搜索返回的 `path` 或 `SUMMARY.md` 读取正文 |
+
+每份配置对应一个范围。查询不会写入记忆或改变读取计数，也不会返回原始对话、待审候选或技能。结果包含 `nextOffset` 时，下一次请求可将其作为 `offset` 继续读取。
+
+**配置含只读凭证，请勿公开或提交到仓库。** 关闭服务会保留授权。撤销某项授权后，所有使用该配置的客户端立即失去访问权。
+
+</details>
+
+#### 技能学习与复用
+
+在 **设置 → 常规** 中打开 **启用技能学习**。用户可在项目会话中要求助手将已完成的工作流程整理为技能。系统也可识别重复流程，自动起草技能并提醒用户审核。
+
+**技能经审核后生效。** 默认仅在当前项目中使用，通用流程可在首次审核时移除项目专属信息，保存为跨项目复用的个人技能。
+
+### 日志与用量
+
+#### 活动日志与故障排查
+
+活动日志记录记忆整理、任务委派和主动跟进的处理过程。即使未触发通知，用户仍可查看已查询的应用、查询状态以及结果是否被截断。
+
+#### Token 用量统计
+
+用量面板按天、项目、用途和对话轮次展示 Token 消耗，区分记忆整理、主动跟进和日常对话，单独列出委派给项目会话的用量。
+
+<p align="center">
+  <a href="./docs/media/readme/zh-CN/token-usage.png">
+    <img src="./docs/media/readme/zh-CN/token-usage.png" width="640" alt="Token 用量面板显示近 7 天的记忆与助手开销、输入缓存命中率，以及项目记忆输入、后台维护、主动跟进、日常对话和会话压缩的用量占比。">
+  </a><br>
+  <sub>近 7 天的 Token 用量趋势与用途占比（示例数据）</sub>
+</p>
+
+项目记忆输入按字符数估算。技能目录、加载的步骤和技能管理工具也会显示输入估算，不重复计入总量。自动建议复用会话整理请求，可能增加输入和输出。投递技能提醒和响应本机 MCP 查询无需额外调用模型。
+
+## 架构和原理
+
+### 设计原则
+
+1. **遵循 DSH 原生架构**，以项目会话为任务调度单位，保留原有的工作区、会话和评审流程。
+2. **优先复用官方能力**，通过 DSH 提供的工作树服务、智能体团队和连接器扩展协作范围，避免重复实现。
+3. **不做过度设计**，按任务规模和依赖关系组织协作，避免为简单任务引入多余的会话和调度层级。
+4. **充分发挥大模型的推理与规划能力**，由系统明确权限和审批边界，模型在授权范围内自主选择工具，并根据代码变更、测试结果等反馈调整方案。
+5. **持续优化记忆管理**，在保证记忆质量的前提下，通过增量整理、摘要长度限制和按需检索降低 Token 消耗。
+
+### 总架构
+
+<p align="center">
+  <a href="./docs/media/readme/zh-CN/architecture.drawio.svg">
+    <img src="./docs/media/readme/zh-CN/architecture.drawio.svg" width="800" alt="Memory Bond 总架构。记忆服务向授权的本机 MCP 客户端提供只读查询。Bond 核实外部变化、委派任务并汇总进展。项目会话可起草技能，经用户审核后按需调用。">
+  </a>
+</p>
+
+### 本地存储与增量整理
+
+**常用结论、来源记录和处理进度分开保存。** 记忆文件可直接阅读和迁移，关键结论能追溯到原始记录，运行时无需额外部署数据库或向量检索服务。
+
+| 存储位置 | 保存的内容 | 用途 |
 | --- | --- | --- |
-| `SUMMARY.md` | Personal or project summary | Carries common conventions and key conclusions into new chats. |
-| `notes/`, `sessions/` | Notes and session summaries with source references | Preserves corrections, exceptions and verification steps for later searches or for rebuilding the main summary. |
-| `skills/`, `skill-drafts/`, `skill-history/` | Approved skills, drafts and earlier versions | Stores project and personal workflows for review and restoration. |
-| `state.sqlite` | Project bindings, session index, job progress, skill approvals and MCP credentials | Resumes work after a restart and checks skill versions and access. |
-| DSH session logs | Original conversations, tool calls and results | Checks exact wording, commands and errors when permissions allow. |
+| `SUMMARY.md` | 个人或项目的总摘要 | 新会话直接沿用常用约定和关键结论。 |
+| `notes/`、`sessions/` | 带来源的便签和会话摘要 | 保留更正、例外和验证过程，可按需检索或重建总摘要。 |
+| `skills/`、`skill-drafts/`、`skill-history/` | 已确认的技能、待审草稿和历史版本 | 按项目或个人范围保存流程，支持审核和恢复。 |
+| `state.sqlite` | 项目绑定、会话索引、任务进度、技能审核记录和 MCP 授权凭证 | 重启后继续工作，核对技能版本和授权。 |
+| DSH 会话日志 | 原始对话、工具调用和执行结果 | 在权限允许时核对原话、命令和报错。 |
 
-Under `memory-bond/` in the current profile, project skills live in `projects/<project-id>/skills/<name>/SKILL.md` and personal skills in `global/skills/<name>/SKILL.md`. Editing an approved file directly requires a new review. Copying the file alone does not transfer its approval.
+在当前配置的 `memory-bond/` 目录下，项目技能存放在 `projects/<项目 ID>/skills/<名称>/SKILL.md`，个人技能存放在 `global/skills/<名称>/SKILL.md`。直接修改已确认的文件需要重新审核，单独复制文件也不会带走审核状态。
 
-![Notes and session summaries feed the main summary and new chats. The separate MCP query path returns summaries and regular notes from one authorized scope.](./docs/media/readme/en/memory-flow.drawio.svg)
+<p align="center">
+  <a href="./docs/media/readme/zh-CN/memory-flow.drawio.svg">
+    <img src="./docs/media/readme/zh-CN/memory-flow.drawio.svg" width="760" alt="便签和会话摘要参与总摘要整理，为新会话提供上下文。下方展示独立的 MCP 查询流程，客户端只能读取授权范围内的摘要和普通便签。">
+  </a>
+</p>
 
-- **Notes** capture agreements and corrections immediately. Background review extracts useful details only from new turns and updates personal and project summaries in batches. On the first review of a project, a single eligible session summary can serve as the main summary, saving a model call.
-- **Preference learning** distinguishes explicit preferences from inferred habits. A preference you state explicitly can take effect at the next review. An inferred habit needs evidence from at least two independent tasks. Pending preferences stay out of new chats.
-- **Before updating a main summary**, the plugin rechecks file versions, source permissions and records of what you asked it to forget. If a write is interrupted, the plugin first tries to roll back incomplete changes. Failed background jobs retry automatically.
+- **便签**可立即保存约定和更正。后台只从新增轮次提取值得保留的内容，分批更新个人和项目总摘要，避免反复处理完整历史。首次整理项目时，符合条件的单份会话摘要可直接作为总摘要，省去一次模型调用。
+- **偏好学习**会区分明确表达和行为推断。明确表达的偏好可在下次整理时采纳，推断出的习惯至少需要两个独立任务提供证据，待定偏好不会带入新会话。
+- **更新总摘要前**，插件会重新核对文件版本、来源权限和遗忘记录。写入中断后先尝试回滚未完成的变更。失败的后台任务会自动重试。
 
-### How new chats pick up where you left off
+### 冷启动与跨会话接续
 
-**A new chat can start before the main summary is up to date.** It can use freshly saved notes immediately and follow references to recent sessions to check details that have yet to reach the summary.
+**新会话无需等待总摘要更新。** 刚保存的便签可以直接带入新会话，尚未写入摘要的细节则可通过近期会话引用回查原话。
 
-| Scenario | What happens |
+| 场景 | 处理方式 |
 | --- | --- |
-| First use | Memory starts with new turns in writable sessions. The plugin skips bulk imports of older chats. New projects can use your existing personal preferences. |
-| New chat | When DSH runtime context is enabled, the plugin checks permissions locally and assembles summaries, excerpts from pending notes and recent references. This requires no extra model call for retrieval. |
-| Skill use | Project assistants select automatic skills from a catalog of about 500 tokens and load instructions only when needed. Project skills take priority over personal skills of the same name. Space is limited and the assistant may miss a match. |
-| Growing history | The personal and project summaries each contribute up to about 2,500 tokens automatically. The assistant reads details on demand to leave room in the first turn. |
-| DSH restart | The plugin resumes extraction, review and cleanup from saved progress. Bond reopens its chat by session ID and rechecks permissions. |
-| Lost index | The plugin rebuilds entries only for turns covered by existing session summaries and verified against DSH logs. Conversations from periods when memory was off stay out of the index. |
+| 首次启用 | 记忆从可写会话的新轮次开始积累，不批量导入旧对话。新项目可以沿用已有的个人偏好。 |
+| 新会话启动 | DSH 启用运行时上下文后，插件在本地按权限组装总摘要、待整理便签摘录和近期引用，无需额外调用检索模型。 |
+| 调用技能 | 项目助手从约 500 Token 的技能目录中按需选择自动技能，选中后才加载正文。同名时优先使用项目技能。受目录容量限制，部分技能可能无法自动加载。 |
+| 历史记录增长 | 新会话自动载入的个人总摘要和项目总摘要各限约 2,500 Token。详细记录按需读取，避免历史记录占满首轮上下文。 |
+| DSH 重启 | 插件根据本地进度继续未完成的提取、整理和清理。Bond 按会话 ID 恢复对话，重新核对访问权限。 |
+| 索引丢失 | 仅为已有会话摘要覆盖且能与 DSH 日志核实的轮次重建索引，避免补录停用记忆期间的对话。 |
 
-### Archiving, correcting and forgetting
+### 归档、更正与遗忘
 
-| Action | Effect on future chats |
+| 机制 | 对后续会话的影响 |
 | --- | --- |
-| Archive | Hide session summaries for duplicates or completed work from the default list. The files and their sources remain searchable. |
-| Correct | A new correction note can take effect immediately. You can still trace the earlier record. |
-| Exclude from memory | The plugin blocks the specified turns and skips them during future extraction and memory searches. |
-| Forget | The plugin blocks the sources it identifies, removes related records and copies from those sources, clears affected summary snapshots and rebuilds summaries as needed. |
+| 归档 | 重复或已完成事项的会话摘要可从默认列表中隐藏，原文件和来源仍可检索。 |
+| 更正 | 新的更正便签可立即生效，旧记录仍可追溯。 |
+| 不记 | 指定轮次被屏蔽，后续提取和记忆检索都会跳过这些内容。 |
+| 遗忘 | 插件先屏蔽已定位的来源，再清理相关记录和同源副本，清除受影响范围的历史快照，按需重建总摘要。 |
 
-**While the plugin processes a request to forget information, it pauses reads from the affected memory.** A search by description covers only personal memory and the current project. The plugin blocks copies from the same sources in other projects and removes them once it has access. Records from independent sources may still mention the same information.
+**遗忘期间，受影响的记忆范围暂停读取。** 按描述查找的范围限于个人记忆和当前项目。其他项目中的同源副本会先被屏蔽，待有权访问时再清理。独立来源中的转述可能保留。
 
-### Bond scheduling, wake-ups and notifications
+### Bond 的任务调度、唤醒与通知
 
-Each DSH profile has one long-lived Bond chat. Bond uses personal memory and information from authorized projects to break down a task. Each project session receives only the instructions relevant to its workspace.
+每个 DSH 配置对应一个 Bond 长期会话。Bond 结合个人记忆和已授权的项目信息拆分任务，只向各项目会话发送与其工作区相关的任务说明。
 
-By default, parallel tasks in the same workspace start from the same commit in separate worktrees. If one task depends on another, it can start from the earlier task’s commit. The combined result must include every selected commit. Once you approve the merge, the plugin rechecks the branch and workspace. It fast-forwards the original local branch only to the commit for which the project session reported passing tests.
+同一工作区的并行任务默认从同一提交创建独立工作树。有依赖的任务可从前置任务的提交继续。集成结果须包含全部选定提交。用户确认合并后，插件复核分支和工作区状态，只将本地原分支快进到项目会话报告测试通过的提交。
 
-**Task status reports require no extra model call.** When a task finishes, fails or needs confirmation, the plugin reports directly to the original chat without waiting for the next routine check. Project events can also wake Bond to verify progress. Bond sends an additional notification only when new evidence affects a decision or next step.
+**汇报任务状态无需额外调用模型。** 任务完成、失败或需要确认时，插件直接向原对话汇报，无需等待下一轮例行检查。项目事件也能唤醒 Bond 核实进展。只有新证据会影响判断或下一步行动时，Bond 才会补充推送。
 
-![Project events can trigger reports or wake Bond to verify progress. Idle checks end locally. Automatic skill drafts trigger review reminders without waking the model.](./docs/media/readme/en/bond-scheduling.drawio.svg)
+<p align="center">
+  <a href="./docs/media/readme/zh-CN/bond-scheduling.drawio.svg">
+    <img src="./docs/media/readme/zh-CN/bond-scheduling.drawio.svg" width="760" alt="项目事件可直接触发汇报或唤醒 Bond 核实进展。空闲检查在本地结束。技能草稿复用现有通知机制，无需唤醒模型。">
+  </a>
+</p>
 
-- **Routine checks run hourly by default.** If no tasks or plans need follow-up and no connectors are enabled, the check ends locally without calling a model or using a wake-up credit. With connectors enabled, checks can consume tokens even when Bond sends no notification.
-- **The plugin checks for duplicate assignments and notifications separately.** It stores assignment status in SQLite and checks the original project session if delivery is uncertain. It identifies duplicate task reports by session and status version, and duplicate reminders by schedule and due time.
-- **Bond sends one reminder per automatic skill draft.** After quiet hours, Bond checks permissions and makes sure the draft still needs review. The desktop pet, if enabled, only announces that a draft is ready. Approving or dismissing it clears the suggestion from chat and the task panel.
-- **Quiet hours and a daily limit govern automatic wake-ups.** During quiet hours, Bond defers task updates. Scheduled reminders still appear in the chat without a desktop alert. Delivering a reminder on its own requires no model call.
+- **例行检查默认每小时一次。** 没有待跟进的任务或计划，且未启用外部连接器时，插件在本地结束检查，不调用模型，也不占用唤醒额度。启用连接器后，即使未触发通知，核查过程也可能消耗 Token。
+- **任务委派和通知分别去重。** 插件将委派状态保存在 SQLite 中，送达情况不明时先核对原项目会话。任务汇报按会话和状态版本去重，定点提醒按计划和到期时间去重。
+- **每份自动技能草稿只提醒一次。** 免打扰结束后，Bond 会先检查授权和待审状态，再发送提醒。桌宠仅提示存在待审核草稿。确认或忽略后，聊天和任务面板里的建议同步消失。
+- **自动唤醒受免打扰时段和每日额度限制。** 免打扰期间，任务进展延后汇报，定点提醒仍写入对话，桌面保持静默。单独投递定点提醒无需调用模型。
 
-### Data and privacy
+### 数据与隐私
 
-- **Local memory** is separate for each DSH profile. The default desktop directory is `~/.dsh/profiles/desktop/memory-bond/`. Git worktrees share project memory through their common Git directory. After you clone a repository again, the plugin can reconnect it to existing memory if its remote URL matches exactly one project.
-- **Project memory and Bond access have separate controls.** In workspaces it can access, Bond can read files, review related chats and automatically delegate tasks. Tasks running in the original checkout can edit files there, subject to DSH sandbox and approval rules.
-- **MCP has independent grants.** Linked worktrees share project memory. Give configurations only to trusted clients, since they may send query results to their own models.
-- **Background review** uses the original chat’s model provider by default. Processing across providers requires additional permission. Results from connected apps enter the Bond chat and go to the selected model. The plugin skips automatic memory extraction for any turn that reads from multiple workspaces or queries an external system.
-- **Forgetting** removes the records managed by the plugin and any skills, drafts and revisions linked to the source. Original DSH logs, exported files, results already saved by external clients and content already sent to models are outside this cleanup. See [Security and privacy](./SECURITY.md).
+- **本地记忆**按 DSH 配置独立保存，桌面版默认目录为 `~/.dsh/profiles/desktop/memory-bond/`。Git 工作树通过公共目录共享项目记忆，重新克隆后可按唯一匹配的远端地址重新关联。
+- **项目记忆与 Bond 访问权限分别控制。** 在允许访问的工作区中，Bond 可以读取文件、查阅相关会话并自动委派任务。原目录中的任务可直接改写文件，仍遵循 DSH 的沙箱和审批规则。
+- **MCP 授权独立管理。** 关联工作树共享同一项目记忆。外部客户端可能将查询结果发给它使用的模型，请只向可信客户端提供配置。
+- **后台整理**默认使用原对话的模型服务商，跨服务商处理需额外授权。外部查询结果会进入 Bond 会话和所选模型。同一轮读取多个工作区或查询外部系统时，插件会跳过该轮的自动记忆提取。
+- **遗忘**会清理插件管理的记忆，以及与相关来源关联的技能、草稿和历史版本。DSH 原始日志、导出副本、外部客户端已保存的结果及已发送给模型的内容需另行管理。详见[安全与隐私说明](./SECURITY.md)。
 
-## Development and contributions
+## 开发与贡献
 
-### Contributing code
+### 代码贡献
 
-Contributions to the memory system and Bond assistant are welcome, as are connectors for other systems. The project code is available under the [MIT license](./LICENSE).
+欢迎改进记忆系统和 Bond 个人助手，或为更多外部系统开发连接器。项目代码采用 [MIT 许可证](./LICENSE)。
 
-[Development guide](./docs/development/README.md) · [Architecture (Chinese)](./docs/architecture.zh-CN.md) · [Evaluation methods (Chinese)](./docs/benchmark.zh-CN.md)
+[开发指引](./docs/development/README.zh-CN.md) · [架构文档](./docs/architecture.zh-CN.md) · [评测方法](./docs/benchmark.zh-CN.md)
 
-### Contributing desktop pets
+### 桌宠贡献
 
-We welcome original character packs and packs you have permission to distribute publicly. Each character needs a chat portrait and a desktop pet. Expressions and animations are optional.
+欢迎分享原创或获准公开分发的角色包。每个角色包含聊天头像和桌宠形象，表情和动画可选。
 
-[Character pack creation guide](./skills/bond-avatar-creator/SKILL.md) · [Ink Dot example](./avatars/inkdot/) · [Artwork credits and license (Chinese)](./NOTICE.md)
+[角色包制作指南（英文）](./skills/bond-avatar-creator/SKILL.md) · [「墨点」角色包示例](./avatars/inkdot/) · [素材许可](./NOTICE.md)

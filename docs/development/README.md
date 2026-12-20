@@ -1,6 +1,6 @@
 # Developing Memory Bond
 
-[Project overview](../../README.md) · [简体中文](./README.zh-CN.md)
+[Project overview](../../README.en.md) · [简体中文](./README.zh-CN.md)
 
 ## Build and test
 

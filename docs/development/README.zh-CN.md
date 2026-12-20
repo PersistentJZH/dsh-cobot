@@ -1,6 +1,6 @@
 # Memory Bond 开发指引
 
-[项目首页](../../README.zh-CN.md) · [English](./README.md)
+[项目首页](../../README.md) · [English](./README.md)
 
 ## 构建与测试
 
