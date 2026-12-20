@@ -29,7 +29,7 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       const specific = ['invalid_input', 'model_unavailable', 'read_only', 'project_unavailable', 'file_unavailable',
         'review_changed', 'review_unavailable', 'clean_unavailable',
         'conflict', 'summary_too_long', 'snapshot_unavailable', 'cleanup_pending',
-        'connector_unavailable', 'avatar_invalid', 'avatar_conflict', 'avatar_unavailable']
+        'connector_unavailable', 'connector_write_failed', 'avatar_invalid', 'avatar_conflict', 'avatar_unavailable']
       return t('error.' + (specific.includes(error?.code) ? error.code : 'unavailable'))
     }
     async function call(method, args = {}, signal) {

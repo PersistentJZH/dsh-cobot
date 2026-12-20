@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ActivityRead } from './activity.ts'
-import { cliRead, cliStatus } from './bond-cli.ts'
+import { changeFor, replyPreview, type Change } from './bond-writes.ts'
+import { cliRead, cliStatus, cliWrite } from './bond-cli.ts'
 import { check, field } from './bond-ledger.ts'
 import type { Args } from './bond-schedule.ts'
 import type { Host } from './host.ts'
@@ -12,8 +13,17 @@ const apps = [
   { id: 'github', source: 'cli' },
 ] as const
 type App = typeof apps[number]['id']
-type Grant = { origin: string; identity: string; since?: number }
+type Grant = { origin: string; identity: string; since?: number; write?: string }
+type Proposal = {
+  change: Change
+  expires: number
+  scope: string
+  grant: string
+  preview?: string
+  status: 'pending' | 'running' | 'done' | 'uncertain'
+}
 const key = 'bondConnectors'
+const lifetime = 10 * 60_000
 
 // Give each grant a distinct origin so reconnecting cannot restore older
 // notifications or a read that was cancelled while the CLI was running.
@@ -21,6 +31,87 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
   const grants = () => state.get<Partial<Record<App, Grant>>>(key, {})
   const origins = () => Object.values(grants()).map(g => g.origin)
   const enabled = () => Object.keys(grants())
+
+  // Proposals are local to this host, session and grants. A model may request
+  // a preview but cannot supply a confirmation or mutate the reviewed payload.
+  const proposals = new Map<string, Proposal>()
+  const writable = () => Object.entries(grants()).filter(([, grant]) => grant.write).map(([id]) => id)
+  function changes(scope: string, track?: (origin: string) => void) {
+    const current = grants()
+    const items = []
+    for (const [id, item] of proposals) {
+      const grant = current[item.change.app]
+      if (item.scope !== scope || grant?.write !== item.grant ||
+        (item.status !== 'running' && item.expires <= Date.now())) {
+        proposals.delete(id)
+        continue
+      }
+      track?.(grant.origin)
+      items.push({ id, ...item.change, status: item.status, ...(!track && item.preview && { preview: item.preview }) })
+    }
+    return items
+  }
+
+  async function propose(args: Args, scope: string, track: (origin: string) => void, signal: AbortSignal) {
+    const change = changeFor(args.app, args.params)
+    const grant = grants()[change.app]
+    check(open() && grant?.write, 'connector_write_disabled')
+    let preview: string | undefined
+    if (change.app === 'feishu') {
+      // Only show context fetched by the connector for this exact ID. Never
+      // display a model-supplied name or quote as the destination.
+      const message = await read({ app: 'feishu', operation: 'message', params: { messageId: change.messageId } },
+        signal, track)
+      check(!message.truncated && grant.write === grants().feishu?.write, 'access_changed')
+      preview = replyPreview(JSON.parse(message.text), change.messageId)
+    }
+    signal.throwIfAborted()
+    track(grant.origin)
+    const items = changes(scope)
+    const prior = items.find(({ id }) => JSON.stringify(proposals.get(id)?.change) === JSON.stringify(change))
+    if (prior) return { id: prior.id, status: prior.status }
+    check(items.length < 12, 'too_many_proposals')
+    const id = randomUUID()
+    proposals.set(id, { scope, grant: grant.write, change, preview, expires: Date.now() + lifetime, status: 'pending' })
+    return { id, status: 'pending' }
+  }
+
+  async function decide(args: Args, scope: () => string, signal: AbortSignal, changed: () => void) {
+    const id = field(args.id)
+    const item = proposals.get(id)
+    const valid = () => open() && item && scope() === item.scope && item.expires > Date.now() &&
+      grants()[item.change.app]?.write === item.grant && proposals.get(id) === item
+    check(item && valid(), 'access_changed')
+    if (args.action === 'dismiss') {
+      check(item.status !== 'running', 'conflict')
+      proposals.delete(id)
+      changed()
+      return {}
+    }
+    check(args.action === 'approve' && item.status === 'pending', 'conflict')
+    // Reserve before awaiting anything. If delivery is ambiguous never retry.
+    let submitted = false
+    item.status = 'running'
+    changed()
+    try {
+      const app = item.change.app
+      const account = await cliStatus(ctx, app, signal)
+      signal.throwIfAborted()
+      check(valid(), 'revoked')
+      check(account.connected && account.identity === grants()[app]?.identity, 'connector_unavailable')
+      submitted = true
+      await cliWrite(ctx, item.change, id, signal)
+      item.status = 'done'
+      return { status: item.status }
+    } catch (error) {
+      item.status = submitted ? 'uncertain' : 'pending'
+      if (submitted) throw Error('connector_write_failed')
+      throw error
+    } finally {
+      if (submitted) item.expires = Date.now() + lifetime
+      changed()
+    }
+  }
 
   async function settings(args: Args, signal: AbortSignal, changed: () => void) {
     if (args.action === 'list') {
@@ -32,11 +123,11 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
         const grant = current[app.id]
         const { connected, identity } = results[index]
         const available = connected && !!identity && (!grant || grant.identity === identity)
-        return { ...app, connected, enabled: !!grant, available, background: available && !!ctx.get('schedule') }
+        return { ...app, connected, enabled: !!grant, write: !!grant?.write, available, background: available && !!ctx.get('schedule') }
       }) }
     }
     const { id, value } = args
-    check(args.action === 'set' && typeof value === 'boolean' && (id === 'feishu' || id === 'github'), 'invalid_input')
+    check((args.action === 'set' || args.action === 'write') && typeof value === 'boolean' && (id === 'feishu' || id === 'github'), 'invalid_input')
     // Revocation works offline. A grant allows reads on the shared heartbeat,
     // without adding a new DSH schedule or altering the user's custom checks.
     const account = value ? await cliStatus(ctx, id, signal) : undefined
@@ -44,7 +135,15 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
     check(open(), 'assistant_disabled')
     state.write(() => {
       const current = grants()
-      if (value) {
+      if (args.action === 'write') {
+        const grant = current[id]
+        check(grant, 'connector_disabled')
+        if (value) {
+          check(account?.connected && account.identity === grant.identity, 'connector_unavailable')
+          check(!grant.write, 'access_changed')
+          grant.write = randomUUID()
+        } else delete grant.write
+      } else if (value) {
         check(account?.connected && account.identity, 'connector_unavailable')
         check(!current[id], 'access_changed')
         current[id] = { origin: 'connector:' + randomUUID(), identity: account.identity }
@@ -138,5 +237,5 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
       }
     }
   }
-  return { settings, read, origins, enabled, followUp }
+  return { settings, read, origins, enabled, followUp, writable, changes, propose, decide }
 }

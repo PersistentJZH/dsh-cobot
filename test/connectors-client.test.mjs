@@ -104,3 +104,20 @@ test('Allowing a connector only changes its grant and keeps its scope visible', 
   assert.equal(ui.controls['tab-general']['aria-current'], 'page')
   assert.ok(ui.controls['tab-apps'])
 })
+
+test('Write access is separate, scoped to the selected account and revocable offline', () => {
+  const app = { id: 'feishu', source: 'dsh', connected: true, available: true, background: true, enabled: false }
+  const ui = panel('zh', [app])
+  ui.render()
+  assert.equal(ui.controls['connector-write'], undefined)
+  app.enabled = true
+  assert.match(ui.render(), /允许确认后回复飞书消息/)
+  assert.equal(ui.controls['connector-write'].checked, false)
+  ui.controls['connector-write'].onChange({ target: { checked: true } })
+  Object.assign(app, { write: true, connected: false, available: false })
+  ui.render()
+  assert.equal(ui.controls['connector-write'].disabled, false)
+  ui.controls['connector-write'].onChange({ target: { checked: false } })
+  assert.deepEqual(ui.requests, [true, false].map(value =>
+    ['bond', { op: 'connectors', action: 'write', id: 'feishu', value }]))
+})

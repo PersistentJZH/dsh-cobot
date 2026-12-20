@@ -211,3 +211,5 @@
   .mb .mb-connector { padding: 12px; gap: 8px }
   .mb-connector i { width: 30px; height: 30px }
 }
+.mb .mb-connector > .mb-switch-row { padding: 0 }
+.mb .mb-connector .mb-write { margin: 10px 0 0 48px; font-size: 13px }

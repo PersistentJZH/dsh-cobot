@@ -1,6 +1,6 @@
 # Memory Bond 开发指引
 
-[项目首页](../../README.zh-CN.md) · [English](./README.md)
+[项目首页](../../README.md) · [English](./README.md)
 
 ## 构建与测试
 
@@ -44,7 +44,7 @@ npm run verify:desktop
 - `--skills` 验证草稿审核、原生加载、项目隔离、手动调用和关闭开关，并输出[技能输入开销](../benchmark.zh-CN.md#技能输入开销)。
 - 默认的 Bond 检查覆盖委托、Goal、调度和工作区撤权。加上 `--ptc` 会让宿主启用 PTC，检查 Bond 仍可直接调用原生任务工具，且无法使用 `run_code`。
 - `--worktrees` 在临时 Git 仓库中验证 DSH 并行写入、原目录保护、回执、依赖派单、续改、集成测试、过期结果拦截、确认合并、快照、清理和撤权。Web 测试还会验证分支选择、测试失败时禁止合并和单项审阅。
-- `--connectors` 使用模拟的飞书和 GitHub 命令行，验证开启两个连接器后仍共用一个 DSH 心跳，检查只读查询和通知去重，并确认撤权后隐藏相关发现、保留手动添加的关注。
+- `--connectors` 使用模拟的飞书和 GitHub 命令行，验证开启两个连接器后仍共用一个 DSH 心跳，检查只读查询和通知去重，并确认撤权后隐藏相关发现、保留手动添加的关注。还会验证关闭 Issue 的请求只有在对话中确认后才会执行，重复确认也只执行一次。
 - Web 和 macOS 桌面测试在临时配置中验证记忆目录、会话预览、编辑与恢复、搜索与来源跳转、候选丢弃和遗忘，也覆盖项目范围、工作区授权、高级设置、运行中插话和心跳静默投递。默认使用本机安装的 macOS 应用。使用独立 CLI 验证时，将 `DSH_CLI` 和 `DSH_INSTALL_DIR` 分别设为可执行文件和 DSH 包目录。Web 测试可用 `CHROME_BIN` 指定 Chrome。
 - 普通会话和 Bond 的回执测试覆盖自动注入保持安静、搜索与正文读取去重、明确保存与更正、跳转来源，以及遗忘后隐藏相应记录。
 - 安装、Web 或桌面测试命令后可加 `-- /path/to/plugin.tgz` 复用已有安装包。将 `DSH_MEMORY_UI_SCREENSHOTS` 设为截图目录，使用 `DSH_MEMORY_SETTINGS_DEMO=zh` 验证中文界面。
