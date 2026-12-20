@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
 import { basename, delimiter, isAbsolute } from 'node:path'
 import { promisify } from 'node:util'
+import type { Change } from './bond-writes.ts'
 import { feishuHelp, feishuRead } from './bond-feishu.ts'
 import { redact } from './redact.ts'
 import { check, field } from './bond-ledger.ts'
@@ -35,7 +36,7 @@ function feishuExecutable(ctx: Host) {
   return file as string
 }
 
-// Only fixed, read-only command forms enter this runner. The CLIs use their
+// Only fixed command forms enter this runner. The CLIs use their
 // own signed-in accounts, never a token inherited from the host's environment.
 async function invoke(ctx: Host, id: App, args: string[], signal: AbortSignal, raw = false) {
   signal.throwIfAborted()
@@ -180,4 +181,27 @@ export async function cliRead(ctx: Host, id: App, operation: string, params: Par
   validate('repo', 'tag')
   return gh(['release', 'view', ...target, '--json', releaseFields + ',body,url,targetCommitish',
     ...(tag === undefined ? [] : ['--', gitRef(tag)])])
+}
+
+// Only an approved, server-held change reaches this boundary. Never pass the
+// text directly to --text (lark-cli expands @file and "-" as file inputs).
+export async function cliWrite(ctx: Host, change: Change, id: string, signal: AbortSignal) {
+  if (change.app === 'feishu') {
+    const result = await invoke(ctx, 'feishu', ['im', '+messages-reply', '--as', 'user', '--format', 'json',
+      '--message-id', change.messageId, '--idempotency-key', id, '--msg-type', 'text',
+      '--content', JSON.stringify({ text: change.text })], signal)
+    check(result?.ok !== false && (result?.code === undefined || result.code === 0) &&
+      (result?.code === 0 || result?.ok === true || result?.data?.message_id),
+      'connector_write_failed')
+    return
+  }
+  const repo = change.repo
+  if (change.action === 'close') {
+    await invoke(ctx, 'github', ['issue', 'close', String(change.number), '--repo', repo], signal, true)
+  } else if (change.action === 'release') {
+    await invoke(ctx, 'github', ['release', 'create', change.tag, '--repo', repo, '--verify-tag', '--notes=' + change.text], signal, true)
+  } else {
+    await invoke(ctx, 'github', ['api', 'repos/' + repo + '/actions/workflows/' + change.workflow + '/dispatches',
+      '--method', 'POST', '--raw-field', 'ref=' + change.ref], signal, true)
+  }
 }

@@ -240,14 +240,20 @@ export function createHub(ui) {
       const { id, enabled, connected, available, source } = row
       const name = capability(id)
       const state = connectionState(row)
-      return h('label', { key: id, className: 'mb-switch-row mb-connector', 'data-connector': id },
-        h('i', null, icon(id, 20)),
-        h('span', null, name, h('span', { className: 'mb-connector-source' }, capability(source)),
-          h('small', null, capability(id + 'Scope')),
-          h('small', { 'data-status': state }, capability(state), !connected && ' · ' + capability(source + 'Hint'))),
-        h('input', { type: 'checkbox', role: 'switch', checked: enabled, 'data-memory': 'connector-grant',
-          'aria-label': t('connectors.allow', { name }), disabled: disabled || data.readOnly || (!enabled && !available),
-          onChange: e => change(id, e.target.checked) }))
+      return h('div', { key: id, className: 'mb-connector', 'data-connector': id },
+        h('label', { className: 'mb-switch-row' },
+          h('i', null, icon(id, 20)),
+          h('span', null, name, h('span', { className: 'mb-connector-source' }, capability(source)),
+            h('small', null, capability(id + 'Scope')),
+            h('small', { 'data-status': state }, capability(state), !connected && ' · ' + capability(source + 'Hint'))),
+          h('input', { type: 'checkbox', role: 'switch', checked: enabled, 'data-memory': 'connector-grant',
+            'aria-label': t('connectors.allow', { name }), disabled: disabled || data.readOnly || (!enabled && !available),
+            onChange: e => change(id, e.target.checked) })),
+        enabled && h('label', { className: 'mb-switch-row mb-write' },
+          h('span', null, capability(id + 'Write')),
+          h('input', { type: 'checkbox', role: 'switch', checked: !!row.write, 'data-memory': 'connector-write',
+            disabled: disabled || data.readOnly || (!row.write && !available),
+            onChange: e => change(id, e.target.checked, 'write') })))
     }))
   }
 
@@ -255,13 +261,13 @@ export function createHub(ui) {
     const [version, reload] = useState(0)
     const { busy, error, run } = useAction()
     return h('section', { className: 'mb-connectors', 'aria-busy': busy },
-      h('div', { className: 'mb-line' }, h('h3', null, t('prefs.readOnly')),
+      h('div', { className: 'mb-line' }, h('h3', null, t('prefs.appAccess')),
         h('button', { type: 'button', disabled: busy, 'data-memory': 'refresh-connectors',
           onClick: () => reload(version + 1) }, t('refresh'))),
       h('small', null, t('connectors.hint')),
       h(Problem, { error }),
       h(ConnectorList, { key: version, disabled: disabled || busy,
-        change: (id, value) => run('bond', { op: 'connectors', action: 'set', id, value }) }),
+        change: (id, value, action = 'set') => run('bond', { op: 'connectors', action, id, value }) }),
       h('small', { className: 'mb-connector-note' }, t('connectors.note')))
   }
 

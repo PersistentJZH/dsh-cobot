@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { replyPreview } from '../src/bond-writes.ts'
 import { connectors } from '../src/bond-connectors.ts'
 import { State } from '../src/state.ts'
 import { cliRead, cliStatus } from '../src/bond-cli.ts'
@@ -241,4 +242,141 @@ test('grants stay with one account and revocation works offline, even during a r
   await change(true)
   assert.equal((await list())[1].background, false)
   assert.equal(state.get('bondSchedules', null), null)
+})
+
+test('a write grant permits a preview only, approval binds the exact app, payload and account', posix, async t => {
+  const bin = tempDirectory('bond-changes-')
+  const state = new State(bin)
+  const saved = process.env
+  process.env = { ...saved, PATH: bin }
+  t.after(() => { process.env = saved; state.close() })
+  const lark = join(bin, 'lark-cli')
+  const gh = join(bin, 'gh')
+  const github = stub(gh, 101)
+  const feishu = stub(lark, { appId: 'app', identities: { user: { available: true, verified: true, openId: 'ou_1' } } })
+  let open = true
+  const apps = connectors(host(lark), state, () => open)
+  const change = (id: string, action: string, value = true) => apps.settings({ action, id, value }, signal, () => {})
+  const propose = (params: object, app = 'github') => apps.propose({ app, params }, 'session', () => {}, signal)
+  const approve = (id: string, action = 'approve') =>
+    apps.decide({ id, action, params: { number: 99 } }, () => 'session', signal, () => {})
+  const repo = 'demo/signup'
+  const close = { action: 'close', repo, number: 23 }
+  await assert.rejects(change('github', 'write'), /connector_disabled/)
+  await change('github', 'set')
+  await assert.rejects(propose(close), /connector_write_disabled/)
+  await change('github', 'write')
+  await change('feishu', 'set')
+  await assert.rejects(propose({ action: 'reply', text: 'Hi', messageId: 'om_id' }, 'feishu'), /connector_write_disabled/)
+  await change('feishu', 'write')
+  assert.deepEqual(apps.writable().sort(), ['feishu', 'github'])
+  for (const params of [
+    { ...close, repo: 'owner/../repo' }, { ...close, number: '-F' }, { ...close, path: 'other' },
+    { action: 'release', repo, tag: '--target', text: 'x' },
+    { action: 'deploy', repo, workflow: '../run.yml', ref: 'main' },
+    { action: 'deploy', repo, workflow: 'deploy.yml', ref: 'main\nfoo' },
+    { action: 'reply', messageId: 'om_a', text: 'Hi' },
+  ]) await assert.rejects(propose(params), /invalid_/)
+  for (const text of ['\u202etest', 'DB_PASSWORD="not-an-actual-value"', ' ', 'x'.repeat(2001)])
+    await assert.rejects(propose({ action: 'reply', messageId: 'om_a', text }, 'feishu'), /invalid_input/)
+  const original = await propose(close)
+  assert.equal((await propose(close)).id, original.id)
+  assert.deepEqual(github(), ['api', 'user', '--jq', '.id'])
+  const pending = approve(original.id)
+  await assert.rejects(approve(original.id), /conflict/)
+  await pending
+  assert.deepEqual(github(), ['issue', 'close', '23', '--repo', repo])
+  await assert.rejects(approve(original.id), /conflict/)
+  await approve((await propose({ action: 'release', repo, tag: 'v1.1.0', text: 'Update' })).id)
+  assert.deepEqual(github(), ['release', 'create', 'v1.1.0', '--repo', repo, '--verify-tag', '--notes=Update'])
+  await approve((await propose({ action: 'deploy', repo, workflow: 'deploy.yml', ref: 'v1.1.0' })).id)
+  assert.deepEqual(github(), ['api', 'repos/demo/signup/actions/workflows/deploy.yml/dispatches',
+    '--method', 'POST', '--raw-field', 'ref=v1.1.0'])
+  const reply = { action: 'reply', messageId: 'om_a', text: '@file' }
+  const item = await propose(reply, 'feishu')
+  assert.deepEqual(feishu(), ['auth', 'status', '--verify', '--json'])
+  reply.text = 'changed'
+  await approve(item.id)
+  assert.deepEqual(feishu(), ['im', '+messages-reply', '--as', 'user', '--format', 'json', '--message-id', 'om_a',
+    '--idempotency-key', item.id, '--msg-type', 'text', '--content', '{"text":"@file"}'])
+  const failed = await propose({ ...reply, messageId: 'om_b' }, 'feishu')
+  writeFileSync(lark, `#!/bin/sh
+if [ "$1" = auth ]; then echo '{"appId":"app","identities":{"user":{"available":true,"verified":true,"openId":"ou_1"}}}'
+else echo '{"code":7,"ok":true,"data":{"message_id":"om_b"}}'; fi
+`)
+  await assert.rejects(approve(failed.id), /connector_write_failed/)
+  await approve(failed.id, 'dismiss')
+  const next = await propose({ ...close, number: 24 })
+  stub(gh, 102)
+  await assert.rejects(approve(next.id), /connector_unavailable/)
+  assert.equal(github()[1], 'user')
+  stub(gh, 101)
+  open = false
+  await assert.rejects(approve(next.id), /access_changed/)
+  open = true
+  const running = approve(next.id)
+  await change('github', 'write', false)
+  await assert.rejects(running, /revoked/)
+  await change('github', 'write')
+  await assert.rejects(approve(next.id), /access_changed/)
+  assert.deepEqual(apps.changes('session').map(i => i.app), ['feishu'])
+  const draft = await propose(close)
+  await approve(draft.id, 'dismiss')
+  await assert.rejects(approve(draft.id), /access_changed/)
+  const last = await propose(close)
+  writeFileSync(gh, '#!/bin/sh\nif [ "$1" = api ]; then echo 101; else exit 1; fi\n')
+  await assert.rejects(approve(last.id), /connector_write_failed/)
+  await assert.rejects(approve(last.id), /conflict/)
+  assert.equal(apps.changes('session').at(-1)?.status, 'uncertain')
+  assert.deepEqual(apps.changes('other'), [])
+})
+
+test('in-flight writes stay reserved through refresh and expiry, and receipts get a fresh lifetime', posix, async t => {
+  const bin = tempDirectory('bond-write-lifetime-')
+  const state = new State(bin)
+  const saved = process.env
+  process.env = { ...saved, PATH: bin }
+  t.after(() => { process.env = saved; state.close() })
+  const file = join(bin, 'gh')
+  writeFileSync(file, `#!/bin/sh
+if [ "$1" = api ]; then echo 101; exit 0; fi
+echo sent > "$0.sent"
+while [ ! -f "$0.continue" ]; do /bin/sleep 0.02; done
+`, { mode: 0o700 })
+  const apps = connectors(host(), state, () => true)
+  for (const action of ['set', 'write'])
+    await apps.settings({ action, id: 'github', value: true }, signal, () => {})
+  const proposal = () => apps.propose({ app: 'github',
+    params: { action: 'close', repo: 'demo/signup', number: 23 } }, 'chat', () => {}, signal)
+  const { id } = await proposal()
+  const now = Date.now()
+  const clock = t.mock.method(Date, 'now', () => now)
+  const decide = (action: string) => apps.decide({ action, id }, () => 'chat', signal, () => {})
+  const writing = decide('approve')
+  try {
+    for (let n = 0; n < 200 && !existsSync(file + '.sent'); n++)
+      await new Promise(resolve => setTimeout(resolve, 10))
+    assert.ok(existsSync(file + '.sent'))
+    assert.deepEqual(await proposal(), { id, status: 'running' })
+    await assert.rejects(decide('dismiss'), /conflict/)
+    clock.mock.mockImplementation(() => now + 610_000)
+    assert.deepEqual(await proposal(), { id, status: 'running' })
+  } finally {
+    writeFileSync(file + '.continue', '')
+    await writing
+  }
+  assert.deepEqual(await proposal(), { id, status: 'done' })
+  clock.mock.mockImplementation(() => now + 1_220_000)
+  assert.deepEqual(apps.changes('chat'), [])
+  await assert.rejects(decide('approve'), /access_changed/)
+})
+
+test('Feishu previews use only the exact source and omit sensitive text', () => {
+  const data = { items: [
+    { message_id: 'om_other', text: 'different message' },
+    { message_id: 'om_id', body: { content: JSON.stringify({ text: 'Can we export?\nDB_PASSWORD="example"' }) } },
+  ] }
+  assert.equal(replyPreview({ data }, 'om_missing'), undefined)
+  assert.equal(replyPreview({ data }, 'om_id'), 'Can we export? DB_PASSWORD="[REDACTED]"')
+  assert.equal(replyPreview({ messages: [{ messageId: 'om_id', text: '名单怎么导出？' }] }, 'om_id'), '名单怎么导出？')
 })

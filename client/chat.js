@@ -584,6 +584,27 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
   // DSH unmounts inactive panels. Keep the unsent draft in this client only.
   const Composer = createComposer({ React, h, t, icon, call, useView, createMentions, hasFileMention })
   let savedDraft = { text: '', files: [] }
+  function ConnectorChange({ change, disabled, perform }) {
+    const { id, app, action, repo, messageId, number, tag, ref, workflow, text, status } = change
+    const label = key => t('connectors.' + key)
+    const target = messageId || (action === 'close' ? repo + ' #' + number :
+      action === 'release' ? repo + ' · ' + tag : repo + ' · ' + workflow + ' @ ' + ref)
+    const decide = action => perform('connectorDecision', { id, action })
+    const done = status === 'done'
+    return h('section', { className: 'mb-change', 'data-change': action, 'data-status': status },
+      h('div', null,
+        h('strong', null, label(app), ' · ', label(action)),
+        h('div', { className: 'mb-change-target', dir: 'ltr' }, target),
+        change.preview && h('div', { className: 'mb-change-quote' }, change.preview),
+        text && h('p', null, text),
+        h('small', { role: 'status' }, label(done && action === 'deploy' ? 'dispatched' : status))),
+      h('div', { className: 'mb-change-actions' },
+        status !== 'running' && h('button', { type: 'button', disabled, 'data-memory': 'connector-dismiss',
+          onClick: () => decide('dismiss') }, label(status === 'pending' ? 'cancel' : 'dismiss')),
+        status === 'pending' && h('button', { type: 'button', disabled, 'data-memory': 'connector-approve',
+          onClick: () => decide('approve') }, label('approve.' + action))))
+  }
+
   function Chat({ renderFactorySlot }) {
     const { data, error, earlier } = useView('bond', { op: 'view' }, 2200, merge)
     const title = data?.nickname || t('bondTitle')
@@ -730,7 +751,9 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
         !data.enabled || (!rows.length && !replying) ? h(Welcome, { name, enabled: data.enabled, readOnly: data.readOnly, fill, avatar, mood }) :
         h('div', { className: 'mb-log', role: 'log' }, rows.map(row),
           replying && h(StreamingReply, { key: 'foreground-reply', name, text: replyText, render: renderFactorySlot, avatar,
-            timing: data.draft?.reveal, follow }))),
+            timing: data.draft?.reveal, follow }),
+          !data.readOnly && data.connectorChanges?.map(change =>
+            h(ConnectorChange, { key: change.id, change, disabled: disabled || data.running, perform })))),
       data?.enabled && h('footer', null,
         away && !!rows.length && h('button', { type: 'button', 'data-memory': 'chat-latest', onClick: latest },
           icon('latest', 15), t('chatLatest')),

@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { randomUUID } = require('node:crypto')
-const { readFileSync, renameSync, unlinkSync, writeFileSync } = require('node:fs')
+const { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } = require('node:fs')
 const { createRequire } = require('node:module')
 const { join } = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
@@ -421,6 +421,25 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       assert.match(JSON.stringify(latest), /What changed\?/)
       assert.deepEqual(root.session.snapshotEvents().slice(0, history.length), history)
       assert.equal(journal().total, 2)
+
+      // A real foreground turn can prepare a change. Only the chat decision
+      // should reach the offline CLI, even if the user confirms twice.
+      const writes = join(dir, 'gh.writes')
+      const change = { action: 'close', repo: 'fixture/bond', number: 23 }
+      await bond.call({ op: 'connectors', action: 'write', id: 'github', value: true }, signal)
+      actions.push(() => ['bond_connector', { app: 'github', operation: 'propose', params: change }])
+      await send('Close issue #23 in fixture/bond')
+      await root.whenIdle()
+      const { id } = answers.at(-1)
+      assert.ok(id)
+      assert.deepEqual((await view()).connectorChanges, [{ id, app: 'github', ...change, status: 'pending' }])
+      assert.equal(existsSync(writes), false)
+      const approve = () => bond.call({ op: 'connectorDecision', action: 'approve', id }, signal)
+      assert.deepEqual(await approve(), { status: 'done' })
+      await assert.rejects(approve(), /conflict/)
+      assert.equal(readFileSync(writes, 'utf8'), JSON.stringify(['issue', 'close', '23', '--repo', change.repo]) + '\n')
+      assert.equal((await view()).connectorChanges[0].status, 'done')
+
       await apps('feishu', false)
       assert.equal(journal().total, 0, 'Revoking one app hides both mixed-source observations')
       assert.ok(names().includes('bond_connector'))

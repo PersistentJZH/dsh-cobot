@@ -5,7 +5,7 @@ Open **Memory Bond** in the sidebar. **Overview** shows memory and assistant sta
 - Filter the **Activity log** by source, outcome, period and keyword. Review **Token usage** by purpose or date.
 - Open **Settings → General** to manage memory, Bond, activity logging and quiet hours. Under **Workspace permissions**, manage project memory or turn off **Bond access** for individual workspaces.
 - In **Settings → Read-only MCP**, enable local MCP and authorize each project or personal memory separately. The configuration contains a local read-only credential. Do not share it or commit it to a repository.
-- External app access is off by default. Enable Feishu or GitHub individually under **Connected apps**. Choose the memory model and set Bond’s run limits in **Models & limits**.
+- External app access is off by default. Enable Feishu or GitHub individually under **Connected apps**. Optional write access requires approval in chat for each reply, issue closure, release or workflow dispatch. Choose the memory model and set Bond’s run limits in **Models & limits**.
 
 Open **Bond assistant** in the sidebar to chat. Choose **＋ → Reference a file** or type `@` to find a file. Click the current model next to **＋** to switch models or select **Use the DSH default**. Bond saves your choice automatically and applies it on the next turn.
 

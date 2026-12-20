@@ -53,6 +53,8 @@ if (args[0] === 'api' && args[1] === 'user') console.log(101)
 else if (args[0] === 'api' && args[1].startsWith('repos/fixture/bond/pulls/6/files?'))
   console.log(JSON.stringify([{ name: 'GH-PATCH', args }]))
 else if (args[0] === 'search') console.log(JSON.stringify([{ name: 'GH-CANARY', args }]))
+else if (args[0] === 'issue' && args[1] === 'close')
+  require('node:fs').appendFileSync(__filename + '.writes', JSON.stringify(args) + '\\n')
 else process.exit(1)
 `, { mode: 0o700 })
   }
@@ -104,7 +106,7 @@ else process.exit(1)
   if (result !== 'ok') throw Error(result)
   console.log(
     worktrees ? '✓ DSH worktrees, isolated writes, follow-up, review, integration, local merge, snapshot, cleanup and revocation' :
-    connectors ? '✓ Incremental Bond follow-ups, unrestricted chat and details, prior findings, single notification and revocation' :
+    connectors ? '✓ Incremental Bond follow-ups, chat and details, prior findings, single notification, confirmed writes and revocation' :
     compression ? '✓ Bond ' + compression + ' pressure, retained history, evidence lookup and overflow recovery' :
     context ? '✓ Bond long session with real DSH compaction, erasure in both orders and tool reference recovery' : ptc
       ? '✓ Bond native tools work in a PTC deployment with run_code unavailable'

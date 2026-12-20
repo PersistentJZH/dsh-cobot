@@ -316,3 +316,18 @@
   .mb-chat .mb-line { flex-wrap: wrap }
   .mb-chat :is(.mb-log,footer) { width: calc(100% - 16px) }
 }
+.mb-change {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
+  margin: 12px 0; padding: 14px 18px; border: 1px solid var(--mb-line); border-radius: 14px; background: var(--mb-tint)
+}
+.mb-change > div:first-child { flex: 1 1 300px; overflow-wrap: anywhere; min-width: 0 }
+.mb-change-target { font: 13px/1.65 ui-monospace, monospace; color: var(--mb-muted) }
+.mb-change p { white-space: pre-wrap; margin: 4px 0; user-select: text }
+.mb-change small { color: var(--mb-muted) }
+.mb-change[data-status=done] small { color: #16986e }
+.mb-change-actions { display: flex; gap: 8px; margin-inline-start: auto }
+.mb-change-actions [data-memory=connector-approve] { background: var(--mb-accent, #315bea); color: #fff; padding: 8px 14px }
+.mb-change-quote {
+  margin-block: 4px; border-inline-start: 3px solid var(--mb-line); padding-inline-start: 9px;
+  color: var(--mb-muted); font-size: 13px; unicode-bidi: isolate
+}

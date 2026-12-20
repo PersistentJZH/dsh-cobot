@@ -40,7 +40,7 @@ Your personal assistant **Bond** delegates work across DSH workspaces, runs task
 | | [Follow-ups and reminders](#bond-scheduling-wake-ups-and-notifications) | Get scheduled reminders and updates triggered by task events, with evidence and suggested next steps. Quiet hours and a daily limit govern automatic wake-ups. |
 | | [Tasks across workspaces](#tasks-across-workspaces) | Keep chatting while project sessions work in parallel. Bond reports progress and results back to the same chat. |
 | | [Parallel development with Git worktrees](#parallel-development-with-git-worktrees) | Give each task its own worktree and branch, build on earlier tasks and test selected changes together. Merge the result into the original local branch only after tests pass and you approve. |
-| | [External integrations](#external-integrations) | Connect Feishu, GitHub or other apps through read-only connectors. Bond verifies important changes before notifying you and includes evidence and suggested next steps. |
+| | [External integrations](#external-integrations) | Connect Feishu and GitHub for follow-ups and individually confirmed writes. Bond verifies important changes before notifying you and includes evidence and suggested next steps. |
 | | [Chat avatars and desktop pet](#chat-avatars-and-desktop-pet) | Continue the same chat and track tasks in a mini window. Customize the portrait, character animations and Bond’s speaking style. |
 | **Logs and usage** | [Activity log](#activity-log-and-troubleshooting) | Inspect memory updates, delegated tasks and app queries. Even without a notification, see which apps Bond checked, whether queries succeeded and whether results were truncated. |
 | | [Token usage](#token-usage) | Break down usage by day, project, purpose and chat turn. See which figures are estimates and view delegated work separately. |
@@ -147,7 +147,13 @@ Within a repository, Bond gives each parallel task its own worktree and branch. 
 
 Bond uses recent chats, relevant memories and the last follow-up to decide what to investigate. **It verifies progress before notifying you.** Bond skips resolved issues and items with no meaningful change. For anything that still needs your attention, it explains the impact, cites the evidence, suggests a next step and flags what remains uncertain.
 
-Bond includes [read-only connectors](./src/bond-connectors.ts) for Feishu and GitHub. For Feishu, connect your account through the official DSH Feishu plugin. For GitHub, sign in with the local `gh` CLI. Then enable each app you want Bond to use in **Settings → Connected apps**. You can add connectors for **other systems** to use the same follow-up process.
+Bond includes [connectors](./src/bond-connectors.ts) for Feishu and GitHub. For Feishu, connect your account through the official DSH Feishu plugin. For GitHub, sign in with the local `gh` CLI. Then enable each app you want Bond to use in **Settings → Connected apps**. You can add connectors for **other systems** to use the same follow-up process.
+
+**Write access is separate and off by default.** Existing grants retain their read access. Enable writes per app and ask directly in Bond chat. Review the target and content on each card before approving it. Routine checks and briefings remain read-only. Turning writes off invalidates pending requests. It cannot undo submitted changes.
+
+- Feishu supports plain-text replies as the signed-in user. Bond fetches the original message and shows a short excerpt when available. Check its ID and the full reply.
+- GitHub supports closing an issue, publishing a release for an existing remote tag, and dispatching an existing `workflow_dispatch` workflow that needs no additional inputs. For example, ask Bond to publish v1.1.0 for demo/signup and run deploy.yml at that tag. Deployment depends on your workflow. Check the result in Actions before requesting follow-up messages or issue closure.
+- Your account needs permission for each operation. Cards expire after ten minutes or on host restart. If the outcome is uncertain, check the app before retrying.
 
 ![Bond checks leads from Feishu, GitHub and other connected apps. It skips a release question that someone already answered and sends evidence and advice about a permission test that still fails.](./docs/media/readme/en/external-systems.drawio.svg)
 
