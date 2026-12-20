@@ -53,7 +53,7 @@ function owner(messages: readonly Message[]) {
   const sources = messages.map(m => m.source?.kind)
   if (sources.includes('user')) return 'user'
   if (sources.some(k => k === 'bond' || k === 'goal')) return 'delegated'
-  if (sources.includes('schedule')) return 'schedule'
+  if (sources.includes('schedule') || sources.includes('bond-result')) return 'schedule'
 }
 
 function sourceOf(memory: ProjectMemory, req: StreamRequest, agent: Agent | undefined,

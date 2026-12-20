@@ -101,7 +101,11 @@ Authorize apps in **Settings → Connected apps**. Bond checks Feishu messages a
 
 Each routine check looks for Feishu mentions, GitHub review requests and issues involving you in the apps you enabled. Bond can follow a lead back to its discussion and inspect authorized workspace code. Queries have independent checkpoints and large result sets can take several checks to process. Activity distinguishes skipped checks, searches with no matches and failed reads.
 
-**Background checks are read-only.** To reply to a Feishu message, close a GitHub issue, publish a release or trigger a workflow, enable write access separately for that app and confirm each action in chat. When GitHub returns a run ID, Bond checks that exact run on subsequent routine checks and watches for issue feedback in the repository for seven days. Verify live behavior separately. If the dispatch has no run ID, check Actions manually.
+**Background checks are read-only.** To reply to a Feishu message, close a GitHub issue, publish a release or trigger a workflow, enable write access separately for that app and confirm each action in chat.
+
+Once you review the cards for a request, Bond considers the results together with the original conversation and decides whether to draft a reply or ask for a decision. Drafts stay in Bond. Automatic follow-ups respect quiet hours and your daily limit. If you ask a question first, Bond uses the results already available.
+
+When GitHub returns a run ID, Bond checks that exact run on subsequent routine checks and watches for issue feedback in the repository for seven days. Verify live behavior separately. If the dispatch has no run ID, check Actions manually.
 
 #### Tasks across workspaces
 

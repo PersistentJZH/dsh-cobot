@@ -741,7 +741,8 @@ export class BondSchedules {
       }
       if (messages.length) scopes = [...new Set([...scopes, ...this.prior(messages.at(-1)!.seq)])]
       check(this.open() && scopes.every(this.allowed))
-      await this.publish(text, [key ?? randomUUID()], scopes, report, briefing ? 'briefing' : undefined, current)
+      const notice = briefing || key?.startsWith('follow-up/') ? 'briefing' : undefined
+      await this.publish(text, [key ?? randomUUID()], scopes, report, notice, current)
       return { published: true }
     })
   }
