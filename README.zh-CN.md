@@ -121,7 +121,11 @@ Bond 基于 DSH 官方工作树服务调度同一仓库内的并行任务。使�
 
 测试通过且经用户确认后，插件才会将集成结果合回本地原分支。
 
-![Bond 将任务拆分并委派给三个项目会话，组合 A、B 的提交并委派新会话测试。用户确认后合入本地原分支，C 保留供单独审阅。](./docs/media/readme/zh-CN/worktree-integration.drawio.svg)
+<p align="center">
+  <a href="./docs/media/readme/zh-CN/worktree-integration.drawio.svg">
+    <img src="./docs/media/readme/zh-CN/worktree-integration.drawio.svg" width="760" alt="Bond 将任务拆分并委派给三个项目会话，组合 A、B 的提交并委派新会话测试。用户确认后合入本地原分支，C 保留供单独审阅。">
+  </a>
+</p>
 
 #### 聊天头像与桌面宠物
 
@@ -156,7 +160,11 @@ Memory Bond 使用树形目录管理本地 Markdown 文件，定期从新增对�
 3. 只授权需要的项目或个人记忆。若项目不可用，先在 DSH 打开该项目，检查项目关联和记忆开关。
 4. 点击 **复制配置**，将生成的服务条目合并到客户端的 `mcpServers`。如果客户端使用表单，分别填写 `command`、`args` 和 `env`。重新加载客户端后，可调用下列工具验证访问权限。
 
-![MCP 只读访问设置示例。个人记忆和 bblog 已分别授权，dsh-memory 仍未授权。每个已授权范围都有独立的复制配置按钮。](./docs/media/readme/zh-CN/mcp-settings.png)
+<p align="center">
+  <a href="./docs/media/readme/zh-CN/mcp-settings.png">
+    <img src="./docs/media/readme/zh-CN/mcp-settings.png" width="760" alt="MCP 只读访问设置示例。个人记忆和 bblog 已分别授权，dsh-memory 仍未授权。每个已授权范围都有独立的复制配置按钮。">
+  </a>
+</p>
 
 | 工具 | 用途 |
 | --- | --- |
@@ -207,7 +215,11 @@ Memory Bond 使用树形目录管理本地 Markdown 文件，定期从新增对�
 
 ### 总架构
 
-![Memory Bond 总架构。记忆服务向授权的本机 MCP 客户端提供只读查询。Bond 核实外部变化、委派任务并汇总进展。项目会话可起草技能，经用户审核后按需调用。](./docs/media/readme/zh-CN/architecture.drawio.svg)
+<p align="center">
+  <a href="./docs/media/readme/zh-CN/architecture.drawio.svg">
+    <img src="./docs/media/readme/zh-CN/architecture.drawio.svg" width="800" alt="Memory Bond 总架构。记忆服务向授权的本机 MCP 客户端提供只读查询。Bond 核实外部变化、委派任务并汇总进展。项目会话可起草技能，经用户审核后按需调用。">
+  </a>
+</p>
 
 ### 本地存储与增量整理
 
@@ -223,7 +235,11 @@ Memory Bond 使用树形目录管理本地 Markdown 文件，定期从新增对�
 
 在当前配置的 `memory-bond/` 目录下，项目技能存放在 `projects/<项目 ID>/skills/<名称>/SKILL.md`，个人技能存放在 `global/skills/<名称>/SKILL.md`。直接修改已确认的文件需要重新审核，单独复制文件也不会带走审核状态。
 
-![便签和会话摘要参与总摘要整理，为新会话提供上下文。下方展示独立的 MCP 查询流程，客户端只能读取授权范围内的摘要和普通便签。](./docs/media/readme/zh-CN/memory-flow.drawio.svg)
+<p align="center">
+  <a href="./docs/media/readme/zh-CN/memory-flow.drawio.svg">
+    <img src="./docs/media/readme/zh-CN/memory-flow.drawio.svg" width="760" alt="便签和会话摘要参与总摘要整理，为新会话提供上下文。下方展示独立的 MCP 查询流程，客户端只能读取授权范围内的摘要和普通便签。">
+  </a>
+</p>
 
 - **便签**可立即保存约定和更正。后台只从新增轮次提取值得保留的内容，分批更新个人和项目总摘要，避免反复处理完整历史。首次整理项目时，符合条件的单份会话摘要可直接作为总摘要，省去一次模型调用。
 - **偏好学习**会区分明确表达和行为推断。明确表达的偏好可在下次整理时采纳，推断出的习惯至少需要两个独立任务提供证据，待定偏好不会带入新会话。
@@ -261,7 +277,11 @@ Memory Bond 使用树形目录管理本地 Markdown 文件，定期从新增对�
 
 **汇报任务状态无需额外调用模型。** 任务完成、失败或需要确认时，插件直接向原对话汇报，无需等待下一轮例行检查。项目事件也能唤醒 Bond 核实进展。只有新证据会影响判断或下一步行动时，Bond 才会补充推送。
 
-![项目事件可直接触发汇报或唤醒 Bond 核实进展。空闲检查在本地结束。技能草稿复用现有通知机制，无需唤醒模型。](./docs/media/readme/zh-CN/bond-scheduling.drawio.svg)
+<p align="center">
+  <a href="./docs/media/readme/zh-CN/bond-scheduling.drawio.svg">
+    <img src="./docs/media/readme/zh-CN/bond-scheduling.drawio.svg" width="760" alt="项目事件可直接触发汇报或唤醒 Bond 核实进展。空闲检查在本地结束。技能草稿复用现有通知机制，无需唤醒模型。">
+  </a>
+</p>
 
 - **例行检查默认每小时一次。** 没有待跟进的任务或计划，且未启用外部连接器时，插件在本地结束检查，不调用模型，也不占用唤醒额度。启用连接器后，即使未触发通知，核查过程也可能消耗 Token。
 - **任务委派和通知分别去重。** 插件将委派状态保存在 SQLite 中，送达情况不明时先核对原项目会话。任务汇报按会话和状态版本去重，定点提醒按计划和到期时间去重。
