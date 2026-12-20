@@ -13,7 +13,7 @@ Summarize new evidence concisely. Keep exact commands, paths, results, failures,
 }
 
 const skillHint = `
-Only for a reusable multi-step procedure verified by results here, optionally add "skillHint":{"name":"stable-kebab-slug","description":"when to use","body":"brief Markdown steps and checks"}. Reuse a matching skillNames entry for the same procedure. Skip failures, routine skill use, one-offs and preferences. Never infer permissions.`
+For a reusable multi-step procedure verified by results here, even its first occurrence, add "skillHint":{"name":"stable-kebab-slug","description":"when to use and expected outcome","body":"brief Markdown steps and checks"}. Generalize task-specific inputs. Reuse a skillNames entry only for the same purpose and procedure. Skip failures, routine skill use, one-offs and preferences. Never infer permissions.`
 
 const personalEvidence = `
 Independently collect personal evidence from each human clause. Use stated:true for explicit facts, cross-project defaults and repeated choices described as habits, even without a save request. Preserve conditions and exact values. Collect language, style and format corrections as stated:false. Even an emphatic command is one observation unless the user explicitly extends it to future tasks. A local task in the same message does not cancel them.

@@ -221,9 +221,15 @@ async function expandReceipt(container, count, name, reopened = false) {
   assert.equal(await sources.count(), 0, 'Memory receipts start collapsed')
   await toggle.click()
   await sources.first().waitFor()
-  assert.equal(await sources.count(), count, 'Each source should appear once')
+  const automatic = page.locator('small').filter({ hasText: t('receiptAutomatic') })
+  const explicit = sources.filter({ hasNot: automatic })
+  assert.equal(await explicit.count(), count, 'Each explicitly consulted or saved source should appear once')
+  if (name === 'receipt') {
+    assert.equal(await sources.filter({ has: automatic }).count(), 1, 'The injected personal summary is separately labelled')
+    await sources.filter({ has: automatic }).getByText(t('summary'), { exact: true }).waitFor()
+  }
   await screenshot(receipt, name)
-  return sources
+  return explicit
 }
 
 async function answerTail(text) {
@@ -1507,7 +1513,8 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
   assert.equal(await chat.locator('.mb-message').filter({ hasText: 'Checked' }).count(), 1,
     'The committed reply replaces both live prefixes')
   await screenshot(chat, 'chat')
-  assert.equal(await chat.locator('.mb-receipt:visible').count(), 0, 'Injected context and Bond tasks are silent')
+  assert.equal(await chat.locator('.mb-receipt:visible').count(), 0,
+    'Context carried over from the heartbeat is not a new foreground lookup')
   await send('Stop this reply')
   await streaming.filter({ hasText: 'Interrupted reply' }).waitFor()
   await stop.click()
@@ -1519,7 +1526,8 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
   assert.doesNotMatch(await chat.innerText(), /should never finish|This check must/)
   // DSH may keep the interrupted prefix as one final message in the session.
   assert.ok(await replies.filter({ hasText: 'Interrupted reply' }).count() <= 1)
-  const sources = await expandReceipt(chat, 1, 'receipt-bond')
+  const checkedPreferences = chat.locator('.mb-message').filter({ hasText: 'Checked personal preferences.' })
+  const sources = await expandReceipt(checkedPreferences, 1, 'receipt-bond')
   await sources.first().click()
   await library.getByText(personalTitle).first().waitFor()
   await backFromHub()
@@ -1794,6 +1802,9 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
     await screenshot(chat, 'chat-worktree-select')
     await card.locator('[data-memory="tree-integrate"]').click()
     const combined = cards.nth(1)
+    // Wait for the Git status response. A failed verdict must remain visible
+    // when the host also reports that the worktree requires a retest.
+    await combined.locator('[data-memory="tree-review"]:enabled').waitFor()
     await combined.getByText(t('worktree.outcome.failed'), { exact: false }).waitFor()
     assert.equal(await input.inputValue(), '')
     assert.equal(git(repo, 'ls-files', '*.txt'), '')

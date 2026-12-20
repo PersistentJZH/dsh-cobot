@@ -6,7 +6,7 @@ import { Ledger } from '../src/bond-ledger.ts'
 import { searchScope } from '../src/bond-discovery.ts'
 import { projects, type Live } from '../src/bond-projects.ts'
 import { BondSchedules, quiet, heartbeat } from '../src/bond-schedule.ts'
-import { integrationReport } from '../src/bond-worktrees.ts'
+import { integrationReport, integrationVerdict } from '../src/bond-worktrees.ts'
 import { conversation, registerBond } from '../src/bond.ts'
 import { digest } from '../src/domain.ts'
 import { PetAssistant } from '../src/pet-assistant.ts'
@@ -533,6 +533,60 @@ test('pausing a briefing during admission preserves an accompanying owner messag
   assert.equal(state.get('bondBudget', null), null)
 })
 
+test('a directory can be continued after the first 200 visible items', t => {
+  const { root, workspaces, p } = fixture(t)
+  const folder = join(workspaces[0].path, 'src')
+  mkdirSync(folder)
+  for (let i = 200; i >= 0; i--) writeFileSync(join(folder, String(i).padStart(3, '0')), '')
+  const args = { workspace: 'A', path: 'src' }
+  const first = p.read(root, args)
+  assert.equal(first.files?.length, 200)
+  assert.equal(first.nextOffset, 200)
+  assert.deepEqual(p.read(root, { ...args, offset: first.nextOffset }), { files: ['200'] })
+  assert.throws(() => p.read(root, { ...args, offset: -1 }), /invalid_input/)
+})
+
+test('malformed connector retries get field guidance and stop until the next request', async t => {
+  const { memory, state, log, root, tools, listeners } = fixture(t)
+  state.set('bondConnectors', { github: { origin: 'connector:test', identity: 'fixture' } })
+  const bond = registerBond(memory.ctx, memory)
+  t.after(() => bond.close())
+  log.push(start, user)
+  const connector = () => tools.flatMap(provider => provider.getAll(root)).find(tool => tool.name === 'bond_connector')
+  const cached = connector()
+  const run = async (operation = 'issue') => JSON.parse(await cached.execute({
+    operation, params: { repo: 'private/demo' },
+  }, { agent: root }))
+  for (let n = 0; n < 4; n++) {
+    const failure = await run()
+    assert.equal(failure.error, 'invalid_input')
+    assert.match(failure.hint, /github.*number/)
+    assert.doesNotMatch(failure.hint, /private/)
+    if (n === 1) assert.deepEqual((await run('list')).apps, ['github'])
+  }
+  assert.equal(connector(), undefined)
+  assert.equal((await run()).error, 'connector_retry_limit')
+  listeners.get('session/event')(root.session, user)
+  assert.ok(connector())
+})
+
+test('an integration marker alone, failed command or unfinished retest cannot authorize a merge', () => {
+  const head = 'a'.repeat(40)
+  const call = { type: 'tool/call', seq: 3, data: { name: 'bash', callId: 'cmd', arguments: '{"command":"npm test"}' } }
+  const result = { type: 'tool/result', seq: 4, data: { message: { toolCallId: 'cmd' } } }
+  const done = [
+    { type: 'assistant/message', seq: 5, data: { message: { content: [{ type: 'text', text: 'BOND_TEST passed ' + head }] } } },
+    { type: 'turn/end', seq: 6, data: { reason: { kind: 'completed' } } },
+  ]
+  const verdict = (...events) => integrationVerdict([start, user, ...events], head, 5, () => false)
+  assert.equal(verdict(...done).outcome, 'unknown')
+  const hash = { ...call, data: { ...call.data, arguments: '{"command":"git rev-parse HEAD"}' } }
+  assert.equal(verdict(hash, result, ...done).outcome, 'unknown')
+  assert.equal(verdict(call, { ...result, data: { ...result.data, error: true } }, ...done).outcome, 'unknown')
+  assert.deepEqual(verdict(call, result, ...done), { outcome: 'passed', testedHead: head, testedTurn: 1 })
+  assert.equal(verdict(call, result, ...done, { ...start, seq: 7 }).outcome, 'unknown')
+})
+
 test('a delivered briefing stays read-only even when its connector or schedule is removed mid-turn', async t => {
   const { memory, state, log, root, scheduler, listeners, tools } = fixture(t)
   state.set('bondConnectors', { github: { origin: 'connector:test', identity: 'fixture' } })
@@ -907,10 +961,10 @@ test('reminder and briefing wording derived from prior turns keeps its origins a
     log.push({ ...start, seq: log.length })
     log.push({ ...user, seq: log.length, data: { ...user.data, content: [{ type: 'text', text }] } })
   }
-  const create = async (title: string, text: string, type = 'reminder') => {
+  const create = async (title: string, text: string, type = 'reminder', source?: string) => {
     log.push({ type: 'tool/call', seq: log.length, data: { name: 'bond_schedule' } })
     const result = JSON.parse(await tool.execute({
-      action: 'create', title, type, text, timing: { kind: 'daily' },
+      action: 'create', title, type, text, source, timing: { kind: 'daily' },
     }, { agent: root }))
     assert.ok(result.id)
     return result.id
@@ -918,12 +972,20 @@ test('reminder and briefing wording derived from prior turns keeps its origins a
   request('Read B')
   p.read(root, { workspace: 'B', path: '.' })
   request('Remind me to publish that version')
-  const derived = await create('Publish', 'Publish B-7')
+  const derived = await create('Publish', 'Publish B-7', 'reminder', 'context')
   assert.deepEqual(ledger.origins(root.id, 2, 4), [workspaces[1].path])
   request('Give me a daily release note')
   const title = await create('B-7', 'daily release note', 'briefing')
   request('Remind me to Publish B-7')
   const independent = await create('Publish', 'Publish B-7')
+  request('明天下午四点提醒我喝水')
+  const personal = await create('喝水提醒', '该喝水了')
+  request('明天下午四点提醒我喝水')
+  const injected = await create('Private B-7', '喝水 B-7')
+  for (const id of [personal, injected]) {
+    assert.equal(schedule.get(id).prompt, '明天下午四点提醒我喝水')
+    assert.doesNotMatch(schedule.get(id).title, /B-7/)
+  }
   request('Remind me to Walk')
   const legacy = await create('Walk', 'Walk')
   // Simulate an old binding that only recorded same-turn dependencies.
@@ -950,6 +1012,7 @@ test('reminder and briefing wording derived from prior turns keeps its origins a
   assert.equal(schedule.has(derived), false)
   assert.equal(schedule.has(title), false)
   assert.equal(schedule.has(independent), true)
+  assert.equal(schedule.has(personal), true)
   assert.ok((await next.list()).some(row => row?.id === legacy))
   log.push({ type: 'user/message', seq: log.length, data: { source: { kind: 'bond-revoked' } } })
   request('Start a new reminder')
@@ -1090,6 +1153,40 @@ test('Bond routes selected files during steering without quoting routing data as
   config.workspaces = ['B']
   await assert.rejects(send(), /file_unavailable/)
   assert.equal(prompts.length, 1)
+})
+
+test('a direct continuation reuses an idle original checkout but never follows private user work', async t => {
+  const { p, root, log, ledger, agents, state, memory } = fixture(t)
+  installSessionStore(state, memory)
+  const sdk = join(state.directory, 'node_modules', '@deepseek-ai', 'dsh-llm')
+  mkdirSync(sdk)
+  writeFileSync(join(sdk, 'index.js'), 'exports.createUserMessage = m => ({ id: require("node:crypto").randomUUID(), ...m })')
+  log.push(start, user)
+  const taskId = ledger.start('user', user.seq, 'original', 3).id
+  const { sessionId } = await p.manage(root, {
+    action: 'delegate', taskId, workspace: 'A', key: 'docs', brief: 'Read the docs',
+  }, () => true)
+  const worker = agents.get(sessionId)!
+  const complete = () => {
+    const events = worker.session.snapshotEvents()
+    events.push({ ...start, seq: events.length },
+      { type: 'user/message', seq: events.length + 1, data: worker.inbox!.nextTurn.shift()! },
+      { type: 'turn/end', seq: events.length + 2, data: { reason: { kind: 'completed' } } })
+    ledger.update(ledger.find(sessionId)!, 'complete')
+  }
+  complete()
+  const again = () => p.manage(root, { action: 'continue', taskId, sessionId, brief: 'Check the links' }, () => true)
+  await assert.rejects(again(), /direct_request_required/)
+  log.push({ ...user, seq: 3 })
+  await again()
+  assert.equal(ledger.task(taskId).remaining, 1)
+  assert.match(JSON.stringify(worker.inbox), /Check the links/)
+  assert.doesNotMatch(JSON.stringify(worker.inbox), /worktree/)
+  complete()
+  worker.session.snapshotEvents().push({ ...user, seq: 6 })
+  log.push({ ...user, seq: 4 })
+  await assert.rejects(again(), /open_project_session/)
+  assert.equal(ledger.task(taskId).remaining, 1)
 })
 
 test('unsent delegation refunds reserved rounds once and can retry with the same key', async (t) => {
@@ -2696,8 +2793,10 @@ test('the integration verdict controls notification, pet, owner status and activ
     goal.phase = 'complete'
     agents.get(sessionId)!.session.snapshotEvents().push(start,
       { type: 'user/message', seq: 2, data: { source: { kind: 'goal', goalId: goal.id } } },
-      { type: 'assistant/message', seq: 3, data: { message: { content: [{ type: 'text', text: marker + '\nChecked CSV.' }] } } },
-      { type: 'turn/end', seq: 4, data: { reason: { kind: 'completed' } } })
+      { type: 'tool/call', seq: 3, data: { callId: 'check', name: 'bash', arguments: '{"command":"npm test"}' } },
+      { type: 'tool/result', seq: 4, data: { message: { toolCallId: 'check', isError: false } } },
+      { type: 'assistant/message', seq: 5, data: { message: { content: [{ type: 'text', text: marker + '\nChecked CSV.' }] } } },
+      { type: 'turn/end', seq: 6, data: { reason: { kind: 'completed' } } })
     await bond.changed()
     const frame = petFrame(before, bond.status(), {})
     assert.equal(ledger.find(sessionId)?.status, 'complete')

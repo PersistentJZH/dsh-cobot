@@ -2,11 +2,14 @@
 const { existsSync, readFileSync, writeFileSync } = require('node:fs')
 const { createRequire } = require('node:module')
 const { randomUUID } = require('node:crypto')
-const { join } = require('node:path')
+const { delimiter, dirname, join } = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
 exports.name = 'memory-bond-ui-fixture'
 exports.inject = ['llm', 'agents', 'appReady', 'workspaceRegistry', 'sessionController', 'settings', 'schedule']
 exports.apply = (ctx, config) => {
+  // Desktop may prepend the user's CLI directories at launch. Resolve the
+  // test's offline gh first, just as the Web host does.
+  process.env.PATH = dirname(config.spec) + delimiter + process.env.PATH
   const spec = JSON.parse(readFileSync(config.spec, 'utf8'))
   const load = createRequire(join(spec.runtime, 'package.json'))
   const { LlmAdapter } = load('@deepseek-ai/dsh-llm')

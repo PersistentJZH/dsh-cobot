@@ -13,7 +13,7 @@ import type { Args } from './bond-schedule.ts'
 import { redact } from './redact.ts'
 import { inspectWorktree, prepareIntegration, reviewWorktree } from './bond-review.ts'
 import { prepareSnapshot } from './bond-snapshot.ts'
-import { changesCheckout, cleanWorktree, integrationBrief } from './bond-worktrees.ts'
+import { changesCheckout, cleanWorktree, integrationBrief, integrationVerdict } from './bond-worktrees.ts'
 
 function sameCheckout(events: HostEvent[], tree?: Worktree) {
   const changes = events.filter(e => e.type === 'workspace-root/change')
@@ -171,19 +171,19 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     const path = projectPath({ root: workspace.path }, field(args.path, 1500))
     check(!inside(state.directory, path), 'workspace_unavailable')
     const stat = lstatSync(path)
+    const offset = Number(args.offset ?? 0)
+    check(Number.isSafeInteger(offset) && offset >= 0, 'invalid_input')
     if (stat.isDirectory()) {
-      const files = readdirSync(path, { withFileTypes: true })
+      const entries = readdirSync(path, { withFileTypes: true })
         .filter((e) => e.name !== '.git' && !e.isSymbolicLink())
-        .slice(0, 200)
-        .map((e) => redact(e.name))
+        .map(e => e.name).sort()
+      const files = entries.slice(offset, offset + 200).map(redact)
       track(agent, workspace.path)
-      return { files }
+      return { files, ...(offset + files.length < entries.length && { nextOffset: offset + files.length }) }
     }
     check(stat.isFile() && stat.nlink === 1 && stat.size <= 2_000_000, 'file_unavailable')
     const text = readText(path)
     check(text !== undefined && !text.includes('\0'), 'binary_or_missing')
-    const offset = Number(args.offset ?? 0)
-    check(Number.isSafeInteger(offset) && offset >= 0)
     const safe = redact(text)
     track(agent, workspace.path)
     return {
@@ -429,6 +429,13 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     if (args.op === 'stopProject') return stopProject(row)
     const tree = ledger.worktree(row.sessionId)
     check(tree && !tree.cleaned, 'review_unavailable')
+    const tested = (target: Agent) => {
+      if (!tree.integration) return true
+      const turn = target.session.snapshotEvents().findLast(e => e.type === 'turn/start')
+      return tree.integration.outcome === 'passed' && tree.integration.testedTurn !== undefined &&
+        turn?.seq === tree.integration.testedTurn &&
+        ledger.worktree(row.sessionId)?.integration?.testedTurn === turn.seq
+    }
     if (args.op === 'treeStatus' || args.op === 'cleanTree') {
       check(!isLive(row), 'review_unavailable')
       const target = await resolve(row.sessionId)
@@ -439,8 +446,8 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       check(valid(), 'review_unavailable')
       const canClean = status.canClean && idle(target) && !merging.has(row.path)
       if (args.op === 'treeStatus') {
-        const retest = !tree.decision && tree.integration?.outcome === 'passed' &&
-          (tree.integration.testedHead !== status.head || !await inputsCurrent(tree, row.path, signal) ||
+        const retest = !tree.decision && !!tree.integration &&
+          (!tested(target) || tree.integration.testedHead !== status.head || !await inputsCurrent(tree, row.path, signal) ||
             (status.state !== 'included' && !status.canFastForward))
         check(valid(), 'review_unavailable')
         return { state: status.state, head: status.head, sourceDirty: status.sourceDirty, canClean, retest }
@@ -473,18 +480,19 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     check(valid())
     if (args.op === 'review') {
       const report = await reviewWorktree(ctx, target, row.path, tree, signal)
-      const stale = report.canMerge && !await inputsCurrent(tree, row.path, signal)
+      const stale = report.canMerge && (!await inputsCurrent(tree, row.path, signal) || !tested(target))
       check(valid())
       if (stale)
         return { ...report, canMerge: false, reason: 'retest', revision: '' }
       return { ...report, canMerge: report.canMerge && ready() }
     }
     check(args.op === 'merge' && ready() && !merging.has(row.path), 'review_unavailable')
+    check(tested(target), 'review_changed')
     const revision = field(args.revision)
     merging.add(row.path)
     try {
       await reviewWorktree(ctx, target, row.path, tree, signal, {
-        revision, valid: () => valid() && ready() && memory.writable(target.session),
+        revision, valid: () => valid() && ready() && tested(target) && memory.writable(target.session),
         checkInputs: () => inputsCurrent(tree, row.path, signal),
       })
       state.write(() => {
@@ -630,7 +638,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       const task = plan ?? ledger.start('user', owner, key, memory.settings().taskBudget)
       const title = language === 'zh' ? '集成并测试' : 'Integrate and test'
       try {
-        return await delegate(agent, task, { key, workspace: first.workspace, brief: title, title, worktree: true },
+        return await delegate(agent, task, { key, workspace: first.workspace, brief: args.brief ?? title, title, worktree: true },
           () => valid() && inputs.every(input => inputRow(input.sessionId, first.path)), signal,
           { inputs, language, owner: plan ? plan.seq : owner, userClick: !plan })
       } catch (error) {
@@ -738,7 +746,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
         }
         if (batch) {
           const result = await prepareIntegration(ctx, target, w.path, tree, signal, active)
-          brief = integrationBrief(result.remaining, batch.language)
+          brief = brief + '\n' + integrationBrief(result.remaining, batch.language)
         }
       }
       const proposed = typeof args.title === 'string' && args.title.trim() ? redact(args.title) : brief
@@ -935,17 +943,28 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     if (args.action === 'continue') {
       const target = await resolve(row.sessionId)
       const tree = ledger.worktree(row.sessionId)
-      check(tree && !tree.decision && !tree.cleaned && !tree.snapshot && !merging.has(row.path) && current(row, target) && valid() &&
-        owner.seq > task.seq && directUser(agent)?.seq === owner.seq, 'worktree_unavailable')
-      check(memory.projects.checkoutBase(tree.path)?.baseBranch === tree.branch, 'worktree_branch_changed')
+      check(owner.seq > task.seq && directUser(agent)?.seq === owner.seq, 'direct_request_required')
+      check(current(row, target) && valid() && !merging.has(row.path), 'workspace_unavailable')
+      if (tree) {
+        check(!tree.decision && !tree.cleaned && !tree.snapshot, 'worktree_unavailable')
+        check(memory.projects.checkoutBase(tree.path)?.baseBranch === tree.branch, 'worktree_branch_changed')
+      } else {
+        // Never redirect a missing worktree into the source directory, or
+        // resume over an intervening private conversation or a competing edit.
+        const events = target.session.snapshotEvents()
+        check(!ledger.reservation(row)?.base && sameCheckout(events) &&
+          !events.some(e => human(e) || e.data.source?.principal !== undefined), 'open_project_session')
+        check(!ledger.watching().some(other => other.path === row.path && other.sessionId !== row.sessionId &&
+          isLive(other)), 'already_delegated')
+      }
       check(target.status === 'idle' && !target.inbox?.nextTurn.length && !target.inbox?.nextStep.length &&
         goals()?.get(target)?.phase !== 'active', 'still_running')
       const brief = redact(field(args.brief, 16000))
-      checkBrief(brief)
-      const msg = createAssignment(task.id, objective(tree.integration
-        ? brief + '\n' + integrationBrief([], state.get('bondLanguage', 'en')) : brief, true) + branchRule(tree))
+      if (tree) checkBrief(brief)
+      const msg = createAssignment(task.id, objective(tree?.integration
+        ? brief + '\n' + integrationBrief([], state.get('bondLanguage', 'en')) : brief, !!tree) + (tree ? branchRule(tree) : ''))
       if (ledger.continueWork(row, owner.seq, msg.id)) {
-        if (tree.integration) ledger.saveWorktree(row, { ...tree, integration: { inputs: tree.integration.inputs } })
+        if (tree?.integration) ledger.saveWorktree(row, { ...tree, integration: { inputs: tree.integration.inputs } })
         try {
           target.followup(msg)
           check(await ctx.get('sessions').flush(target.session))
@@ -996,6 +1015,17 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
   }
   function onEvent(agent: Agent, event: HostEvent) {
     const row = ledger.find(agent.id)
+    if (row?.status === 'complete' && (event.type === 'turn/start' || event.type === 'turn/end')) {
+      const tree = ledger.worktree(agent.id)
+      if (!tree?.integration || tree.decision || tree.cleaned || !current(row, agent)) return
+      const base = event.type === 'turn/end' && memory.projects.checkoutBase(tree.path)
+      const verdict = base && base.baseBranch === tree.branch
+        ? integrationVerdict(agent.session.snapshotEvents(), base.baseCommit, undefined,
+          seq => memory.hidden(agent.id, seq, row.path))
+        : { outcome: 'unknown' as const }
+      ledger.saveWorktree(row, { ...tree, integration: { inputs: tree.integration.inputs, ...verdict } })
+      return
+    }
     if (!row || (!row.goalId && !row.messageId) || !isLive(row) ||
       !ledger.active(row) || !permitted(row)) return
     if (event.type === 'turn/start') ledger.update(row, 'running')

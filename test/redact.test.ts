@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { redact } from '../src/redact.ts'
+import { redact, redactJson } from '../src/redact.ts'
+
+test('token counts remain searchable alongside Chinese punctuation and sensitive fields', () => {
+  const input = '摘要上限 max_tokens: 2500，正常返回 completion_tokens=123，预算 tokenBudget: 9000，环境是本地。'
+  assert.equal(redact(input), input)
+  assert.equal(redact('access_token: 123，max_tokens: 2500；tokenBudget=hidden。'),
+    'access_token: [REDACTED]，max_tokens: 2500；tokenBudget=[REDACTED]。')
+  assert.deepEqual(JSON.parse(redactJson({ token: 123, max_tokens: 2500, tokenBudget: 'abc', access_token: 9 })),
+    { token: '[REDACTED]', max_tokens: 2500, tokenBudget: '[REDACTED]', access_token: '[REDACTED]' })
+})
 
 test('redacts credentials in environment files, configuration, JSON and headers', () => {
   const cases = [

@@ -94,6 +94,38 @@ function fixture(t: TestContext) {
   return { memory, ws, scope, source, chat, denied, services, agents }
 }
 
+test('injected summaries get a distinct link only while still verifiable, with explicit read precedence', async t => {
+  const { memory, scope, chat, denied } = fixture(t)
+  const { agent, begin, emit, end, read, tool } = chat('reader')
+  const summary = '报名名单导出要带活动日期'
+  const path = 'SUMMARY.md'
+  memory.files.edit(scope, memory.files.view(scope).version, path, summary)
+  const inject = () => emit('user/message', { source: { kind: 'bond-memory-context' },
+    content: [{ type: 'text', text: memory.context(agent) }] })
+  begin()
+  inject()
+  const seq = end()
+  const receipt = (await read(seq))[seq]
+  assert.equal(receipt.length, 1)
+  assert.equal(receipt[0].entry, path)
+  assert.equal(receipt[0].automatic, true)
+  assert.ok(!JSON.stringify(receipt).includes(summary))
+  begin()
+  inject()
+  await tool('memory_read', { path })
+  const explicit = end()
+  assert.deepEqual((await read(explicit))[explicit].map(e => [e.read, e.automatic]), [[true, undefined]])
+  begin()
+  inject()
+  emit('user/message', { source: { kind: 'bond-withdrawn' } })
+  assert.deepEqual(await read(end()), {})
+  denied.add('ws')
+  assert.deepEqual(await read(seq), {})
+  denied.delete('ws')
+  memory.files.edit(scope, memory.files.view(scope).version, path, 'New summary')
+  assert.deepEqual(await read(seq), {})
+})
+
 test('DSH and MCP find manual summary edits, and receipts recheck the visible publication', async t => {
   const { memory, scope, source, chat, denied } = fixture(t)
   const { begin, end, tool, read } = chat('reader')

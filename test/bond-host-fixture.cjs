@@ -49,6 +49,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
   const answers = [],
     actions = []
   const workers = new Set()
+  const checks = new Set()
   let switchAttempt, teamLead
   let latest,
     readInProject,
@@ -79,6 +80,13 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
         if (bond.isBond(req.sessionId)) {
           latest = req.messages
           call = actions.shift()?.()
+        } else if (worktrees && JSON.stringify(req.messages).includes('BOND_TEST')) {
+          const full = JSON.stringify(req.messages).includes('Run failing check')
+          const key = req.sessionId + full
+          if (!checks.has(key)) {
+            checks.add(key)
+            call = ['bash', { command: full ? 'node -e "process.exit(1)"' : 'test -s pet.txt && test -s settings.txt' }]
+          }
         } else if (worktrees && bond.taskId(req.sessionId) && !workers.has(req.sessionId) && workers.size < 3) {
           workers.add(req.sessionId)
           // All three sessions must be live together. Each writes the same relative path.
@@ -116,7 +124,9 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
         const head = execFileSync('git', ['-C', cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
         assert.equal(readFileSync(join(cwd, 'pet.txt'), 'utf8').length, 36)
         assert.equal(readFileSync(join(cwd, 'settings.txt'), 'utf8').length, 36)
-        reply = 'BOND_TEST passed ' + head + '\nVerified both changes.'
+        reply = JSON.stringify(req.messages).includes('Run failing check')
+          ? 'BOND_TEST failed\nPrivate retest details.'
+          : 'BOND_TEST passed ' + head + '\nVerified both changes.'
       }
       yield { type: 'block-start', index: 0, blockType: 'text' }
       yield { type: 'block-end', index: 0, block: { type: 'text', text: reply } }
@@ -256,7 +266,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
         assert.equal(check.state, 'changes')
         heads.push(check.head)
       }
-      const prompt = { op: 'integrate', sessionIds: ids, heads, requestId: randomUUID() }
+      const prompt = { op: 'integrate', sessionIds: ids, heads, requestId: randomUUID(), brief: 'Assert both files are non-empty.' }
       await assert.rejects(bond.call({ ...prompt, heads: [base, base] }, signal), /review_changed/)
       actions.push(() => ['bond_task', { action: 'delegate', taskId: tasks[0].id, workspace: a.id,
         worktree: true, dependsOn: ids[0], key: 'child', brief: 'Read the committed pet change.' }])
@@ -270,6 +280,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       const report = async () => (await view()).tasks.flatMap(t => t.projects)
         .find(p => p.sessionId === integration.sessionId)
       await until(async () => (await report())?.worktree.integration.outcome === 'passed', 'integration report')
+      assert.match(await brief(integration.sessionId), /Assert both files are non-empty/)
       assert.equal((await status(integration.sessionId)).retest, false)
       assert.equal(git(a.path, 'ls-files', 'pet.txt'), '')
       const preview = () => bond.call({ op: 'review', sessionId: integration.sessionId }, signal)
@@ -281,7 +292,21 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
         /review_changed/)
       assert.equal(git(a.path, 'ls-files', 'pet.txt'), '')
       unlinkSync(late)
-      await bond.call({ op: 'merge', sessionId: integration.sessionId, revision: candidate.revision }, signal)
+      const retest = await ctx.sessionController.prompt({ sessionId: integration.sessionId, requestId: randomUUID(),
+        mode: 'queue', content: [{ type: 'text', text: 'Run failing check' }] }, signal)
+      assert.ok(retest.accepted)
+      await ctx.agents.get(integration.sessionId).whenIdle()
+      assert.equal((await status(integration.sessionId)).retest, true)
+      assert.equal((await preview()).canMerge, false)
+      assert.equal((await report()).worktree.integration.outcome, 'failed')
+      assert.doesNotMatch(JSON.stringify((await view()).messages), /Private retest details/)
+      await assert.rejects(bond.call({ op: 'merge', sessionId: integration.sessionId, revision: candidate.revision }, signal),
+        /review_changed/)
+      const fresh = await bond.call({ ...prompt, requestId: randomUUID() }, signal)
+      const reviewFresh = () => bond.call({ op: 'review', sessionId: fresh.sessionId }, signal)
+      await until(async () => (await view()).tasks.flatMap(t => t.projects)
+        .some(p => p.sessionId === fresh.sessionId && p.worktree.integration.outcome === 'passed'), 'fresh integration')
+      await bond.call({ op: 'merge', sessionId: fresh.sessionId, revision: (await reviewFresh()).revision }, signal)
       for (const [i, id] of ids.entries()) {
         assert.equal((await status(id)).state, 'included')
         assert.equal(git(a.path, 'merge-base', heads[i], 'HEAD'), heads[i])
@@ -505,6 +530,9 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
         await bond.changed()
         replacement = memory.state.get('bondSchedules', {})
         const cursors = grants()
+        // The watch is a separate cursor. Simulate one minute since dispatch
+        // even when both real host ticks land within the very same second.
+        cursors.github.deployments[0].dispatchedAt -= 60000
         for (const grant of Object.values(cursors))
           for (const scan of Object.values(grant.scans ?? {})) scan.since -= 60000
         memory.state.set('bondConnectors', cursors)

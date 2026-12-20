@@ -631,6 +631,8 @@
     "receiptLimits": "Status when the request was processed. Other projects block matching source ranges only. DSH chat history is unchanged.",
     "requestUnverified": "The full erasure instruction could not be verified. Memory remains blocked. Retry in memory settings.",
     "receiptTitle": "Memory receipt",
+    "receiptIncluded": "Included in context ({count})",
+    "receiptAutomatic": "Included in context",
     "receiptCorrected": "Correction saved",
     "receiptSaved": "Memory saved",
     "tabAssistant": "Assistant",

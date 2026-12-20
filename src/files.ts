@@ -537,6 +537,23 @@ export class Files {
     }
   }
 
+  // A private turn may add a global range without changing any personal
+  // memory. Keep a stable version for readers only across those exact local
+  // transitions. Jobs still compare the full ledger version. A portable edit,
+  // pending cleanup or explicit erasure breaks the chain.
+  readerVersion(scope: string, previous?: string) {
+    if (scope !== 'global') return this.privacyVersion(scope, previous)
+    const current = this.privacyVersion(scope)
+    if (!current) return
+    const mask = this.state.get<{ current: string; base: string } | undefined>('personalMask', undefined)
+    const version = mask?.current === current ? mask.base : current
+    if (previous === undefined || previous === version) return version
+  }
+
+  private preserveReaders(base?: string) {
+    if (base) this.state.set('personalMask', { base, current: this.privacyVersion('global') })
+  }
+
   // A project may have already cleaned a file and retained unrelated paragraphs.
   // Only a matching local erasure covers a personal mask. Do not grant an old
   // "cleaned" flag authority over a newly blocked interval.
@@ -1181,6 +1198,11 @@ export class Files {
       const ledger = ledgerAt(dir)
       if (inherited && (ledger.pending || scope === 'global')) throw Error('stale_view')
       const added = Array.isArray(request) ? request : [request]
+      if (scope === 'global') {
+        const privateOnly = !added.length && !erasePath && !ledger.pending && ranges.length &&
+          ranges.every(r => r.openAt !== undefined)
+        this.state.set('personalMaskPending', privateOnly ? this.readerVersion(scope) : undefined)
+      }
       const blocked = unique([...(ledger.pending?.blocked ?? []), ...ranges, ...added])
       this.state.set('erasure:' + scope, this.state.get('erasure:' + scope, 0) + 1)
       const requests = unique([...(ledger.pending?.requests ?? []), ...added])
@@ -1211,7 +1233,9 @@ export class Files {
       const dir = this.dir(scope)
       const log = ledgerAt(dir)
       if (!log.ranges.some((r) => r.sessionId === sessionId && r.end === Number.MAX_SAFE_INTEGER)) return
+      const base = scope === 'global' && !log.pending ? this.readerVersion(scope) : undefined
       saveLedger(dir, finishLedger(log, sessionId, end))
+      this.preserveReaders(base)
     })
   }
 
@@ -1340,6 +1364,11 @@ export class Files {
         }
       }
       saveLedger(dir, { ...ledger, pending: undefined })
+      if (scope === 'global') {
+        if (!affected.size && current.summary === replacement && !ledger.pending.requests.length && !unpublished.length)
+          this.preserveReaders(this.state.get<string | undefined>('personalMaskPending', undefined))
+        this.state.set('personalMaskPending', undefined)
+      }
       return { reextract, blocked: ledger.pending.blocked, rebuild: replacement === null }
     })
   }

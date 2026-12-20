@@ -447,3 +447,28 @@ test('a skill catalog and loaded instructions are withdrawn on source revocation
     assert.doesNotMatch(JSON.stringify(visible()), /Check release/)
   }
 })
+
+test('private turns elsewhere keep unrelated personal grants, but a matching range or explicit erasure retires them', async t => {
+  for (const matching of [false, true]) {
+    const { memory, scope, source, agent, safety, request, visible, add } = fixture(t)
+    safety.prepare(agent, true)
+    memory.trackSources!(agent.id, 'global', [source])
+    memory.trackSources!(agent.id, scope, [{ ...source, sessionId: 'project' }])
+    add('user/message', { source: { kind: 'user' }, content: content('keep my records') })
+    add('tool/result', { message: { content: content('export result') } })
+    const other = matching ? source.sessionId : 'other'
+    const mask = { start: 1, openAt: 1, end: Number.MAX_SAFE_INTEGER, sessionId: other }
+    memory.files.forget('global', [mask])
+    memory.files.clean(memory.files.view('global', true), '', {})
+    memory.files.finishTurn('global', other, 8)
+    safety.prepare(agent, true)
+    assert.equal(JSON.stringify(visible()).includes('keep my records'), !matching)
+    assert.equal(JSON.stringify(visible()).includes('export result'), !matching)
+    if (!matching) {
+      safety.check(request)
+      memory.files.forget('global', [mask], [mask])
+      memory.files.clean(memory.files.view('global', true), '', {})
+      assert.throws(() => safety.check(request), /memory_context_changed/)
+    }
+  }
+})

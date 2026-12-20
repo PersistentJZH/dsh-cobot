@@ -570,14 +570,31 @@ export class BondSchedules {
     check(args.action === 'create' && (args.type === 'reminder' || args.type === 'briefing'))
     const timing = args.timing
     check(timing && typeof timing === 'object' && !Array.isArray(timing), 'invalid_timing')
-    const title = field(args.title, 120)
-    const text = field(args.text, 4000)
-    const prior = this.prior(owner.seq, title, text)
+    let title = field(args.title, 120)
+    let text = field(args.text, 4000)
+    check(args.source === undefined || args.source === 'request' || args.source === 'context', 'invalid_input')
+    let prior = args.source === 'context' ? this.prior(owner.seq) : this.prior(owner.seq, title, text)
+    // A standalone alarm can survive revocation without trusting a model's
+    // claim that generated words contain no material from previous reads.
+    // Use only a verified owner excerpt when the paraphrase is ambiguous.
+    const request = messageText(owner.data).trim()
+    if (args.type === 'reminder' && args.source !== 'context' && !workspaces.length && prior.length &&
+      human(owner) && request && request.length <= 4000) {
+      const quote = args.quote === undefined ? request : field(args.quote, 4000)
+      check(request.includes(quote), 'invalid_input')
+      title = request.includes(title) ? title : Array.from(quote).slice(0, 120).join('')
+      text = request.includes(text) ? text : quote
+      // The original tool call may still contain generated details.
+      for (const path of prior) track?.(path)
+      prior = []
+    }
     // The creation call itself can repeat a project fact in chat history.
     for (const path of prior) track?.(path)
     workspaces = [...new Set([...workspaces, ...prior])]
-    return this.create({ type: args.type, workspaces, ownerSeq: owner.seq, contextBound: true },
+    const created = await this.create({ type: args.type, workspaces, ownerSeq: owner.seq, contextBound: true },
       redact(title), redact(text), timing)
+    if (title !== args.title || text !== args.text) return { ...created, title: redact(title), text: redact(text) }
+    return created
   }
 
   // Pending is stored on the dispatch itself. A late acknowledgement may
