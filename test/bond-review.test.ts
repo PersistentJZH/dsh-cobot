@@ -5,8 +5,10 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { inspectWorktree, prepareIntegration, reviewWorktree } from '../src/bond-review.ts'
 import { cleanWorktree } from '../src/bond-worktrees.ts'
-import type { Worktree } from '../src/bond-ledger.ts'
-import type { Agent, Host } from '../src/host.ts'
+import { Ledger, type Worktree } from '../src/bond-ledger.ts'
+import { projects } from '../src/bond-projects.ts'
+import type { Agent, Host, HostEvent } from '../src/host.ts'
+import { ProjectMemory } from '../src/service.ts'
 import { tempDirectory } from './temp-directory.ts'
 
 function fixture() {
@@ -62,8 +64,77 @@ function fixture() {
     prepareIntegration(ctx, agent, source, tree, new AbortController().signal, valid)
   const clean = (head = tree.baseCommit) =>
     cleanWorktree(ctx, agent, source, tree, head, new AbortController().signal, () => true)
-  return { source, path, git, commit, tree, policy, review, inspect, prepare, sibling, clean }
+  return { source, path, git, commit, tree, policy, review, inspect, prepare, sibling, clean, services }
 }
+
+test('cleaning a merged checkout preserves authorized history and cold extraction, never live access', async t => {
+  const { source, path, tree, git, commit, services, policy } = fixture()
+  const agents = new Map<string, Agent>()
+  const workspace = { id: 'w', path: source, sessionIds: [] as string[] }
+  const registry = { get: () => workspace, list: () => [workspace], archivedSessionIds: [] as string[] }
+  const host: Record<string, unknown> = { ...services, workspaceRegistry: registry, sandboxPolicy: { resolve: () => policy } }
+  const ctx = { agents, workingDirectory: { get: () => path }, get: (key: string) => host[key] } as unknown as Host
+  const m = new ProjectMemory(ctx, tempDirectory('review-memory-'), async () => ({ summary: 'Release verified' }))
+  t.after(() => m.close())
+  const scope = m.project(source)!.id
+  const ledger = new Ledger(m.state)
+  const task = ledger.start('user', 1, 'release', 1)
+  const { row } = ledger.reserve(task.id, workspace.id, source, 'check', 1, undefined, undefined, tree)
+  const id = row.sessionId
+  workspace.sessionIds.push(id)
+  ledger.saveWorktree(row, tree)
+  ledger.delivered(row, 'message', 'brief')
+  const api = projects(m, ledger, () => true)
+  m.bond = {
+    isBond: () => false, allowed: api.allowed, location: api.location, close: async () => {},
+    workspace: id => ledger.find(id)?.path, taskId: id => ledger.find(id)?.taskId,
+  } as ProjectMemory['bond']
+  const events: HostEvent[] = [
+    { seq: 0, type: 'workspace-root/change', data: { cwd: path } },
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { id: 'brief', source: { kind: 'bond', taskId: task.id },
+      content: [{ type: 'text', text: 'Check release' }] } },
+    { seq: 3, type: 'assistant/message', data: { message: { source: { kind: 'model', provider: 'local', model: 'test' },
+      content: [{ type: 'text', text: 'Verified' }] } } },
+    { seq: 4, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  ]
+  const header = { id, cwd: source, createdAt: 1 }
+  const session = { id, header, inheritedEventCount: 0, snapshotEvents: () => events }
+  agents.set(id, { id, session, status: 'idle' })
+  m.history.capture(session, events[4])
+  ledger.update(row, 'complete')
+  const [{ sourceRef }] = (await m.history.search(scope, 'release')).records
+  const replay = async () => (await m.history.search(scope, '', sourceRef)).records.length
+  commit(path, 'release', 'ready')
+  const head = git(path, 'rev-parse', 'HEAD')
+  git(source, 'merge', '--ff-only', head)
+  await api.projectAction({ op: 'cleanTree', sessionId: id, head }, new AbortController().signal)
+  assert.equal(await replay(), 1)
+  assert.equal(m.scope(agents.get(id)!), undefined)
+  assert.equal(m.history.capture(session, events[4]), undefined)
+  agents.delete(id)
+  host.sessionQuery = { readSession: async () => ({ session: header, events }) }
+  registry.archivedSessionIds.push(id)
+  assert.equal(await replay(), 0)
+  await m.pipeline.extract(scope, id)
+  assert.equal(m.history.list(scope, true).length, 1)
+  registry.archivedSessionIds.pop()
+  await m.pipeline.extract(scope, id)
+  assert.equal(m.history.list(scope, true).length, 0)
+  assert.equal(m.files.view(scope).entries[0].body, 'Release verified')
+  assert.equal(await replay(), 1)
+  m.state.db.exec('DELETE FROM segments')
+  await m.history.recover()
+  assert.equal(await replay(), 1)
+  host.remoteAccess = { allows: ({ id: target }: { id?: string }) => target !== workspace.id }
+  assert.equal(await replay(), 0)
+  delete host.remoteAccess
+  events[0].data.cwd = source
+  assert.equal(await replay(), 0)
+  events[0].data.cwd = path
+  workspace.sessionIds.pop()
+  assert.equal(await replay(), 0)
+})
 
 test('cleanup preserves ignored files, hidden index edits and work added after confirmation', async () => {
   const { path, source, git, clean, tree, commit } = fixture()
@@ -311,7 +382,7 @@ test('ignored user files are preserved, and oversized diffs require manual revie
 })
 
 test('review allows inspecting partial work but protects unfinished edits and changed branches', async () => {
-  const { source, path, git, commit, policy, review } = fixture()
+  const { source, path, git, commit, policy, review, inspect } = fixture()
   writeFileSync(join(source, '.git', 'info', 'attributes'), 'file filter=bond\n')
   git(source, 'config', 'filter.bond.clean', 'false')
   git(source, 'config', 'filter.bond.required', 'true')
@@ -333,8 +404,15 @@ test('review allows inspecting partial work but protects unfinished edits and ch
   commit(source, 'scratch', 'mine')
   git(source, 'switch', '-c', 'other')
   assert.equal((await review()).reason, 'wrongBranch')
+  assert.equal((await inspect()).state, 'wrongBranch')
+  git(source, 'switch', 'main')
   git(path, 'switch', '-c', 'unrelated')
   assert.equal((await review()).diff, '')
+  assert.equal((await inspect()).state, 'wrongBranch')
+  assert.equal((await inspect()).canClean, false)
+  await assert.rejects(review(ready.revision), /review_changed/)
+  git(path, 'switch', 'task')
+  assert.equal((await inspect()).state, 'changes')
   policy.mode = 'read-only'
   await assert.rejects(review(ready.revision))
 })

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { replyPreview } from '../src/bond-writes.ts'
 import { connectors } from '../src/bond-connectors.ts'
+import { readBatch, type Cursor } from '../src/bond-discovery.ts'
 import { State } from '../src/state.ts'
 import { cliRead, cliStatus } from '../src/bond-cli.ts'
 import type { Host } from '../src/host.ts'
@@ -21,13 +22,13 @@ const host = (file?: string) => ({
   },
 }) as unknown as Host
 
-function stub(file: string, status: unknown) {
+function stub(file: string, status: unknown, response: unknown = { ok: true }) {
   writeFileSync(file, `#!/bin/sh
 printf '%s\\n' "$@" > "$0.args"
 if [ -n "$GH_TOKEN" ] || [ -n "$LARK_APP_SECRET" ]; then exit 3; fi
 case "$1" in
   api|auth) echo '${JSON.stringify(status)}';;
-  *) echo '{"ok":true}';;
+  *) echo '${JSON.stringify(response)}';;
 esac
 `, { mode: 0o700 })
   return () => readFileSync(file + '.args', 'utf8').trimEnd().split('\n')
@@ -136,13 +137,14 @@ test('missed and truncated reads keep their own lower bounds while other grants 
   const file = join(dir, 'lark-cli')
   const ctx = host(file)
   const account = { appId: 'app', identities: { user: { available: true, verified: true, openId: 'ou_1' } } }
-  stub(join(dir, 'gh'), 101)
-  const feishu = () => stub(file, account)
+  stub(join(dir, 'gh'), 101, [])
+  const feishu = () => stub(file, account, { items: [] })
   feishu()
   const apps = connectors(ctx, state, () => true)
   for (const id of ['feishu', 'github'])
     await apps.settings({ action: 'set', id, value: true }, signal, () => {})
-  const since = () => Object.values(state.get('bondConnectors', {})).map(grant => grant.since)
+  const since = () => Object.values(state.get('bondConnectors', {})).map(grant =>
+    Object.values(grant.scans ?? {})[0]?.since ?? grant.since)
   const at = Date.parse('2027-01-01T00:00:00Z')
   const hour = 3600000
   const search = { app: 'feishu', operation: 'messages', params: { mentions: true } }
@@ -171,6 +173,137 @@ if [ "$1" = auth ]; then echo '${JSON.stringify(account)}'; else echo '"${'x'.re
   assert.deepEqual(since(), [at + 5 * hour, at], 'skipping GitHub preserves its progress')
   first.commit()
   assert.deepEqual(since(), [at + 5 * hour, at])
+})
+
+test('routine searches isolate scopes, cache within a turn and resume the exact batch after restart', posix, async t => {
+  const dir = tempDirectory('bond-scan-')
+  const state = new State(dir)
+  const saved = process.env
+  process.env = { ...saved, PATH: dir }
+  t.after(() => { process.env = saved; state.close() })
+  const gh = join(dir, 'gh')
+  const apps = connectors(host(), state, () => true)
+  stub(gh, 101, [])
+  await apps.settings({ action: 'set', id: 'github', value: true }, signal, () => {})
+  const first = apps.followUp(60_000, 60)
+  const query = 'repo:private/repo'
+  const read = (scan, operation, params) => apps.read({ app: 'github', operation, params }, signal, () => {}, scan)
+  await read(first, 'prs', { query })
+  await read(first, 'issues', { query: query + ' assignee:@me' })
+  first.commit()
+
+  const batch = Array.from({ length: 46 }, (_, number) => ({ number, title: 'private issue ' + number }))
+  stub(gh, 101, batch)
+  const second = apps.followUp(120_000, 60)
+  const result = await read(second, 'issues', { query, limit: 16 })
+  assert.equal(result.window.start, new Date(0).toISOString())
+  assert.equal(result.truncated, true)
+  assert.deepEqual(JSON.parse(result.text), batch.slice(0, 16))
+  assert.equal((await read(second, 'issues', { query: query + ' updated:2026-01-01' })).cached, true)
+  stub(gh, 102, [])
+  await assert.rejects(read(second, 'issues', { query }), /connector_unavailable/)
+  second.commit()
+  assert.doesNotMatch(JSON.stringify(state.get('bondConnectors', {})), /private/)
+
+  stub(gh, 101, batch)
+  const restarted = connectors(host(), state, () => true)
+  const next = restarted.followUp(180_000, 60)
+  const tail = await restarted.read({ app: 'github', operation: 'issues', params: { query } }, signal, () => {}, next)
+  assert.deepEqual(tail.window, result.window)
+  assert.deepEqual(JSON.parse(tail.text), batch.slice(16))
+  next.commit()
+  assert.equal((await read(apps.followUp(240_000, 60), 'issues', { query })).window.start, result.window.end)
+})
+
+test('Feishu follows the next page, resolves a docx and previews a message with null metadata', posix, async t => {
+  const file = join(tempDirectory('bond-wiki-'), 'lark-cli')
+  const state = new State(tempDirectory('bond-feishu-'))
+  t.after(() => state.close())
+  writeFileSync(file, `#!/bin/sh
+case "$*" in
+  auth*) echo '{"appId":"app","identities":{"user":{"available":true,"verified":true,"openId":"ou_1"}}}';;
+  *--page-token=privatePage*) echo '{"data":{"messages":[{"message_id":"om_b"}],"has_more":false,"page_token":null}}';;
+  *+messages-search*) echo '{"data":{"messages":[{"message_id":"om_a"}],"has_more":true,"page_token":"privatePage"}}';;
+  wiki*) echo '{"data":{"node":{"obj_type":"docx","obj_token":"Docx123","access_token":"privateKey","secret":23456}}}';;
+  docs*--doc*Docx123*) echo '{"markdown":"Excel"}';;
+  *+messages-mget*) echo '{"data":{"items":[{"message_id":"om_b","text":"Confirm?"}],"page_token":null}}';;
+  *) exit 1;;
+esac
+`, { mode: 0o700 })
+  const apps = connectors(host(file), state, () => true)
+  const app = 'feishu'
+  for (const action of ['set', 'write']) await apps.settings({ id: app, action, value: true }, signal, () => {})
+  const scan = apps.followUp(60_000, 60)
+  const result = await apps.read({ app, operation: 'messages' }, signal, () => {}, scan)
+  scan.commit()
+  assert.deepEqual(JSON.parse(result.text).data.messages.map(m => m.message_id), ['om_a', 'om_b'])
+  assert.equal(result.truncated, false)
+  assert.doesNotMatch(result.text + JSON.stringify(state.get('bondConnectors', {})), /privatePage/)
+  const wiki = await apps.read({ app, operation: 'wiki', params: { token: 'Node' } }, signal, () => {})
+  assert.doesNotMatch(wiki.text, /privateKey|23456/)
+  const token = JSON.parse(wiki.text).data.node.obj_token
+  assert.match((await apps.read({ app, operation: 'doc', params: { token } }, signal, () => {})).text, /Excel/)
+  await apps.propose({ app, params: { action: 'reply', messageId: 'om_b', text: 'Yes' } }, 'chat', () => {}, signal)
+  assert.equal(apps.changes('chat')[0].preview, 'Confirm?')
+})
+
+test('full GitHub results and a repeating Feishu token fall back to bounded, non-overlapping slices', async () => {
+  const rows = Array.from({ length: 121 }, (_, number) => ({ number }))
+  for (const github of [true, false]) {
+    let cursor: Cursor = { since: 0 }
+    let pageToken: string | undefined
+    const ids: number[] = []
+    for (let n = 0; cursor.since < 3600000 && n < 50; n++) {
+      let calls = 0
+      const batch = await readBatch(cursor, { start: cursor.since, end: 3600000, pageToken }, github, 30,
+        async ({ start, end, fetch }) => {
+          assert.ok(++calls <= 4)
+          const matches = rows.filter(r => r.number * 1000 >= start && r.number * 1000 < end).reverse()
+          const items = matches.slice(0, fetch)
+          return github ? items : { items, has_more: matches.length > items.length, page_token: 'repeated' }
+        })
+      const data = JSON.parse(batch.text)
+      ids.push(...(data.items ?? data).map(row => row.number))
+      cursor = batch.next!
+      pageToken = batch.resume
+    }
+    assert.equal(cursor.since, 3600000)
+    assert.deepEqual(ids.sort((a, b) => a - b), rows.map(row => row.number))
+  }
+})
+
+test('a saturated second drains across ticks, including an oversized item and a lost page token', posix, async t => {
+  const dir = tempDirectory('bond-flood-')
+  const file = join(dir, 'lark-cli')
+  const state = new State(dir)
+  t.after(() => state.close())
+  writeFileSync(file, `#!${process.execPath}
+const args = process.argv.slice(2)
+if (args[0] === 'auth') console.log('{"appId":"app","identities":{"user":{"available":true,"verified":true,"openId":"ou_1"}}}')
+else {
+  const start = Number(args.find(arg => arg.startsWith('--page-token='))?.split('private')[1] ?? 0)
+  const end = Math.min(start + 30, 151)
+  const items = Array.from({ length: end - start }, (_, i) => ({
+    message_id: 'om_' + (start + i), text: start + i ? 'hello' : 'DB_PASSWORD=hidden ' + 'x'.repeat(25000),
+  }))
+  console.log(JSON.stringify({ items, has_more: end < 151, page_token: 'private' + end }))
+}
+`, { mode: 0o700 })
+  let apps = connectors(host(file), state, () => true)
+  await apps.settings({ action: 'set', id: 'feishu', value: true }, signal, () => {})
+  const ids: string[] = []
+  for (let tick = 1; ids.length < 151 && tick <= 10; tick++) {
+    if (tick === 7) apps = connectors(host(file), state, () => true)
+    const scan = apps.followUp(tick * 1000, 1)
+    const result = await apps.read({ app: 'feishu', operation: 'messages' }, signal, () => {}, scan)
+    scan.commit()
+    assert.doesNotMatch(result.text + JSON.stringify(state.get('bondConnectors', {})), /private|hidden/)
+    assert.equal(result.window.end, new Date(1000).toISOString())
+    const items = JSON.parse(result.text).items
+    if (tick === 1) assert.equal(items[0].truncated, true)
+    ids.push(...items.map(m => m.message_id))
+  }
+  assert.deepEqual(ids, Array.from({ length: 151 }, (_, i) => 'om_' + i))
 })
 
 test('Malformed requests and cancelled reads fail before launching a process', async () => {
@@ -291,7 +424,7 @@ test('a write grant permits a preview only, approval binds the exact app, payloa
   assert.deepEqual(github(), ['release', 'create', 'v1.1.0', '--repo', repo, '--verify-tag', '--notes=Update'])
   await approve((await propose({ action: 'deploy', repo, workflow: 'deploy.yml', ref: 'v1.1.0' })).id)
   assert.deepEqual(github(), ['api', 'repos/demo/signup/actions/workflows/deploy.yml/dispatches',
-    '--method', 'POST', '--raw-field', 'ref=v1.1.0'])
+    '--method', 'POST', '--header', 'X-GitHub-Api-Version: 2026-03-10', '--raw-field', 'ref=v1.1.0'])
   const reply = { action: 'reply', messageId: 'om_a', text: '@file' }
   const item = await propose(reply, 'feishu')
   assert.deepEqual(feishu(), ['auth', 'status', '--verify', '--json'])

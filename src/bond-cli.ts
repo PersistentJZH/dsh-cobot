@@ -92,12 +92,23 @@ function gitRef(value: unknown) {
 
 const iso = (time: number) => new Date(time).toISOString().replace('.000Z', 'Z')
 
+// gh quotes each positional argument. Preserve qualifiers with literal
+// phrases, and leave updated: to the connector on incremental searches.
+export function searchTerms(query: unknown, incremental: boolean) {
+  const terms = field(query, 256).match(/(?:[^"\s]|"[^"]*")+/g)?.map(t => t.replaceAll('"', ''))
+  check(terms?.length && terms.every(Boolean), 'invalid_input')
+  return incremental ? terms.filter(term => !/^-?updated:/i.test(term)) : terms
+}
+
 export async function cliRead(ctx: Host, id: App, operation: string, params: Params, signal: AbortSignal,
-  window?: { start: number; end: number }): Promise<unknown> {
+  window?: { start: number; end: number; fetch?: number; pageToken?: string }): Promise<unknown> {
   if (id === 'feishu') {
     const filters = window && operation === 'messages'
       ? { ...params, start: iso(window.start), end: iso(window.end) } : params
-    return feishuRead(operation, filters, args => invoke(ctx, id, args, signal))
+    return feishuRead(operation, filters, args => {
+      if (window?.pageToken && operation === 'messages') args.push('--page-token=' + window.pageToken)
+      return invoke(ctx, id, args, signal)
+    })
   }
   check(id === 'github', 'invalid_operation')
   const { limit = 15, query, number, sha, offset = 0, page = 1, runId, jobId, ref, tag } = params
@@ -107,16 +118,12 @@ export async function cliRead(ctx: Host, id: App, operation: string, params: Par
   const columns = 'number,title,state,url,author,updatedAt'
   if (operation === 'prs' || operation === 'issues') {
     validate('query', 'limit')
-    // gh quotes each positional argument. Keep separate qualifiers distinct
-    // while preserving literal phrases like label:"needs review".
-    let terms = field(query, 256).match(/(?:[^"\s]|"[^"]*")+/g)?.map(t => t.replaceAll('"', ''))
-    check(terms?.length && terms.every(Boolean), 'invalid_input')
+    const terms = searchTerms(query, !!window)
     if (window) {
       // GitHub's range includes both endpoints. Reserve the next tick's first second.
-      terms = terms.filter(term => !/^-?updated:/i.test(term))
       terms.push('updated:' + iso(window.start) + '..' + iso(window.end - 1000))
     }
-    return gh(['search', operation, '--limit', String(limit), '--sort', 'updated',
+    return gh(['search', operation, '--limit', String(window?.fetch ?? limit), '--sort', 'updated',
       '--json', columns + ',repository,commentsCount', '--', ...terms])
   }
   check(['pr', 'issue', 'diff', 'reviews', 'file', 'runs', 'run', 'logs', 'releases', 'release'].includes(operation),
@@ -163,8 +170,9 @@ export async function cliRead(ctx: Host, id: App, operation: string, params: Par
     return gh(['run', 'list', ...target, '--limit', String(limit), '--json', runFields, ...(sha ? ['--commit', sha] : [])])
   }
   if (operation === 'run') {
-    validate('repo', 'runId')
-    return gh(['run', 'view', positive(runId), ...target, '--json', runFields + ',jobs'])
+    validate('repo', 'runId', 'summary')
+    check(params.summary === undefined || typeof params.summary === 'boolean', 'invalid_input')
+    return gh(['run', 'view', positive(runId), ...target, '--json', params.summary ? runFields : runFields + ',jobs'])
   }
   if (operation === 'logs') {
     validate('repo', 'runId', 'jobId')
@@ -201,7 +209,15 @@ export async function cliWrite(ctx: Host, change: Change, id: string, signal: Ab
   } else if (change.action === 'release') {
     await invoke(ctx, 'github', ['release', 'create', change.tag, '--repo', repo, '--verify-tag', '--notes=' + change.text], signal, true)
   } else {
-    await invoke(ctx, 'github', ['api', 'repos/' + repo + '/actions/workflows/' + change.workflow + '/dispatches',
-      '--method', 'POST', '--raw-field', 'ref=' + change.ref], signal, true)
+    // Bind the follow-up to the run returned by this POST. A concurrent run
+    // on the same ref can never stand in for a missing dispatch receipt.
+    const response = await invoke(ctx, 'github', ['api', 'repos/' + repo + '/actions/workflows/' + change.workflow + '/dispatches',
+      '--method', 'POST', '--header', 'X-GitHub-Api-Version: 2026-03-10', '--raw-field', 'ref=' + change.ref], signal, true)
+    try {
+      const run = JSON.parse(response)?.workflow_run_id
+      if (Number.isSafeInteger(run) && run > 0) return run as number
+    } catch {
+      // Older endpoints can acknowledge with 204. Do not retry the write.
+    }
   }
 }

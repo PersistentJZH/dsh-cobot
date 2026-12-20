@@ -74,7 +74,11 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
   }
 
   const treeLabel = (key, params) => t('worktree.' + key, params)
-  const settled = status => ['complete', 'failed', 'stopped'].includes(status)
+  // A mixed turn may have no shareable answer ('ended'). Its Git commits
+  // are independently reviewable under exactly the same server checks.
+  const completed = status => status === 'complete' || status === 'ended'
+  const settled = status => completed(status) || status === 'failed' || status === 'stopped'
+  const branchHint = tree => treeLabel('wrongBranch', { branch: tree.branch, base: tree.baseBranch || tree.baseCommit.slice(0, 7) })
   const base = tree => [tree.baseBranch, tree.baseCommit.slice(0, 7)].filter(Boolean).join(' · ')
   const baseLabel = tree => treeLabel(tree.snapshot ? 'snapshotBase' : 'base')
 
@@ -183,7 +187,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
     const outcome = integration && settled(status) &&
       (info?.retest && !worktree.decision ? 'unknown' : integration.outcome || 'unknown')
     const pending = !!actions && !!worktree && settled(status) && !info && !worktree.cleaned
-    const code = worktree?.cleaned ? 'cleaned' : status === 'complete' && (pending ? 'checking' : info?.state)
+    const code = worktree?.cleaned ? 'cleaned' : completed(status) && (pending ? 'checking' : info?.state)
     const state = worktree?.decision ? treeLabel(worktree.decision) + (worktree.cleaned ? ' · ' + treeLabel('state.cleaned') : '')
       : code ? treeLabel('state.' + code) : known ? t(status) : status
     const name = title && workspace && title !== workspace ? workspace + ' · ' + title : title || workspace
@@ -193,13 +197,13 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       try { await ctx.uiWorkspace.openSession(sessionId) }
       catch { setFailed(true) }
     }
-    const canStop = worktree && !settled(status) && !['unsent', 'ended', 'stopping'].includes(status)
+    const canStop = worktree && !settled(status) && !['unsent', 'stopping'].includes(status)
     const report = worktree?.cleaned || ['clean', 'included', 'unavailable'].includes(info?.state)
     const canClean = actions && !worktree?.cleaned && info?.canClean && info.head
-    const ready = outcome === 'passed' && (pending || (code === 'changes' && !info.sourceDirty)) && worktree.baseBranch
+    const ready = outcome === 'passed' && code === 'changes' && !info.sourceDirty && worktree.baseBranch
     const review = ready ? treeLabel('reviewMerge', { branch: worktree.baseBranch }) : treeLabel('review')
     const mark = worktree?.decision === 'discarded' ? 'stopped' : outcome === 'failed' ? 'failed'
-      : outcome === 'unknown' || code === 'unavailable' || code === 'uncommitted' ? 'uncertain' : status
+      : outcome === 'unknown' || ['unavailable', 'uncommitted', 'wrongBranch'].includes(code) ? 'uncertain' : status
     return h('div', { ref: node, className: 'mb-project', 'data-tree': !!worktree || undefined },
       h('button', { type: 'button', 'data-memory': activity ? 'activity-project' : 'chat-project',
         'data-status': mark, title: label, 'aria-label': label, onClick: open },
@@ -209,6 +213,9 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
         icon('open', 13)),
       integration && h('small', { className: 'mb-tree-outcome' },
         treeLabel('integration', { count: integration.count }), outcome && ' · ' + treeLabel('outcome.' + outcome)),
+      ready && !worktree.decision && h('small', { className: 'mb-tree-outcome' },
+        treeLabel('reviewChecks', { branch: worktree.baseBranch })),
+      info?.state === 'wrongBranch' && h('small', { className: 'mb-tree-dirty' }, branchHint(worktree)),
       worktree && h('div', { className: 'mb-branch-line' }, h(Branch, { tree: worktree, hideBase }),
         actions && h('div', { className: 'mb-tree-actions' },
           selection && h('label', null, h('input', { type: 'checkbox', 'data-memory': 'tree-select',
@@ -241,7 +248,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
 
   const cardId = projects => 'mb-worktrees-' + projects[0].sessionId
   const progress = projects => treeLabel('progress', {
-    done: projects.filter(project => project.status === 'complete').length, count: projects.length,
+    done: projects.filter(project => completed(project.status)).length, count: projects.length,
   })
 
   function Worktrees({ projects, actions, reports, render }) {
@@ -253,7 +260,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       worktree.baseBranch === first.worktree.baseBranch && !!worktree.snapshot === !!first.worktree.snapshot)
     const eligible = projects.filter(({ sessionId, worktree, status }) => {
       const info = actions?.states.get(sessionId)
-      return actions && status === 'complete' && !worktree.decision && !worktree.cleaned && !worktree.integration &&
+      return actions && completed(status) && !worktree.decision && !worktree.cleaned && !worktree.integration &&
         !worktree.snapshot && (!info || (info.state === 'changes' && info.head))
     })
     const checking = eligible.some(p => !actions.states.get(p.sessionId))
@@ -368,7 +375,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       node.showModal()
       return () => node.close()
     }, [])
-    const merge = status === 'complete' && data?.canMerge && data.revision && !data.truncated &&
+    const merge = completed(status) && data?.canMerge && data.revision && !data.truncated &&
       (!worktree.integration || worktree.integration.outcome === 'passed')
     const op = data && confirm?.revision === data.revision && confirm?.op
     const button = (name, onClick, primary = false) => h('button', { type: 'button', disabled: busy,
@@ -386,7 +393,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       data && h(React.Fragment, null,
         data.diff && h(ReviewDiff, { text: data.diff, truncated: data.truncated }),
         data.truncated && h('small', null, treeLabel('truncated')),
-        data.reason && !data.truncated && h('small', null, treeLabel(data.reason)),
+        data.reason && !data.truncated && h('small', null, data.reason === 'wrongBranch' ? branchHint(worktree) : treeLabel(data.reason)),
         op && h('p', null, treeLabel(op + 'Hint', { branch: worktree.baseBranch || worktree.baseCommit.slice(0, 7) })),
         h('div', { className: 'mb-tree-controls' }, op ? [
           h('button', { key: 'cancel', type: 'button', onClick: () => ask(undefined) }, t('cancel')),
@@ -597,7 +604,8 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
         h('div', { className: 'mb-change-target', dir: 'ltr' }, target),
         change.preview && h('div', { className: 'mb-change-quote' }, change.preview),
         text && h('p', null, text),
-        h('small', { role: 'status' }, label(done && action === 'deploy' ? 'dispatched' : status))),
+        h('small', { role: 'status' }, done && action === 'deploy' && change.runId
+          ? t('connectors.tracking', { id: String(change.runId) }) : label(done && action === 'deploy' ? 'dispatched' : status))),
       h('div', { className: 'mb-change-actions' },
         status !== 'running' && h('button', { type: 'button', disabled, 'data-memory': 'connector-dismiss',
           onClick: () => decide('dismiss') }, label(status === 'pending' ? 'cancel' : 'dismiss')),

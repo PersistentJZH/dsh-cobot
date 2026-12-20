@@ -17,7 +17,6 @@ export type Project = {
 export type Report = {
   project: Project
   kind: 'delegated' | 'complete' | 'failed' | 'attention' | 'progress'
-  owner?: number
   resultSeq?: number
 }
 
@@ -25,7 +24,7 @@ function belongs(row: Dispatch, event: HostEvent) {
   const source = event.data.source as { kind?: string; goalId?: string } | undefined
   return event.type === 'user/message' && (row.goalId
     ? source?.kind === 'goal' && source.goalId === row.goalId
-    : !!row.messageId && event.data.id === row.messageId)
+    : source?.kind === 'bond' && !!row.messageId && event.data.id === row.messageId)
 }
 
 // A user can continue chatting in a delegated session before Bond catches up.
@@ -39,7 +38,8 @@ export function projectAnswer(memory: ProjectMemory, row: Dispatch, agent: Agent
   if (end < 0 || events[end].data.reason?.kind !== 'completed') return
   const start = events.findLastIndex((event, i) => i < index && event.type === 'turn/start')
   if (start < 0 || events.slice(start, end).some(event =>
-    event.type === 'user/message' && ['user', 'schedule'].includes(event.data.source?.kind ?? ''))) return
+    event.type === 'user/message' && (event.data.source?.principal !== undefined ||
+      (!belongs(row, event) && ['user', 'schedule', 'bond', 'goal'].includes(event.data.source?.kind ?? ''))))) return
   const turn = events.slice(index + 1, end)
   const last = turn.findLast(event => ['assistant/message', 'tool/call', 'tool/result'].includes(event.type))
   if (last?.type !== 'assistant/message' || memory.hidden(row.sessionId, last.seq, row.path)) return
@@ -129,14 +129,31 @@ export function taskReport(row: Handoff, project: Project, delegated: boolean,
   if (delegated) return message(zh
     ? `已交给 ${name} 工作区处理，完成后我会在这里告诉你。`
     : `I sent this to the ${name} workspace. I’ll let you know here when it finishes.`,
-    'delegated', { owner: row.owner })
+    'delegated')
   switch (row.status) {
-    case 'complete':
+    case 'complete': {
+      if (reason === 'worktree_branch_changed' && project.worktree)
+        return message(zh
+          ? `「${title}」偏离了指定的任务分支。请保存改动，核对并将需要的提交带回 ${project.worktree.branch}，然后刷新工作树。`
+          : `“${title}” left its assigned branch. Save local edits, review and bring the intended commits back to ${project.worktree.branch}, then refresh the worktree.`,
+        'attention', { project: { ...project, status: 'ended' } })
+      const integration = project.worktree?.integration
+      if (integration && integration.outcome !== 'passed') {
+        const failed = integration.outcome === 'failed'
+        const heading = failed
+          ? zh ? `「${title}」集成测试失败。请查看失败原因，修复后重新测试。`
+            : `Integration tests failed for “${title}”. Review the failure, fix it and test again.`
+          : zh ? `「${title}」尚未确认集成测试通过。请在任务会话中核对并重新测试。`
+            : `Integration tests for “${title}” are unverified. Review the task conversation and test again.`
+        return message(heading + (answer ? '\n\n' + answer.text : ''), failed ? 'failed' : 'attention',
+          answer && { resultSeq: answer.seq })
+      }
       if (answer) return message(resultPrefix(project, zh) + answer.text,
         'complete', { resultSeq: answer.seq })
       return message(zh ? `「${title}」执行已结束，暂时没有可核实的结果。请打开任务会话查看。`
         : `“${title}” ended without a verifiable result. Open the task conversation to review it.`,
         'attention', { project: { ...project, status: 'ended' } })
+    }
     case 'failed':
       if (reason === 'aborted') return message(zh ? `「${title}」中途停止了。请先检查已有改动，再决定是否重试。`
         : `“${title}” was interrupted. Check for partial changes before retrying.`, 'failed')

@@ -83,7 +83,7 @@ test('one follow-up combines actual connector attempts and a flushed notice with
   writeFileSync(join(dir, 'gh'), `#!/bin/sh
 case "$1" in
   api) echo 101;;
-  search) echo '["PRIVATE"]';;
+  search) echo '[{"title":"PRIVATE"}]';;
   run) printf '%13000s' 'PRIVATE';;
   *) exit 1;;
 esac

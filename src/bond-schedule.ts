@@ -53,7 +53,7 @@ export const heartbeat = {
 }
 const defaults = new Set([...previousPrompts, heartbeat.zh.prompt, heartbeat.en.prompt])
 const backgroundInputs = new Set([
-  contextKind, 'runtime-context', 'compact-checkpoint', 'bond-withdrawn', 'bond-revoked', 'ptc-mode',
+  contextKind, 'bond-discovery', 'runtime-context', 'compact-checkpoint', 'bond-withdrawn', 'bond-revoked', 'ptc-mode',
 ])
 const defaultInterval = 3600
 export const eventTag = '[Bond event]'
@@ -157,7 +157,7 @@ function quietHeartbeatRanges(turn: HostEvent[], nodes: readonly number[]) {
     } else if (type === 'tool/result') {
       const id = data.message?.toolCallId
       if (!id || id !== data.message?.source?.callId || !pending.delete(id)) return
-    } else if (type !== 'user/message' || data.source?.kind !== 'schedule') {
+    } else if (type !== 'user/message' || !['schedule', 'bond-discovery'].includes(data.source?.kind ?? '')) {
       if (surfaceOp) {
         if (pending.size) return
         group = undefined
@@ -394,6 +394,14 @@ export class BondSchedules {
       return (entry?.type === 'briefing' || (entry?.type === 'heartbeat' && this.connected())) &&
         !entry.paused && this.valid(entry)
     }) && this.ledger.origins(this.root, event.seq, event.seq).every(this.allowed)
+  }
+
+  // Before DSH appends the receipt, use only admitted, verified envelopes.
+  admittedRoutine(messages: Message[]) {
+    if (!this.connected() || messages.some(m => m.source?.principal !== undefined || m.source?.kind === 'user')) return
+    const deliveries = messages.map(m => this.delivery(m))
+    if (deliveries.some(d => d?.ticks.length) &&
+      deliveries.every(d => !d || d.briefings.every(id => d.ticks.includes(id)))) return this.interval
   }
 
   // The receipt survives settlement of a reminder batched with a tick.

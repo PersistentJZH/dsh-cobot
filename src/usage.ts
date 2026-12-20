@@ -251,11 +251,11 @@ const lastRequest = new WeakMap<Session, { group: Group; turn: Turn }>()
 
 // The connector may finish before the stream observer's finally block. Credit
 // the most recent request in the same host turn without adding another call.
-export function recordConnector(memory: ProjectMemory, agent: Agent, turnSeq: number) {
+export function recordConnector(memory: ProjectMemory, agent: Agent, turnSeq: number, count = 1) {
   try {
     const last = lastRequest.get(agent.session)
     if (!last || last.turn.turn !== String(turnSeq) || !memory.writable(agent.session)) return
-    installed.get(memory)?.save(last.group, {}, last.turn, 1)
+    installed.get(memory)?.save(last.group, {}, last.turn, count)
   } catch {
     // Usage metadata must never affect the outcome of a read.
   }

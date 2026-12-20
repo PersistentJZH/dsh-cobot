@@ -210,11 +210,17 @@ export class History {
       throw error
     }
     if (!result?.session || result.session.id !== id || !this.memory.permits(id)) return
+    // readSession returns the complete, validated log, including its inherited
+    // prefix. DSH folds it once and uses seq/eventAt on later policy checks.
+    const events: HostEvent[] = result.events
     return {
       id,
       header: result.session,
       inheritedEventCount: result.inheritedEventCount ?? 0,
-      snapshotEvents: () => result.events,
+      seq: events.length,
+      eventAt: seq => events[seq],
+      snapshotEvents: (from = 0, to = events.length) =>
+        from === 0 && to === events.length ? events : events.slice(from, to),
     }
   }
 
@@ -239,7 +245,7 @@ export class History {
     return { source, route }
   }
 
-  private segment(session: Session, events: HostEvent[], cwd?: string): Segment | undefined {
+  private segment(session: Session, events: HostEvent[], cwd?: string, historical = false): Segment | undefined {
     const m = this.memory,
       id = session.id,
       first = events[0],
@@ -272,7 +278,7 @@ export class History {
     if (location && inside(m.state.directory, location)) return
     const project = location && m.project(location)
     if (!project && (!bond || workspace)) return
-    if (workspace && !bond && cwd && !(m.bond?.location?.(id, workspace, cwd) ?? cwd === workspace)) return
+    if (workspace && !bond && (!cwd || !(m.bond?.location?.(id, workspace, cwd, historical) ?? cwd === workspace))) return
     const schedule = inputs.some((e) => e.data.source?.kind === 'schedule')
     const delegated = inputs.some((e) => ['bond', 'goal'].includes(e.data.source?.kind ?? ''))
     const direct = inputs.some(human)
@@ -318,7 +324,7 @@ export class History {
     if (session.id !== source.sessionId || createdAt !== session.header.createdAt) return false
     if (!this.authorized(segment, duringCleanup)) return false
     const turn = slice(events, source)
-    const current = this.segment(session, turn, this.cwd(session, events, source.start))
+    const current = this.segment(session, turn, this.cwd(session, events, source.start), true)
     if (
       !current ||
       current.scope !== scope ||
@@ -455,7 +461,7 @@ export class History {
         start = -1
         const known = sources.find((r) => r.start <= range.start && r.end >= range.end)
         if (!known) continue
-        const segment = this.segment(session, slice(events, range), this.cwd(session, events, range.start))
+        const segment = this.segment(session, slice(events, range), this.cwd(session, events, range.start), true)
         if (segment && segment.source.project === known.project && segment.source.taskId === known.taskId)
           this.record(segment, true)
       }

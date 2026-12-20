@@ -94,7 +94,7 @@ export interface Session {
   id: string
   header: { cwd?: string; createdAt: number; origin?: string; parentSession?: string }
   inheritedEventCount: number
-  snapshotEvents(): HostEvent[]
+  snapshotEvents(from?: number, toExclusive?: number): HostEvent[]
 }
 export interface Agent {
   ctx?: {

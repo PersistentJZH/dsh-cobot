@@ -3,12 +3,14 @@ import { mkdirSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { Ledger } from '../src/bond-ledger.ts'
+import { searchScope } from '../src/bond-discovery.ts'
 import { projects, type Live } from '../src/bond-projects.ts'
 import { BondSchedules, quiet, heartbeat } from '../src/bond-schedule.ts'
 import { integrationReport } from '../src/bond-worktrees.ts'
 import { conversation, registerBond } from '../src/bond.ts'
 import { digest } from '../src/domain.ts'
 import { PetAssistant } from '../src/pet-assistant.ts'
+import { petFrame } from '../src/desktop-pet.ts'
 import { projectAnswer, reportView, taskReport } from '../src/bond-reports.ts'
 import { passages, sourceRef } from '../src/conversation-search.ts'
 import type { Agent, HostEvent, Message, Session } from '../src/host.ts'
@@ -640,7 +642,11 @@ case "$1" in
 esac
 `, { mode: 0o700 })
     const grant = { origin: 'connector:1', identity: digest('github.com/101') }
-    const since = () => state.get('bondConnectors', {}).github.since
+    const since = (operation = 'prs') => {
+      const github = state.get('bondConnectors', {}).github
+      const { scope } = searchScope(operation, { query: 'involves:@me' })
+      return github.scans?.[scope]?.since ?? github.since
+    }
     state.set('bondConnectors', { github: grant })
     const bond = registerBond(memory.ctx, memory)
     t.after(() => bond.close())
@@ -674,19 +680,19 @@ esac
     assert.equal((await read('issues')).error, 'connector_read_failed')
     assert.equal((await read()).text, '[]')
     end()
-    assert.equal(since(), at, 'the other query succeeding must not hide a failed first check')
+    assert.equal(since('issues'), at, 'the other query succeeding must not hide a failed first check')
     await begin(10)
     assert.equal((await read()).text, '[]')
     end('cancelled')
-    assert.equal(since(), at)
+    assert.equal(since(), at + 5 * hour)
     await begin(15)
     assert.equal((await read()).text, '[]')
     emit(user)
     end()
-    assert.equal(since(), at)
+    assert.equal(since(), at + 5 * hour)
     await begin(20)
     assert.equal((await read()).text, '[]')
-    assert.match(readFileSync(gh + '.args', 'utf8'), /updated:2026-12-31T23:00:00Z\.\.2027-01-01T18:59:59Z/)
+    assert.match(readFileSync(gh + '.args', 'utf8'), /updated:2027-01-01T04:00:00Z\.\.2027-01-01T18:59:59Z/)
     end()
     assert.equal(since(), at + 20 * hour, 'a successful empty search counts, without any notification')
     await begin(25)
@@ -1752,6 +1758,8 @@ test('worktree assignments show the original Goal brief until Bond sends a conti
   const change = (operation: string) => ({ type: 'goal/change', seq: events.length,
     data: { kind: 'goal/change', version: 1, operation, goal: { ...goal } } })
   const objective = goal.objective
+  assert.ok(objective.indexOf(JSON.stringify(sessionId)) > objective.indexOf('Fix the preview'))
+  assert.match(objective, /Do not create, switch or rename branches/)
   events.push(change('create'))
   Object.assign(goal, { revision: 2, objective: 'Later owner edit' })
   events.push(change('edit'))
@@ -1771,6 +1779,63 @@ test('worktree assignments show the original Goal brief until Bond sends a conti
     id: 'followup', source, content: [{ type: 'text', text }],
   } })
   assert.equal(await p.assignment(sessionId), 'Add a regression test')
+})
+
+test('conflicting checkout instructions can be corrected with the same key before spending any budget', async t => {
+  const { state, memory, tools, root, ledger, binding, task } = isolatedProject(t)
+  installSessionStore(state, memory)
+  const bond = registerBond(memory.ctx, memory)
+  t.after(() => bond.close())
+  const tool = tools.flatMap(provider => provider.getAll(root)).find(t => t.name === 'bond_task')
+  const dispatch = async brief => JSON.parse(await tool.execute({
+    action: 'delegate', taskId: task.id, workspace: 'A', key: 'mail', worktree: true, goal: true, rounds: 1, brief,
+  }, { agent: root }))
+  for (const brief of [
+    '在 signup-api 用独立 Git 工作树完成本项，工作分支名用 `feat/signup`，从当前 HEAD 新建。',
+    'git switch -c feat/signup', 'git checkout -b feat/mail', 'git worktree add ../other',
+    'Create a new branch feat/mail and implement confirmation.',
+  ]) {
+    const rejected = await dispatch(brief)
+    assert.equal(rejected.error, 'worktree_branch_managed')
+    assert.match(rejected.hint, /retry with the same key/)
+  }
+  assert.equal(ledger.task(task.id).remaining, 3)
+  assert.equal(binding.size, 0)
+  const sent = await dispatch('请在当前分支实现邮箱验证，不要另建分支，不要创建分支 feat/mail，不要 git switch -c feat/mail。' +
+    'Do not create a branch feat/mail.')
+  assert.ok(sent.sessionId)
+  assert.equal(binding.size, 1)
+  assert.equal(ledger.task(task.id).remaining, 2)
+})
+
+test('a delegated checkout blocks direct branch switches and reports branch drift without claiming success', async t => {
+  const { memory, state, listeners, agents, goals, delegate } = isolatedProject(t)
+  installSessionStore(state, memory)
+  memory.ctx.get('agentPresets').presetForSession = session => session.id === 'root' ? 'memory-bond' : 'project'
+  const bond = registerBond(memory.ctx, memory)
+  t.after(() => bond.close())
+  const { sessionId } = await delegate('Write CSV')
+  const agent = agents.get(sessionId)!
+  const goal = goals.get(sessionId)
+  const events = agent.session.snapshotEvents()
+  events.push(start, { type: 'user/message', seq: 2, data: { source: { kind: 'goal', goalId: goal.id } } })
+  const guard = command => listeners.get('guard')({ agent, name: 'bash', arguments: { command } })
+  for (const command of ['git switch -c feat/csv && git status', 'git status && git checkout -b csv', 'git worktree add ../csv'])
+    assert.match(guard(command), /DSH already assigned/)
+  for (const command of ['git status && git commit -m csv', 'git checkout -- file', 'git branch --show-current'])
+    assert.equal(guard(command), undefined)
+  // The checkout could still be changed outside the worker's tools.
+  memory.projects.checkoutBase = () => ({ baseBranch: 'feat/csv', baseCommit: 'b'.repeat(40) })
+  goal.phase = 'complete'
+  events.push({ type: 'assistant/message', seq: 3, data: { message: { content: [{ type: 'text', text: 'Claimed success.' }] } } },
+    { type: 'turn/end', seq: 4, data: { reason: { kind: 'completed' } } })
+  await bond.changed()
+  const view = await bond.call({ op: 'view' }, new AbortController().signal)
+  assert.equal(view.messages.at(-1).kind, 'attention')
+  assert.ok(view.messages.at(-1).text.includes(sessionId))
+  assert.doesNotMatch(JSON.stringify(view), /Claimed success/)
+  events.push({ ...start, seq: 5 }, { ...user, seq: 6 })
+  assert.equal(guard('git switch feat/csv'), undefined, 'later owner turns remain independent')
 })
 
 test('parallel checkouts pin the first base, deduplicate, and stop or set aside only the chosen assignment', async t => {
@@ -2526,7 +2591,32 @@ test('completed reports keep the answer visible and only fold clearly labelled, 
   ]) assert.deepEqual(view(answer), { summary: answer })
 })
 
-test('a receipt releases its turn even when the next page begins with redundant assistant text', t => {
+test('an ordinary receipt leaves later assignment errors visible, across pages and during streaming', async t => {
+  const { state, memory, root, tools, log, frame, delta, view, config } = streamingChat(t)
+  installSessionStore(state, memory)
+  log.push({ ...start, seq: 0 }, { ...user, seq: 1 })
+  const tool = tools.flatMap(provider => provider.getAll(root)).find(t => t.name === 'bond_task')
+  const run = async args => JSON.parse(await tool.execute(args, { agent: root }))
+  const { id } = await run({ action: 'start', key: 'signup' })
+  const send = (workspace, worktree) => run({ action: 'delegate', taskId: id, workspace, key: workspace,
+    goal: true, rounds: 1, brief: 'Signup', worktree })
+  assert.ok((await send('B', false)).sessionId)
+  const first = await view()
+  assert.equal(first.messages.at(-1).kind, 'delegated')
+  assert.equal((await send('A', true)).error, 'worktree_unavailable')
+  const text = 'Backend worktree unavailable. Check DSH support.'
+  frame('start', 'one')
+  delta(text)
+  assert.equal((await view()).draft.text, text)
+  const seq = log.length
+  log.push({ type: 'assistant/message', seq, data: { message: { content: [{ type: 'text', text }] } } })
+  assert.deepEqual(conversation(root.session, () => true, seq).map(m => m.text), [text])
+  assert.equal((await view({ cursor: first.cursor })).messages.at(-1).text, text)
+  config.workspaces = ['B']
+  assert.ok(!(await view()).messages.some(m => m.text === text), 'revocation still masks the explanation')
+})
+
+test('a legacy receipt releases its turn even when the next page begins with redundant assistant text', t => {
   const { root, log } = fixture(t)
   const text = (seq, body) => ({ type: 'assistant/message', seq, data: { message: { content: [{ type: 'text', text: body }] } } })
   log.push({ ...start, seq: 0 }, { ...user, seq: 1 },
@@ -2548,6 +2638,82 @@ function installSessionStore(state: State, memory: ProjectMemory) {
   memory.ctx.get = name => name === 'profileContext' ? { installAnchor: join(state.directory, 'index.js') } : get(name)
   return get
 }
+
+test('a mixed assignment keeps its Git identity while excluding the owner steer and answer from Bond', async t => {
+  const { state, memory, p, task, root, ledger, workspaces, controls, agents, binding, base } = isolatedProject(t)
+  installSessionStore(state, memory)
+  const { row } = ledger.reserve(task.id, 'A', workspaces[0].path, 'csv', 1)
+  const { sessionId } = row
+  await controls.create({ workspaceId: 'A', sessionId })
+  const path = tempDirectory('checkout-')
+  binding.set(sessionId, path)
+  ledger.saveWorktree(row, { ...base, path, branch: 'dsh-csv' })
+  memory.projects.checkoutBase = () => ({ ...base, baseBranch: 'dsh-csv' })
+  ledger.delivered(row, 'message', 'dispatch', { owner: user.seq, language: 'zh' })
+  const events = agents.get(sessionId)!.session.snapshotEvents()
+  events.push({ type: 'workspace-root/change', seq: 0, data: { cwd: path } }, start,
+    { type: 'user/message', seq: 2, data: { id: 'dispatch', source: { kind: 'bond' } } },
+    { type: 'user/message', seq: 3, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '私人追加要求' }] } },
+    { type: 'assistant/message', seq: 4, data: { message: { content: [{ type: 'text', text: '私人会话结果' }] } } },
+    { type: 'turn/end', seq: 5, data: { reason: { kind: 'completed' } } })
+  const bond = registerBond(memory.ctx, memory)
+  t.after(() => bond.close())
+  await bond.changed()
+  const view = await bond.call({ op: 'view' }, new AbortController().signal)
+  const status = await p.manage(root, { action: 'status', taskId: task.id, sessionId }, () => true)
+  assert.equal(status.status, 'complete')
+  assert.deepEqual(status.evidence, [])
+  assert.equal(view.tasks[0].projects[0].status, 'ended')
+  assert.equal(view.tasks[0].projects[0].worktree.branch, 'dsh-csv')
+  assert.equal(view.messages.at(-1).kind, 'attention')
+  assert.doesNotMatch(JSON.stringify([view, status, await bond.petView(new AbortController().signal)]), /私人/)
+})
+
+test('the integration verdict controls notification, pet, owner status and activity independently of turn completion', async t => {
+  const head = 'b'.repeat(40)
+  for (const [marker, outcome, status, kind, action, activity] of [
+    ['BOND_TEST failed', 'failed', 'failed', 'failed', 'error', 'failed'],
+    ['BOND_TEST unknown', 'unknown', 'ended', 'attention', undefined, 'partial'],
+    ['Missing result marker', 'unknown', 'ended', 'attention', undefined, 'partial'],
+    ['BOND_TEST passed ' + 'c'.repeat(40), 'unknown', 'ended', 'attention', undefined, 'partial'],
+    ['BOND_TEST passed ' + head, 'passed', 'complete', 'complete', 'success', 'complete'],
+  ]) await t.test(marker, async t => {
+    const { state, memory, ledger, delegate, goals, agents, p } = isolatedProject(t)
+    installSessionStore(state, memory)
+    const { sessionId } = await delegate('Verify signup')
+    const row = ledger.find(sessionId)!
+    ledger.saveWorktree(row, { ...ledger.worktree(sessionId)!, integration: { inputs: [
+      { sessionId: 'mail', head: 'a'.repeat(40) }, { sessionId: 'csv', head: 'd'.repeat(40) },
+    ] } })
+    memory.projects.checkoutBase = () => ({ baseBranch: sessionId, baseCommit: head })
+    const entries = []
+    memory.activity = { record: fn => entries.push(fn()) }
+    const bond = registerBond(memory.ctx, memory)
+    t.after(() => bond.close())
+    await bond.changed()
+    const before = bond.status()
+    const goal = goals.get(sessionId)
+    goal.phase = 'complete'
+    agents.get(sessionId)!.session.snapshotEvents().push(start,
+      { type: 'user/message', seq: 2, data: { source: { kind: 'goal', goalId: goal.id } } },
+      { type: 'assistant/message', seq: 3, data: { message: { content: [{ type: 'text', text: marker + '\nChecked CSV.' }] } } },
+      { type: 'turn/end', seq: 4, data: { reason: { kind: 'completed' } } })
+    await bond.changed()
+    const frame = petFrame(before, bond.status(), {})
+    assert.equal(ledger.find(sessionId)?.status, 'complete')
+    assert.equal(ledger.worktree(sessionId)?.integration?.outcome, outcome)
+    assert.equal(p.tasks(true)[0].projects[0].status, status)
+    assert.equal(frame?.kind, kind)
+    assert.equal(frame?.action, action)
+    const pet = await new PetAssistant(bond).view(new AbortController().signal)
+    assert.equal(pet.tasks[0].status, status)
+    assert.match(pet.messages.at(-1).text, /Checked CSV/)
+    assert.equal(entries.at(-1).report, kind)
+    assert.equal(entries.at(-1).status, activity)
+    memory.hidden = () => true
+    assert.doesNotMatch(JSON.stringify(await bond.petView(new AbortController().signal)), /Checked CSV/)
+  })
+})
 
 test('an idle tick skips only the same open approval after a durable report and event delivery', async t => {
   const { state, memory, root, ledger, config, log, controls, workspaces, agents, p, listeners, scheduler } = fixture(t)
@@ -2947,4 +3113,79 @@ test('forgetting a source turn invalidates a write preview, including its ID and
   state.set('contextRetired:' + root.id, 1)
   assert.deepEqual((await run('list')).changes, [])
   await assert.rejects(call({ op: 'connectorDecision', action: 'approve', id: next.id }), /access_changed/)
+})
+
+test('a shared tick preserves local work until the first external read, and carries its origin across a steer',
+  { skip: process.platform === 'win32' }, async t => {
+    const { state, memory, root, log, scheduler, schedule, listeners, ledger, tools, config, api } = fixture(t)
+    installSessionStore(state, memory)
+    const sdk = join(state.directory, 'node_modules', '@deepseek-ai', 'dsh-llm')
+    mkdirSync(sdk)
+    writeFileSync(join(sdk, 'index.js'), 'exports.createUserMessage = m => m')
+    const saved = process.env
+    process.env = { ...saved, PATH: state.directory }
+    t.after(() => { process.env = saved })
+    writeFileSync(join(state.directory, 'gh'), `#!/bin/sh
+case "$1" in
+  api) echo 101;;
+  search) echo '[{"number":27,"title":"Private update"}]';;
+  *) exit 1;;
+esac
+`, { mode: 0o700 })
+    const origin = 'connector:123'
+    state.set('bondConnectors', { github: { origin, identity: digest('github.com/101') } })
+    const bond = registerBond(memory.ctx, memory)
+    t.after(() => bond.close())
+    await scheduler().reconcile()
+    ledger.start('user', user.seq, 'local-plan', 3)
+    const emit = event => {
+      const record = { ...event, seq: log.length }
+      log.push(record)
+      listeners.get('session/event')(root.session, record)
+    }
+    const messages = [scheduled.data]
+    const step = () => listeners.get('agent/pre-step')({ agent: root, messages, step: 1 },
+      () => ({ kind: 'enter', messages }))
+    const guard = () => listeners.get('guard')({ agent: root, name: 'bond_task', arguments: { action: 'delegate' } })
+    emit(start)
+    const result = await step()
+    assert.equal(result.kind, 'enter')
+    assert.doesNotMatch(JSON.stringify(result), /Private update/)
+    assert.match(JSON.stringify(result), /bond_connector list/)
+    for (const data of result.messages) emit({ type: 'user/message', data })
+    assert.equal(guard(), undefined)
+    const tool = tools.flatMap(provider => provider.getAll(root)).find(t => t.name === 'bond_connector')
+    const read = JSON.parse(await tool.execute({ operation: 'list' }, { agent: root }))
+    assert.match(read.checks, /Private update/)
+    assert.equal(guard(), 'Read-only briefing.')
+    emit(user)
+    assert.deepEqual(ledger.origins(root.id, log.length - 1, log.length - 1), [origin])
+    emit({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    assert.equal(state.get('bondConnectors', {}).github.scans, undefined)
+
+    // Recheck schedule ownership after asynchronous CLI reads, before exposing anything.
+    config.dailyBudget = 2
+    const original = api.view
+    let views = 0
+    api.view = args => {
+      if (++views === 2) schedule.get('1').status = 'paused'
+      return original(args)
+    }
+    emit(start)
+    assert.deepEqual(await step(), { kind: 'reject' })
+  })
+
+test('Team mode needs a direct user assignment and an available host before reserving a session', async t => {
+  const { p, root, log, ledger } = fixture(t)
+  log.push(start, user)
+  const task = ledger.start('user', user.seq, 'team', 3)
+  const assign = (team: unknown) => p.manage(root, {
+    action: 'delegate', taskId: task.id, workspace: 'A', key: 'team', brief: 'Implement and test', team,
+  }, () => true)
+  await assert.rejects(assign('true'), /invalid_input/)
+  await assert.rejects(assign(true), /team_unavailable/)
+  log.push({ ...start, seq: 3 }, { ...scheduled, seq: 4 })
+  await assert.rejects(assign(true), /direct_request_required/)
+  assert.equal(ledger.task(task.id).remaining, 3)
+  assert.deepEqual(ledger.projects(task.id), [])
 })

@@ -72,6 +72,8 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
       const problems = reads.filter(r => r.status !== 'ok')
       if (report) outcome = l('report.' + report)
       else if (problems.length === 1) outcome = appName(problems[0].app) + ' · ' + l('read.' + problems[0].status)
+      else if (status === 'complete' && !notified && kind === 'followup' && !reads.length) outcome = l('notChecked')
+      else if (status === 'complete' && !notified && reads.length && reads.every(r => r.empty)) outcome = l('read.empty')
       else if (status === 'complete' && notified != null) outcome = l(notified ? 'sent' : 'quiet')
     }
     return { ...row, type, action, outcome, reads }
@@ -115,11 +117,11 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
     const input = metrics.filter(k => item[k] > 0 || (k === 'adopted' && item.candidates && item[k] === 0))
       .map(k => count(k, item[k]))
     if (kind === 'organize' && status === 'partial' && item.changed) input.push(l('updated'))
-    const external = reads.map(({ app, operation, at, from, to, status }, index) => {
+    const external = reads.map(({ app, operation, at, from, to, status, empty }, index) => {
       const label = Object.hasOwn(categories, operation) ? l('op.' + operation) : l('read')
       const window = from != null && to != null ? dates.period(from, to) : ''
       return step(index, at, t('connectors.' + app) + ' · ' + label,
-        [l('read.' + status), window].filter(Boolean).join(' · '), status !== 'ok')
+        [l('read.' + (empty && status === 'ok' ? 'empty' : status)), window].filter(Boolean).join(' · '), status !== 'ok')
     })
     const delivery = notified == null ? '' : l(notified ? 'sent' : 'quiet')
     const note = reads.length ? 'external' : kind === 'clean' ? 'erasure' : memory ? 'privacy' : 'chatNote'

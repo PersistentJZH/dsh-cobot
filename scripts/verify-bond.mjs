@@ -44,7 +44,7 @@ try {
     writeFileSync(join(dir, 'lark-cli'), `#!/usr/bin/env node
 const args = process.argv.slice(2)
 if (args[0] === 'auth') console.log('{"appId":"fixture","identities":{"user":{"available":true,"verified":true,"openId":"ou_1"}}}')
-else if (args[0] === 'im') console.log(JSON.stringify({ name: 'FEISHU-CANARY', args }))
+else if (args[0] === 'im') console.log(JSON.stringify({ name: 'FEISHU-CANARY', items: [], args }))
 else process.exit(1)
 `, { mode: 0o700 })
     writeFileSync(join(dir, 'gh'), `#!/usr/bin/env node
@@ -52,7 +52,12 @@ const args = process.argv.slice(2)
 if (args[0] === 'api' && args[1] === 'user') console.log(101)
 else if (args[0] === 'api' && args[1].startsWith('repos/fixture/bond/pulls/6/files?'))
   console.log(JSON.stringify([{ name: 'GH-PATCH', args }]))
-else if (args[0] === 'search') console.log(JSON.stringify([{ name: 'GH-CANARY', args }]))
+else if (args[0] === 'search') console.log(JSON.stringify([{ name: 'GH-CANARY', number: 27, title: 'Feedback on export', args }]))
+else if (args[0] === 'api' && args[1] === 'repos/fixture/bond/actions/workflows/deploy.yml/dispatches') {
+  require('node:fs').appendFileSync(__filename + '.writes', JSON.stringify(args) + '\\n')
+  console.log(JSON.stringify({ workflow_run_id: 731 }))
+} else if (args[0] === 'run' && args[1] === 'view' && args[2] === '731' && args[4] === 'fixture/bond')
+  console.log(JSON.stringify({ databaseId: 731, status: 'completed', conclusion: 'success' }))
 else if (args[0] === 'issue' && args[1] === 'close')
   require('node:fs').appendFileSync(__filename + '.writes', JSON.stringify(args) + '\\n')
 else process.exit(1)
@@ -105,8 +110,8 @@ else process.exit(1)
   const result = readFileSync(marker, 'utf8')
   if (result !== 'ok') throw Error(result)
   console.log(
-    worktrees ? '✓ DSH worktrees, isolated writes, follow-up, review, integration, local merge, snapshot, cleanup and revocation' :
-    connectors ? '✓ Incremental Bond follow-ups, chat and details, prior findings, single notification, confirmed writes and revocation' :
+    worktrees ? '✓ DSH Team board, managed branches, worktrees, isolated writes, follow-up, review, integration, local merge, snapshot, cleanup and revocation' :
+    connectors ? '✓ Automatic discovery, query checkpoints, chat, confirmed writes, exact workflow receipts and revocation' :
     compression ? '✓ Bond ' + compression + ' pressure, retained history, evidence lookup and overflow recovery' :
     context ? '✓ Bond long session with real DSH compaction, erasure in both orders and tool reference recovery' : ptc
       ? '✓ Bond native tools work in a PTC deployment with run_code unavailable'

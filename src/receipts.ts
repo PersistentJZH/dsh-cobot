@@ -1,6 +1,7 @@
 import { human, ref, type Segment } from './conversation-search.ts'
 import { overlaps, type Entry, type Range } from './files.ts'
 import { messageText, type Agent, type HostEvent, type Message, type Session } from './host.ts'
+import { unmarkedSummary } from './material.ts'
 import { noteBody } from './memory-tools.ts'
 import { redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
@@ -344,21 +345,15 @@ export async function receipts(memory: ProjectMemory, agent: Agent, sequences: n
         const read = name === 'memory_read'
         const entry = view.entries.get(path)
         const key = scopeId + '/' + path
-        if (
-          path === 'SUMMARY.md'
-            ? !read
-            : !entry ||
-              entry.kind === 'candidate' ||
-              !memory.sourceAllowed(entry.source) ||
-              view.ranges.some((r) => overlaps(r, entry.source))
-        )
-          continue
-        const text = redact(entry ? entry.body : view.summary)
+        if (path !== 'SUMMARY.md' && (!entry || entry.kind === 'candidate' ||
+          !memory.sourceAllowed(entry.source) || view.ranges.some(r => overlaps(r, entry.source)))) continue
+        const text = redact(entry ? entry.body : unmarkedSummary(view.summary))
         const part = read ? record.content : record.excerpt
         if (typeof part !== 'string' || !part.trim() || !text.includes(part)) continue
         // A read can refine a search hit but never replace a confirmed save.
         if (items.get(key)?.action) continue
-        if (read ? args.path !== path : record.time !== entry?.source.time || items.has(key)) continue
+        if (read ? args.path !== path : items.has(key) ||
+          record.time !== (entry?.source.time ?? memory.files.updatedAt(scopeId))) continue
         items.set(key, {
           ...target,
           read,

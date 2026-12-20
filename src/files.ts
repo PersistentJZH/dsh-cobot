@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { lstatSync, readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { digest } from './domain.ts'
+import { unmarkedSummary } from './material.ts'
 import { bounded, redact } from './redact.ts'
 import { directory, readText, writeText, type State } from './state.ts'
 
@@ -18,6 +19,10 @@ export type Decision = [path: string, statement: string | null]
 export type Kind = 'session' | 'note' | 'candidate'
 export type Archive = 'heartbeat' | 'history'
 type Sources = Record<string, Source>
+type SearchHit = { path: string; time: number; excerpt: string } & (
+  | { kind: 'summary'; sources: Source[] }
+  | { kind: Kind; source: Source }
+)
 export type Entry = {
   path: string
   kind: Kind
@@ -842,9 +847,12 @@ export class Files {
       const ledger = ledgerAt(dir)
       if (ledger.pending) throw Error('cleanup_pending')
       const needle = query.toLowerCase()
+      const excerpt = (text: string, index: number) =>
+        text.slice(Math.max(0, index - 160), index + Math.max(400, query.length))
+      const inherited = this.inherited(scope, ledger)
       let cached = this.cache.get(scope)
       if (cached && (performance.now() - cached.scanned > 1000 ||
-          cached.stamp !== stamp(dir, ledger, this.inherited(scope, ledger)))) cached = undefined
+          cached.stamp !== stamp(dir, ledger, inherited))) cached = undefined
       for (let attempt = 0; attempt < 2; attempt++) {
         if (!cached) {
           this.scan(scope, false, false, allowed)
@@ -852,7 +860,7 @@ export class Files {
         }
         cached.lookup ??= [...cached.files].filter(([, e]) => e.kind !== 'candidate' && e.archived !== 'heartbeat')
           .sort(([, a], [, b]) => b.source.time - a.source.time || b.source.start - a.source.start)
-        const matches = []
+        const matches: SearchHit[] = []
         let skip = offset
         for (const [path, entry] of cached.lookup) {
           const index = (entry.searchable ??= redact(entry.body).toLowerCase()).indexOf(needle)
@@ -862,12 +870,24 @@ export class Files {
             break
           }
           if (skip-- > 0) continue
-          const text = redact(entry.body)
-          const excerpt = text.slice(Math.max(0, index - 160), index + Math.max(400, query.length))
-          matches.push({ path, kind: entry.kind, source: entry.source, excerpt })
+          matches.push({ path, kind: entry.kind, source: entry.source, time: entry.source.time,
+            excerpt: excerpt(redact(entry.body), index) })
           if (matches.length > 12) break
         }
-        if (cached) return matches
+        if (!cached) continue
+        // Prefer individual evidence with precise source references. A literal
+        // search also covers independently edited text in the current summary.
+        if (needle && skip <= 0 && matches.length <= 12 && cached.sources &&
+          this.visible(scope, cached.sources, allowed, inherited)) {
+          const file = join(dir, summaryFile)
+          const text = redact(unmarkedSummary(readText(file) ?? ''))
+          const index = text.toLowerCase().indexOf(needle)
+          if (index >= 0) matches.push({
+            path: summaryFile, kind: 'summary', time: lstatSync(file).mtimeMs,
+            excerpt: excerpt(text, index), sources: Object.values(cached.sources),
+          })
+        }
+        return matches
       }
       throw Error('stale_view')
     })

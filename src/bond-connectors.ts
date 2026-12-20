@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto'
+import type { Deployment } from './bond-followup.ts'
 import type { ActivityRead } from './activity.ts'
 import { changeFor, replyPreview, type Change } from './bond-writes.ts'
 import { cliRead, cliStatus, cliWrite } from './bond-cli.ts'
+import { outputLimit, readBatch, searchPage, searchScope, type Cursor } from './bond-discovery.ts'
+import { documentNode } from './bond-feishu.ts'
 import { check, field } from './bond-ledger.ts'
 import type { Args } from './bond-schedule.ts'
 import type { Host } from './host.ts'
-import { redact } from './redact.ts'
+import { redactJson } from './redact.ts'
 import type { State } from './state.ts'
 
 const apps = [
@@ -13,13 +16,30 @@ const apps = [
   { id: 'github', source: 'cli' },
 ] as const
 type App = typeof apps[number]['id']
-type Grant = { origin: string; identity: string; since?: number; write?: string }
+type Watch = Deployment & { scope: string; expires: number }
+type Grant = {
+  deployments?: Watch[]
+  origin: string
+  identity: string
+  since?: number
+  scans?: Record<string, Cursor>
+  write?: string
+}
+type Result = {
+  app: App
+  text: string
+  truncated: boolean
+  window?: { start: string; end: string }
+  skipped?: boolean
+  cached?: boolean
+}
 type Proposal = {
   change: Change
   expires: number
   scope: string
   grant: string
   preview?: string
+  runId?: number
   status: 'pending' | 'running' | 'done' | 'uncertain'
 }
 const key = 'bondConnectors'
@@ -35,6 +55,7 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
   // Proposals are local to this host, session and grants. A model may request
   // a preview but cannot supply a confirmation or mutate the reviewed payload.
   const proposals = new Map<string, Proposal>()
+  const continuations = new Map<string, { cursor: Cursor; token: string }>()
   const writable = () => Object.entries(grants()).filter(([, grant]) => grant.write).map(([id]) => id)
   function changes(scope: string, track?: (origin: string) => void) {
     const current = grants()
@@ -47,7 +68,7 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
         continue
       }
       track?.(grant.origin)
-      items.push({ id, ...item.change, status: item.status, ...(!track && item.preview && { preview: item.preview }) })
+      items.push({ id, ...item.change, status: item.status, ...(item.runId && { runId: item.runId }), ...(!track && item.preview && { preview: item.preview }) })
     }
     return items
   }
@@ -100,8 +121,25 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
       check(valid(), 'revoked')
       check(account.connected && account.identity === grants()[app]?.identity, 'connector_unavailable')
       submitted = true
-      await cliWrite(ctx, item.change, id, signal)
+      const runId = await cliWrite(ctx, item.change, id, signal)
       item.status = 'done'
+      if (runId && item.change.action === 'deploy') {
+        const repo = item.change.repo
+        try {
+          if (valid()) state.write(() => {
+            const current = grants()
+            const grant = current.github!
+            grant.deployments = [...deployments(item.scope), {
+              repo, runId, scope: item.scope, expires: Date.now() + 7 * 86400000,
+            }].slice(-12)
+            state.set(key, current)
+            item.runId = runId
+          })
+        } catch {
+          // The POST succeeded. A local tracking failure must never invite a retry.
+          ctx.logger.warn('Bond could not schedule the workflow result check.')
+        }
+      }
       return { status: item.status }
     } catch (error) {
       item.status = submitted ? 'uncertain' : 'pending'
@@ -142,24 +180,56 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
           check(account?.connected && account.identity === grant.identity, 'connector_unavailable')
           check(!grant.write, 'access_changed')
           grant.write = randomUUID()
-        } else delete grant.write
+        } else {
+          delete grant.write
+          delete grant.deployments
+        }
       } else if (value) {
         check(account?.connected && account.identity, 'connector_unavailable')
         check(!current[id], 'access_changed')
         current[id] = { origin: 'connector:' + randomUUID(), identity: account.identity }
-      } else delete current[id]
+      } else {
+        if (id === 'feishu') continuations.clear()
+        delete current[id]
+      }
       state.set(key, current)
     })
     changed()
     return {}
   }
 
+  function deployments(scope: string) {
+    return grants().github?.deployments?.filter(job => job.scope === scope && job.expires > Date.now()) ?? []
+  }
+
+  // Rotate bounded checks even when a run is still queued or unavailable.
+  // Retire a terminal result only after its host receipt has been flushed.
+  function recordChecks(scope: string, checks: { runs: Set<number>; repos: Set<string> }, delivered: Set<number>) {
+    if (!grants().github?.deployments?.length || !open()) return
+    state.write(() => {
+      const current = grants()
+      const grant = current.github!
+      const now = Date.now()
+      grant.deployments = deployments(scope)
+      for (const job of grant.deployments) {
+        if (checks.runs.has(job.runId)) job.checkedRun = now
+        if (checks.repos.has(job.repo)) job.checkedIssues = now
+        if (delivered.has(job.runId)) job.completed = true
+      }
+      state.set(key, current)
+    })
+  }
+
   function followUp(time: number, seconds: number) {
     // Both CLIs accept whole seconds. Leave changes during this turn for the next one.
     const end = Math.floor(time / 1000) * 1000
-    const checked = new Set<string>()
-    const failed = new Set<string>()
-    function window(id: App, grant: Grant) {
+    const pending = new Map<string, {
+      id: App; origin: string; scope: string; before?: Cursor; next?: Cursor; result: Result; resume?: string
+    }>()
+    function window(id: App, grant: Grant, operation: string, params: Args) {
+      const { scope, limit } = searchScope(operation, params)
+      const cacheKey = grant.origin + scope
+      const before = grant.scans?.[scope]
       // Keep the very first lower bound even if the CLI fails or DSH exits mid-turn.
       const start = grant.since ?? state.write(() => {
         const current = grants()
@@ -169,24 +239,52 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
         state.set(key, current)
         return item.since
       })
-      return { start, end }
+      // Legacy grants have only since. Keep it as the initial lower bound
+      // for every unseen search, including categories skipped in prior turns.
+      const cursor = before ?? { since: start }
+      return {
+        cursor, limit, start: cursor.since, end,
+        cached: () => pending.get(cacheKey)?.result,
+        // A stale or expired token is discarded on failure. The next
+        // attempt will replay the same interval from its first page.
+        takeToken() {
+          const hint = continuations.get(cacheKey)
+          continuations.delete(cacheKey)
+          if (hint && JSON.stringify(hint.cursor) === JSON.stringify(cursor)) return hint.token
+        },
+        save(result: Result, next?: Cursor, resume?: string) {
+          pending.set(cacheKey, { id, origin: grant.origin, scope, before, next, result, resume })
+        },
+      }
     }
     function commit() {
-      if (!checked.size || !open()) return
+      if (!pending.size || !open()) return
       state.write(() => {
         const current = grants()
-        for (const grant of Object.values(current)) {
-          if (checked.has(grant.origin) && !failed.has(grant.origin) && grant.since !== undefined && grant.since < end)
-            grant.since = end
+        for (const [cacheKey, { id, origin, scope, before, next, resume }] of pending) {
+          const grant = current[id]
+          if (!next || grant?.origin !== origin || JSON.stringify(grant.scans?.[scope]) !== JSON.stringify(before)) continue
+          const scans = grant.scans ??= {}
+          delete scans[scope]
+          scans[scope] = next
+          if (resume) continuations.set(cacheKey, { cursor: next, token: resume })
+          // Bound ad-hoc search state. Eviction replays from the grant's
+          // original lower bound and cannot skip an unread interval.
+          const keys = Object.keys(scans)
+          if (keys.length > 64) {
+            delete scans[keys[0]]
+            continuations.delete(origin + keys[0])
+          }
         }
         state.set(key, current)
       })
+      pending.clear()
     }
-    return { window, checked, failed, commit }
+    return { window, commit }
   }
 
   async function read(args: Args, signal: AbortSignal, track: (origin: string) => void,
-    routine?: ReturnType<typeof followUp>, observe?: (origin: string, read: ActivityRead) => void) {
+    routine?: ReturnType<typeof followUp>, observe?: (origin: string, read: ActivityRead) => void): Promise<Result> {
     const id = args.app
     check(id === 'github' || id === 'feishu', 'invalid_input')
     const grant = grants()[id]
@@ -197,31 +295,49 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
       check(open() && grant.origin === grants()[id]?.origin, 'revoked')
       check(account.connected && account.identity === grant.identity, 'connector_unavailable')
     }
-    const params = args.params ?? {}
+    const params = (args.params ?? {}) as Args
     check(typeof params === 'object' && !Array.isArray(params), 'invalid_input')
     const operation = field(args.operation)
     const discovery = id === 'feishu' ? operation === 'messages' : operation === 'prs' || operation === 'issues'
     const scan = discovery && args.history !== true ? routine : undefined
-    const window = scan?.window(id, grant)
+    const window = scan?.window(id, grant, operation, params)
+    let empty = false
     const at = Date.now()
     let status: ActivityRead['status'] | undefined
     try {
       await verify()
       track(grant.origin)
-      if (window && window.start >= window.end) return { app: id, text: '[]', truncated: false, skipped: true }
-      const data = await cliRead(ctx, id, operation, params as Args, signal, window)
+      check(open() && grant.origin === grants()[id]?.origin, 'revoked')
+      if (window) {
+        if (window.start >= window.end) return { app: id, text: '[]', truncated: false, skipped: true }
+        const cached = window.cached()
+        if (cached) return { ...cached, cached: true }
+        const range = { start: window.start, end: window.end, pageToken: window.takeToken() }
+        const batch = await readBatch(window.cursor, range, id === 'github', window.limit, async slice => {
+          const data = await cliRead(ctx, id, operation, { ...params, limit: 30 }, signal, slice)
+          await verify()
+          return data
+        })
+        window.end = batch.end
+        status = batch.truncated ? 'truncated' : 'ok'
+        empty = !!batch.empty
+        const result: Result = { app: id, text: batch.text, truncated: batch.truncated,
+          window: { start: new Date(window.start).toISOString(), end: new Date(window.end).toISOString() } }
+        window.save(result, batch.next, batch.resume)
+        return result
+      }
+      const data = await cliRead(ctx, id, operation, params, signal)
       await verify()
-      const text = redact(JSON.stringify(data))
-      const truncated = text.length > 24000
-      if (truncated) scan?.failed.add(grant.origin)
-      else scan?.checked.add(grant.origin)
+      const text = redactJson(data, id === 'feishu' && operation === 'wiki' ? documentNode(data) : undefined)
+      const page = discovery && searchPage(data)
+      const clipped = text.length > outputLimit
+      const truncated = clipped || !!(page && page.more)
+      empty = !!(page && !page.rows.length && !truncated)
       const clippedLog = operation === 'logs' && data && typeof data === 'object' &&
         'truncated' in data && data.truncated === true
       status = truncated || clippedLog ? 'truncated' : 'ok'
-      return { app: id, text: text.slice(0, 24000), truncated,
-        ...(window && { window: { start: new Date(window.start).toISOString(), end: new Date(window.end).toISOString() } }) }
+      return { app: id, text: clipped ? JSON.stringify({ truncated, preview: text.slice(0, 11000) }) : text, truncated }
     } catch (error) {
-      scan?.failed.add(grant.origin)
       if (!(error instanceof Error && error.message === 'invalid_operation')) status = 'failed'
       throw error
     } finally {
@@ -229,7 +345,7 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
       // track(). An empty time window did not issue a query.
       if (observe && status) {
         try {
-          observe(grant.origin, { app: id, operation, at, status,
+          observe(grant.origin, { app: id, operation, at, status, ...(empty && { empty }),
             ...(window && { from: window.start, to: window.end }) })
         } catch {
           // Activity must never change a connector result or retry checkpoint.
@@ -237,5 +353,5 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
       }
     }
   }
-  return { settings, read, origins, enabled, followUp, writable, changes, propose, decide }
+  return { settings, read, origins, enabled, followUp, writable, changes, propose, decide, deployments, recordChecks }
 }

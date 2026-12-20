@@ -4,6 +4,12 @@ import { check, type Worktree } from './bond-ledger.ts'
 import { worktreeGit } from './bond-review.ts'
 import { inside } from './domain.ts'
 
+// Catch direct checkout commands from a delegated worker. This is a
+// convenience guard, not a shell parser. Review still checks Git itself.
+export function changesCheckout(command: string) {
+  return /(?:^|[;&|\n])\s*git\s+(?:switch\b|checkout\s+(?:-[bB]|--detach|--orphan)\b|branch\s+(?:-[mM]|--move)\b|worktree\s+(?:add|move|remove)\b)/u.test(command)
+}
+
 export function integrationBrief(remaining: string[], language: string) {
   const conflict = remaining.length ? 'A merge preview found conflicts. In this integration worktree only, merge ' +
     'these remaining commits in order, preserving their history: ' + remaining.join(', ') +

@@ -31,6 +31,21 @@ export function redact(text: string) {
     .replace(token, '[REDACTED]')
 }
 
+// Mask values before encoding. Running text substitutions on serialized JSON
+// can corrupt escapes or replace a number/null with an unquoted placeholder.
+const sensitive = new RegExp(value.source, 'iu')
+export function redactJson(data: unknown, documentNode?: object) {
+  return JSON.stringify(data, (_key, item) => {
+    if (typeof item === 'string') return redact(item)
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item
+    return Object.fromEntries(Object.entries(item).map(([key, raw]) => {
+      const identifier = key === 'obj_token' && item === documentNode
+      const masked = raw !== null && !identifier && sensitive.test(key + '="value"')
+      return [redact(key), masked ? '[REDACTED]' : raw]
+    }))
+  })
+}
+
 // A mixed-language estimate. Charge CJK per character instead of treating it
 // as four ASCII characters per token, and never split a surrogate pair.
 export function bounded(text: string, tokens: number) {

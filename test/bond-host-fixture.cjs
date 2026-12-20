@@ -49,6 +49,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
   const answers = [],
     actions = []
   const workers = new Set()
+  let switchAttempt, teamLead
   let latest,
     readInProject,
     requests = 0
@@ -83,6 +84,14 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
           // All three sessions must be live together. Each writes the same relative path.
           await until(() => workers.size === 3, 'parallel workers')
           call = ['write', { file_path: 'result.txt', content: req.sessionId }]
+        } else if (worktrees && workers.has(req.sessionId) && !teamLead &&
+          req.tools.some(tool => tool.name === 'team_task_create')) {
+          teamLead = req.sessionId
+          call = ['team_task_create', { subject: 'Review search', description: 'Verify result.txt' }]
+        } else if (worktrees && workers.has(req.sessionId) && !switchAttempt) {
+          // Replay an accidental second checkout through the real DSH bash tool.
+          switchAttempt = req.sessionId
+          call = ['bash', { command: 'git switch -c feat/signup-mail-confirmation && git branch --show-current' }]
         } else if (readInProject && bond.workspace(req.sessionId) === readInProject.root) {
           call = ['memory_read', { scope: 'project', path: readInProject.path }]
           readInProject = undefined
@@ -168,15 +177,20 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       const before = git(a.path, 'status', '--porcelain')
       actions.push(() => ['bond_task', { action: 'start', key: 'parallel' }])
       for (const key of ['search', 'pet', 'settings']) actions.push(() => ['bond_task', {
-        action: 'delegate', taskId: answers[0].id, workspace: a.id, key, worktree: true,
+        action: 'delegate', taskId: answers[0].id, workspace: a.id, key, worktree: true, team: key === 'search',
         title: key, brief: 'Write a result for ' + key,
       }])
-      await send('Run three independent development tasks in parallel, without touching my edits.')
+      await send('Run three independent development tasks in parallel, without touching my edits. Use a DSH team for search.')
       await until(() => answers.length === 4, 'worktree dispatches')
       const assignments = answers.slice(1)
       await until(async () => (await view()).messages.filter(m => m.kind === 'complete').length === 3, 'reports')
       await root.whenIdle()
       assert.equal(new Set(assignments.map(r => r.worktree.branch)).size, 3)
+      assert.equal(teamLead, assignments[0].sessionId)
+      assert.ok(ctx.agents.get(teamLead).session.snapshotEvents().some(e => e.type === 'team/task'))
+      assert.equal(ctx.get('agentTeams').isEnabled(root), false)
+      const attempts = ctx.agents.get(switchAttempt).session.snapshotEvents().filter(e => e.type === 'tool/result')
+      assert.match(JSON.stringify(attempts), /DSH already assigned/)
       const { tasks, messages } = await view()
       assert.equal(tasks[0].projects.length, 3)
       assert.equal(messages.filter(m => m.kind === 'delegated' && m.project.worktree).length, 3)
@@ -327,12 +341,12 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
         const end = Math.floor(start / 1000) * 1000
         const messages = JSON.parse(feishu.text).args
         const prs = JSON.parse(github.text)[0].args
-        assert.equal(messages[messages.indexOf('--start') + 1], iso(since?.feishu.since ?? end - 5 * 3600000))
+        assert.equal(messages[messages.indexOf('--start') + 1], iso((since && Object.values(since.feishu.scans)[0].since) ?? end - 5 * 3600000))
         assert.equal(messages[messages.indexOf('--end') + 1], iso(end))
-        const from = since?.github.since ?? end - 5 * 3600000
+        const from = (since && Object.values(since.github.scans)[0].since) ?? end - 5 * 3600000
         assert.ok(prs.includes('updated:' + iso(from) + '..' + iso(end - 1000)), JSON.stringify(prs))
-        assert.equal(grants().feishu.since, end)
-        assert.equal(grants().github.since, end)
+        assert.deepEqual(Object.values(grants().feishu.scans).map(c => c.since), [end])
+        assert.deepEqual(Object.values(grants().github.scans).map(c => c.since), [end, end])
       }
       // A real DSH heartbeat can investigate without any project work or custom briefing.
       await ctx.schedule.edit({ id: tick, action: 'update', patch: {
@@ -356,7 +370,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       const { rounds, rows } = usage.view()
       const [followup] = rounds.filter(row => row.kind === 'followup')
       assert.equal(rounds.filter(row => row.kind === 'followup').length, 1)
-      assert.equal(followup.connectorCalls, 4, 'one turn with four successful reads, excluding list')
+      assert.equal(followup.connectorCalls, 5, 'three automatic searches and two details, excluding list and repeated queries')
       assert.equal(followup.calls, rows.find(r => r.kind === 'followup').calls)
       assert.equal(followup.input + followup.output, followup.calls * 110)
       checkWindow(answers[1], answers[3])
@@ -372,13 +386,13 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       assert.equal(first.total, 1)
       assert.equal(first.rows[0].kind, 'followup')
       assert.equal(first.rows[0].notified, true)
-      assert.deepEqual(first.rows[0].reads.map(r => r.app), ['feishu', 'feishu', 'github', 'github'])
+      assert.deepEqual(first.rows[0].reads.map(r => r.app), ['feishu', 'github', 'github', 'feishu', 'github'])
       assert.doesNotMatch(JSON.stringify(first), /Review available|FEISHU-CANARY|GH-CANARY|GH-PATCH|omt_123|fixture\/bond/)
 
       // Stagger the last successful checks. A foreground search must leave both untouched.
       const prior = grants()
-      prior.feishu.since -= 8 * 3600000
-      prior.github.since -= 2 * 3600000
+      for (const scan of Object.values(prior.feishu.scans)) scan.since -= 8 * 3600000
+      for (const scan of Object.values(prior.github.scans)) scan.since -= 2 * 3600000
       memory.state.set('bondConnectors', prior)
       actions.push(mentions, reviews, () => ['bond_connector', { operation: 'list' }])
       await send('What changed?')
@@ -440,6 +454,40 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       assert.equal(readFileSync(writes, 'utf8'), JSON.stringify(['issue', 'close', '23', '--repo', change.repo]) + '\n')
       assert.equal((await view()).connectorChanges[0].status, 'done')
 
+      const deployment = { action: 'deploy', repo: 'fixture/bond', workflow: 'deploy.yml', ref: 'main' }
+      actions.push(() => ['bond_connector', { app: 'github', operation: 'propose', params: deployment }])
+      await send('Deploy the approved revision')
+      await root.whenIdle()
+      const dispatch = answers.at(-1).id
+      await bond.call({ op: 'connectorDecision', action: 'approve', id: dispatch }, signal)
+      assert.equal((await view()).connectorChanges.find(item => item.id === dispatch).runId, 731)
+      assert.equal(grants().github.deployments[0].completed, undefined)
+      // No scripted tools at all. A real tick must supply new issue evidence
+      // and verify only the acknowledged run, without replaying the POST.
+      await ctx.schedule.edit({ id: Object.keys(renewed)[0], action: 'delete' }, root.id)
+      await bond.changed()
+      const replacement = memory.state.get('bondSchedules', {})
+      const count = answers.length
+      const cursors = grants()
+      for (const grant of Object.values(cursors))
+        for (const scan of Object.values(grant.scans)) scan.since -= 60000
+      memory.state.set('bondConnectors', cursors)
+      await ctx.schedule.run({ id: Object.keys(replacement)[0] })
+      await root.whenIdle()
+      assert.equal(answers.length, count)
+      const marker = '[Bond routine checks'
+      const evidence = latest.flatMap(m => m.content).findLast(part => part.text?.startsWith(marker))?.text
+      assert.match(evidence, /Feedback on export/)
+      assert.match(evidence, /repo:fixture\/bond/)
+      assert.match(evidence, /"runId":731.*"conclusion":"success"/)
+      assert.equal(grants().github.deployments[0].completed, true)
+      assert.equal((await view()).messages.filter(m => m.text.includes('/actions/runs/731')).length, 1)
+      assert.equal(journal().rows[0].notified, true)
+      assert.equal(readFileSync(writes, 'utf8').trim().split('\n').length, 2)
+      assert.equal(journal().rows[0].reads.length, 5)
+      assert.equal(journal().rows[0].reads.find(r => r.app === 'feishu').empty, true)
+      assert.ok(!(await view()).messages.some(m => m.text.includes(marker)))
+      assert.ok(!JSON.stringify(journal()).includes('Feedback on export'))
       await apps('feishu', false)
       assert.equal(journal().total, 0, 'Revoking one app hides both mixed-source observations')
       assert.ok(names().includes('bond_connector'))
@@ -449,7 +497,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       await send('After revocation')
       await root.whenIdle()
       assert.doesNotMatch(JSON.stringify(latest), /GH-CANARY|FEISHU-CANARY/)
-      assert.deepEqual(memory.state.get('bondSchedules', {}), renewed)
+      assert.deepEqual(memory.state.get('bondSchedules', {}), replacement)
       assertReplayable(root.session, 'bond-heartbeat-retired')
       return
     }

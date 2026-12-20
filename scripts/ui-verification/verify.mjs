@@ -31,7 +31,8 @@ const delegation = {
   verified: copy('两项提交已核验。', 'Both commits were verified.'),
   titles: [copy('更新文档', 'Edit docs'), copy('更新测试', 'Edit tests')],
   title: copy('更新 README 安装说明', 'Update project README'),
-  request: copy('帮我更新 bblog 的 README 安装说明。', 'Update the installation instructions in the bblog README.'),
+  request: copy('帮我更新 bblog 的 README 安装说明，再检查示例项目。', 'Update the bblog README installation steps and check the sample project.'),
+  caveat: copy('已安排文档更新。示例工作区不可用，检查尚未开始。', 'The docs update is underway. The sample workspace is unavailable, so that check has not started.'),
   brief: [
     copy('核对 README 中的安装步骤。', 'Check the README installation steps.'),
     copy('补充 `npm ci` 命令，保留 <version> 占位符。', 'Add `npm ci` and keep the <version> placeholder.'),
@@ -1576,7 +1577,8 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
   await stop.waitFor({ state: 'hidden' })
   await chat.getByPlaceholder(t('write', { name }), { exact: true }).waitFor()
   assert.equal(await links.count(), 1, 'Dispatch is acknowledged once before the project finishes')
-  assert.doesNotMatch(await chat.innerText(), /Redundant dispatch acknowledgement/)
+  await chat.getByText(delegation.caveat, { exact: true }).waitFor()
+  assert.doesNotMatch(await chat.innerText(), /已交给 bblog 工作区处理|I sent this to the bblog workspace/)
   await screenshot(page, 'chat-delegated')
   await delegatedRow.click()
   const composer = page.locator('[data-conversation-session="' + sessionId + '"] [data-composer-seat]')
