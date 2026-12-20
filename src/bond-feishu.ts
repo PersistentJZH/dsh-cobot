@@ -1,6 +1,7 @@
 import { check, field } from './bond-ledger.ts'
 
 export const feishuHelp = 'feishu: chats {query?} (omit for recent DMs and groups), messages {query?,chatId?,start?,end?,mentions?,direct?} (oc_... chatId, ISO timestamps with offset, boolean mentions of me or DMs), message {messageId} (om_...), thread {threadId} (om_... or omt_..., newest replies first). ' +
+  'For more thread replies, keep threadId and use cursor=nextCursor. For long pages use offset=nextOffset first. ' +
   'For linked Feishu documents use doc {token,keyword?} with the token after /docx/ or wiki {token} with the token after /wiki/ then doc with its docx obj_token. Never pass a URL. Lists accept limit 1-30.'
 
 const validToken = (token: unknown): token is string => typeof token === 'string' && /^[a-zA-Z0-9]{1,128}$/.test(token)

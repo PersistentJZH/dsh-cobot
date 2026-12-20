@@ -631,6 +631,8 @@
     "receiptLimits": "以上为本轮处理时的状态。其他项目仅屏蔽同一来源区间的记录。DSH 聊天记录仍保留。",
     "requestUnverified": "未能核对完整的遗忘指令，相关记忆仍被屏蔽。可在记忆设置中重试。",
     "receiptTitle": "本轮记忆回执",
+    "receiptIncluded": "自动带入 {count} 条",
+    "receiptAutomatic": "自动带入",
     "receiptCorrected": "已保存更正",
     "receiptSaved": "已保存记忆",
     "tabAssistant": "小助手",

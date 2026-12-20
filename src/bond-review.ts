@@ -229,7 +229,7 @@ export async function reviewWorktree(ctx: Host, agent: Agent, source: string, tr
   const diff = redact([patch.text, untracked].filter(Boolean).join('\n'))
   if (patch.truncated) reason = 'unavailable'
   else if (!diff && (!reason || reason === 'dirtySource')) reason = 'noChanges'
-  const revision = reason ? '' : digest(JSON.stringify([agent.id, from, task.head, result, patch.text]))
+  const revision = reason ? '' : digest(JSON.stringify([agent.id, from, task.head, result, patch.text, tree.integration]))
   if (merge) {
     check(!reason && revision === merge.revision, 'review_changed')
     if (tree.integration && merge.checkInputs) check(await merge.checkInputs(), 'review_changed')

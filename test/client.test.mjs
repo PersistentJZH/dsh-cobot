@@ -291,7 +291,7 @@ test('the sidebar batches visible sessions and retries only a pending delivery w
   ])
 })
 
-test('the turn tail includes explicit writes and batches memory tools per session, dropping unmounted replies', async () => {
+test('the turn tail batches completed turns including automatic context and drops unmounted replies', async () => {
   const calls = []
   let Tail, load
   createReceipts({
@@ -320,8 +320,11 @@ test('the turn tail includes explicit writes and batches memory tools per sessio
     const data = new Map([['assistant-step', { blocks: [{ kind: 'tool-call', name }] }]])
     Tail({ sessionId: 'A', seq: 6, turn: { end: { seq: 8 }, steps: [{ data }] } })
   }
-  tail('bond_task')
+  Tail({ sessionId: 'A', seq: 6, turn: { steps: [] } })
   assert.equal(load, undefined)
+  Tail({ sessionId: 'A', seq: 6, turn: { end: { seq: 8 }, steps: [] } })
+  assert.equal(typeof load, 'function')
+  load = undefined
   tail('skill')
   assert.equal(typeof load, 'function')
   load = undefined
@@ -347,6 +350,7 @@ test('note lookups count as reads in both the receipt title and source list', ()
     { scopeId: 'global', kind: 'note', entry: 'notes/a.md', read: true },
     { scopeId: 'global', kind: 'note', entry: 'notes/b.md', read: false },
     { scopeId: 'global', kind: 'note', entry: 'notes/c.md', action: 'correct' },
+    { scopeId: 'global', kind: 'summary', entry: 'SUMMARY.md', automatic: true },
   ]
   const Receipt = createReceipts({
     ctx: { slots: { inject() {} } },
@@ -356,7 +360,8 @@ test('note lookups count as reads in both the receipt title and source list', ()
     t: (key, args) => key + (args?.count || ''),
   })
   const text = Receipt({ sessionId: 'A', seq: 3 })
-  assert.match(text, /lookupMany2 · receiptCorrected/)
+  assert.match(text, /lookupMany2 · receiptIncluded1 · receiptCorrected/)
+  assert.match(text, /summary.*receiptAutomatic/)
   assert.match(text, /readBody.*searchHit.*receiptCorrected/)
   assert.doesNotMatch(text, /receiptSaved/)
 })

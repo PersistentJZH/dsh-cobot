@@ -23,10 +23,11 @@ export type SkillItem = {
 }
 
 type Revision = { id: string; hash: string; time: number; sources: Source[]; automatic?: boolean }
+type Seed = Source & { steps?: string; purpose?: string }
 type RecordData = {
   version: string
   mode: Mode
-  seeds?: Source[]
+  seeds?: Seed[]
   active?: Revision
   draft?: Revision
   history: Revision[]
@@ -39,6 +40,16 @@ const validName = (name: unknown): name is string => typeof name === 'string' &&
   /^bond-learned-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && redact(name) === name
 const validMode = (mode: unknown): mode is Mode => mode === 'auto' || mode === 'manual' || mode === 'off'
 const task = (s: Source) => s.taskId ? 'task:' + s.taskId : 'session:' + s.sessionId
+
+// Keep the order, command arguments and checks. List formatting and line
+// wrapping can vary between extractions. Never store the prose in SQLite.
+function fingerprint(value: SkillText) {
+  const normalized = (s: string) => s.normalize('NFKC').trim().replace(/\s+/gu, ' ')
+  return {
+    steps: digest(normalized(value.body.replace(/^[ \t]*(?:[-*+] |\d+[.)] )/gm, ''))),
+    purpose: digest(normalized(value.description)),
+  }
+}
 
 function text(name: string, description: unknown, body: unknown): SkillText {
   if (!validName(name) || typeof description !== 'string' || typeof body !== 'string' ||
@@ -236,15 +247,23 @@ export class SkillStore {
     return m.readMemory(check => {
       if (!m.settings().skillsEnabled || !m.active(scope)) return []
       const allowed = this.access(scope, check)
-      const names = []
+      const candidates = []
       for (const { name, data } of this.rows(scope)) {
         let row: RecordData
         try { row = JSON.parse(data) } catch { continue }
-        const sources = [row.draft?.sources, row.active?.sources]
+        if (row.mode === 'off') continue
         const visible = (s: Source) => (!provider || s.provider === provider) && allowed(s)
-        if (row.mode !== 'off' && (row.seeds?.some(visible) || sources.some(group => group?.length && group.every(visible))))
-          names.push(name)
-        if (names.length === 8) break
+        const times = (row.seeds ?? []).filter(visible).map(s => s.time)
+        for (const rev of [row.draft, row.active])
+          if (rev?.sources.length && rev.sources.every(visible)) times.push(rev.time)
+        if (times.length) candidates.push({ name, time: Math.max(...times) })
+      }
+      let budget = 640
+      const names = []
+      for (const { name } of candidates.sort((a, b) => b.time - a.time)) {
+        budget -= name.length + 3
+        if (budget < 0) break
+        names.push(name)
       }
       return names
     })
@@ -253,7 +272,7 @@ export class SkillStore {
   propose(scope: string, input: SkillText, source: Source, automatic: boolean) {
     const m = this.memory
     const value = text(input.name, input.description, input.body)
-    const { name } = value
+    let { name } = value
     const saved = m.readMemory(check => {
       if (!m.settings().skillsEnabled || !m.active(scope)) return false
       if (scope !== 'global' && source.project && source.project !== scope) throw Error('access_changed')
@@ -263,7 +282,7 @@ export class SkillStore {
       if (source.project) m.files.ranges(source.project)
       const allowed = this.access(scope, check)
       if (!allowed(source)) throw Error('access_changed')
-      const row = this.load(scope, name) ?? initial()
+      let row = this.load(scope, name) ?? initial()
       if (automatic && (row.draft || row.mode === 'off')) return false
       if (row.draft) throw Error('conflict')
       if (row.active) {
@@ -274,16 +293,38 @@ export class SkillStore {
       const sources = [source]
       if (automatic) {
         if ([row.active, ...row.history].some(r => r?.sources.some(s => task(s) === task(source)))) return false
-        // One delegated task may have many sessions and retries. Retain
-        // coordinates only until another independent task supplies the steps.
-        const seed = row.seeds?.find(s => s.provider === source.provider)
+        const signature = fingerprint(value)
+        const visible = (s: Seed) => s.provider === source.provider && allowed(s)
+        // Exact steps can match across slugs. Only accept reworded steps
+        // under the same name when the stated purpose also agrees.
+        let seed = row.seeds?.find(s => s.steps === signature.steps && visible(s))
+        if (!seed && !row.active) {
+          for (const other of this.rows(scope)) {
+            if (other.name === name) continue
+            let candidate: RecordData
+            try { candidate = JSON.parse(other.data) } catch { continue }
+            if (candidate.draft || candidate.active || candidate.mode === 'off') continue
+            seed = candidate.seeds?.find(s => s.steps === signature.steps && visible(s))
+            if (!seed) continue
+            name = other.name
+            value.name = name
+            row = candidate
+            break
+          }
+        }
+        seed ??= row.seeds?.find(s => s.purpose === signature.purpose && visible(s))
         if (!seed) {
-          ;(row.seeds ??= []).push(source)
+          // Legacy or inaccessible observations cannot corroborate a new one.
+          // Retries of one task replace its observation, never count twice.
+          row.seeds = (row.seeds ?? []).filter(s => s.provider !== source.provider ||
+            (s.steps && task(s) !== task(source) && allowed(s)))
+          row.seeds.push({ ...source, ...signature })
           this.save(scope, name, row)
           return false
         }
-        if (!allowed(seed) || task(seed) === task(source)) return false
-        sources.unshift(seed)
+        if (task(seed) === task(source)) return false
+        const { steps, purpose, ...first } = seed
+        sources.unshift(first)
       }
       delete row.seeds
       row.draft = this.write(scope, value, 'draft', sources, automatic)

@@ -91,6 +91,41 @@ test('automatic suggestions use independent tasks, a single provider and an expl
   assert.equal(view().active?.body, skill.body)
 })
 
+test('steps survive a rename, unrelated same-name workflows require their own evidence', async t => {
+  const { skills, project, view } = await setup(t)
+  const migration = { name, description: 'Check a database migration', body: 'Back up. Verify rollback.' }
+  skills.propose(project, skill, source('package'), true)
+  skills.propose(project, migration, source('db'), true)
+  assert.deepEqual(skills.suggestions(), [])
+  skills.propose(project, { ...skill, name: name + '-alias', body: '- Run tests.\n- Check the tarball.' }, source('again'), true)
+  assert.equal(view().name, name)
+  assert.deepEqual(view().draft?.sources.map(s => s.sessionId), ['package', 'again'])
+  assert.equal(view().active, undefined)
+  assert.ok(!('steps' in view().draft!.sources[0]))
+})
+
+test('a revoked first observation cannot strand subsequent independent tasks', async t => {
+  const { skills, project, view, denied } = await setup(t)
+  skills.propose(project, skill, source('a'), true)
+  denied.add('a')
+  skills.propose(project, skill, source('b'), true)
+  assert.equal(view(), undefined)
+  skills.propose(project, skill, source('c'), true)
+  assert.deepEqual(view().draft?.sources.map(s => s.sessionId), ['b', 'c'])
+})
+
+test('a recent candidate after the eighth name remains discoverable under a bounded prompt', async t => {
+  const { skills, project } = await setup(t)
+  for (let i = 0; i < 30; i++)
+    skills.propose(project, { ...skill, name: name + '-' + i, body: skill.body + ' Step ' + i },
+      { ...source('test-' + i), time: 1000 + i }, true)
+  const hints = skills.names(project, 'local')
+  assert.equal(hints[0], name + '-29')
+  assert.ok(hints.length > 8 && JSON.stringify(hints).length <= 641)
+  skills.propose(project, { ...skill, name: name + '-renamed', body: skill.body + ' Step 0' }, source('extra'), true)
+  assert.equal(skills.suggestions()[0].name, name + '-0')
+})
+
 test('losing access to an update leaves the approved skill under owner control', async t => {
   const { skills, project, view, change, denied } = await setup(t)
   skills.propose(project, skill, source('writer'), false)

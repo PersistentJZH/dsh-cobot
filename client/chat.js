@@ -141,7 +141,9 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       }
       const stale = id => {
         const project = projects.get(id)
-        return !settled(project?.status) || !project.worktree || project.worktree.cleaned || merged.has(project.workspace)
+        const previous = prior.current.projects.get(id)?.worktree?.integration
+        return !settled(project?.status) || !project.worktree || project.worktree.cleaned || merged.has(project.workspace) ||
+          previous?.outcome !== project.worktree.integration?.outcome
       }
       if (data) for (const [id, last] of recentTrees) {
         if (stale(id) || last.scope !== scope || last.generation !== generation || last.expires <= Date.now())
@@ -184,8 +186,9 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
     }, [load, sessionId])
     const known = Object.hasOwn(statusIcons, status)
     const integration = worktree?.integration
+    // A retest flag withdraws a stale pass. A known failure remains visible.
     const outcome = integration && settled(status) &&
-      (info?.retest && !worktree.decision ? 'unknown' : integration.outcome || 'unknown')
+      (integration.outcome === 'passed' && info?.retest && !worktree.decision ? 'unknown' : integration.outcome || 'unknown')
     const pending = !!actions && !!worktree && settled(status) && !info && !worktree.cleaned
     const code = worktree?.cleaned ? 'cleaned' : completed(status) && (pending ? 'checking' : info?.state)
     const state = worktree?.decision ? treeLabel(worktree.decision) + (worktree.cleaned ? ' · ' + treeLabel('state.cleaned') : '')
@@ -666,18 +669,30 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       // pinned to its pre-update position, even if the browser has already
       // adjusted scrollTop while laying out the new messages.
       const y = anchor.offset - scrollTop.current
+      // Native anchoring may choose a different row when several receipts
+      // arrive in one paint. Keep one anchor until the reader scrolls again.
+      node.style.overflowAnchor = 'none'
       let restored
       function restore() {
         node.scrollTop = anchor.body.offsetTop - y
         restored = node.scrollTop
       }
-      restore()
+      function release() {
+        observer.disconnect()
+        node.removeEventListener('scroll', moved)
+        node.style.removeProperty('overflow-anchor')
+      }
+      function moved() {
+        if (node.scrollTop !== restored || sticky.current) release()
+      }
       const observer = new ResizeObserver(() => {
-        if (node.scrollTop !== restored || sticky.current) observer.disconnect()
+        if (node.scrollTop !== restored || sticky.current) release()
         else restore()
       })
+      restore()
+      node.addEventListener('scroll', moved)
       observer.observe(node.querySelector('.mb-log'))
-      return () => observer.disconnect()
+      return release
     }, [rows[0]?.message.id])
     function latest() {
       const node = thread.current

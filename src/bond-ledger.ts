@@ -47,6 +47,7 @@ export type Worktree = {
     inputs: { sessionId: string; head: string }[]
     outcome?: 'passed' | 'failed' | 'unknown'
     testedHead?: string
+    testedTurn?: number
   }
 }
 type Base = Pick<Worktree, 'baseCommit' | 'baseBranch' | 'snapshot' | 'integration'>

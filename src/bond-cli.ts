@@ -15,7 +15,7 @@ type Params = Record<string, unknown>
 const run = promisify(execFile)
 
 export const cliHelp = 'github: prs/issues {query} with search qualifiers (e.g. "is:open review-requested:@me", "assignee:@me repo:owner/name"). Other GitHub operations require repo "owner/name". ' +
-  'pr/issue {number} details, diff/reviews {number,page?} PR file patches or inline comments (1-based page). file {path,ref?,offset?} text at a commit or branch, continue with nextOffset. ' +
+  'pr/issue {number,offset?} details incl. comments, diff/reviews {number,page?} PR file patches or inline comments (1-based page). file {path,ref?,offset?} text at a commit or branch. Use offset=nextOffset for long results. ' +
   'runs {sha?} workflow runs, run {runId} jobs (numeric databaseId), logs {runId} failed steps or {jobId} single job tail, releases {}, release {tag?} details (default latest). Lists accept limit 1-30. For large patches request fewer files or read the file at headRefOid. ' + feishuHelp
 
 // DSH registers a required, host-global CLI context only while the official
@@ -101,12 +101,13 @@ export function searchTerms(query: unknown, incremental: boolean) {
 }
 
 export async function cliRead(ctx: Host, id: App, operation: string, params: Params, signal: AbortSignal,
-  window?: { start: number; end: number; fetch?: number; pageToken?: string }): Promise<unknown> {
+  pageInfo?: { start: number; end: number; fetch?: number; pageToken?: string } | { pageToken: string }): Promise<unknown> {
+  const window = pageInfo && 'start' in pageInfo ? pageInfo : undefined
   if (id === 'feishu') {
     const filters = window && operation === 'messages'
       ? { ...params, start: iso(window.start), end: iso(window.end) } : params
     return feishuRead(operation, filters, args => {
-      if (window?.pageToken && operation === 'messages') args.push('--page-token=' + window.pageToken)
+      if (pageInfo?.pageToken && (operation === 'messages' || operation === 'thread')) args.push('--page-token=' + pageInfo.pageToken)
       return invoke(ctx, id, args, signal)
     })
   }

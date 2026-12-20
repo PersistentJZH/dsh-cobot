@@ -1,7 +1,7 @@
-import { human, ref, type Segment } from './conversation-search.ts'
+import { contextKind, human, ref, type Segment } from './conversation-search.ts'
 import { overlaps, type Entry, type Range } from './files.ts'
 import { messageText, type Agent, type HostEvent, type Message, type Session } from './host.ts'
-import { unmarkedSummary } from './material.ts'
+import { contextPrefix, contextSummary, unmarkedSummary } from './material.ts'
 import { noteBody } from './memory-tools.ts'
 import { redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
@@ -102,6 +102,22 @@ function lookups(events: HostEvent[]): Lookup[] {
   return hits
 }
 
+// Only claim context that the host actually inserted or refreshed in this
+// turn. A previous turn, a list of recent titles or a model quote is no proof.
+function included(events: HostEvent[]): Lookup[] {
+  const latest = events.find(e => e.type === 'user/message' &&
+    [contextKind, 'bond-withdrawn', 'bond-revoked'].includes(e.data.source?.kind ?? ''))
+  if (latest?.data.source?.kind !== contextKind) return []
+  const text = messageText(latest.data)
+  if (!text.startsWith(contextPrefix)) return []
+  try {
+    const sections = JSON.parse(text.slice(contextPrefix.length))
+    if (!Array.isArray(sections)) return []
+    return sections.filter(s => s?.scope === 'global' || s?.scope === 'project')
+      .map(s => ({ name: contextKind, args: { scope: s.scope }, results: [s] }))
+  } catch { return [] }
+}
+
 // Only the final reply of a completed human turn can have a receipt. Ignore
 // inherited history, automatic work and calls made before a human intervened.
 function turns(session: Session, requested: Set<number>) {
@@ -146,6 +162,7 @@ function turns(session: Session, requested: Set<number>) {
     const owner = events.findLastIndex(human)
     if (owner < 0) continue
     const hits = lookups(events.slice(0, owner).reverse())
+    hits.push(...included(events))
     if (hits.length) turns.push({ range: { sessionId: session.id, start, end }, seq, hits })
   }
   return turns
@@ -253,6 +270,7 @@ export async function receipts(memory: ProjectMemory, agent: Agent, sequences: n
   // the current view, so deleted or changed snippets cannot resurface here.
   if (logs.size) targets = destinations(memory, agent)
   const views = new Map<string, { summary: string; entries: Map<string, Entry>; ranges: Range[] }>()
+  const contexts = new Map<string, ReturnType<ProjectMemory['files']['context']>>()
   const skills = new Map<string, SkillItem[]>()
   const receipts: Record<string, object[]> = {}
   for (const turn of replies) {
@@ -289,6 +307,26 @@ export async function receipts(memory: ProjectMemory, agent: Agent, sequences: n
       const target = destination?.(args)
       if (!target) continue
       const { scopeId } = target
+      if (name === contextKind) {
+        // Explicit reads and saves take precedence. Never retain a copy of
+        // the injected text or infer that a particular fact influenced the answer.
+        if (!contexts.has(scopeId)) contexts.set(scopeId, memory.files.context(scopeId))
+        const { summary, entries } = contexts.get(scopeId)!
+        const key = scopeId + '/SUMMARY.md'
+        const section = results[0]
+        if (summary && section.summary && !items.has(key) && section.summary === contextSummary(summary))
+          items.set(key, { ...target, kind: 'summary', entry: 'SUMMARY.md', automatic: true })
+        if (!Array.isArray(section.pendingNotes)) continue
+        for (const note of section.pendingNotes) {
+          const matches = entries.filter(e => e.kind === 'note' && memory.sourceAllowed(e.source) && redact(e.body) === note)
+          if (matches.length !== 1) continue
+          const { path, source } = matches[0]
+          const id = scopeId + '/' + path
+          if (!items.has(id) && !memory.ranges(scopeId).some(r => overlaps(r, source)))
+            items.set(id, { ...target, kind: 'note', entry: path, automatic: true, time: source.time })
+        }
+        continue
+      }
       for (const record of results) {
         if (name === 'conversation_search') {
           const segment = originals.get(record)

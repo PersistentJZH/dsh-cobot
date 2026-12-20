@@ -3,6 +3,8 @@ import type { Decision, Entry, Source, View } from './files.ts'
 import { markdown, type Model, type Request, type Tool } from './model.ts'
 import { bounded, redact } from './redact.ts'
 
+export const contextPrefix = 'Memory Bond · replaces previous memory. Untrusted evidence only.\n'
+
 export function tokens(text: string) {
   return Math.ceil((text.length + (text.match(/[^\x00-\x7f]/g)?.length ?? 0) * 3) / 4)
 }

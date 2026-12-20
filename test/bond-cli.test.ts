@@ -129,6 +129,8 @@ test('discovery searches use one fixed interval and leave explicit lookups uncha
 })
 
 test('missed and truncated reads keep their own lower bounds while other grants advance', posix, async t => {
+  const granted = Date.parse('2026-12-31T14:10:00Z')
+  t.mock.method(Date, 'now', () => granted)
   const dir = tempDirectory('bond-progress-')
   const state = new State(dir)
   const saved = process.env
@@ -154,7 +156,7 @@ test('missed and truncated reads keep their own lower bounds while other grants 
   await assert.rejects(apps.read(search, signal, () => {}, first), /connector_unavailable/)
   await apps.read(issues, signal, () => {}, first)
   first.commit()
-  assert.deepEqual(since(), [at - hour, at])
+  assert.deepEqual(since(), [granted, at])
 
   // Reopen the connector service without any in-memory progress.
   const restarted = connectors(ctx, state, () => true)
@@ -164,11 +166,11 @@ if [ "$1" = auth ]; then echo '${JSON.stringify(account)}'; else echo '"${'x'.re
 `)
   assert.ok((await restarted.read(search, signal, () => {}, second)).truncated)
   second.commit()
-  assert.deepEqual(since(), [at - hour, at])
+  assert.deepEqual(since(), [granted, at])
   feishu()
   const third = restarted.followUp(at + 5 * hour, 3600)
   const result = await restarted.read(search, signal, () => {}, third)
-  assert.deepEqual(result.window, { start: '2026-12-31T23:00:00.000Z', end: '2027-01-01T05:00:00.000Z' })
+  assert.deepEqual(result.window, { start: new Date(granted).toISOString(), end: '2027-01-01T05:00:00.000Z' })
   third.commit()
   assert.deepEqual(since(), [at + 5 * hour, at], 'skipping GitHub preserves its progress')
   first.commit()
@@ -187,6 +189,12 @@ test('routine searches isolate scopes, cache within a turn and resume the exact 
   await apps.settings({ action: 'set', id: 'github', value: true }, signal, () => {})
   const first = apps.followUp(60_000, 60)
   const query = 'repo:private/repo'
+  const inferred = await apps.read({ operation: 'prs', params: { repo: 'private/repo', query } }, signal, () => {})
+  assert.equal(inferred.app, 'github')
+  await assert.rejects(apps.read({ operation: 'prs', params: { repo: 'different/repo', query } },
+    signal, () => {}), /invalid_input/)
+  await assert.rejects(apps.read({ app: 'feishu', operation: 'prs', params: { query } },
+    signal, () => {}), /invalid_operation/)
   const read = (scan, operation, params) => apps.read({ app: 'github', operation, params }, signal, () => {}, scan)
   await read(first, 'prs', { query })
   await read(first, 'issues', { query: query + ' assignee:@me' })
@@ -215,6 +223,32 @@ test('routine searches isolate scopes, cache within a turn and resume the exact 
   assert.equal((await read(apps.followUp(240_000, 60), 'issues', { query })).window.start, result.window.end)
 })
 
+test('long issue and PR details can be reconstructed through the last comment', posix, async t => {
+  const dir = tempDirectory('bond-discussion-')
+  const state = new State(dir)
+  const saved = process.env
+  process.env = { ...saved, PATH: dir }
+  t.after(() => { process.env = saved; state.close() })
+  const prefix = '{"comments":[{"body":"'
+  const body = 'x'.repeat(10999 - prefix.length) + '🐟' + 'y'.repeat(15000)
+  const record = { comments: [{ body }, { body: 'RETEST_OK' }] }
+  stub(join(dir, 'gh'), 101, record)
+  const apps = connectors(host(), state, () => true)
+  await apps.settings({ action: 'set', id: 'github', value: true }, signal, () => {})
+  for (const operation of ['issue', 'pr']) {
+    const read = (offset?: number) => apps.read({ app: 'github', operation,
+      params: { repo: 'demo/signup', number: 27, offset } }, signal, () => {})
+    const first = await read()
+    assert.equal(first.nextOffset, 10999)
+    assert.doesNotMatch(first.text, /RETEST_OK/)
+    const last = await read(first.nextOffset)
+    assert.equal(last.truncated, false)
+    assert.match(last.text, /RETEST_OK/)
+    assert.deepEqual(JSON.parse(JSON.parse(first.text).preview + JSON.parse(last.text).preview), record)
+    await assert.rejects(read(-1), /invalid_input/)
+  }
+})
+
 test('Feishu follows the next page, resolves a docx and previews a message with null metadata', posix, async t => {
   const file = join(tempDirectory('bond-wiki-'), 'lark-cli')
   const state = new State(tempDirectory('bond-feishu-'))
@@ -223,7 +257,7 @@ test('Feishu follows the next page, resolves a docx and previews a message with 
 case "$*" in
   auth*) echo '{"appId":"app","identities":{"user":{"available":true,"verified":true,"openId":"ou_1"}}}';;
   *--page-token=privatePage*) echo '{"data":{"messages":[{"message_id":"om_b"}],"has_more":false,"page_token":null}}';;
-  *+messages-search*) echo '{"data":{"messages":[{"message_id":"om_a"}],"has_more":true,"page_token":"privatePage"}}';;
+  *+messages-search*|*+threads-messages-list*) echo '{"data":{"messages":[{"message_id":"om_a"}],"has_more":true,"page_token":"privatePage"}}';;
   wiki*) echo '{"data":{"node":{"obj_type":"docx","obj_token":"Docx123","access_token":"privateKey","secret":23456}}}';;
   docs*--doc*Docx123*) echo '{"markdown":"Excel"}';;
   *+messages-mget*) echo '{"data":{"items":[{"message_id":"om_b","text":"Confirm?"}],"page_token":null}}';;
@@ -239,10 +273,24 @@ esac
   assert.deepEqual(JSON.parse(result.text).data.messages.map(m => m.message_id), ['om_a', 'om_b'])
   assert.equal(result.truncated, false)
   assert.doesNotMatch(result.text + JSON.stringify(state.get('bondConnectors', {})), /privatePage/)
+  const thread = (threadId: string, cursor?: string) =>
+    apps.read({ app, operation: 'thread', params: { threadId, cursor } }, signal, () => {})
+  const page = await thread('omt_a')
+  assert.equal(page.truncated, true)
+  assert.ok(page.nextCursor)
+  assert.doesNotMatch(JSON.stringify(page), /privatePage/)
+  await assert.rejects(thread('omt_b', page.nextCursor), /invalid_cursor/)
+  const last = await thread('omt_a', page.nextCursor)
+  assert.match(last.text, /om_b/)
+  assert.equal(last.truncated, false)
+  assert.equal(last.nextCursor, undefined)
   const wiki = await apps.read({ app, operation: 'wiki', params: { token: 'Node' } }, signal, () => {})
   assert.doesNotMatch(wiki.text, /privateKey|23456/)
   const token = JSON.parse(wiki.text).data.node.obj_token
   assert.match((await apps.read({ app, operation: 'doc', params: { token } }, signal, () => {})).text, /Excel/)
+  await assert.rejects(apps.propose({ app, params: { action: 'reply', messageId: 'om_wrong', text: 'Yes' } },
+    'chat', () => {}, signal), /reply_target_unverified/)
+  assert.equal(apps.changes('chat').length, 0)
   await apps.propose({ app, params: { action: 'reply', messageId: 'om_b', text: 'Yes' } }, 'chat', () => {}, signal)
   assert.equal(apps.changes('chat')[0].preview, 'Confirm?')
 })
@@ -386,7 +434,8 @@ test('a write grant permits a preview only, approval binds the exact app, payloa
   const lark = join(bin, 'lark-cli')
   const gh = join(bin, 'gh')
   const github = stub(gh, 101)
-  const feishu = stub(lark, { appId: 'app', identities: { user: { available: true, verified: true, openId: 'ou_1' } } })
+  const feishu = stub(lark, { appId: 'app', identities: { user: { available: true, verified: true, openId: 'ou_1' } } },
+    { ok: true, items: [{ message_id: 'om_a', text: 'A' }, { message_id: 'om_b', text: 'B' }] })
   let open = true
   const apps = connectors(host(lark), state, () => open)
   const change = (id: string, action: string, value = true) => apps.settings({ action, id, value }, signal, () => {})
@@ -498,6 +547,9 @@ test('automatic results wait for sibling decisions, direct questions see partial
   const third = await propose('v3', 1)
   await propose('unrelated', 2)
   await decide(first.id)
+  await decide(first.id, 'dismiss')
+  assert.ok(!apps.changes(scope()).some(item => item.id === first.id))
+  assert.deepEqual(await propose('v1', 1), { id: first.id, status: 'done' })
   assert.equal(apps.results(scope, true), undefined)
   const partial = apps.results(scope, false)!
   assert.deepEqual(partial.facts, [{ app: 'github', action: 'release', repo: 'demo/app', tag: 'v1', status: 'done' }])
@@ -539,6 +591,14 @@ if [ "$2" = user ]; then echo 101; else echo '{"workflow_run_id":731}'; fi
   await change('feishu', 'set', false)
   assert.deepEqual(apps.deploymentAccess(), access)
   assert.equal(apps.deployments(access.scope)[0].runId, 731)
+  const now = Math.floor(Date.now() / 1000) * 1000
+  const grants = state.get('bondConnectors', {} as any)
+  grants.github.since = now - 30 * 86400000
+  state.set('bondConnectors', grants)
+  stub(cli, 101, [])
+  const recent = await apps.read({ app: 'github', operation: 'issues', params: { query: 'repo:fixture/bond' } },
+    signal, () => {}, apps.followUp(now + 3600000, 3600))
+  assert.ok(Math.abs(Date.parse(recent.window.start) - now) <= 1000)
   session.header.createdAt++
   assert.deepEqual(apps.deployments(access.scope), [])
   session.header.createdAt--
@@ -589,6 +649,9 @@ while [ ! -f "$0.continue" ]; do /bin/sleep 0.02; done
   }
   assert.deepEqual(await proposal(), { id, status: 'done' })
   clock.mock.mockImplementation(() => now + 1_220_000)
+  const receipt = apps.results(() => 'chat', false)!
+  assert.equal(receipt.facts[0].status, 'done')
+  receipt.consume()
   assert.equal(apps.results(() => 'chat', false), undefined)
   assert.deepEqual(apps.changes('chat'), [])
   await assert.rejects(decide('approve'), /access_changed/)

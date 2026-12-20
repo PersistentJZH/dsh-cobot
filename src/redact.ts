@@ -7,13 +7,18 @@ const token =
 // literal values from references and type annotations. Tool arguments can
 // also wrap a command or a snippet of configuration in a JSON string.
 const value =
-  /((?:\b[\w-]{0,128}(?:password|passwd|passphrase|secret|private[ _-]?key|api[ _-]?key|access[ _-]?key|token|authorization)[\w-]{0,128}\b|密码|密钥|令牌)(?:\\?["'])?[ \t]*(?:[:：]|=(?![=>]))[ \t]*|--(?:token|auth|credential|password)[ \t]+)((?:Bearer|Basic)[ \t]+)?(\\"[^"\r\n]*?\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&"'<>})]+)/giu
+  /((?:\b[\w-]{0,128}(?:password|passwd|passphrase|secret|private[ _-]?key|api[ _-]?key|access[ _-]?key|token|authorization)[\w-]{0,128}\b|密码|密钥|令牌)(?:\\?["'])?[ \t]*(?:[:：]|=(?![=>]))[ \t]*|--(?:token|auth|credential|password)[ \t]+)((?:Bearer|Basic)[ \t]+)?(\\"[^"\r\n]*?\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,，。；;&"'<>})]+)/giu
 const reference =
   /^(?:\$\{?[a-zA-Z_]\w*$|[\w$.]+\(|(?:process|import\.meta)\.env\.|(?:string|boolean|number|unknown|any|void)(?:\[\])?$)/u
+
+// Only unquoted counts in known usage/budget fields. A numeric credential
+// or a string in a similarly named field remains subject to normal masking.
+const counter = /^(?:(?:max(?:_output|_completion)?|completion|prompt|input|output|total|cached)_tokens|tokenBudget)$/iu
 
 function mask(match: string, label: string, scheme: string | undefined, raw: string, at: number, text: string) {
   const quote = /^\\?["']/u.exec(raw)?.[0] ?? ''
   if (!quote && !scheme && !label.startsWith('--') && !/^authorization\b/iu.test(label)) {
+    if (counter.test(label.match(/^[\w-]+/u)?.[0] ?? '') && /^\d+$/u.test(raw)) return match
     if (reference.test(raw)) return match
     if (/^[a-z_$][\w$.]*$/iu.test(raw) && /\b(?:const|let|var)\s+$/u.test(text.slice(Math.max(0, at - 32), at)))
       return match
@@ -40,7 +45,8 @@ export function redactJson(data: unknown, documentNode?: object) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return item
     return Object.fromEntries(Object.entries(item).map(([key, raw]) => {
       const identifier = key === 'obj_token' && item === documentNode
-      const masked = raw !== null && !identifier && sensitive.test(key + '="value"')
+      const count = typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0 && counter.test(key)
+      const masked = raw !== null && !identifier && !count && sensitive.test(key + '="value"')
       return [redact(key), masked ? '[REDACTED]' : raw]
     }))
   })

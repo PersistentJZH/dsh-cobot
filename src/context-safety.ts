@@ -10,7 +10,7 @@ import type { StreamRequest } from './usage-metrics.ts'
 
 // Persist only permissions and coordinates. A model can repeat a fact anywhere
 // after reading it, so a checkpoint inherits the union of these dependencies.
-type Grant = { scope: string; taskOnly: boolean; skill?: boolean; version: string; sources: Source[]; publication?: string }
+type Grant = { scope: string; taskOnly: boolean; skill?: boolean; version: string; sources: Source[]; publication?: string; personalThrough?: number }
 type Proof = { createdAt: number; provider?: string; background?: boolean; grants: Grant[] }
 const key = (reader: string) => 'contextProof:' + reader
 const withdrawn = 'bond-withdrawn'
@@ -152,9 +152,10 @@ export function contextSafety(memory: ProjectMemory, sdk: Sdk) {
       const before = JSON.stringify(old)
       if (background) proof.background = true
       let grant = proof.grants.find(item => item.scope === scope && item.taskOnly === taskOnly && !!item.skill === skill)
-      const version = memory.files.privacyVersion(scope, grant?.version)
+      const version = memory.files.readerVersion(scope, grant?.version)
       if (!version || proof.createdAt !== agent.session.header.createdAt) throw Error('access_changed')
-      if (!grant) proof.grants.push(grant = { scope, version, taskOnly, ...(skill && { skill }), sources: [] })
+      if (!grant) proof.grants.push(grant = { scope, version, taskOnly, ...(skill && { skill }), sources: [],
+        ...(scope === 'global' && { personalThrough: memory.files.ranges(scope).length }) })
       else grant.version = version
       const inherited = memory.files.inherited(scope)
       const blocked = (s: Source) => inherited.some(r => overlaps(r, s))
@@ -188,13 +189,16 @@ export function contextSafety(memory: ProjectMemory, sdk: Sdk) {
     const current = memory.scope(agent)
     const bond = memory.bond?.isBond(agent.id)
     const access = memory.bond?.contextAccess?.()
-    return proof.grants.every(({ scope, version, taskOnly, skill, sources, publication: hash }) => {
+    return proof.grants.every(({ scope, version, taskOnly, skill, sources, publication: hash, personalThrough }) => {
       if (skill && !memory.settings().skillsEnabled) return false
-      if (!version || !memory.files.privacyVersion(scope, version)) return false
+      if (!version || !memory.files.readerVersion(scope, version)) return false
       if (taskOnly ? !bond || !memory.settings().bondEnabled : !current || !memory.active(scope)) return false
       if (scope !== 'global' && scope !== current &&
         !(bond && memory.bond!.roots().some(root => !connectorOrigin(root) && memory.projects.boundId(root) === scope))) return false
-      const inherited = memory.files.inherited(scope)
+      // Already cleaned entries may legitimately cover an earlier mask.
+      // Recheck only masks added since this reader's first authorized read.
+      const inherited = scope === 'global' ? memory.files.ranges(scope).slice(personalThrough ?? 0) : memory.files.inherited(scope)
+      if (scope === 'global' && inherited.some(r => r.sessionId === agent.id)) return false
       const allowed = (source: Source) => !inherited.some(r => overlaps(r, source)) &&
         (!skill || !source.project || scope === source.project ||
           (memory.active(source.project) && memory.files.observedRanges(source.project)?.every(r => !overlaps(r, source)))) &&
