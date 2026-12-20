@@ -442,6 +442,7 @@ async function verifyLibrary(moduleRoot, profile, { sessionId, workspaceId, arch
     async function checkSessionDetail() {
       await detail.getByText(recent, { exact: false }).first().waitFor()
       assert.equal(await control('edit').count(), 0, 'Session summaries are read only')
+      assert.equal(await detail.locator('.mb-prose p').first().evaluate(node => getComputedStyle(node).fontSize), '15px')
       const info = detail.locator('[data-memory="file-info"]')
       await info.locator('[data-memory="copy-path"]').waitFor()
       const path = info.locator('[data-memory="path"]')
@@ -909,6 +910,12 @@ async function verifySkills(moduleRoot, profile, project, source) {
   const updated = copy('核对团队成员和预览有效期。', 'Review the team members and preview expiry.')
   try {
     await click('skills')
+    assert.ok(await hubControl('skill-settings').evaluate(button => {
+      const centerY = rect => rect.top + rect.height / 2
+      const icon = button.querySelector('svg')
+      return Math.abs(centerY(icon.getBoundingClientRect()) - centerY(button.getBoundingClientRect())) < 1
+    }), 'The gear is vertically centered in the Settings button')
+    await screenshot(hub().locator('.mb-skills .mb-empty'), 'skills-disabled')
     await click('skill-settings')
     await expectSettings('general')
     assert.equal(await hubControl('skillsEnabled').isChecked(), false)
