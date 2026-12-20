@@ -395,7 +395,7 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
       // Failure to observe a receipt cannot undo publication or trigger a retry.
     }
   }
-  async function publish(text: string, keys: string[], workspaces: string[], report?: Report, notice?: ReminderKind,
+  async function publish(text: string, keys: string[], workspaces: string[], report?: Report, notice?: ReminderKind | 'workflow',
     current?: () => boolean | Promise<boolean>) {
     const agent = await live()
     if (current) check(await current())
@@ -418,11 +418,12 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
       hostSdk('dsh-session-store').appendPluginRecord(agent.session, notification, payload)
       stream.notify()
     }
-    const run = notice === 'briefing' ? background : undefined
+    const run = notice === 'briefing' || notice === 'workflow' ? background : undefined
     if (run) run.publishing = true
     check(await ctx.get('sessions').flush(agent.session), 'publication_failed')
     if (notice === 'skill') return // Notify only after the durable receipt is recorded.
     if (run || report || notice === 'reminder') observePublication(agent.session, keys, fresh ? nextSeq : undefined, run)
+    if (notice === 'workflow') return // Unread follows the watch checkpoint, including a retried flush.
     if (fresh && (!report || report.kind === 'progress')) {
       const at = markLatest(report?.kind, report?.project.sessionId)
       // Explicit reminders still reach chat during quiet hours. Never replay
@@ -589,7 +590,8 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
       !quiet(memory.settings()) && currentTurn(agent)[0]?.seq === start.seq && !!schedules.admittedRoutine(admitted)
     const scan = apps.followUp(start.time ?? Date.now(), interval)
     const run: Background = { kind: 'followup', reads: [], origins: new Set() }
-    const jobs = apps.deployments(scope)
+    const watch = apps.deploymentAccess()
+    const jobs = watch ? apps.deployments(watch.scope) : []
     const result = await discover(apps.enabled(), jobs, async args => {
       const response = await apps.read(args, signal, () => check(valid(), 'revoked'), scan, (origin, read) => {
         run.origins.add(origin)
@@ -602,15 +604,15 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
     const tick = admitted.find(m => schedules.delivery(m)?.ticks.length)
     const active = async () => !!tick && await schedules.activeBriefing(tick) && valid() &&
       scope === proposalScope(agent.session) && [...run.origins].every(allowed) &&
-      (!jobs.length || apps.writable().includes('github'))
+      (!jobs.length || apps.deploymentAccess()?.scope === watch?.scope)
     if (!await active()) return false
     background = run
     const delivered = new Set<number>()
-    for (const job of result.completed) {
+    if (watch) for (const job of result.completed) {
       const zh = (state.get('bondLanguage', '') || Intl.DateTimeFormat().resolvedOptions().locale).startsWith('zh')
-      const key = 'workflow/' + digest(JSON.stringify([scope, job.repo, job.runId]))
+      const key = 'workflow/' + digest(JSON.stringify([watch.scope, job.repo, job.runId]))
       try {
-        await publish(deploymentReceipt(job, zh), [key], [...run.origins], undefined, 'briefing', active)
+        await publish(deploymentReceipt(job, zh), [key], [watch.origin], undefined, 'workflow', active)
         delivered.add(job.runId)
       } catch {
         // The next check can retry the receipt, never the dispatch.
@@ -618,7 +620,11 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
       }
     }
     if (result.completed.length && !await active()) return false
-    apps.recordChecks(scope, result, delivered)
+    if (watch) {
+      apps.recordChecks(watch.scope, result, delivered)
+      if (delivered.size)
+        reminder = { at: markLatest(), kind: 'briefing', sessionId: agent.id, workspaces: [watch.origin] }
+    }
     followUp = scan
     // Giving the model external content makes the rest of the turn read-only.
     // If local work is pending, keep the evidence behind an explicit read.

@@ -7,6 +7,7 @@ import { outputLimit, readBatch, searchPage, searchScope, type Cursor } from './
 import { documentNode } from './bond-feishu.ts'
 import { check, field } from './bond-ledger.ts'
 import type { Args } from './bond-schedule.ts'
+import { digest } from './domain.ts'
 import type { Host } from './host.ts'
 import { redactJson } from './redact.ts'
 import type { State } from './state.ts'
@@ -120,17 +121,19 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
       signal.throwIfAborted()
       check(valid(), 'revoked')
       check(account.connected && account.identity === grants()[app]?.identity, 'connector_unavailable')
+      const watch = item.change.action === 'deploy' ? deploymentAccess() : undefined
       submitted = true
       const runId = await cliWrite(ctx, item.change, id, signal)
       item.status = 'done'
-      if (runId && item.change.action === 'deploy') {
+      if (runId && watch && item.change.action === 'deploy') {
         const repo = item.change.repo
         try {
-          if (valid()) state.write(() => {
+          if (scope()) state.write(() => {
             const current = grants()
-            const grant = current.github!
-            grant.deployments = [...deployments(item.scope), {
-              repo, runId, scope: item.scope, expires: Date.now() + 7 * 86400000,
+            const grant = current.github
+            if (!grant || deploymentAccess(grant)?.scope !== watch.scope) return
+            grant.deployments = [...deployments(watch.scope), {
+              repo, runId, scope: watch.scope, expires: Date.now() + 7 * 86400000,
             }].slice(-12)
             state.set(key, current)
             item.runId = runId
@@ -198,8 +201,21 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
     return {}
   }
 
+  // The approval card can contain mixed-source context. After dispatch, the
+  // run ID and its status belong only to this session and GitHub grant.
+  function deploymentAccess(grant = grants().github) {
+    const id = state.get('bondSession', '')
+    if (!open() || !id || !grant?.write) return
+    const session = ctx.agents.get(id)?.session
+    if (session?.id !== id) return
+    const scope = digest(JSON.stringify([id, session.header.createdAt, grant.origin, grant.identity, grant.write]))
+    return { origin: grant.origin, scope }
+  }
+
   function deployments(scope: string) {
-    return grants().github?.deployments?.filter(job => job.scope === scope && job.expires > Date.now()) ?? []
+    const grant = grants().github
+    if (deploymentAccess(grant)?.scope !== scope) return []
+    return grant?.deployments?.filter(job => job.scope === scope && job.expires > Date.now()) ?? []
   }
 
   // Rotate bounded checks even when a run is still queued or unavailable.
@@ -208,7 +224,8 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
     if (!grants().github?.deployments?.length || !open()) return
     state.write(() => {
       const current = grants()
-      const grant = current.github!
+      const grant = current.github
+      if (!grant || deploymentAccess(grant)?.scope !== scope) return
       const now = Date.now()
       grant.deployments = deployments(scope)
       for (const job of grant.deployments) {
@@ -353,5 +370,5 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
       }
     }
   }
-  return { settings, read, origins, enabled, followUp, writable, changes, propose, decide, deployments, recordChecks }
+  return { settings, read, origins, enabled, followUp, writable, changes, propose, decide, deploymentAccess, deployments, recordChecks }
 }

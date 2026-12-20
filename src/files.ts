@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { lstatSync, readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { digest } from './domain.ts'
-import { unmarkedSummary } from './material.ts'
+import { originalOffset, unmarkedSummary } from './material.ts'
 import { bounded, redact } from './redact.ts'
 import { directory, readText, writeText, type State } from './state.ts'
 
@@ -847,8 +847,10 @@ export class Files {
       const ledger = ledgerAt(dir)
       if (ledger.pending) throw Error('cleanup_pending')
       const needle = query.toLowerCase()
-      const excerpt = (text: string, index: number) =>
-        text.slice(Math.max(0, index - 160), index + Math.max(400, query.length))
+      const excerpt = (text: string, lower: string, index: number) => {
+        index = originalOffset(text, lower, index)
+        return text.slice(Math.max(0, index - 160), index + Math.max(400, needle.length))
+      }
       const inherited = this.inherited(scope, ledger)
       let cached = this.cache.get(scope)
       if (cached && (performance.now() - cached.scanned > 1000 ||
@@ -863,7 +865,8 @@ export class Files {
         const matches: SearchHit[] = []
         let skip = offset
         for (const [path, entry] of cached.lookup) {
-          const index = (entry.searchable ??= redact(entry.body).toLowerCase()).indexOf(needle)
+          const lower = entry.searchable ??= redact(entry.body).toLowerCase()
+          const index = lower.indexOf(needle)
           if (index < 0 || !allowed(entry.source)) continue
           if (entry.signature !== signature(join(dir, path))) {
             cached = undefined
@@ -871,7 +874,7 @@ export class Files {
           }
           if (skip-- > 0) continue
           matches.push({ path, kind: entry.kind, source: entry.source, time: entry.source.time,
-            excerpt: excerpt(redact(entry.body), index) })
+            excerpt: excerpt(redact(entry.body), lower, index) })
           if (matches.length > 12) break
         }
         if (!cached) continue
@@ -881,10 +884,11 @@ export class Files {
           this.visible(scope, cached.sources, allowed, inherited)) {
           const file = join(dir, summaryFile)
           const text = redact(unmarkedSummary(readText(file) ?? ''))
-          const index = text.toLowerCase().indexOf(needle)
+          const lower = text.toLowerCase()
+          const index = lower.indexOf(needle)
           if (index >= 0) matches.push({
             path: summaryFile, kind: 'summary', time: lstatSync(file).mtimeMs,
-            excerpt: excerpt(text, index), sources: Object.values(cached.sources),
+            excerpt: excerpt(text, lower, index), sources: Object.values(cached.sources),
           })
         }
         return matches

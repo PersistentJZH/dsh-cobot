@@ -7,6 +7,19 @@ export function tokens(text: string) {
   return Math.ceil((text.length + (text.match(/[^\x00-\x7f]/g)?.length ?? 0) * 3) / 4)
 }
 
+// Lowercasing can expand a character such as İ. Excerpts use offsets into
+// the original redacted text, even when the lookup uses a cached index.
+export function originalOffset(text: string, lower: string, index: number) {
+  if (text.length === lower.length) return index
+  let original = 0, folded = 0
+  for (const char of text) {
+    folded += char.toLowerCase().length
+    if (folded > index) break
+    original += char.length
+  }
+  return original
+}
+
 // Reserve space for the end of a long request or log. It often contains
 // the actual question, a privacy instruction or the final error.
 const truncation = '\n[… truncated …]\n'

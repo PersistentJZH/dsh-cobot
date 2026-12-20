@@ -386,7 +386,9 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       assert.equal(first.total, 1)
       assert.equal(first.rows[0].kind, 'followup')
       assert.equal(first.rows[0].notified, true)
-      assert.deepEqual(first.rows[0].reads.map(r => r.app), ['feishu', 'github', 'github', 'feishu', 'github'])
+      // Parallel discoveries can have the same timestamp and finish in any order.
+      assert.deepEqual(first.rows[0].reads.map(r => r.app + '/' + r.operation).sort(),
+        ['feishu/messages', 'feishu/thread', 'github/diff', 'github/issues', 'github/prs'])
       assert.doesNotMatch(JSON.stringify(first), /Review available|FEISHU-CANARY|GH-CANARY|GH-PATCH|omt_123|fixture\/bond/)
 
       // Stagger the last successful checks. A foreground search must leave both untouched.
@@ -464,16 +466,51 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       assert.equal(grants().github.deployments[0].completed, undefined)
       // No scripted tools at all. A real tick must supply new issue evidence
       // and verify only the acknowledged run, without replaying the POST.
-      await ctx.schedule.edit({ id: Object.keys(renewed)[0], action: 'delete' }, root.id)
-      await bond.changed()
-      const replacement = memory.state.get('bondSchedules', {})
       const count = answers.length
-      const cursors = grants()
-      for (const grant of Object.values(cursors))
-        for (const scan of Object.values(grant.scans)) scan.since -= 60000
-      memory.state.set('bondConnectors', cursors)
-      await ctx.schedule.run({ id: Object.keys(replacement)[0] })
-      await root.whenIdle()
+      let replacement = renewed
+      async function checkWorkflow() {
+        await ctx.schedule.edit({ id: Object.keys(replacement)[0], action: 'delete' }, root.id)
+        await bond.changed()
+        replacement = memory.state.get('bondSchedules', {})
+        const cursors = grants()
+        for (const grant of Object.values(cursors))
+          for (const scan of Object.values(grant.scans ?? {})) scan.since -= 60000
+        memory.state.set('bondConnectors', cursors)
+        await ctx.schedule.run({ id: Object.keys(replacement)[0] })
+        await root.whenIdle()
+      }
+      // Only fail the first flush immediately after the workflow receipt.
+      // The host log already contains its record when the next tick retries.
+      const workflow = e => e.type === 'plugin:memory-bond/notification' && e.data.text.includes('/actions/runs/731')
+      const sessions = ctx.get('sessions')
+      const flush = sessions.flush
+      const priorLatest = bond.status().latest
+      let failed = false
+      sessions.flush = function (session, ...args) {
+        if (!failed && session === root.session && workflow(session.snapshotEvents().at(-1))) {
+          failed = true
+          return false
+        }
+        return flush.call(this, session, ...args)
+      }
+      try {
+        await checkWorkflow()
+      } finally {
+        sessions.flush = flush
+      }
+      assert.equal(failed, true)
+      assert.equal(grants().github.deployments[0].completed, undefined)
+      assert.equal(bond.status().latest, priorLatest)
+      assert.equal(root.session.snapshotEvents().filter(workflow).length, 1)
+      // Changing an unrelated grant invalidates mixed-source drafts and
+      // observations, while the verified GitHub dispatch remains actionable.
+      await apps('feishu', false)
+      await apps('feishu', true)
+      await checkWorkflow()
+      const recovered = bond.status()
+      assert.ok(recovered.latest > priorLatest)
+      assert.deepEqual(recovered.reminder, { kind: 'briefing', at: recovered.latest })
+      assert.equal(root.session.snapshotEvents().filter(workflow).length, 1)
       assert.equal(answers.length, count)
       const marker = '[Bond routine checks'
       const evidence = latest.flatMap(m => m.content).findLast(part => part.text?.startsWith(marker))?.text
@@ -489,10 +526,13 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       assert.ok(!(await view()).messages.some(m => m.text.includes(marker)))
       assert.ok(!JSON.stringify(journal()).includes('Feedback on export'))
       await apps('feishu', false)
-      assert.equal(journal().total, 0, 'Revoking one app hides both mixed-source observations')
+      assert.equal(journal().total, 0, 'Revoking one app hides mixed-source observations')
+      assert.equal((await view()).messages.filter(m => m.text.includes('/actions/runs/731')).length, 1)
       assert.ok(names().includes('bond_connector'))
       assert.ok(!(await view()).messages.some(m => m.text === 'Review available'))
       await apps('github', false)
+      assert.equal((await view()).messages.filter(m => m.text.includes('/actions/runs/731')).length, 0)
+      assert.equal(bond.status().reminder, undefined)
       assert.ok(!names().includes('bond_connector'))
       await send('After revocation')
       await root.whenIdle()

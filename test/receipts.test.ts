@@ -129,6 +129,23 @@ test('DSH and MCP find manual summary edits, and receipts recheck the visible pu
   assert.deepEqual((await search()).records, [])
 })
 
+test('search excerpts keep the original match when lowercasing expands the prefix', async t => {
+  const { memory, scope, source, chat } = fixture(t)
+  const { begin, end, tool, read } = chat('reader')
+  const text = 'İstanbul '.repeat(200) + 'release'
+  const entry = memory.files.append(scope, 'session', source, text)
+  memory.files.publish(memory.files.view(scope), text)
+  begin()
+  const { records } = await tool('memory_search', { query: 'release' })
+  assert.deepEqual(records.map((hit: any) => hit.path), [entry.path, 'SUMMARY.md'])
+  for (const hit of records) assert.equal(hit.excerpt, text.slice(text.indexOf('release') - 160))
+  const mcp = queryMemory(memory, scope, 'memory_search', { query: 'release' }) as any
+  assert.equal(mcp.records.length, 2)
+  for (const hit of mcp.records) assert.equal(hit.excerpt, text.slice(text.indexOf('release') - 120))
+  const reply = end()
+  assert.deepEqual((await read(reply))[reply].map(item => item.entry), [entry.path, 'SUMMARY.md'])
+})
+
 test('summary matches paginate after precise session references without duplicates', async t => {
   const { memory, scope, source, chat } = fixture(t)
   const { files } = memory

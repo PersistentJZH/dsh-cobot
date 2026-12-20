@@ -464,6 +464,48 @@ else echo '{"code":7,"ok":true,"data":{"message_id":"om_b"}}'; fi
   assert.deepEqual(apps.changes('other'), [])
 })
 
+test('a dispatch survives unrelated grant changes but remains bound to its session and GitHub account', posix, async t => {
+  const dir = tempDirectory('bond-run-')
+  const state = new State(dir)
+  const saved = process.env
+  process.env = { ...saved, PATH: dir }
+  t.after(() => { process.env = saved; state.close() })
+  const cli = join(dir, 'gh')
+  const lark = join(dir, 'lark-cli')
+  stub(lark, { appId: 'app', identities: { user: { available: true, verified: true, openId: 'ou_1' } } })
+  writeFileSync(cli, `#!/bin/sh
+if [ "$2" = user ]; then echo 101; else echo '{"workflow_run_id":731}'; fi
+`, { mode: 0o700 })
+  const ctx = host(lark)
+  state.set('bondSession', 'root')
+  const session = { id: 'root', header: { createdAt: 1 } }
+  ctx.agents = { get: id => id === session.id ? { session } : undefined }
+  const apps = connectors(ctx, state, () => true)
+  const change = (id, action, value) => apps.settings({ id, action, value }, signal, () => {})
+  for (const id of ['github', 'feishu']) await change(id, 'set', true)
+  await change('github', 'write', true)
+  const params = { action: 'deploy', repo: 'fixture/bond', workflow: 'deploy.yml', ref: 'main' }
+  const review = () => apps.origins().join('|')
+  const { id } = await apps.propose({ app: 'github', params }, review(), () => {}, signal)
+  await apps.decide({ action: 'approve', id }, review, signal, () => {})
+  const access = apps.deploymentAccess()!
+  await change('feishu', 'set', false)
+  assert.deepEqual(apps.deploymentAccess(), access)
+  assert.equal(apps.deployments(access.scope)[0].runId, 731)
+  session.header.createdAt++
+  assert.deepEqual(apps.deployments(access.scope), [])
+  session.header.createdAt--
+  stub(cli, 102)
+  await assert.rejects(apps.read({ app: 'github', operation: 'run', params: { repo: params.repo, runId: 731 } },
+    signal, () => assert.fail('wrong GitHub identity')), /connector_unavailable/)
+  await change('github', 'write', false)
+  assert.equal(apps.deploymentAccess(), undefined)
+  stub(cli, 101)
+  await change('github', 'write', true)
+  assert.notEqual(apps.deploymentAccess()!.scope, access.scope)
+  assert.deepEqual(apps.deployments(apps.deploymentAccess()!.scope), [])
+})
+
 test('in-flight writes stay reserved through refresh and expiry, and receipts get a fresh lifetime', posix, async t => {
   const bin = tempDirectory('bond-write-lifetime-')
   const state = new State(bin)
