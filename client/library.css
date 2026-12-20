@@ -161,7 +161,7 @@
 .mb-editor textarea:focus-visible { outline: 1px solid var(--mb-line); outline-offset: 4px }
 .mb-editor small { margin-top: 12px }
 .mb-empty { text-align: center; color: var(--mb-muted); padding: 52px 12px }
-.mb-empty svg { margin: 0 auto 16px }
+.mb-empty > svg { margin: 0 auto 16px }
 .mb-empty h3 { color: var(--mb-text) }
 .mb-empty p { max-width: 360px; margin: 6px auto }
 .mb-prose, .mb-evidence blockquote, .mb-context { user-select: text; line-height: 1.8 }
@@ -182,6 +182,7 @@
 .mb-prose :is(h1,h2,h3,h4):first-child { margin-top: 0 }
 .mb-prose :is(pre,table) { display: block; overflow: auto; max-width: 100% }
 .mb-prose li + li, .mb-context li + li { margin-top: .3em }
+.mb-page-body > .mb-prose { font-size: 15px }
 .mb-page-body > .mb-prose :is(h1,h2,h3,h4) { font-size: 19px; margin: 1.65em 0 .72em; font-weight: 650 }
 .mb-page-body > .mb-prose h2 { font-size: 23px }
 .mb-page-body > .mb-prose h1,
