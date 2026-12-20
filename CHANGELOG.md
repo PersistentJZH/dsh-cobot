@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1](https://github.com/PersistentJZH/dsh-memory-bond/compare/v2.0.0...v2.0.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ui:** center the Settings gear and reduce Markdown preview text to 15px ([#51](https://github.com/PersistentJZH/dsh-memory-bond/issues/51)) ([28aec22](https://github.com/PersistentJZH/dsh-memory-bond/commit/28aec225fdd73f7fcef4fe012668c9c045ef0d3c))
+
 ## [2.0.0](https://github.com/PersistentJZH/dsh-memory-bond/compare/v1.5.2...v2.0.0) (2026-12-20)
 
 
