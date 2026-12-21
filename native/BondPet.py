@@ -8,10 +8,10 @@ import sys
 from threading import Thread
 from urllib.parse import unquote
 
-from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPoint, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPoint, QPointF, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QFont, QFontDatabase, QIcon, QMovie, QPainter,
                            QPalette, QPixmap, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument,
-                           QTextFormat, QTextListFormat)
+                           QTextFormat, QTextLayout, QTextListFormat, QTextOption)
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QLabel,
                                QMenu, QPlainTextEdit, QPushButton, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
@@ -45,12 +45,38 @@ def button(layout, title, action):
     return widget
 
 
-def plain(layout):
-    widget = QLabel()
+def plain(layout, widget_type=QLabel):
+    widget = widget_type()
     widget.setTextFormat(Qt.PlainText)
     widget.setWordWrap(True)
     layout.addWidget(widget)
     return widget
+
+
+class BubbleLabel(QLabel):
+    # QLabel's word wrapping clips identifiers that exceed the bubble width.
+    # Shape the original plain text so even a long word fits without markup.
+    def text_layout(self, width):
+        layout = QTextLayout(self.text(), self.font())
+        options = QTextOption()
+        options.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        layout.setTextOption(options)
+        layout.beginLayout()
+        y = 0
+        while (line := layout.createLine()).isValid():
+            line.setLineWidth(width)
+            line.setPosition(QPointF(0, y))
+            y += line.height()
+        layout.endLayout()
+        return layout
+
+    def heightForWidth(self, width):
+        return math.ceil(self.text_layout(width).boundingRect().height())
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(self.palette().windowText().color())
+        self.text_layout(self.width()).draw(painter, QPointF())
 
 
 def timer(parent, handler, once=True):
@@ -458,13 +484,15 @@ class Pet(FileDrop, QWidget):
         self.bubble.setAttribute(Qt.WA_ShowWithoutActivating)
         self.bubble.setFixedWidth(270)
         box = QVBoxLayout(self.bubble)
-        self.notice = plain(box)
+        self.notice = plain(box, BubbleLabel)
+        self.notice.setFixedWidth(self.bubble.rect().marginsRemoved(box.contentsMargins()).width())
+        self.has_preview = False
         actions = QHBoxLayout()
         box.addLayout(actions)
         self.reply = button(actions, '', lambda: self.show_chat())
         self.later = button(actions, '', lambda: self.ack('snooze'))
         self.dismiss = button(actions, '×', lambda: self.ack('dismiss'))
-        self.expire = timer(self, self.bubble.hide)
+        self.expire = timer(self, self.close_bubble)
         self.reaction = timer(self, self.resume)
         self.dream = timer(self, self.sleep)
         self.stroll = timer(self, self.wander)
@@ -514,8 +542,14 @@ class Pet(FileDrop, QWidget):
         self.show()
         self.wake()
 
-    def ack(self, op):
+    def close_bubble(self):
+        self.expire.stop()
         self.bubble.hide()
+        self.notice.clear()
+        self.has_preview = False
+
+    def ack(self, op):
+        self.close_bubble()
         self.unread = False
         self.update()
         emit(op)
@@ -527,7 +561,7 @@ class Pet(FileDrop, QWidget):
 
     def show_chat(self, tab=0):
         self.click.stop()
-        self.bubble.hide()
+        self.close_bubble()
         self.unread = False
         self.wake()
         if not self.chat:
@@ -744,7 +778,7 @@ class Pet(FileDrop, QWidget):
         elif selected == pause:
             if self.chat:
                 self.chat.close()
-            self.bubble.hide()
+            self.close_bubble()
             self.hide()
             self.focus.start(1800000)
         menu.deleteLater()
@@ -775,7 +809,7 @@ class Pet(FileDrop, QWidget):
             self.gaze.start(120)
         self.reaction.stop()
         self.action = None
-        self.bubble.hide()
+        self.close_bubble()
         if self.chat:
             self.chat.setWindowTitle(self.name)
         if first and 'x' in data and 'y' in data:
@@ -804,14 +838,18 @@ class Pet(FileDrop, QWidget):
             self.reset()
         elif kind == 'status':
             self.unread = data.get('unread', self.unread)
+            if self.has_preview and data.get('clearBubble'):
+                self.close_bubble()
             self.mood = data.get('mood', self.mood)
-            count = data.get('activeCount', 0)
-            self.setToolTip(self.t(f'{count} 个进行中任务 · 点击对话', f'{count} active tasks · Click to chat'))
+            if 'activeCount' in data:
+                count = data['activeCount']
+                self.setToolTip(self.t(f'{count} 个进行中任务 · 点击对话', f'{count} active tasks · Click to chat'))
             if data.get('action') or 'mood' in data:
                 self.wake()
                 self.play(data.get('action'))
             if data.get('bubble') and self.isVisible() and not self.options.get('quiet') and not (
                     self.chat and self.chat.isVisible()):
+                self.has_preview = bool(data.get('hasPreview'))
                 self.notice.setText(data['bubble'])
                 self.reply.setText(self.t('查看并回复', 'View and reply'))
                 self.later.setText(self.t('稍后提醒', 'Snooze'))
@@ -820,7 +858,7 @@ class Pet(FileDrop, QWidget):
                 self.bubble.show()
                 self.expire.start(7000)
             if data.get('unread') is False:
-                self.bubble.hide()
+                self.close_bubble()
             self.update()
 
 

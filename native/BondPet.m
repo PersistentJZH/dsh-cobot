@@ -76,8 +76,8 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
 }
 @end
 
-// Keep the unused space around the pet clickable. Only generic localized
-// notification text and coarse status appear outside the private chat panel.
+// Keep the unused space around the pet clickable. The host supplies at most
+// a short plain-text preview, never the full message or its links.
 @interface Bubble : NSView
 @property(nonatomic, weak) Pet *pet;
 @property(nonatomic, strong) NSTextField *label;
@@ -164,7 +164,7 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
     NSImage *_image;
     NSPoint _anchor, _press, _start, _gaze;
     BOOL _pressed, _dragged, _moving, _sleeping, _zh;
-    BOOL _held, _unread, _hovered, _drop, _hiddenForSpace, _focus;
+    BOOL _held, _unread, _hovered, _drop, _hiddenForSpace, _focus, _hasPreview;
     NSInteger _activeCount;
     CFTimeInterval _started;
     NSString *_gesture;
@@ -184,6 +184,8 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
 - (void)closeBubble {
     [self cancel:@selector(expireBubble)];
     [_bubble orderOut:nil];
+    ((Bubble *)_bubble.contentView).label.stringValue = @"";
+    _hasPreview = NO;
 }
 
 - (void)expireBubble {
@@ -204,8 +206,8 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
     emit(@{@"type":@"snooze"});
 }
 
-- (void)showBubble:(NSString *)label preview:(BOOL)preview {
-    if (_hiddenForSpace || _chat.visible || (!preview && [_options[@"quiet"] boolValue])) return;
+- (void)showBubble:(NSString *)label hover:(BOOL)hover hasPreview:(BOOL)hasPreview {
+    if (_hiddenForSpace || _chat.visible || (!hover && [_options[@"quiet"] boolValue])) return;
     // No inert controls when the user has asked to click through the pet.
     BOOL passive = self.window.ignoresMouseEvents;
     if (!_bubble) {
@@ -215,14 +217,15 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
         _bubble.hasShadow = YES;
     }
     Bubble *view = (Bubble *)_bubble.contentView;
-    if (_bubble.visible && preview && !view.preview) return;
+    if (_bubble.visible && hover && !view.preview) return;
+    _hasPreview = hasPreview;
     [self cancel:@selector(expireBubble)];
     _bubble.ignoresMouseEvents = passive;
-    [_bubble setContentSize:[view configure:label preview:preview || passive chinese:_zh]];
+    [_bubble setContentSize:[view configure:label preview:hover || passive chinese:_zh]];
     [self updateBubble];
     view.needsDisplay = YES;
     [_bubble orderFrontRegardless];
-    if (!preview) [self performSelector:@selector(expireBubble) withObject:nil afterDelay:8];
+    if (!hover) [self performSelector:@selector(expireBubble) withObject:nil afterDelay:8];
 }
 
 - (void)updateTrackingAreas {
@@ -250,7 +253,7 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
     NSString *summary = _zh ? @"点击聊天" : @"Click to chat";
     if (_activeCount)
         summary = [NSString stringWithFormat:(_zh ? @"%ld 个进行中" : @"%ld active"), (long)_activeCount];
-    [self showBubble:[NSString stringWithFormat:@"%@ · %@", text, summary] preview:YES];
+    [self showBubble:[NSString stringWithFormat:@"%@ · %@", text, summary] hover:YES hasPreview:NO];
 }
 
 - (void)endHover {
@@ -908,6 +911,7 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
         BOOL changed = message[@"mood"] && ![_mood isEqual:message[@"mood"]];
         if (changed) _mood = message[@"mood"];
         if (message[@"activeCount"]) _activeCount = [message[@"activeCount"] integerValue];
+        if (_hasPreview && [message[@"clearBubble"] boolValue]) [self closeBubble];
         if (message[@"unread"]) {
             _unread = [message[@"unread"] boolValue];
             if (!_unread && (!((Bubble *)_bubble.contentView).preview || _bubble.ignoresMouseEvents))
@@ -916,7 +920,7 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
         }
         if (message[@"action"]) [self react:message[@"action"]];
         if ([message[@"bubble"] length] && (!message[@"unread"] || _unread))
-            [self showBubble:message[@"bubble"] preview:NO];
+            [self showBubble:message[@"bubble"] hover:NO hasPreview:[message[@"hasPreview"] boolValue]];
         else if (_hovered && ((Bubble *)_bubble.contentView).preview) [self hover];
         if (changed || message[@"bubble"] || message[@"action"]) [self wake];
     }

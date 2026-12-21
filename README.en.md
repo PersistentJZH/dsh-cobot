@@ -137,6 +137,8 @@ The chat portrait and desktop pet default to [Whale Girl](./NOTICE.md) (CC BY-NC
 
 The desktop pet shares Bond’s conversation, task progress and permissions with the main DSH window. Its appearance reflects whether Bond is working, thinking or resting. Use the mini window to receive reminders, continue the conversation and check on tasks. Hover over a source link in a reply or briefing to see the URL, then click to open it.
 
+For follow-ups, briefings and progress updates, the model can write a short desktop preview in the same call as the full message. The pet uses a generic alert if the preview is missing, too long or flagged as sensitive. **Others may see previews when you share your screen.** Turn off **Show message previews in bubbles** under **Settings → Appearance** to keep the full messages in chat and show only generic alerts on the desktop.
+
 Use the [`bond-avatar-creator` skill](./skills/bond-avatar-creator/SKILL.md) to create chat avatars and desktop pets from reference images. With an image generation tool, you can also start from a text prompt. Import a character pack and switch characters in **Settings → Appearance**. Windows and Linux support is experimental and requires PySide6.
 
 <details>

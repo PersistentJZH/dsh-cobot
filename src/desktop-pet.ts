@@ -39,7 +39,7 @@ export function petFrame(before: Status | undefined, status: Status, copy: Recor
 
 export function desktopPet(state: State, status: Bond['status'], avatar: ReturnType<typeof avatars>,
   allowed: () => boolean, launch = launchPet, assistant?: Pick<PetAssistant, 'view' | 'command'>,
-  enabled = () => true) {
+  enabled = () => true, preview?: Bond['petPreview']) {
   let child: Child | undefined
   let controller: AbortController | undefined
   let starting: Promise<void> | undefined
@@ -52,6 +52,7 @@ export function desktopPet(state: State, status: Bond['status'], avatar: ReturnT
   let dirty = false
   let unread = false
   let readThrough = 0
+  let displayed: number | undefined
   let snooze = state.get('petSnooze', 0)
   let attempts = 0
   let retry: NodeJS.Timeout | undefined
@@ -63,6 +64,7 @@ export function desktopPet(state: State, status: Bond['status'], avatar: ReturnT
   const wanted = () => state.get('desktopPet', true)
 
   function stop() {
+    displayed = undefined
     const current = child
     child = undefined
     controller?.abort()
@@ -128,6 +130,7 @@ export function desktopPet(state: State, status: Bond['status'], avatar: ReturnT
     state.set('petSnooze', at || undefined)
   }
   function acknowledge(later = false) {
+    displayed = undefined
     unread = false
     if (later || snooze) setSnooze(later ? Date.now() + 600000 : 0)
     send({ type: 'status', unread: false })
@@ -217,8 +220,23 @@ export function desktopPet(state: State, status: Bond['status'], avatar: ReturnT
           ? { ...previous, latest: readThrough } : previous, current, t)
         const info = { type: 'status', mood: current.mood, activeCount: current.activeCount ?? 0 }
         previous = current
+        // Only ask for private text after selecting a fresh, unread alert.
+        // Keep monitoring that exact alert while a bubble may still be open.
+        const readPreview = (at: number) => {
+          if (silent || !options.previews || at !== current.latest) return
+          try { return preview?.(at) } catch { return }
+        }
+        if (displayed !== undefined && !readPreview(displayed)) {
+          send({ type: 'status', clearBubble: true })
+          displayed = undefined
+        }
+        const at = frame?.kind === 'briefing' ? current.reminder?.at :
+          frame?.kind === 'progress' ? current.notification?.at : undefined
+        const hint = at !== undefined && frame?.bubble ? readPreview(at) : undefined
+        if (hint) displayed = at
         if (frame?.bubble && !silent) unread = true
-        if (frame) send({ ...info, ...frame, bubble: silent ? undefined : frame.bubble, unread })
+        if (frame) send({ ...info, ...frame, bubble: silent ? undefined : hint ?? frame.bubble,
+          ...(hint && { hasPreview: true }), unread })
         if (silent || frame?.bubble || current.mood !== 'idle') return
         if (snooze && now.getTime() >= snooze) {
           setSnooze(0)

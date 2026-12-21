@@ -787,6 +787,9 @@ test('Bond uses the same reply guidance with or without connected apps, includin
   assert.ok(automatic.length > chat.length)
   const notice = tools.flatMap(provider => provider.getAll(root)).find(tool => tool.name === 'bond_notify')
   assert.match(notice.parameters.properties.text.description, /Markdown links/)
+  assert.match(notice.parameters.properties.preview.description, /desktop/)
+  assert.match(automatic, /preview in the same call/)
+  assert.deepEqual(notice.parameters.required, ['text'])
   assert.equal(section.text({ agent: { ...root, id: 'ordinary' } }), '')
   config.bondEnabled = false
   assert.equal(section.text({ agent: root }), '')
@@ -820,7 +823,7 @@ test('follow-up findings remain read-only, visible once per tick and unavailable
   t.after(() => bond.close())
   await scheduler().reconcile()
   const tool = name => tools.flatMap(provider => provider.getAll(root)).find(tool => tool.name === name)
-  const publish = async text => JSON.parse(await tool('bond_notify').execute({ text }, { agent: root }))
+  const publish = async (text, preview?) => JSON.parse(await tool('bond_notify').execute({ text, preview }, { agent: root }))
   const list = async () => JSON.parse(await tool('bond_connector').execute({ operation: 'list' }, { agent: root }))
   log.push(start, scheduled)
   listeners.get('session/event')(root.session, scheduled)
@@ -828,15 +831,23 @@ test('follow-up findings remain read-only, visible once per tick and unavailable
   schedule.get('1').status = 'paused'
   assert.deepEqual(await publish('Too late'), { published: false })
   schedule.get('1').status = 'active'
-  assert.deepEqual(await publish('CI is blocked'), { published: true })
-  await publish('Duplicate')
+  const hint = 'The latest check failed. Hold off on merging.'
+  assert.deepEqual(await publish('CI is blocked', hint), { published: true })
+  await publish('Duplicate', 'An unrelated retry')
   assert.equal(bond.status().reminder?.kind, 'briefing')
+  const at = bond.status().reminder!.at
+  assert.equal(bond.petPreview(at), hint)
+  assert.equal(bond.petPreview(at + 1), undefined)
+  assert.ok(!JSON.stringify([log, bond.status()]).includes(hint))
   assert.equal(log.filter(e => e.type === 'plugin:memory-bond/notification').length, 1)
   const next = { ...scheduled, seq: 7, data: { ...scheduled.data, id: 'next-check' } }
   log.push({ ...start, seq: 6 }, next)
   listeners.get('session/event')(root.session, next)
-  assert.deepEqual(await publish('CI is blocked'), { published: false })
-  assert.deepEqual(await publish('CI is back'), { published: true })
+  assert.deepEqual(await publish('CI is blocked', 'A new version of the same alert'), { published: false })
+  assert.deepEqual(await publish('CI is back', 'Checks passed this time.'), { published: true })
+  assert.equal(bond.petPreview(at), undefined)
+  const nextAt = bond.status().reminder!.at
+  assert.equal(bond.petPreview(nextAt), 'Checks passed this time.')
   assert.equal(log.filter(e => e.type === 'plugin:memory-bond/notification').length, 2)
   log.push({ ...start, seq: 10 }, { ...user, seq: 11 })
   assert.equal((await list()).previous[0].text, 'CI is back')
@@ -844,6 +855,7 @@ test('follow-up findings remain read-only, visible once per tick and unavailable
   assert.equal((await list()).previous, undefined)
   await bond.call({ op: 'connectors', action: 'set', id: 'github', value: false }, new AbortController().signal)
   assert.equal(bond.status().reminder, undefined)
+  assert.equal(bond.petPreview(nextAt), undefined)
 })
 
 test('a standalone reminder needs no model, compression or wake-up credit', async t => {
@@ -3125,6 +3137,41 @@ test('desktop alerts are content-free, ignore heartbeat, respect quiet hours and
   assert.equal(bond.status().reminder, undefined)
 })
 
+test('a progress bubble is tied to the committed task notice and expires independently of the chat', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { state, memory, root, ledger, controls, workspaces, log, tools } = fixture(t)
+  installSessionStore(state, memory)
+  const task = ledger.start('user', 0, 'direct', 2)
+  const { row } = ledger.reserve(task.id, 'A', workspaces[0].path, 'doc', 1)
+  await controls.create({ workspaceId: 'A', sessionId: row.sessionId })
+  ledger.delivered(row, 'message', 'dispatch', { owner: 0, language: 'zh' })
+  ledger.update(row, 'running')
+  log.push({ ...start, seq: 0 })
+  const bond = registerBond(memory.ctx, memory)
+  t.after(() => bond.close())
+  const tool = tools.flatMap(provider => provider.getAll(root)).find(tool => tool.name === 'bond_notify')
+  const args = { sessionId: row.sessionId, text: 'I finished the draft and started checking the links.',
+    preview: 'The draft is ready. I’m checking the links.' }
+  assert.deepEqual(JSON.parse(await tool.execute(args, { agent: root })), { published: true })
+  const { notification } = bond.status()
+  assert.equal(notification?.kind, 'progress')
+  assert.equal(bond.petPreview(notification!.at), args.preview)
+  assert.ok(!JSON.stringify(state.get('bondNotification', {})).includes(args.preview))
+  t.mock.timers.tick(30_001)
+  assert.equal(bond.petPreview(notification!.at), undefined)
+  assert.equal(conversation(root.session, () => true).at(-1)?.text, args.text)
+})
+
+test('desktop previews do not become search or extraction evidence alongside the original message', () => {
+  const args = { text: 'The build has finished.', preview: 'You can review the build now.' }
+  const event = { seq: 0, type: 'tool/call', data: { name: 'bond_notify', arguments: JSON.stringify(args) } }
+  const range = { start: 0, end: 0, sessionId: 'root' }
+  const [part] = passages([event], range)
+  assert.equal(part.text, 'bond_notify ' + JSON.stringify({ text: args.text }))
+  event.data.arguments = event.data.arguments.slice(0, -1)
+  assert.ok(!JSON.stringify(passages([event], range)).includes(args.preview))
+})
+
 test('only a host-scheduled briefing produces a desktop briefing alert', async t => {
   const { state, memory, root, log, tools, scheduler, workspaces, config } = fixture(t)
   installSessionStore(state, memory)
@@ -3136,11 +3183,13 @@ test('only a host-scheduled briefing produces a desktop briefing alert', async t
   const bond = registerBond(memory.ctx, memory)
   t.after(() => bond.close())
   const tool = tools.flatMap(provider => provider.getAll(root)).find(t => t.name === 'bond_notify')
-  const publish = async () => assert.deepEqual(JSON.parse(await tool.execute({ text: 'private result' }, { agent: root })),
+  const hint = '有两份材料等你确认。'
+  const publish = async (preview?: unknown) => assert.deepEqual(JSON.parse(await tool.execute({ text: 'private result', preview }, { agent: root })),
     { published: true })
   log.push(start, scheduled)
-  await publish()
+  await publish(hint)
   assert.equal(bond.status().reminder, undefined)
+  assert.equal(bond.petPreview(bond.status().latest!), undefined)
   const event = { ...scheduled, seq: 6, data: { ...scheduled.data, id: 'daily',
     content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nHost\nschedule_id_json: "2"\nBriefing' }] } }
   log.push({ ...start, seq: 5 }, event)
@@ -3148,8 +3197,26 @@ test('only a host-scheduled briefing produces a desktop briefing alert', async t
   await publish()
   assert.equal(bond.status().reminder?.kind, 'briefing')
   assert.doesNotMatch(JSON.stringify(bond.status()), /private/)
+  assert.equal(bond.petPreview(bond.status().latest!), undefined, 'Legacy text alone is never used as a bubble')
+  await publish('https://example.org/secret')
+  assert.equal(bond.petPreview(bond.status().latest!), undefined)
+  await publish(hint)
+  const at = bond.status().reminder!.at
+  assert.equal(bond.petPreview(at), hint)
+  assert.ok(!JSON.stringify(await bond.call({ op: 'status' }, new AbortController().signal)).includes(hint))
+  assert.ok(!JSON.stringify(await new PetAssistant(bond).view(new AbortController().signal)).includes(hint))
+  assert.ok(!JSON.stringify(state.db.prepare('SELECT value FROM settings').all()).includes(hint))
+  state.set('petOptions', { previews: false })
+  assert.equal(bond.petPreview(at), undefined)
+  state.set('petOptions', {})
+  const seq = log.at(-1)!.seq
+  memory.ranges = () => [{ sessionId: root.id, start: seq, end: seq }]
+  assert.equal(bond.petPreview(at), undefined)
+  memory.ranges = () => []
+  assert.equal(bond.petPreview(at), hint)
   config.workspaces = ['B']
   assert.equal(bond.status().reminder, undefined)
+  assert.equal(bond.petPreview(at), undefined)
 })
 
 test('quiet hours postpone results, a failed flush retries once, and revoked reports leave cached pages', async t => {

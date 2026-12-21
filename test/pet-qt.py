@@ -53,6 +53,22 @@ pet.receive(dict(type='reset'))
 assert events[-1] == dict(type='position', x=pet.x(), y=pet.y())
 pet.receive(dict(type='status', mood='working', action='delegated', bubble='新任务', unread=True))
 assert pet.bubble.isVisible() and pet.unread and pet.action == 'delegated'
+clear = dict(type='status', clearBubble=True)
+preview = dict(type='status', hasPreview=True, unread=True, activeCount=2, bubble='有 2 个新 PR 等你评审，建议先看 #1451。')
+for text in (preview['bubble'], '<b>会议</b> & 2<5', 'Review ArtifactsAccelerationBuilder.RetryInterruptedJobs before release.'):
+    pet.receive(dict(preview, bubble=text))
+    app.processEvents()
+    assert pet.bubble.isVisible() and pet.notice.textFormat() == Qt.PlainText and pet.notice.text() == text
+    layout = pet.notice.text_layout(pet.notice.width())
+    assert layout.boundingRect().height() <= pet.notice.height()
+    assert all(layout.lineAt(i).naturalTextWidth() <= pet.notice.width() for i in range(layout.lineCount()))
+    pet.receive(clear)
+    assert not pet.bubble.isVisible() and pet.unread and not pet.notice.text()
+    assert pet.toolTip().startswith('2 ')
+pet.receive(preview)
+pet.receive(dict(type='status', bubble='新任务'))
+pet.receive(clear)
+assert pet.bubble.isVisible() and pet.notice.text() == '新任务'
 pet.later.click()
 assert events[-1] == dict(type='snooze') and not pet.unread and not pet.bubble.isVisible()
 pet.receive(dict(type='status', mood='idle'))
@@ -237,6 +253,10 @@ assert events[-1] == dict(type='panel', visible=False) and not chat.entry.toPlai
 pet.receive(dict(setup, lang='en', motion=False, options=dict(size=96, locked=True, clickThrough=True)))
 assert pet.windowFlags() & Qt.WindowTransparentForInput and not pet.movie and pet.width() == 96
 assert pet.bubble.windowFlags() & Qt.WindowTransparentForInput and pet.reply.isHidden()
+pet.receive(preview)
+assert pet.bubble.isVisible()
+pet.receive(clear)
+assert not pet.bubble.isVisible() and pet.unread
 pet.receive(dict(setup, lang='en'))
 assert not pet.windowFlags() & Qt.WindowTransparentForInput and pet.isVisible()
 pet.show_chat()

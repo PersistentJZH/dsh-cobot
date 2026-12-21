@@ -122,7 +122,15 @@ function evidence(events: HostEvent[], range: Range, inputsOnly = false) {
       text = messageText(e.data.message)
     } else if (e.type === 'tool/call') {
       role = 'tool-call'
-      text = (e.data.name ?? '') + ' ' + (e.data.arguments ?? '')
+      let args = e.data.arguments ?? ''
+      // A desktop preview is a display hint, not a second piece of evidence.
+      if (e.data.name === 'bond_notify') {
+        try {
+          const { preview, ...notice } = JSON.parse(args)
+          if (preview !== undefined) args = JSON.stringify(notice)
+        } catch { args = '' }
+      }
+      text = (e.data.name ?? '') + ' ' + args
     } else if (e.type === 'tool/result') {
       role = e.data.message?.isError || e.data.error ? 'tool-error' : 'tool-result'
       text = messageText(e.data.message)
