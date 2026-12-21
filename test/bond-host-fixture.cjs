@@ -26,6 +26,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
   assert.equal(ctx.profileContext.dir, join(dir, 'home/dsh/profiles/web'))
   const { ProjectMemory } = await import('../dist/service.js')
   const { registerBond } = await import('../dist/bond.js')
+  const { replyStyle } = await import('../dist/bond-voice.js')
   const { registerUsage } = await import('../dist/usage.js')
   const { invoke, registerMemoryTools } = await import('../dist/memory-tools.js')
   const { registerContext } = await import('../dist/index.js')
@@ -78,6 +79,8 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       if (req.tools?.length) {
         let call
         if (bond.isBond(req.sessionId)) {
+          const system = req.messages.filter(m => m.role === 'system').flatMap(m => m.content.map(b => b.text)).join('\n')
+          assert.ok(system.includes(replyStyle), 'The shared reply guidance reaches the Bond model')
           latest = req.messages
           call = actions.shift()?.()
         } else if (worktrees && JSON.stringify(req.messages).includes('BOND_TEST')) {

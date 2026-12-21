@@ -117,6 +117,45 @@ assert history.textCursor().selectedText() == 'memory.search' and bar.value() ==
 assert 'Bond\n完成\nmore' in history.toPlainText()
 pet.receive(dict(rich, draft='结果 &#x202e; 已就绪'))
 assert '\u202e' not in history.toPlainText()
+# Model replies and notifications need an explicit opt-in from the host.
+# Keep user text, reminders, streaming output and non-web targets inert.
+target = 'https://docs.example.invalid/guide?step=2#results'
+sources = dict(view, messages=[
+    dict(id='a', role='user', text='[用户](https://user.example.invalid)', links=True),
+    dict(id='b', role='notification', text='[提醒](https://reminder.example.invalid)'),
+    dict(id='c', role='assistant', text='现在可看 [复测结果](' + target + ')。', links=True),
+    dict(id='d', role='notification', links=True,
+         text='[DOC-58](http://wiki.example.invalid/58)\n\n[本地](file:///tmp/example) [操作](dsh:open) '
+              '[相对](../other) [带凭据](https://name:pass@docs.example.invalid) '
+              '![外部图片](https://img.example.invalid/1.png)'),
+], draft='[草稿](https://draft.example.invalid)')
+with patch.object(module, 'QDesktopServices') as services:
+    pet.receive(sources)
+    app.processEvents()
+    assert '[用户](https://user.example.invalid)' in history.toPlainText()
+    assert not history.openLinks() and not history.openExternalLinks()
+    assert doc.find('复测结果').charFormat().anchorHref() == target
+    assert doc.find('DOC-58').charFormat().anchorHref() == 'http://wiki.example.invalid/58'
+    history.setTextCursor(doc.find('复测结果'))
+    for theme in ('light', 'dark'):
+        pet.receive(dict(type='theme', theme=theme))
+        color = doc.find('复测结果').charFormat().foreground().color()
+        assert (color.lightness() > 128) == (theme == 'dark')
+        assert history.textCursor().selectedText() == '复测结果'
+    for label in ('用户', '提醒', '本地', '操作', '相对', '带凭据', '外部图片', '草稿'):
+        span = doc.find(label)
+        assert not span.isNull() and not span.charFormat().isAnchor() and not span.charFormat().isImageFormat()
+    for bad in ('file:///tmp/example', 'dsh:open', 'https://name:pass@docs.example.invalid/',
+                'https://docs.example.invalid/%5BREDACTED%5D', 'https://docs.example.invalid/%0d'):
+        history.anchorClicked.emit(QUrl(bad))
+    services.openUrl.assert_not_called()
+    cursor = doc.find('复测结果')
+    cursor.setPosition(cursor.selectionStart() + 1)
+    history.setTextCursor(cursor)
+    history.ensureCursorVisible()
+    QTest.mouseClick(history.viewport(), Qt.LeftButton, Qt.NoModifier, history.cursorRect().center())
+    services.openUrl.assert_called_once_with(QUrl(target))
+    assert '复测结果' in history.toPlainText()
 pet.receive(view)
 chat.entry.insertPlainText('检查')
 QTest.keyClick(chat.entry, Qt.Key_Return)

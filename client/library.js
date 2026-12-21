@@ -1,7 +1,7 @@
 // This module is bundled into the offline DSH client. The server resolves every
 // workspace, session and entry again, including on edits and restores.
 export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem, Status, Preferences, createUsage, createActivity,
-  call, avatars, useView, useAction, openBond, getRequest, consume, createDashboard, createSkills }) {
+  call, avatars, useView, useAction, openBond, getRequest, consume, createDashboard, createSkills, memoryIssue }) {
   const { useState, useEffect } = React
   const paths = {
     skills: 'M4 5a2 2 0 1 1 4 0 2 2 0 1 1-4 0ZM4 19a2 2 0 1 1 4 0 2 2 0 1 1-4 0ZM16 12a2 2 0 1 1 4 0 2 2 0 1 1-4 0ZM6 7v10m2-12h3c4 0 2 7 5 7-3 0-1 7-5 7H8',
@@ -468,7 +468,7 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
 
   const Usage = createUsage({ React, h, t, Problem, useView, icon })
   const Skills = createSkills({ React, h, t, date, Problem, useView, useAction, call, icon, Source, Text })
-  const Activity = createActivity({ React, h, t, Problem, useView, useAction, icon, call, avatars, openBond })
+  const Activity = createActivity({ React, h, t, Problem, useView, useAction, icon, call, avatars, openBond, memoryIssue })
   const { Header, Overview } = createDashboard({ React, h, t, Mark, Problem, useView, avatars, icon, Usage, Activity })
   function destination(target, settings) {
     return {

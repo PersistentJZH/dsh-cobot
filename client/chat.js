@@ -535,6 +535,65 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
     return h(Markdown, { text: text.slice(0, end), render, running: running || end < text.length })
   }
 
+  const progressLabel = (key, fields) => t('chatProgress.' + key, fields)
+  function duration(ms) {
+    if (ms < 1000) return progressLabel('underSecond')
+    const seconds = Math.floor(ms / 1000)
+    return progressLabel(seconds < 60 ? 'seconds' : 'minutes', { min: Math.floor(seconds / 60), sec: seconds % 60 })
+  }
+
+  // A local clock keeps ticking during slow requests without refreshing the
+  // whole conversation or announcing the elapsed time on every tick.
+  const Elapsed = React.memo(function Elapsed({ start }) {
+    const [now, tick] = useState(Date.now())
+    React.useEffect(() => {
+      const timer = setInterval(() => tick(Date.now()), 1000)
+      return () => clearInterval(timer)
+    }, [start])
+    return h('span', { 'aria-live': 'off' }, duration(now - start))
+  })
+
+  function Progress({ progress, writing, preparing, follow }) {
+    const [expanded, toggle] = useState(false)
+    const list = useRef(null)
+    const { count = 0, failed, active, start, finishedAt, step, calls = [] } = progress ?? {}
+    const live = finishedAt === undefined
+    const tool = calls.find(item => item.state === 'running')
+    const name = item => progressLabel(item.action ? 'task.' + item.action : 'tool.' + item.name)
+    const total = progressLabel(count === 1 ? 'one' : 'calls', { count })
+    const current = writing ? progressLabel('writing')
+      : active > 1 ? progressLabel('parallel', { count: active })
+      : tool ? progressLabel('using', { tool: name(tool) })
+      : preparing ? progressLabel('preparing')
+      : progressLabel(count ? 'next' : 'thinking')
+    React.useLayoutEffect(() => {
+      if (expanded && list.current) list.current.scrollTop = list.current.scrollHeight
+      follow?.()
+    }, [expanded, count, follow])
+    const heading = [
+      live && icon('running', 14),
+      h('span', { role: live ? 'status' : undefined }, live ? current : total),
+      live && !!step && h('span', null, progressLabel('step', { step })),
+      live && !!count && h('span', null, total),
+      !!failed && h('span', { className: 'mb-progress-failed' }, progressLabel('failed', { count: failed })),
+      start !== undefined && (live ? h(Elapsed, { start }) : h('span', null, duration(finishedAt - start))),
+      !!count && icon('down', 13),
+    ]
+    return h('div', { className: 'mb-progress' + (live && !writing ? ' mb-typing' : ''), 'data-live': live || undefined },
+      count ? h('button', { type: 'button', 'data-memory': 'chat-progress', 'aria-expanded': expanded,
+        className: 'mb-progress-head', onClick: () => toggle(!expanded) }, ...heading)
+        : h('div', { className: 'mb-progress-head' }, ...heading),
+      expanded && !!count && h('ol', { className: 'mb-progress-list', ref: list, 'aria-label': total },
+        calls.length < count && h('li', { className: 'mb-progress-more' }, progressLabel('recent', { count: calls.length })),
+        calls.map((item, index) => h('li', { key: count - calls.length + index,
+          'data-state': item.state, 'data-tool': item.name },
+          icon(item.state === 'done' ? 'done' : statusIcons[item.state], 14),
+          !!item.step && h('span', null, progressLabel('step', { step: item.step })),
+          h('span', { className: 'mb-progress-name', title: item.name === 'other' ? undefined : item.name }, name(item)),
+          h('span', null, t(item.state === 'done' ? 'complete' : item.state)),
+          h('span', null, item.ms !== undefined && duration(item.ms))))))
+  }
+
   const Message = React.memo(function Message({ message, name, render, sessionId, continued, title, workspace, status, idle,
     worktrees, worktree, actions, reports, shortcut, follow }) {
     const { role, text, at } = message
@@ -545,6 +604,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       title: stamp, 'aria-label': user ? stamp : name + ' · ' + stamp },
       !user && !continued && h(Avatar, { avatar: { idle }, still: true, size: 31 }),
       h('div', { className: 'mb-message-content' },
+        message.progress && h(Progress, { progress: message.progress }),
         h('div', { className: 'mb-message-body' },
           message.skill ? h(SkillSuggestion, { skill: message.skill, actions, chat: true }) :
           shortcut ? h('button', { type: 'button', className: 'mb-tree-receipt', 'aria-controls': cardId(shortcut),
@@ -562,14 +622,13 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
         worktrees && h(Worktrees, { projects: worktrees, actions, reports, render })))
   })
 
-  function StreamingReply({ name, text, render, avatar, timing, follow }) {
+  function StreamingReply({ name, text, render, avatar, timing, follow, progress, preparing }) {
     return h('article', { className: 'mb-message', 'data-author': 'assistant', 'aria-label': name,
       'aria-busy': true, 'data-streaming': !!text || undefined },
       h(Avatar, { avatar, size: 31, mood: text ? 'speaking' : 'thinking' }),
       h('div', { className: 'mb-message-content' },
-        text ? h(ReplyText, { text, render, running: true, timing, follow })
-          : h('span', { className: 'mb-typing', role: 'status', 'aria-label': t('running') },
-              h('i'), h('i'), h('i'))))
+        (!text || !!progress?.count) && h(Progress, { key: progress?.start, progress, writing: !!text, preparing, follow }),
+        text && h(ReplyText, { text, render, running: true, timing, follow })))
   }
 
   function merge(previous, page, older) {
@@ -578,7 +637,8 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       const { offset, text } = page.patch
       const next = offset ? previous.draft.text + text : text
       return { ...previous, cursor: page.cursor, running: true, readOnly: page.readOnly,
-        draft: { key: page.cursor.key, text: next, reveal: reveal(next, offset ? previous.draft : null, true) } }
+        draft: { key: page.cursor.key, text: next, preparing: page.patch.preparing,
+          reveal: reveal(next, offset ? previous.draft : null, true) } }
     }
     if (older) return { ...page, messages: [...page.messages, ...previous.messages] }
     const draft = page.draft
@@ -774,7 +834,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
         !data.enabled || (!rows.length && !replying) ? h(Welcome, { name, enabled: data.enabled, readOnly: data.readOnly, fill, avatar, mood }) :
         h('div', { className: 'mb-log', role: 'log' }, rows.map(row),
           replying && h(StreamingReply, { key: 'foreground-reply', name, text: replyText, render: renderFactorySlot, avatar,
-            timing: data.draft?.reveal, follow }),
+            timing: data.draft?.reveal, progress: data.progress, preparing: data.draft?.preparing, follow }),
           !data.readOnly && data.connectorChanges?.map(change =>
             h(ConnectorChange, { key: change.id, change, disabled: disabled || data.running, perform })))),
       data?.enabled && h('footer', null,

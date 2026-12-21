@@ -136,7 +136,7 @@ export class ProjectMemory {
     })
     if ('enabled' in changes || 'mcpEnabled' in changes) this.mcp.sync()
     this.skills.changed?.()
-    if ('memory' in changes || changes.enabled) this.pipeline.retry()
+    if ('memory' in changes || 'allowCrossProvider' in changes || changes.enabled) this.pipeline.retry()
     await this.bond?.changed()
   }
 

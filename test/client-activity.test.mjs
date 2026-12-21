@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { createActivity } from '../client/activity.js'
+import { createHub } from '../client/settings.js'
 
 const now = new Date(2026, 11, 18, 15).getTime()
 const bond = (id, props = {}) => ({
@@ -16,6 +17,8 @@ const memory = (id, props = {}) => ({
 // Exercise the same components and localized controls as the bundled renderer.
 function panel(language, rows, source = 'all') {
   const dict = JSON.parse(readFileSync(new URL('../locale/' + language + '.json', import.meta.url))).ui
+  const t = (key, args) => dict[key].replace(/\{(\w+)\}/g, (_, field) => args[field])
+  const memoryIssue = createHub({ t, React: {}, createLibrary: ui => ui.memoryIssue })
   const props = { initialSource: source, bondEnabled: true, canLeave: () => true,
     onSettings: page => { ui.settings = page }, openLibrary: target => { ui.opened = target } }
   const ui = { data: { today: '2026-12-18', enabled: true, rows, limit: 20, offset: 0, total: rows.length,
@@ -53,7 +56,7 @@ function panel(language, rows, source = 'all') {
     call: async (method, args) => { ui.request = [method, args]; return ui.target },
     openBond() { ui.chat = true },
     icon: name => name === 'projects' ? 'stack' : '',
-    t: (key, args) => dict[key].replace(/\{(\w+)\}/g, (_, field) => args[field]),
+    t, memoryIssue,
     Problem: ({ error }) => error?.code,
     h(type, attrs, ...children) {
       if (typeof type === 'function') return type({ ...attrs, children })
@@ -88,6 +91,52 @@ test('Host calendar boundaries and timestamps stay aligned for a remote viewer',
   assert.match(ui.render(), /今天.*00:03/)
   ui.click('row1')
   assert.doesNotMatch(ui.controls.detail.text, /00:03:00.*–.*00:03:00/)
+})
+
+test('Memory issues show the attempted route, safe cause and distinct retry actions in the feed and drawer', () => {
+  const route = { provider: 'studio', model: 'text-mini' }
+  const ui = panel('zh', [
+    memory(4, { kind: 'extract', status: 'failed', code: 'model_not_configured', route, paused: true, retry: 0 }),
+    memory(3, { status: 'failed', code: 'model_output_limit', route, retry: now }),
+    memory(2, { status: 'failed', code: 'PRIVATE', error: 'private provider data' }),
+    memory(1, { status: 'failed', retry: now }),
+  ])
+  assert.match(ui.controls.row4.text, /模型服务商未配置.*studio \/ text-mini.*自动重试已暂停/)
+  ui.click('row4')
+  assert.match(ui.controls.detail.text, /模型服务商未配置.*本次使用的模型 · studio \/ text-mini.*暂停了自动重试.*在 DSH 中配置/)
+  assert.doesNotMatch(ui.controls.detail.text, /计划重试|1970|model_not_configured/)
+  ui.click('models')
+  assert.equal(ui.settings, 'models')
+  ui.click('row3')
+  assert.match(ui.controls.detail.text, /达到输出上限.*输出长度限制.*计划重试时间/)
+  assert.doesNotMatch(ui.controls.detail.text, /暂停/)
+  ui.click('row2')
+  assert.match(ui.controls.detail.text, /没有可显示的具体原因/)
+  assert.doesNotMatch(ui.render(), /PRIVATE|private provider data/)
+  ui.click('row1')
+  assert.match(ui.controls.detail.text, /没有可显示的具体原因.*计划重试时间/)
+  assert.doesNotMatch(ui.controls.detail.text, /studio|配置该服务商/)
+  assert.equal(ui.controls.models, undefined)
+  const en = panel('en', [memory(5, { kind: 'clean', status: 'failed', code: 'model_auth', route, paused: true })])
+  en.click('row5')
+  assert.match(en.controls.detail.text, /authentication failed.*studio \/ text-mini.*Automatic retries paused.*Sign in again/)
+  en.click('go-settings')
+  assert.equal(en.settings, 'workspaces')
+})
+
+test('One review can show distinct failures and retry plans for several providers', () => {
+  const ui = panel('zh', [memory(1, { status: 'partial', changed: true, retry: now, issues: [
+    { code: 'model_auth', route: { provider: 'a', model: 'mini' }, paused: true },
+    { code: 'model_timeout', route: { provider: 'b', model: 'pro' }, retry: now },
+  ] })])
+  assert.match(ui.controls.row1.text, /身份验证失败.*模型请求超时/)
+  ui.click('row1')
+  const { text } = ui.controls.detail
+  assert.match(text, /身份验证失败.*a \/ mini.*暂停了自动重试.*重新登录.*模型请求超时.*b \/ pro.*计划重试时间/)
+  assert.equal(text.match(/计划重试时间/g).length, 1)
+  assert.doesNotMatch(ui.render(), /没有可显示的具体原因/)
+  ui.click('models')
+  assert.equal(ui.settings, 'models')
 })
 
 test('Activity uses the selected static portrait for every Bond row and groups authorized reads by run', () => {

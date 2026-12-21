@@ -158,16 +158,33 @@ static void chatText(NSTextView *text, NSScrollView *scroll) {
     scroll.documentView = text;
 }
 
-// Read Foundation's Markdown presentation intents, but build a fresh string
-// from text and local styles only. Never install URLs, images, or attachments.
-static void chatReply(NSMutableAttributedString *text, NSString *source) {
+static NSURL *chatWebURL(id link) {
+    NSURL *url = [link isKindOfClass:NSURL.class] ? link :
+        [link isKindOfClass:NSString.class] ? [NSURL URLWithString:link] : nil;
+    NSString *scheme = url.scheme.lowercaseString;
+    if (!([scheme isEqual:@"https"] || [scheme isEqual:@"http"]) || !url.host.length ||
+        url.baseURL || url.user || url.password) return nil;
+    NSString *decoded = url.absoluteString.stringByRemovingPercentEncoding;
+    if (!decoded || [decoded containsString:@"[REDACTED]"] || [decoded hasSuffix:@"…"] ||
+        [decoded containsString:@"\\"] ||
+        [decoded rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return nil;
+    return url;
+}
+
+static NSAttributedString *chatMarkdown(NSString *source) {
     NSAttributedString *parsed = [[NSAttributedString alloc] initWithMarkdownString:source
         options:nil baseURL:nil error:nil];
     // An entity can decode to a control character that was filtered on the pipe.
     if (!parsed.length || [parsed.string rangeOfString:@"[\\x00-\\x08\\x0b-\\x1f\\x7f\\u202a-\\u202e\\u2066-\\u2069]"
         options:NSRegularExpressionSearch].location != NSNotFound)
-        parsed = [[NSAttributedString alloc] initWithString:source];
+        return [[NSAttributedString alloc] initWithString:source];
+    return parsed;
+}
 
+// Build a fresh string using local styles. Preserve only explicit web links in
+// completed replies, never attachments, images or arbitrary Markdown attributes.
+static void chatReply(NSMutableAttributedString *text, NSString *source, BOOL links) {
+    NSAttributedString *parsed = chatMarkdown(source);
     __block NSInteger previousItem = 0;
     [parsed enumerateAttribute:NSPresentationIntentAttributeName inRange:NSMakeRange(0, parsed.length)
         options:0 usingBlock:^(NSPresentationIntent *block, NSRange range, BOOL *stop) {
@@ -181,8 +198,9 @@ static void chatReply(NSMutableAttributedString *text, NSString *source) {
         NSFontWeight weight = heading || parent.intentKind == NSPresentationIntentKindTableHeaderRow
             ? NSFontWeightSemibold : NSFontWeightRegular;
         NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
-        style.lineSpacing = 2;
-        style.paragraphSpacing = code ? 0 : item || cell ? 2 : 5;
+        style.tailIndent = -7; // Keep the overlay scroller clear of the last glyph.
+        style.lineSpacing = code ? 2 : 3;
+        style.paragraphSpacing = code ? 0 : item || cell ? 3 : heading ? 5 : 10;
         style.paragraphSpacingBefore = heading && range.location ? 5 : 0;
         if (quote) style.headIndent = style.firstLineHeadIndent = 12;
         NSDictionary *base = @{NSFontAttributeName:[NSFont systemFontOfSize:size weight:weight],
@@ -198,9 +216,8 @@ static void chatReply(NSMutableAttributedString *text, NSString *source) {
                 [text appendAttributedString:[[NSAttributedString alloc] initWithString:prefix attributes:base]];
             previousItem = parent.identity;
         }
-        [parsed enumerateAttribute:NSInlinePresentationIntentAttributeName inRange:range options:0
-            usingBlock:^(NSNumber *value, NSRange run, BOOL *stopRun) {
-            NSInlinePresentationIntent intent = value.unsignedIntegerValue;
+        [parsed enumerateAttributesInRange:range options:0 usingBlock:^(NSDictionary *runAttrs, NSRange run, BOOL *stopRun) {
+            NSInlinePresentationIntent intent = [runAttrs[NSInlinePresentationIntentAttributeName] unsignedIntegerValue];
             NSString *part = (intent & NSInlinePresentationIntentSoftBreak) ? @"\n" : [parsed.string substringWithRange:run];
             NSMutableDictionary *attrs = base.mutableCopy;
             BOOL bold = (intent & NSInlinePresentationIntentStronglyEmphasized) != 0;
@@ -208,6 +225,15 @@ static void chatReply(NSMutableAttributedString *text, NSString *source) {
                 attrs[NSFontAttributeName] = [NSFont monospacedSystemFontOfSize:size - 1 weight:bold ? NSFontWeightSemibold : weight];
                 attrs[NSBackgroundColorAttributeName] = NSColor.quaternaryLabelColor;
             } else if (bold) attrs[NSFontAttributeName] = [NSFont systemFontOfSize:size weight:NSFontWeightSemibold];
+            if (links && !code && !runAttrs[NSAttachmentAttributeName] && !runAttrs[NSImageURLAttributeName]) {
+                NSURL *url = chatWebURL(runAttrs[NSLinkAttributeName]);
+                if (url) {
+                    attrs[NSLinkAttributeName] = url;
+                    attrs[NSForegroundColorAttributeName] = NSColor.linkColor;
+                    if (!bold && !(intent & NSInlinePresentationIntentCode))
+                        attrs[NSFontAttributeName] = [NSFont systemFontOfSize:size weight:NSFontWeightMedium];
+                }
+            }
             if (intent & NSInlinePresentationIntentEmphasized) attrs[NSObliquenessAttributeName] = @0.16;
             if (intent & NSInlinePresentationIntentStrikethrough) attrs[NSStrikethroughStyleAttributeName] = @(NSUnderlineStyleSingle);
             [text appendAttributedString:[[NSAttributedString alloc] initWithString:part attributes:attrs]];
@@ -305,6 +331,11 @@ static void chatReply(NSMutableAttributedString *text, NSString *source) {
     _history = [[NSTextView alloc] initWithFrame:_feed.bounds];
     chatText(_history, _feed);
     _history.editable = NO;
+    _history.selectable = YES;
+    _history.delegate = self;
+    _history.displaysLinkToolTips = YES;
+    _history.linkTextAttributes = @{ NSForegroundColorAttributeName:NSColor.linkColor,
+        NSCursorAttributeName:NSCursor.pointingHandCursor };
     _history.accessibilityLabel = _zh ? @"最近对话" : @"Recent messages";
     _history.textContainerInset = NSMakeSize(6, 4);
     _input = chatScroll(NSMakeRect(24, 52, w-48, 44));
@@ -387,7 +418,7 @@ static void chatReply(NSMutableAttributedString *text, NSString *source) {
 - (void)showAt:(NSRect)petFrame tab:(NSString *)tab {
     BOOL opening = !_panel;
     if (opening) {
-        [self build:NSMakeSize(386, 476)];
+        [self build:NSMakeSize(408, 496)];
         if (_pausedText.length) {
             _editor.string = _pausedText;
             _editor.selectedRange = NSMakeRange(_pausedText.length, 0);
@@ -424,7 +455,7 @@ static void chatReply(NSMutableAttributedString *text, NSString *source) {
     }
 }
 
-// Use selectable, inert text. No links, Markdown images, or tool events.
+// The editor, user text and unfinished drafts never activate links.
 - (void)transcript {
     NSRect visible = _feed.documentVisibleRect;
     BOOL follow = _pinned || NSMaxY(visible) >= NSMaxY(_history.bounds) - 16;
@@ -435,20 +466,16 @@ static void chatReply(NSMutableAttributedString *text, NSString *source) {
     NSUInteger keep = _draftStart;
     NSMutableAttributedString *text = [[NSMutableAttributedString alloc] init];
     void (^append)(NSString *, BOOL, BOOL) = ^(NSString *value, BOOL user, BOOL label) {
-        if (!user && !label) {
-            chatReply(text, value);
-            return;
-        }
         NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
         style.alignment = user ? NSTextAlignmentRight : NSTextAlignmentLeft;
         style.lineSpacing = 2;
         style.paragraphSpacing = label ? 3 : 4;
         style.paragraphSpacingBefore = label && (keep || text.length) ? 9 : 0;
+        style.tailIndent = -7;
         if (user) style.firstLineHeadIndent = style.headIndent = 24;
-        else style.tailIndent = -14;
         NSFont *font = label ? [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold] :
             [NSFont systemFontOfSize:14];
-        NSColor *color = label ? (user ? NSColor.secondaryLabelColor : NSColor.controlAccentColor) : NSColor.labelColor;
+        NSColor *color = label ? NSColor.secondaryLabelColor : NSColor.labelColor;
         [text appendAttributedString:[[NSAttributedString alloc] initWithString:[value stringByAppendingString:@"\n"]
             attributes:@{ NSFontAttributeName:font, NSForegroundColorAttributeName:color, NSParagraphStyleAttributeName:style }]];
     };
@@ -456,12 +483,14 @@ static void chatReply(NSMutableAttributedString *text, NSString *source) {
         if (!keep) for (NSDictionary *m in _view[@"messages"]) {
             BOOL user = [m[@"role"] isEqual:@"user"];
             append(user ? (_zh ? @"我" : @"You") : _nickname, user, YES);
-            append(m[@"text"], user, NO);
+            if (user) append(m[@"text"], YES, NO);
+            else chatReply(text, m[@"text"], [m[@"links"] boolValue] &&
+                ([m[@"role"] isEqual:@"assistant"] || [m[@"role"] isEqual:@"notification"]));
         }
         if (self.running) {
             _draftStart = keep + text.length;
             append(_nickname, NO, YES);
-            append([_view[@"draft"] length] ? _view[@"draft"] : (_zh ? @"思考中…" : @"Thinking…"), NO, NO);
+            chatReply(text, [_view[@"draft"] length] ? _view[@"draft"] : (_zh ? @"思考中…" : @"Thinking…"), NO);
         }
     }
     if (!text.length) {
@@ -573,8 +602,23 @@ static void chatReply(NSMutableAttributedString *text, NSString *source) {
 }
 
 - (void)textDidChange:(NSNotification *)change { [self updateControls]; }
+- (void)openSource:(NSURL *)url {
+    if (![NSWorkspace.sharedWorkspace openURL:url])
+        [self note:_zh ? @"无法打开链接" : @"Could not open link"];
+}
+
+- (BOOL)textView:(NSTextView *)text clickedOnLink:(id)link atIndex:(NSUInteger)index {
+    // Only honor a link that is still in the visible, authorized transcript.
+    if (text == _history && self.visible && self.enabled && _feed.documentView == text && index < text.string.length) {
+        NSURL *url = chatWebURL(link);
+        if (url && [url isEqual:[text.textStorage attribute:NSLinkAttributeName atIndex:index effectiveRange:NULL]])
+            [self openSource:url];
+    }
+    return YES;
+}
+
 - (BOOL)textView:(NSTextView *)text doCommandBySelector:(SEL)selector {
-    if (text.hasMarkedText) return NO;
+    if (text != _editor || text.hasMarkedText) return NO;
     if (selector == @selector(insertNewline:)) {
         if (NSApp.currentEvent.modifierFlags & NSEventModifierFlagShift) [text insertNewlineIgnoringFieldEditor:self];
         else [self send];
@@ -654,7 +698,7 @@ static void chatReply(NSMutableAttributedString *text, NSString *source) {
     if (!message || !self.visible) return;
     // Square brackets delimit macOS speech synthesizer commands. Do not
     // let untrusted message contents change the voice or playback behavior.
-    NSString *text = [message[@"text"] stringByReplacingOccurrencesOfString:@"[" withString:@" "];
+    NSString *text = [chatMarkdown(message[@"text"]).string stringByReplacingOccurrencesOfString:@"[" withString:@" "];
     if (!_voice) {
         NSString *voice = nil;
         for (NSString *name in NSSpeechSynthesizer.availableVoices) {

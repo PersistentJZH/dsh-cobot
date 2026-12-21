@@ -1,6 +1,6 @@
 // Render only the server's permission-filtered activity fields. The journal
 // never needs to load chat messages, tool arguments or memory text.
-export function createActivity({ React, h, t, Problem, useView, useAction, icon, call, avatars, openBond }) {
+export function createActivity({ React, h, t, Problem, useView, useAction, icon, call, avatars, openBond, memoryIssue }) {
   const { useState, useRef, useEffect } = React
   const l = (name, args) => t('journal.' + name, args)
   const log = (name, args) => t('log.' + name, args)
@@ -48,10 +48,16 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
     const apps = [...new Set(reads.map(read => read.app))]
     const appName = id => t('connectors.' + id)
     const type = l('kind.' + kind)
-    let action = type, outcome = l(status)
+    let action = type, outcome = l(status), issues
     if (source === 'memory') {
       action = l('action.' + kind, { scope })
-      if (status === 'complete') {
+      if (status !== 'complete') {
+        const failures = row.issues?.length ? row.issues : [row]
+        issues = failures.map(failure => ({ ...memoryIssue(failure), paused: failure.paused, retry: failure.retry }))
+        const reasons = [...new Set(issues.map(issue => issue.reason))]
+        outcome = [reasons.slice(0, 2).join(' · ') + (reasons.length > 2 ? '…' : ''),
+          issues.length === 1 && issues[0].model, row.paused && t('memoryPaused')].filter(Boolean).join(' · ')
+      } else {
         if (kind === 'extract') {
           const saved = [row.summaries && count('saved', row.summaries), row.candidates && count('newCandidates', row.candidates)]
           outcome = saved.filter(Boolean).join(' · ') || l('noNew')
@@ -76,7 +82,7 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
       else if (status === 'complete' && !notified && reads.length && reads.every(r => r.empty)) outcome = l('read.empty')
       else if (status === 'complete' && notified != null) outcome = l(notified ? 'sent' : 'quiet')
     }
-    return { ...row, type, action, outcome, reads }
+    return { ...row, type, action, outcome, reads, issues }
   }
 
   function Destination({ id, openLibrary, canLeave, close }) {
@@ -107,9 +113,9 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
   }
 
   function Detail({ item, dates, avatar, openLibrary, canLeave, bondEnabled, onSettings, close }) {
-    const { source, kind, type, action, outcome, started, ended, status, reads, notified } = item
+    const { source, kind, type, action, outcome, started, ended, status, reads, notified, issues } = item
     const memory = source === 'memory', warning = status !== 'complete'
-    const retry = item.retry && dates.retry.format(item.retry)
+    const retry = at => at > 0 && h('p', null, l('retry', { date: dates.retry.format(at) }))
     const step = (key, at, title, note, warn = false) =>
       h('li', { key, 'data-warn': warn }, dates.stamp(at, dates.second),
         h('div', null, title, note && h('small', null, note)))
@@ -125,7 +131,8 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
     })
     const delivery = notified == null ? '' : l(notified ? 'sent' : 'quiet')
     const note = reads.length ? 'external' : kind === 'clean' ? 'erasure' : memory ? 'privacy' : 'chatNote'
-    const tab = reads.length ? 'apps' : item.project ? 'workspaces' : 'general'
+    const tab = reads.length ? 'apps' : issues || item.project ? 'workspaces' : 'general'
+    const showSteps = !issues || !sameSecond(started, ended)
     return h('article', { className: 'mb-journal-detail', 'data-memory': 'activity-detail', 'data-source': source,
       'aria-label': l('details') },
       h('div', { className: 'mb-journal-meta' },
@@ -134,19 +141,26 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
       h('h3', null, action),
       h('small', null, dates.period(started, ended)),
       h('div', { className: 'mb-journal-result', 'data-warn': warning },
-        h('strong', null, outcome),
+        !issues && h('strong', null, outcome),
         !!input.length && h('p', null, input.join(' · ')),
         delivery && outcome !== delivery && h('p', null, delivery),
-        retry && h('p', null, l('retry', { date: retry }))),
-      h('strong', null, l('process')),
-      h('ol', { className: 'mb-journal-steps' },
+        issues ? issues.map((issue, index) => h('section', { key: index },
+          h('strong', null, issue.reason),
+          issue.model && h('p', null, t('memoryAttempt', { model: issue.model })),
+          issue.paused && h('p', null, l('paused')),
+          issue.action && h('p', null, issue.action),
+          !issue.paused && retry(issue.retry))) : retry(item.retry)),
+      showSteps && h('strong', null, l('process')),
+      showSteps && h('ol', { className: 'mb-journal-steps' },
         (!sameSecond(started, ended) || !!reads.length) && step('start', started, l('begin.' + kind)),
         external,
-        step('end', ended, memory ? outcome : item.report ? delivery : l('end.' + kind), '', warning)),
+        step('end', ended, memory ? (issues ? l(status) : outcome) : item.report ? delivery : l('end.' + kind), '', warning)),
       h('div', { className: 'mb-journal-note' }, icon('info', 15), l(note)),
       h('div', { className: 'mb-journal-links' },
+        onSettings && issues?.some(issue => issue.model || issue.action) && button('models', { onClick: () => { close(); onSettings('models') } },
+          icon('settings', 15), t('modelsAndLimits')),
         onSettings && button('go-settings', { onClick: () => { close(); onSettings(tab) } },
-          icon('settings', 15), log(tab === 'general' ? 'settings' : tab)),
+          icon(issues ? 'projects' : 'settings', 15), log(tab === 'general' ? 'settings' : tab)),
         item.library && h(Destination, { id: item.id, openLibrary, canLeave, close }),
         bondEnabled && source === 'bond' && notified && h(Destination, { canLeave, close })))
   }

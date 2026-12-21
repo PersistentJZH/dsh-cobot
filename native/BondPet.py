@@ -6,12 +6,14 @@ import os
 import re
 import sys
 from threading import Thread
+from urllib.parse import unquote
 
-from PySide6.QtCore import QBuffer, QIODevice, QPoint, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import (QColor, QCursor, QFont, QFontDatabase, QIcon, QMovie, QPainter, QPalette, QPixmap,
-                           QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat, QTextListFormat)
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPoint, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QFont, QFontDatabase, QIcon, QMovie, QPainter,
+                           QPalette, QPixmap, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument,
+                           QTextFormat, QTextListFormat)
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QLabel,
-                               QMenu, QPlainTextEdit, QPushButton, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
+                               QMenu, QPlainTextEdit, QPushButton, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 TOOL = Qt.Tool | Qt.WindowStaysOnTopHint
 FLOAT = TOOL | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
@@ -103,7 +105,17 @@ class Reply(QTextDocument):
     def loadResource(self, kind, url):
         return None
 
-    def append_to(self, cursor, text):
+    @staticmethod
+    def source(href):
+        url = QUrl(href, QUrl.StrictMode)
+        if not url.isValid() or url.scheme() not in ('https', 'http') or not url.host() or url.userInfo():
+            return None
+        decoded = unquote(href)
+        if Reply.controls.search(decoded) or re.search(r'[\n\t\\]|\[REDACTED\]|…$', decoded):
+            return None
+        return url
+
+    def append_to(self, cursor, text, link_color=None):
         self.setLayoutEnabled(False)
         # Chat uses literal line breaks. Remove the added hard-break spaces
         # from code blocks, where Markdown treats them as part of the line.
@@ -116,7 +128,7 @@ class Reply(QTextDocument):
             items = block.textList()
             layout = QTextBlockFormat()
             layout.setHeadingLevel(heading)
-            layout.setTopMargin(0 if code else 2 if items else 6 if heading else 4)
+            layout.setTopMargin(0 if code else 2 if items else 4 if block == self.begin() else 8)
             if items:
                 layout.setLeftMargin(min(5, items.format().indent()) * 16)
                 layout.setTextIndent(-14)
@@ -124,8 +136,8 @@ class Reply(QTextDocument):
             if items:
                 marker = items.itemText(block) if items.format().style() == QTextListFormat.ListDecimal else '•'
                 cursor.insertText(marker + ' ')
-            # Copy text and selected typography only. Links lose their targets,
-            # images become alt text, and document objects never cross over.
+            # Reconstruct local styles. Only completed replies can contain
+            # web links. Never transfer images or document objects.
             it = block.begin()
             while not it.atEnd():
                 part = it.fragment()
@@ -142,20 +154,64 @@ class Reply(QTextDocument):
                     style.setBackground(QColor(128, 128, 128, 34))
                 if code:
                     value = value.removesuffix('  ')
+                elif link_color is not None and src.isAnchor() and not src.isImageFormat():
+                    url = self.source(src.anchorHref())
+                    if url:
+                        href = url.toString(QUrl.FullyEncoded)
+                        style.setAnchor(True)
+                        style.setAnchorHref(href)
+                        style.setToolTip(href)
+                        style.setForeground(link_color)
+                        style.setFontUnderline(True)
                 cursor.insertText(self.controls.sub('', value), style)
                 it += 1
             block = block.next()
 
 
-class Transcript(QTextEdit):
+class Transcript(QTextBrowser):
     def __init__(self):
         super().__init__()
         self.setReadOnly(True)
         self.setUndoRedoEnabled(False)
         self.setAcceptDrops(False)
         self.setAcceptRichText(False)
-        self.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        self.setOpenLinks(False)
+        self.setOpenExternalLinks(False)
+        self.setTextInteractionFlags(Qt.TextBrowserInteraction | Qt.TextSelectableByKeyboard)
+        self.anchorClicked.connect(self.open_source)
         self.draft_start = 0
+
+    def loadResource(self, kind, url):
+        return None
+
+    def open_source(self, target):
+        url = Reply.source(target.toString(QUrl.FullyEncoded))
+        if url:
+            QDesktopServices.openUrl(url)
+
+    def link_color(self):
+        # Some Qt platforms keep pure blue even on a dark background.
+        return QColor('#86bbff' if self.palette().base().color().lightness() < 128 else '#165fbc')
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() != QEvent.PaletteChange:
+            return
+        # Recolor existing links without rewriting the transcript or selection.
+        cursor = QTextCursor(self.document())
+        style = QTextCharFormat()
+        style.setForeground(self.link_color())
+        block = self.document().begin()
+        while block.isValid():
+            it = block.begin()
+            while not it.atEnd():
+                part = it.fragment()
+                it += 1
+                if part.charFormat().isAnchor():
+                    cursor.setPosition(part.position())
+                    cursor.setPosition(part.position() + part.length(), QTextCursor.KeepAnchor)
+                    cursor.mergeCharFormat(style)
+            block = block.next()
 
     def show_messages(self, data, previous, pet):
         t = pet.t
@@ -165,7 +221,7 @@ class Transcript(QTextEdit):
         cursor = QTextCursor(self.document())
         cursor.beginEditBlock()
 
-        def message(user, text):
+        def message(user, text, links=False):
             label = QTextBlockFormat()
             if cursor.position():
                 label.setTopMargin(12)
@@ -179,7 +235,7 @@ class Transcript(QTextEdit):
                 cursor.insertBlock(QTextBlockFormat(), QTextCharFormat())
                 cursor.insertText(text)
             else:
-                Reply().append_to(cursor, text)
+                Reply().append_to(cursor, text, self.link_color() if links else None)
 
         # Streaming only replaces the live tail. Leave completed messages
         # and any selection the user is copying in place.
@@ -189,7 +245,8 @@ class Transcript(QTextEdit):
         cursor.removeSelectedText()
         if not same:
             for item in data['messages']:
-                message(item['role'] == 'user', item['text'])
+                message(item['role'] == 'user', item['text'],
+                        item.get('links') is True and item['role'] in ('assistant', 'notification'))
             self.draft_start = cursor.position()
         if data['running']:
             message(False, data['draft'] or t('思考中…', 'Thinking…'))

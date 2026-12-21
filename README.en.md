@@ -91,6 +91,8 @@ When upgrading from the legacy database format, the plugin skips old notes, task
 
 ### Bond assistant
 
+In the main DSH window, Bond shows the current action, step and elapsed time as it works. Expand the progress row to see the status and duration of web searches, memory lookups, project assignments and other tool calls. The summary stays with the reply and counts all calls. Details cover the latest 50 calls and omit arguments, results and model reasoning.
+
 #### Proactive follow-ups and scheduled reminders
 
 Bond uses recent conversations, long-term memory and task status to track progress. When a task finishes, runs into a problem or needs your approval, Bond reports back in the original chat. You can also ask Bond to remind you about a specific task at a particular time. [Quiet hours and daily limits](#bond-scheduling-wake-ups-and-notifications) govern automatic wake-ups and desktop notifications.
@@ -133,7 +135,7 @@ Bond merges the result into the original local branch only after the tests pass 
 
 The chat portrait and desktop pet default to [Whale Girl](./NOTICE.md) (CC BY-NC-SA 4.0, noncommercial use only). The pet starts automatically in the desktop app. Use **Settings → Appearance** to turn it off or switch to Ink Dot or another character. Saved preferences are preserved.
 
-The desktop pet shares Bond’s conversation, task progress and permissions with the main DSH window. Its appearance reflects whether Bond is working, thinking or resting. Use the mini window to receive reminders, continue the conversation and check on tasks.
+The desktop pet shares Bond’s conversation, task progress and permissions with the main DSH window. Its appearance reflects whether Bond is working, thinking or resting. Use the mini window to receive reminders, continue the conversation and check on tasks. Hover over a source link in a reply or briefing to see the URL, then click to open it.
 
 Use the [`bond-avatar-creator` skill](./skills/bond-avatar-creator/SKILL.md) to create chat avatars and desktop pets from reference images. With an image generation tool, you can also start from a text prompt. Import a character pack and switch characters in **Settings → Appearance**. Windows and Linux support is experimental and requires PySide6.
 
@@ -215,6 +217,8 @@ Turn on **Enable skill learning** in **Settings → General**. In a project sess
 
 The **Activity log** records how the plugin processes memory, delegates tasks and follows up on work. Even when Bond sends no notification, you can check which apps it queried, whether each query succeeded and whether the results were truncated.
 
+Open a failed memory task to see the known cause, the provider and model attempted, and the retry plan. The log keeps error categories and omits raw provider errors and credentials. Temporary failures such as timeouts retry automatically. Missing provider setup, expired sign-in, insufficient permissions or an unavailable model pause automatic retries for the affected task. After fixing the issue, select **Retry** in the **Memory library**. Changing the memory model or getting a successful reply from the same provider and model can also resume processing.
+
 #### Token usage
 
 The **Token usage** panel breaks down consumption by day, project, purpose and chat turn. It distinguishes memory maintenance, proactive follow-ups and everyday conversations, and lists work delegated to project sessions separately.
@@ -266,9 +270,9 @@ Under `memory-bond/` in the current profile, project skills live in `projects/<p
   </a>
 </p>
 
-- **Notes** capture agreements and corrections immediately. Background review extracts useful details only from new turns and updates personal and project summaries in batches. On the first review of a project, a single eligible session summary can serve as the main summary, saving a model call.
+- **Notes** capture agreements and corrections immediately. Background review extracts useful details only from new turns and updates personal and project summaries in batches. If a turn ends in error with no assistant reply, tool activity or notification, the plugin preserves the original chat record and skips extraction for that turn. On the first review of a project, a single eligible session summary can serve as the main summary, saving a model call.
 - **Preference learning** distinguishes explicit preferences from inferred habits. A preference you state explicitly can take effect at the next review. An inferred habit needs evidence from at least two independent tasks. Pending preferences stay out of new chats.
-- **Before updating a main summary**, the plugin rechecks file versions, source permissions and records of what you asked it to forget. If a write is interrupted, the plugin first tries to roll back incomplete changes. Failed background jobs retry automatically.
+- **Before updating a main summary**, the plugin rechecks file versions, source permissions and records of what you asked it to forget. If a write is interrupted, the plugin first tries to roll back incomplete changes.
 
 ### How new chats pick up where you left off
 
@@ -318,7 +322,8 @@ By default, parallel tasks in the same workspace start from the same commit in s
 - **Local memory** is separate for each DSH profile. The default desktop directory is `~/.dsh/profiles/desktop/memory-bond/`. Git worktrees share project memory through their common Git directory. After you clone a repository again, the plugin can reconnect it to existing memory if its remote URL matches exactly one project.
 - **Project memory and Bond access have separate controls.** In workspaces it can access, Bond can read files, review related chats and automatically delegate tasks. Tasks running in the original checkout can edit files there, subject to DSH sandbox and approval rules.
 - **MCP has independent grants.** Linked worktrees share project memory. Give configurations only to trusted clients, since they may send query results to their own models.
-- **Background review** uses the original chat’s model provider by default. Processing across providers requires additional permission. Results from connected apps enter the Bond chat and go to the selected model. The plugin skips automatic memory extraction for any turn that reads from multiple workspaces or queries an external system.
+- **Memory extraction** uses the original chat’s model by default. You can choose a separate memory model in **Settings → Models & limits**. Unless you authorize cross-provider processing, chats from other providers keep their original model for extraction. Switching Bond’s chat model leaves extraction for existing chats unchanged.
+- **Results from connected apps** enter the Bond chat and go to the selected model. The plugin skips automatic memory extraction for any turn that reads from multiple workspaces or queries an external system.
 - **Forgetting** removes the records managed by the plugin and any skills, drafts and revisions linked to the source. Original DSH logs, exported files, results already saved by external clients and content already sent to models are outside this cleanup. See [Security and privacy](./SECURITY.md).
 
 ## Development and contributions
