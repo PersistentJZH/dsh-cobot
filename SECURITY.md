@@ -64,6 +64,22 @@ An explicitly requested inspection snapshot records eligible tracked text edits 
 
 The host owns schedules, goals and delivery into a session. Bond counts automatic wakeups and autonomous delegations separately each local day and reserves rounds per task. These limits do not cap tokens or charges. Explicit reminders can display their original text during quiet hours. Cancellation requests a stop and cannot undo external actions. Wait for a confirmed status before assuming work has stopped.
 
+## Mobile access
+
+Only the private DSH Desktop owner renderer can start an endpoint or approve devices. Each endpoint has its own listener, invitations and authorizations. Neither listener serves the DSH interface, owner RPC, files or approval dialogs. LAN binds to the selected private IPv4 address and requires a phone-trusted certificate. Keep the unencrypted private key on the computer with restricted file permissions. Prefer a dedicated hostname because cookies can be sent to other ports on the same host.
+
+Automatic LAN setup creates a per-profile root on the first explicit start. Its signing key is never saved. The unencrypted intermediate signing key in `memory-bond/mobile-lan/issuer.json` can issue new server certificates. Its certificate restricts IPs to RFC 1918 ranges and DNS names to the reserved `bond.invalid` subtree. Protect the profile and backups. Each start uses a fresh server key for the selected IP. The desktop can show a temporary copy of the public root in the system file manager. Transfer only that `.cer` file over a trusted channel and verify the SHA-256 fingerprint before trusting it on the phone. Bond never modifies system trust or serves certificate downloads over the network.
+
+Installing a root affects system trust beyond Bond. If the signing key may have leaked, stop LAN access and remove the root on every phone immediately. With DSH shut down, remove the affected profile's `mobile-lan/issuer.json` to generate a new identity on the next explicit start. Remove old roots when changing profiles, replacing an expired root or retiring a computer. Closing the listener only revokes Bond access.
+
+Temporary public access uses [Cloudflare Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) on macOS. Anyone with the temporary address can load the pairing page. Cloudflare terminates TLS and can read or change pages, credentials and messages. Use this option only when you trust Cloudflare with that data. It requires explicit consent each time and closes after 60 minutes by default. LAN never switches to public access automatically.
+
+Keep the QR code private. Each invitation is valid for up to 90 seconds. Only approve the six digits shown on your own phone within the next 60 seconds. View access may reveal private content across all of Bond's authorized sources. Automated masking can miss sensitive text. Control can initiate billable work, tool use, memory updates and delegation under the current host policy. The phone cannot select another session, grant permissions, approve external writes or merge code through this API.
+
+The server keeps device grants, request receipts and up to 200 recent access events in memory. Access events omit credentials, addresses, paths and message bodies. The phone uses a secure HttpOnly cookie and a separate per-tab token. Default idle expiry is 15 minutes. LAN grants end within one hour and public grants end no later than their tunnel. Changes to the session, source permissions or erasure history can require fresh pairing. DSH session and model logging still applies.
+
+If the phone is lost, an unexpected request appears or you suspect misuse, select **Memory Bond → Settings → Mobile access → Stop all mobile access**. Check the conversation, cancel unwanted tasks and review schedules and connected apps. Revocation cannot recall copies, reverse actions or stop work already accepted. If a submission result is unknown, check its status and the conversation before sending again. If tunnel cleanup is unconfirmed, verify the managed cloudflared process has stopped before reusing its port.
+
 ## Reporting a vulnerability
 
 Use the repository’s private vulnerability reporting form if enabled. Otherwise request a private contact in an issue. Include plugin and DSH versions and a minimal synthetic example. Keep credentials, transcripts, profile databases and memory files private.

@@ -10,6 +10,8 @@ import {
   type Agent, type Host, type HostEvent, type Message, type Session,
 } from './host.ts'
 import { registerMemoryTools } from './memory-tools.ts'
+import { MobileRuntime } from './mobile/runtime.ts'
+import { MobileService } from './mobile/service.ts'
 import { registerLearnedSkills, trackSkillCatalog } from './learned-skills.ts'
 import { hostModel, type Sdk } from './model.ts'
 import { instructions } from './prompts.ts'
@@ -147,6 +149,10 @@ export function apply(ctx: Host, config: { experiments?: Experiments } = {}) {
   const experiments = config.experiments ?? {}
   registerContext(ctx, memory, sdk, experiments)
   memory.bond = registerBond(ctx, memory, experiments)
+  memory.mobile = new MobileRuntime(new MobileService(memory.bond, memory), {
+    directory: memory.state.directory,
+    warn: code => ctx.logger.warn('Memory Bond mobile: ' + code),
+  })
   registerMemoryTools(memory)
   registerAvatarSkill(ctx)
   registerLearnedSkills(ctx, memory)

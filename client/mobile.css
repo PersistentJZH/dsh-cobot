@@ -1,0 +1,56 @@
+.mb-mobile > .mb-line {
+  margin-bottom: 16px; padding: 10px 14px; background: var(--mb-tint); border-radius: 10px; flex-wrap: wrap
+}
+.mb-mobile > .mb-line small { flex: 1 1 150px }
+.mb .mb-mobile button[data-memory=mobile-stopAll] { background: #b93832; color: white }
+.mb .mb-mobile button[data-memory=mobile-stopAll]:enabled:hover { background: #a12621 }
+.mb .mb-mobile-entry + .mb-mobile-entry { border-top: 1px solid var(--mb-line); padding-top: 16px; margin-top: 16px }
+.mb .mb-mobile h3 { margin: 0; flex-wrap: wrap }
+.mb .mb-mobile h3 small { margin: 0; background: var(--mb-tint); border-radius: 5px; padding: 2px 7px }
+.mb-mobile [data-state=ready] { color: var(--mb-accent) }
+.mb .mb-mobile-entry .mb-fields { padding-block: 15px 8px }
+.mb .mb-mobile-entry .mb-fields select { width: 100%; max-width: none; display: block; margin-top: 4px }
+.mb-mobile-advanced { margin-top: 4px }
+.mb-mobile-advanced > summary, .mb-mobile-certificate > summary { color: var(--mb-accent) }
+.mb-mobile-advanced .mb-line { justify-content: start; font-size: 13px }
+.mb-mobile-advanced .mb-fields label:first-child { grid-column: 1 / -1 }
+.mb-mobile-certificate {
+  border: 1px solid var(--mb-line); border-radius: 9px; padding: 2px 13px; margin-top: 12px;
+  font-size: 13px; line-height: 1.65
+}
+.mb-mobile-certificate ol { padding-inline-start: 20px; margin: 10px 0 }
+.mb-mobile-certificate li { margin-top: 12px }
+.mb-mobile-certificate li::marker { font-weight: 600; color: var(--mb-muted) }
+.mb .mb-mobile-certificate li :is(button,p) { display: block; margin-top: 7px }
+.mb-mobile-certificate code {
+  display: block; margin-top: 6px; padding: 6px 10px; user-select: text; font: 13px/1.65 Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums; background: var(--mb-pref-bg); border-radius: 6px; overflow-wrap: anywhere
+}
+.mb-mobile-certificate code span { display: inline-block; max-width: 100% }
+.mb-mobile-certificate > small { padding: 0 0 12px }
+.mb .mb-mobile-check { display: flex; align-items: center; gap: 8px; margin-top: 12px; cursor: pointer }
+.mb .mb-mobile-check input { flex: none; width: 16px; height: 16px; accent-color: var(--mb-accent) }
+.mb-mobile :is(input,select):disabled { cursor: default }
+.mb .mb-mobile-warning {
+  font-size: 13px; line-height: 1.65; background: var(--mb-pref-bg); padding: 10px 14px; border-radius: 8px; margin: 8px 0
+}
+.mb-mobile [data-memory=mobile-code] { letter-spacing: .25em; font-variant-numeric: tabular-nums }
+.mb-mobile-approval {
+  border: 1px solid color-mix(in srgb, var(--mb-accent) 50%, transparent); border-radius: 12px;
+  padding: 15px; margin-block: 15px
+}
+.mb .mb-mobile-approval p { margin-top: 12px }
+.mb-mobile-approval .mb-line { padding-block: 12px 0; flex-wrap: wrap }
+.mb .mb-mobile-approval button { margin: 0 }
+.mb-mobile-device { border-top: 1px solid var(--mb-line); margin-top: 8px }
+.mb-mobile-scan { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 10px }
+.mb-mobile-scan > div { flex: 1 1 185px }
+.mb-mobile-scan img { width: min(100%, 204px); aspect-ratio: 1; background: #fff; border-radius: 8px; image-rendering: pixelated }
+.mb-mobile-log { margin-top: 18px; border-top: 1px solid var(--mb-line) }
+.mb-mobile-log small { font-variant-numeric: tabular-nums; user-select: text; margin-block: 6px }
+.mb-launch > button.mb-mobile-link {
+  color: var(--mb-accent); background: var(--mb-tint); text-align: start; margin-top: 6px;
+  font-size: 13px; font-weight: 570
+}
+.mb-launch .mb-mobile-link small { display: block; font-size: 12px; color: var(--mb-muted); font-weight: 400 }
+.mb-mobile-ending { color: color-mix(in srgb, #e15d32 75%, var(--mb-text)); font-weight: 600 }

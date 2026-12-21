@@ -53,6 +53,7 @@ export function createHub(ui) {
     folder: 'M2.5 6a2 2 0 0 1 2-2H9l2.5 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2Z',
     moon: 'M20.9 13.35a9 9 0 1 1-10.25-10.25 9 9 0 0 0 10.25 10.25Z',
     apps: 'M8 7V3m8 4V3M5 7h14M7 7v5a5 5 0 0 0 10 0V7m-5 10v4',
+    mobile: 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM10 18h4',
     mcp: 'M4 3h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm0 11h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1Zm3-7.5h.5M7 17.5h.5',
     feishu: 'M3 10 21 3l-7 18-4-7-7-4Zm7 4L21 3',
     github: 'M7 8v8M4.5 5.5a2.5 2.5 0 1 0 5 0 2.5 2.5 0 0 0-5 0Zm0 13a2.5 2.5 0 1 0 5 0 2.5 2.5 0 0 0-5 0Zm10 0a2.5 2.5 0 1 0 5 0 2.5 2.5 0 0 0-5 0Zm2.5-2.5V9a3 3 0 0 0-3-3h-2m2-2-2 2 2 2',
@@ -360,6 +361,7 @@ export function createHub(ui) {
     workspaces: ['prefs.workspaces', 'prefs.workspacesHint'],
     apps: ['prefs.apps', 'connectors.summary'],
     mcp: ['prefs.mcp', 'mcp.summary'],
+    ...(ui.mobile && { mobile: ['mobile.title', 'mobile.summary'] }),
     models: ['modelsAndLimits', 'prefs.modelsHint'],
     appearance: ['appearance', 'prefs.appearanceHint'],
   }
@@ -402,6 +404,7 @@ export function createHub(ui) {
         tab === 'apps' && active && (bondEnabled ? !settings.readOnly && h(Connectors, { disabled }) :
           h(Notice, { navigate }, t('prefs.enableApps'))),
         tab === 'mcp' && active && h(Mcp, { ...controls, navigate }),
+        tab === 'mobile' && active && h(ui.mobile.Settings),
         visited.models && h('div', { hidden: tab !== 'models', className: 'mb-model-settings' },
           !enabled && !bondEnabled && h(Notice, { navigate }, t('enableForModels')),
           enabled && h(Section, { title: t('models') },

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="light dark">
+  <meta name="format-detection" content="telephone=no, email=no, address=no, date=no, url=no">
+  <title>Memory Bond</title>
+  <script src="/app.js" defer></script>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <main>
+    <header>
+      <svg width="36" height="36" viewBox="0 0 128 128" fill="currentColor" aria-hidden="true">
+        <path d="M21 70v16l18-13zm86 0v16L89 73z"/>
+        <g fill="none" stroke-width="11" stroke-linejoin="round" stroke-linecap="round">
+          <path stroke="currentColor" d="M64 60 54 46Q49 39 41 39H29Q12 39 12 56v8q0 17 17 17h12q9 0 14-8l18-26q5-8 14-8h12q17 0 17 17v8q0 17-17 17H87q-9 0-14-8L64 60Z"/>
+          <path stroke="var(--paper)" stroke-width="17" d="M58 69 70 51"/>
+          <path stroke="currentColor" d="M55 73 73 47"/>
+        </g>
+      </svg>
+      <h1>Memory Bond</h1>
+      <button id="logout" hidden></button>
+    </header>
+    <section id="pair" hidden>
+      <h2 id="headline"></h2>
+      <output id="code"></output>
+      <p id="hint"></p>
+      <button id="connect" class="primary" hidden></button>
+      <small id="expires"></small>
+    </section>
+    <section id="session" hidden>
+      <nav>
+        <button id="chat"></button>
+        <button id="tasks"></button>
+        <button id="refresh"></button>
+      </nav>
+      <div id="messages" tabindex="0">
+        <div id="history"></div>
+        <div id="draft" dir="auto"></div>
+      </div>
+      <div id="list" hidden></div>
+      <footer>
+        <div class="line">
+          <small id="role"></small>
+          <button id="stop" hidden></button>
+        </div>
+        <div id="compose" hidden>
+          <textarea id="input" rows="2" maxlength="4000" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+          <button id="send" class="primary"></button>
+        </div>
+        <p id="notice" role="status"></p>
+        <button id="lookup" hidden></button>
+      </footer>
+    </section>
+    <noscript>请启用 JavaScript 来连接 Bond。Enable JavaScript to connect to Bond.</noscript>
+  </main>
+</body>
+</html>

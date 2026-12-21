@@ -1,6 +1,6 @@
 # Memory Bond 手机远程控制技术方案
 
-**状态**　V1 设计稿，待实施和验证。调研日期为 2026-12-21，代码基线为 Memory Bond 2.0.1 的开发分支（`3dacdef4`）。
+**状态**　V1 已在 `8a1e722` 基线上实现，完成本地验证。手机真机和真实公网联调仍待验收。下文调研于 2026-12-21 完成，原始代码引用固定在 Memory Bond 2.0.1 开发分支（`3dacdef4`）。使用步骤见[手机访问](../README.md#手机访问)。
 
 [前期调研](https://github.com/PersistentJZH/dsh-memory-bond/blob/3dacdef4b749868114924c9389756406c885f728/docs/mobile-control-research.zh-CN.md)比较了复用现有 DSH 网页和自建入口的权限差异。本方案选择自建，只向手机开放 Bond 的有限操作。
 
@@ -68,7 +68,7 @@ flowchart TB
 
 **管理和业务走不同入口。** 生成二维码、批准设备、撤销、启停隧道只在原有 DSH 侧执行。两条手机路径都不能请求这些管理操作。两个监听器可同时工作，共享业务代码、分别持有入口身份、配对窗口和设备会话。入口身份来自服务端创建监听器时绑定的上下文，不能由请求体、Host 或转发头选择。
 
-| 拟建模块 | 单一职责 | 依赖边界 |
+| 模块 | 单一职责 | 依赖边界 |
 | --- | --- | --- |
 | `client/` 下的手机访问设置 | 选择入口、显示有效期和正在访问的设备、审批、关闭 | 仅调用本机管理接口 |
 | `mobile-web/` → `dist/mobile-web/` | 独立手机页面、聊天和任务状态、断线提示 | 使用相对路径和版本化协议，无 DSH 加载器、供应商 SDK 或外部 CDN |
@@ -76,7 +76,7 @@ flowchart TB
 | `src/mobile/access/lan.ts`、`quick-tunnel.ts` | 选定地址、提供 HTTPS 或托管隧道进程 | 只报告地址、就绪状态、错误和退出，不接触会话正文 |
 | `src/mobile/http.ts`、`contracts.ts` | 静态资源清单、路由、运行时校验、大小限制、响应头 | 只构造协议中声明的操作 |
 | `src/mobile/devices.ts` | 邀请、手机待确认状态、会话、到期、撤销 | 只保存当前进程的临时授权，不接收 DSH owner 密钥 |
-| `src/mobile/service.ts`、`projection.ts` | 逐次鉴权、动作去重、调用 Bond、筛选返回字段 | 持有受限操作接口，无法调用任意 DSH RPC |
+| `src/mobile/gateway.ts`、`service.ts`、`projection.ts` | 逐次鉴权、动作去重、调用 Bond、筛选返回字段 | 持有受限操作接口，无法调用任意 DSH RPC |
 
 手机网页可带 manifest 和图标，扫码即可打开。首版不注册 Service Worker，不做离线会话、后台推送或跨入口登录。根据[浏览器同源规则](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Same-origin_policy)，地址变化后按新站点处理。临时地址不引导添加到主屏幕，原页面也不自动跳转到新域名。
 
@@ -88,10 +88,16 @@ flowchart TB
 | --- | --- | --- |
 | 手机地址 | 证书覆盖、手机能解析的专用 HTTPS 主机名，或证书包含的局域网 IP | 本次分配的精确 HTTPS 域名 |
 | 监听 | 只绑定主人选定的私网网卡地址，禁止默认监听 `0.0.0.0` 或 `::` | 另开 `127.0.0.1` 随机端口，明文 HTTP 仅走本机回环。绝不转发 DSH 端口或局域网监听器 |
-| 前置条件 | 主人选择本机证书和私钥，检查有效期、主机名和密钥匹配，手机验证证书链 | 主人确认第三方处理内容。检测受支持的本机 `cloudflared`，验证就绪后生成二维码 |
+| 前置条件 | 桌面显示推荐的私网地址，主人点击开启。默认由电脑管理证书，可选已有证书。手机验证证书链 | 主人确认第三方处理内容。检测受支持的本机 `cloudflared`，验证就绪后生成二维码 |
 | 失败处理 | 网卡变动、证书失效时停止对应入口。证书不受信时给出配置说明，不引导忽略警告或回退明文 | 缺少程序时指向[官方安装说明](https://developers.cloudflare.com/tunnel/downloads/)。启动失败给出原因，局域网仍可独立使用 |
 
-首版局域网支持用户已有的受信证书，或由受管理设备信任的内部 CA 签发的证书。私钥只由电脑端读取，不上传、不写进插件普通设置，不自动安装根证书。**这意味着局域网首次使用有证书配置成本。** 手机访问电脑的私网 IP 无法沿用电脑上 `localhost` 的[安全上下文例外](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts)。家庭用户没有可用证书时，可主动改选临时公网。
+手机访问电脑私网 IP 时无法沿用电脑上 `localhost` 的[安全上下文例外](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts)。局域网默认推荐 Wi-Fi 或以太网的私网地址。高级设置可改选网卡，或提供手机已经信任的 PEM 证书链、私钥和可选主机名。两种模式都核对证书有效期、地址和私钥，始终使用 HTTPS。
+
+**首次信任。** 自动模式首次开启时，为此 DSH 配置生成独立根证书。主人在电脑点击显示证书，文件管理器打开只含公开根证书的临时目录。请通过隔空投送或 USB 等可信渠道传输 `.cer`，核对 SHA-256 指纹后再按[系统说明](https://support.apple.com/zh-cn/102390)信任。插件不提供网络证书下载，不改动系统信任库。手机信任范围可能超出 Bond。停用、配置变更、证书更换或怀疑私钥泄露时，请在每台手机上移除旧根证书。
+
+**密钥管理。** 根证书有效期约三年，根私钥只用于签发中间证书，不写入磁盘。电脑只在 `memory-bond/mobile-lan/issuer.json` 中保存公开证书和未加密的中间签发私钥。中间证书禁止继续签发下级 CA，使用关键名称约束限制在三个 RFC 1918 地址段和保留的 `bond.invalid` 域下。请保护本机配置和备份。开启时重新生成服务器私钥和仅含所选 IP 的服务器证书，最长有效 30 天。更换 IP 后重新开启即可，不需要再次信任同一个根。根证书到期后重新生成，需重新核验和信任。
+
+**配对。** 自动开启局域网的桌面面板在本次监听就绪后申请一次配对码。后台核对监听实例且要求没有现有配对码、待确认申请或已连接设备。轮询和重新打开面板不会替换配对码。码过期后可手动生成新码，审批流程保持一致。
 
 ### 4.2 公网状态与进程托管
 
@@ -168,7 +174,7 @@ flowchart TB
 | 跨站请求 | 业务与配对接口均为同源 JSON POST，精确校验 `Origin`，拒绝缺失、`null` 或不匹配的来源。禁用跨域授权，拒绝简单表单和非预期内容类型。所有已配对请求要求自定义防跨站请求头，登录前领取需独立凭证。[OWASP CSRF 指引](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) |
 | 会话被复用 | 使用服务端生成的 32 字节随机会话凭据，设置 `__Host-BondSession`，指定 `Secure`、`HttpOnly`、`SameSite=Strict`、`Path=/`，不设 Domain。服务端存摘要，绑定本次实例、设备、角色和时限。配对 Cookie 同样受限。拒绝把登录凭据放入 URL 或前端持久存储。[OWASP 会话指引](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) |
 | 同主机不同端口 | [Cookie 不按端口隔离](https://www.rfc-editor.org/rfc/rfc6265.html#section-8.5)。局域网优先使用专用主机名。除 Cookie 外必须有签发时单独返回的随机 `X-Bond-CSRF` 值，绑定该会话，仅在当前标签页的 `sessionStorage` 中保留。它不能单独登录，也不能仅凭 Cookie 重领。丢失时重新配对 |
-| 消息脚本、页面嵌入和外部资源 | 首版纯文本渲染用户、模型与任务内容，不插入 HTML、不加载消息内远程图片或执行链接。CSP 默认拒绝，只允许同源脚本、样式、图标、manifest 和请求，禁止内联脚本、动态求值、嵌入、表单提交及 base 标签。增加 `X-Content-Type-Options: nosniff` 与 `Referrer-Policy: no-referrer`。[OWASP CSP 指引](https://cheatsheetseries.owasp.org/cheatsheets/Content_Security_Policy_Cheat_Sheet.html) |
+| 消息脚本、页面嵌入和外部资源 | 首版纯文本渲染用户、模型与任务内容，不插入 HTML、不加载消息内远程图片或执行链接。CSP 默认拒绝，只允许同源脚本、样式、图标、manifest 和请求，禁止内联脚本、动态求值、嵌入、表单提交及 base 标签。增加 `X-Content-Type-Options: nosniff`，页面默认 `Referrer-Policy: no-referrer`。仅同源 API 请求显式使用 `same-origin` 策略和不含凭据的根地址，避免 WebKit 将 POST 的 Origin 设为 null。服务端仍拒绝缺失、null 或不匹配的 Origin。[OWASP CSP 指引](https://cheatsheetseries.owasp.org/cheatsheets/Content_Security_Policy_Cheat_Sheet.html) |
 | 缓存残留 | 页面、配对、API 和错误响应使用 `Cache-Control: no-store`。只缓存无敏感数据的带版本静态资源。页面切到后台隐藏正文，恢复前先重新验权。撤销、退出或鉴权失败时清空前端状态与防跨站令牌。手机不持久化聊天记录 |
 | 资源耗尽和费用 | 先判请求大小、来源和速率，再分配状态或调用模型。拒绝压缩请求体、未知字段、超限正文和非白名单路由。每个入口独立限制并发，同时有整个插件的总上限。拒绝请求不得触发模型调用 |
 
@@ -218,7 +224,7 @@ flowchart TB
 
 ### 7.2 保持扩展性
 
-稳定两处边界。`MobileService` 只理解可信设备上下文和有限业务操作。网络模块只负责把具体入口交给运行时。下面的类型用于说明依赖方向，尚未实现。
+稳定两处边界。`MobileService` 只理解可信设备上下文和有限业务操作。网络模块只负责把具体入口交给运行时。下面的类型用于说明[发布接口](../src/mobile/access/quick-tunnel.ts)的依赖方向。
 
 ```ts
 type PublishedEndpoint = {
@@ -258,4 +264,15 @@ interface HttpPublisher {
 | 3 · 公网真机 | 隔离环境中手机走蜂窝网络，局域网同时运行，核验实际 Host、HTTPS 转发头、Cookie、轮询和到期 | 两个入口访问同一会话，分别授权。停公网后旧手机失效，局域网和已受理任务继续 |
 | 3 · 故障恢复 | 撤销时有在途请求、插件重载、宿主异常退出、临时域名变化 | 旧授权立即失效，业务请求无法跨实例继续，子进程和端口可回收，重启后公网保持关闭 |
 
-**发布条件。** 上表是待实施的验收计划。每个支持平台需记录实际验证过的 DSH 版本、`cloudflared` 版本、浏览器及测试结果。若无法确认本机审批、授权撤销、来源校验或异常退出清理，不在对应平台开放公网选项。上线时同步更新 `SECURITY.md` 和用户使用说明，明确临时地址寿命、第三方可见性、控制权限范围及紧急关闭步骤。
+**发布条件。** 每个支持平台需记录实际验证过的 DSH 版本、`cloudflared` 版本、浏览器及测试结果。若无法确认本机审批、授权撤销、来源校验或异常退出清理，不在对应平台开放公网选项。
+
+### 8.1 实现范围与本地验收记录
+
+- 局域网选择本机 RFC 1918 IPv4 地址。自动模式通过 macOS 本地 TLS 信任检查和回环 HTTPS 配对测试，覆盖更换 IP、过期换证、权限校验和重启后复用。手动模式的证书链和未加密私钥须为 PEM 文件，可选主机名使用证书 SAN 中的 DNS 名。运行时不保存手动文件路径设置。
+- 临时公网目前仅支持 macOS。适配器检查 `/opt/homebrew/bin/cloudflared` 和 `/usr/local/bin/cloudflared`，允许同一前缀下的 Homebrew Cellar 链接。版本号须为 2026.1.0 起、含当月在内最近 12 个自然月的版本。该检查不能替代实际版本联调。公网开放可设 1–1,440 分钟，设备空闲可设 1–60 分钟。
+- 会话、授权来源或遗忘记录变化时，保守撤销原授权。无法核实 Bond 时关闭对应入口。宿主切换到只读后，原控制设备降为查看，恢复写权限需要重新配对。项目会话未加载且无法检查权限时，手机不能取消整个任务。每次授权最多保留 512 个写入回执，达到上限需重新配对。
+- `npm test` 重建独立手机资源并运行权限、时限、撤销、取消、写入去重、浏览器与接入层测试。Chrome 测试可用 `CHROME_BIN` 指定浏览器。证书测试使用临时证书和回环地址，隧道测试使用可控子进程和模拟的本机就绪端点，均不向公网发布服务。
+- 2026-12-21 在 macOS 上用 DSH Desktop 和 Web `0.3.0-rc.4` 离线安装打包产物，验证桌面设置中两个入口默认关闭、普通 Web 没有管理入口。Chrome `159.0.8154.108` 在手机尺寸下通过本机 HTTPS 回环和合成 Bond 数据验证二维码解析、申请、授权、发送、刷新和撤销。模拟进程通过宿主异常退出回收测试。
+- 在 macOS 上使用 `cloudflared 2026.12.2` 和本机模拟的申请接口验证启动参数及 429、403、5xx 响应。使用隔离空白服务进行一次真实申请时收到限流响应，未建立公网隧道，子进程已回收。桌面只显示错误类别和处理建议，不记录进程原始输出。失败后需要手动重新确认，不自动重试。
+- Playwright WebKit 26.0 在回环 HTTPS 测试中复现了 `pair/start` 的 `Origin: null` 和 403。调整同源请求策略后，配对、批准、发消息、刷新和撤销均已通过。测试使用隔离的临时证书，未验证 iPhone 系统信任。安装 Playwright WebKit 后运行 `npm test` 可检查浏览器发出的实际来源请求头。
+- **仍需验证**　真实 iOS Safari、Android Chrome 对局域网证书链和前后台切换的处理，以及实际公网隧道下手机蜂窝网络的 Host、转发协议、Cookie、长轮询、并行入口和到期回收。

@@ -2,21 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Bond } from './bond.ts'
 import { check, field } from './bond-ledger.ts'
 import { inlineSources } from './bond-links.ts'
-import { redact } from './redact.ts'
-
-// Native panels receive text only. Bound each frame and strip control
-// characters before sending data over the local pipe. Never forward raw
-// journal entries, tool calls, attachments, or an exception's message.
-function compact(input: string, limit = 8000, tail = false) {
-  const text = redact(input).replace(/[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/gu, '')
-  if (text.length <= limit) return text
-  const part = tail ? text.slice(1 - limit).replace(/^[\udc00-\udfff]/u, '')
-    : text.slice(0, limit - 1).replace(/[\ud800-\udbff]$/u, '')
-  return tail ? '…' + part : part + '…'
-}
-
-const priority = ['waiting', 'blocked', 'resume_required', 'uncertain', 'paused', 'running', 'queued', 'creating',
-  'stopping', 'failed', 'unsent', 'stopped', 'ended', 'complete']
+import { compact, taskStatus } from './bond-compact.ts'
 
 export class PetAssistant {
   private bond: Bond
@@ -30,8 +16,7 @@ export class PetAssistant {
     signal.throwIfAborted()
     if (!data) return { enabled: false, running: false, messages: [], draft: '', tasks: [] }
     const tasks = data.tasks.map(task => {
-      const status = task.status === 'active'
-        ? priority.find(s => task.projects.some(p => p.status === s)) ?? task.status : task.status
+      const status = taskStatus(task)
       const projects = task.projects.slice(0, 12).map(project => {
         const workspace = compact(('workspaceTitle' in project && project.workspaceTitle) || project.workspace, 80)
         return { workspace, title: compact(project.title || workspace, 160), status: project.status }

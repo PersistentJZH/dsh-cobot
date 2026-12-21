@@ -162,6 +162,19 @@ py -3 -m venv "$HOME\.dsh\bond-pet-venv"
 
 </details>
 
+#### Mobile access
+
+Open Bond in **DSH Desktop**, then go to **Memory Bond → Settings → Mobile access**. Keep DSH and the computer running. Both options start off and require fresh pairing after a restart.
+
+- **LAN over HTTPS** works on a shared, trusted network. Check the suggested address and start LAN access. Bond manages certificates locally and shows the first pairing code automatically. Advanced settings let you change the address or supply an existing PEM certificate chain and key. Each grant lasts at most 60 minutes.
+  - **First connection** — Expand the setup guide, show the public `.cer` file in the file manager and transfer it to the phone using AirDrop or USB. Verify its source and SHA-256 fingerprint before following the instructions to install and trust it. A trusted root affects the phone's system trust. Only trust a computer you manage and remove the root when you stop using Bond. Never share private keys or bypass certificate warnings.
+  - **Later connections** — Scan directly while the same root remains trusted. Restart LAN access if the computer's IP changes. Verify the new root when changing DSH profiles or replacing an expired root.
+- **Temporary public access on macOS** requires a recent [cloudflared installation](https://developers.cloudflare.com/tunnel/downloads/) in `/opt/homebrew/bin` or `/usr/local/bin`. Confirm the duration each time you start it. The default is 60 minutes. **Cloudflare processes pages, credentials and chat content.** Keep this off for confidential workspaces. The [Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) address expires when the tunnel closes.
+
+Scan with your phone and tap **Request access**. Select **Create pairing code** if the code is missing or expired. Enter the six digits shown on the phone back on the computer. Review the workspaces and connected apps before approving. View access covers the current Bond conversation and recent tasks, which may span projects. Control also allows text messages, stopping the current reply and cancelling fully accessible tasks. Messages may incur model charges, update memory, run tools and delegate work.
+
+Each device signs out after 15 idle minutes by default. If a phone is lost or you notice unexpected activity, choose **Stop all mobile access** on the computer and check the chat, tasks and schedules. Work already accepted by DSH can continue. See [security and privacy](./SECURITY.md#mobile-access).
+
 ### Memory system
 
 #### Personal and project memory

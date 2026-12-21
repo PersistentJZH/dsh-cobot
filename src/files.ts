@@ -458,6 +458,15 @@ export class Files {
     }
   }
 
+  // Creating the first local binding for an authorized checkout does not
+  // add any sources when its library still contains only project metadata.
+  observedEmptyProject(scope: string) {
+    const dir = this.observedDir(scope)
+    return !!dir && readdirSync(dir).every(name => name === 'project.json' ||
+      ((name === 'sessions' || name === 'notes') && signature(join(dir, name), true) &&
+        !readdirSync(join(dir, name)).length))
+  }
+
   // Unlike a normal view, this projection never creates a directory,
   // recovers a publication or advances read counts. Iterate under readMemory
   // so the source permissions and the two ledgers belong to one read.

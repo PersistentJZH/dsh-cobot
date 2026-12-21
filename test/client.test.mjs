@@ -705,7 +705,7 @@ test('limits and permissions fail closed for mutations', async (t) => {
 })
 
 test('only owner devices may use the interactive DSH RPC', async (t) => {
-  const { ctx, memory } = example(t)
+  const { ctx, memory, services } = example(t)
   const routes = new Map()
   const principal = { kind: 'owner' }
   ctx.inject = (_, apply) => apply(ctx)
@@ -726,6 +726,17 @@ test('only owner devices may use the interactive DSH RPC', async (t) => {
     )
   const readLibrary = () => request('memory-bond/library', 'library', { op: 'overview', scope: 'global' })
   const readReceipts = () => request('memory-bond/receipts', 'receipts', { sessionId: 'owner', sequences: [1] })
+  const manage = () => request('memory-bond/mobile', 'mobile', { op: 'status' })
+  memory.mobile = { manage: () => ({ lan: { state: 'off' } }), close() {} }
+  assert.equal((await manage()).status, 403)
+  services.desktopFrameReceiver = {}
+  assert.equal((await (await manage()).json()).result.value.lan.state, 'off')
+  for (const kind of ['desktop', 'browser', 'phone']) {
+    ctx.deviceHub.lookup = () => ({ kind })
+    assert.equal((await manage()).status, 403)
+  }
+  ctx.deviceHub.lookup = () => undefined
+  delete services.desktopFrameReceiver
   assert.equal((await request()).status, 403)
   assert.equal((await readLibrary()).status, 403)
   assert.equal((await readReceipts()).status, 403)

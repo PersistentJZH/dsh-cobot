@@ -344,6 +344,25 @@ async function verifyWelcome() {
   await hubControl('avatar-' + defaultAvatar).and(page.locator('[aria-pressed=true]')).waitFor()
   if (nativePet) await hubControl('desktopPet').and(page.locator(':checked:enabled')).waitFor()
   else assert.equal(await hubControl('desktopPet').count(), 0)
+  if (mode === 'desktop') {
+    await settingsTab('mobile')
+    await hub().locator('[data-mobile="lan"] [data-state="off"]').waitFor()
+    await hub().locator('[data-mobile="tunnel"] [data-state="off"]').waitFor()
+    assert.equal(await hubControl('mobile-invite').count(), 0)
+    assert.equal(await hubControl('mobile-certPath').count(), 0)
+    assert.equal(await hubControl('mobile-keyPath').count(), 0)
+    await screenshot(hub(), 'mobile-settings')
+    if (await hubControl('mobile-startLan').count()) {
+      const advanced = hub().locator('.mb-mobile-advanced > summary')
+      await advanced.click()
+      assert.ok(await hubControl('mobile-address').inputValue())
+      await hubControl('mobile-manual').check()
+      await hubControl('mobile-certPath').waitFor()
+      assert.ok(await hubControl('mobile-startLan').isDisabled())
+      await hubControl('mobile-manual').uncheck()
+      await advanced.click()
+    }
+  } else assert.equal(await hubControl('tab-mobile').count(), 0)
   await settingsTab('workspaces')
   const grants = hubControl('workspace-grant')
   await grants.nth(1).waitFor()
@@ -1980,7 +1999,9 @@ try {
   assert.ok(manifest.dsh.profile.bundles.includes('dsh-memory-bond'))
   const installed = createRequire(join(profile, 'package.json'))
   const moduleRoot = dirname(installed.resolve('dsh-memory-bond/package.json'))
-  for (const path of ['dist/client.js', 'client/memory-icon.svg', 'locale/zh.json', 'locale/en.json', 'locale/detail.zh.md', 'locale/detail.en.md'])
+  for (const path of ['dist/client.js', 'client/memory-icon.svg', 'locale/zh.json', 'locale/en.json', 'locale/detail.zh.md', 'locale/detail.en.md',
+    'dist/mobile/runtime.js', 'dist/mobile/qrcode.mjs', 'dist/mobile/access/automatic.js', 'dist/mobile/forge/index.js',
+    'dist/mobile/forge/LICENSE', 'dist/mobile-web/index.html', 'dist/mobile-web/app.js', 'dist/mobile-web/app.css'])
     assert.ok(existsSync(join(moduleRoot, path)), 'missing installed file ' + path)
   for (const entry of ['client', 'icon', 'locale/en.json', 'locale/zh.json']) {
     assert.ok(existsSync(installed.resolve('dsh-memory-bond/' + entry)), 'unresolved installed UI export ' + entry)

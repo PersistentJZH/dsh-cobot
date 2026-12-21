@@ -1,7 +1,7 @@
 // This module is bundled into the offline DSH client. The server resolves every
 // workspace, session and entry again, including on edits and restores.
 export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem, Status, Preferences, createUsage, createActivity,
-  call, avatars, useView, useAction, openBond, getRequest, consume, createDashboard, createSkills, memoryIssue }) {
+  call, avatars, mobile, useView, useAction, openBond, getRequest, consume, createDashboard, createSkills, memoryIssue }) {
   const { useState, useEffect } = React
   const paths = {
     skills: 'M4 5a2 2 0 1 1 4 0 2 2 0 1 1-4 0ZM4 19a2 2 0 1 1 4 0 2 2 0 1 1-4 0ZM16 12a2 2 0 1 1 4 0 2 2 0 1 1-4 0ZM6 7v10m2-12h3c4 0 2 7 5 7-3 0-1 7-5 7H8',
@@ -484,7 +484,8 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
     const first = assistant ? 'settings' : journal ? 'activity' : request?.tab === 'manage' ? 'library' :
       request?.tab === 'skills' ? 'skills' : 'overview'
     // Keep drafts and navigation local to each page when switching modes.
-    const [view, visit] = useState({ active: first, [first]: journal ? { source: 'bond' } : {} })
+    const [view, visit] = useState({ active: first,
+      [first]: journal ? { source: 'bond' } : (assistant && request.destination) || {} })
     const prefs = view.active === 'settings'
     const library = view.active === 'library'
     const [drawer, display] = useState(false)
@@ -505,6 +506,7 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
       return true
     }
     const onSettings = tab => navigate('settings', { tab })
+    useEffect(() => mobile ? mobile.subscribe(() => { if (canLeave()) onSettings('mobile') }) : undefined, [view])
     const routes = { navigate, settings, onSettings, openLibrary }
     return h('div', { className: 'mb-shelf', 'data-drawer': drawer, ref: shelf },
       h(Header, { ...routes, active: view.active, drawer, display, canLeave, assistant, journal, pending: counts?.total,

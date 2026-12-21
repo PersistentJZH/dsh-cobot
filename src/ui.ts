@@ -276,7 +276,10 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
     check(input && typeof input === 'object' && !Array.isArray(input))
     check(!signal.aborted && allowed('global'), 'unavailable')
     let result: unknown
-    if (method === 'pet') {
+    if (method === 'mobile') {
+      check(memory.mobile && host.get('desktopFrameReceiver') != null, 'unavailable')
+      result = await memory.mobile.manage(input)
+    } else if (method === 'pet') {
       if (['darwin', 'win32', 'linux'].includes(process.platform) && host.get('desktopFrameReceiver') !== undefined)
         pet ??= desktopPet(memory.state, bond.status, avatar, () => allowed('global') && !readOnly(),
           undefined, new PetAssistant(bond), () => memory.settings().bondEnabled, bond.petPreview)
@@ -391,6 +394,7 @@ export function registerUI(ctx: Host, memory: ProjectMemory, bond: Bond, usage?:
     const endpoint = 'memory-bond/'
     for (const method of [
       'pet',
+      'mobile',
       'avatars',
       'bond',
       'settings',
@@ -420,8 +424,9 @@ export function registerUI(ctx: Host, memory: ProjectMemory, bond: Bond, usage?:
             ? ['browser', 'desktop', 'phone'].includes(device.kind)
             : host.get('desktopFrameReceiver') !== undefined
           if (!interactive || peer?.principal.kind !== 'owner') return new Response(null, { status: 403 })
-          // Only the local desktop's private renderer may control a native window.
-          if (method === 'pet' && device) return new Response(null, { status: 403 })
+          // Only the private desktop renderer can manage windows or grant
+          // mobile access. A paired owner (including Desktop) has a device row.
+          if ((method === 'pet' || method === 'mobile') && device) return new Response(null, { status: 403 })
           if (request.headers.get('content-type')?.split(';')[0] !== 'application/json')
             return new Response(null, { status: 415 })
           const envelope = await request.json().catch(() => null)

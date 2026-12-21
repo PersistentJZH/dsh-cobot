@@ -38,6 +38,7 @@ import { endReply, recordConnector, recordIdle, startReply } from './usage.ts'
 import { BondStream, type AssistantFrame } from './bond-stream.ts'
 import { replyProgress, taskActions } from './bond-progress.ts'
 import { droppedFiles, searchFiles, validateFiles } from './bond-files.ts'
+import { check as mobileCheck } from './mobile/contracts.ts'
 
 const preset = 'memory-bond'
 const notification = 'plugin:memory-bond/notification'
@@ -1295,8 +1296,8 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
     return {
       erased,
       include,
-      read: (from: number, to: number, floor = 0) =>
-        conversation(session, path => allowed.has(path), from, to, notice => visible(notice, masks), floor, include, key => {
+      read: (from: number, to: number, floor = 0, textOnly = false) =>
+        conversation(session, path => allowed.has(path), from, to, notice => !textOnly && visible(notice, masks), floor, include, key => {
           const skill = (pending ??= suggestions()).find(s => s.key === key)?.card
           if (!skill || !ledger.sent('skill', skill.id)) return
           const zh = (state.get('bondLanguage', '') || Intl.DateTimeFormat().resolvedOptions().locale).startsWith('zh')
@@ -1356,7 +1357,7 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
     }
   }
 
-  function* recent(agent?: Agent) {
+  function* recent(agent?: Agent, textOnly = false) {
     if (!enabled() || !trusted(agent)) return
     const session = agent.session
     const end = session.seq ?? session.snapshotEvents().length
@@ -1364,10 +1365,24 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
     // Re-evaluate permissions and erasures on every poll, even if the journal
     // hasn't changed. Never scan beyond the tail to infer foreground ownership.
     const from = Math.max(0, end - 128)
-    const messages = history(session, sources()).read(from, end, from)
+    const messages = history(session, sources(), textOnly ? mobileMasks() : undefined).read(from, end, from, textOnly)
     for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role !== 'activity') yield messages[i]
+      const { role } = messages[i]
+      if (role === 'user' || role === 'assistant' || (!textOnly && role === 'notification')) yield messages[i]
     }
+  }
+
+  function compactMessages(agent?: Agent, textOnly = false) {
+    const messages = []
+    for (const message of recent(agent, textOnly)) {
+      messages.push(message)
+      if (messages.length >= 24) break
+    }
+    return messages.reverse()
+  }
+
+  function compactTasks() {
+    return projectsApi.tasks(true).filter(task => task.projects.length).slice(0, 30)
   }
 
   function preview(agent?: Agent) {
@@ -1393,17 +1408,133 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
     const agent = sessionId ? await resolve(sessionId) : undefined
     signal.throwIfAborted()
     if (!open() || id() !== sessionId || (agent && !trusted(agent))) return
-    const messages = []
-    for (const message of recent(agent)) {
-      messages.push(message)
-      if (messages.length >= 24) break
-    }
+    const messages = compactMessages(agent)
     const owner = agent?.status === 'running' && directUser(agent)
     const running = !!owner && !memory.ranges('global').some(r => r.sessionId === sessionId && r.end >= owner.seq)
     const draft = running && agent ? stream.read(agent, grantKey(agent.session, sources()))?.text : undefined
-    const tasks = projectsApi.tasks(true).filter(task => task.projects.length).slice(0, 30)
-      .map(task => ({ ...task, active: task.canCancel }))
-    return { messages: messages.reverse(), tasks, running, draft, quiet: quiet(memory.settings()) }
+    const tasks = compactTasks().map(task => ({ ...task, active: task.canCancel }))
+    return { messages, tasks, running, draft, quiet: quiet(memory.settings()) }
+  }
+
+  async function submit(agent: Live, requestId: string, content: { type: string; text: string }[],
+    signal: AbortSignal, clientTimeZone?: string) {
+    if (agent.status !== 'running') startReply(agent.session)
+    const result = await controller().prompt({
+      sessionId: agent.id, requestId, mode: agent.status === 'running' ? 'steer' : 'queue',
+      content, ...(clientTimeZone && { clientTimeZone }),
+    }, signal)
+    if (!result.accepted) endReply(agent.session)
+    return { accepted: result.accepted }
+  }
+
+  // Phones can only attach to the owner's already mounted session. Never
+  // call live() here: it can create, reload or switch the target agent.
+  const instances = new WeakMap<Session, string>()
+  type Grant = { scope?: string; version: string }
+  let mobileGrants = new Map<string, Grant>()
+  function mobileMasks(): ActivityMasks {
+    const global = memory.files.observedRanges('global')
+    mobileCheck(global, 401, 'revoked')
+    return { global, projects: new Map() }
+  }
+
+  function mobileBinding() {
+    const agent = ctx.agents.get(id())
+    if (!enabled() || !trusted(agent) || agent.session.id !== agent.id || state.get('bondRetire', false)) return
+    const { session } = agent
+    if (!instances.has(session)) instances.set(session, randomUUID())
+    const workspaces = projectsApi.workspaces().sort((a, b) => a.id.localeCompare(b.id))
+    const remote = ctx.get('remoteAccess')
+    const privacy = (scope: string) => {
+      const ranges = memory.files.observedRanges(scope)
+      mobileCheck(ranges, 401, 'revoked')
+      return [state.get('erasure:' + scope, 0), ranges]
+    }
+    const next = new Map<string, Grant>()
+    const access = workspaces.map(({ id, path, sessionIds }) => {
+      const scope = memory.projects.boundId(path)
+      const prior = next.get(path) ?? mobileGrants.get(path)
+      const same = prior && (prior.scope === scope ||
+        (!prior.scope && scope && memory.files.observedEmptyProject(scope)))
+      const version = same ? prior.version : randomUUID()
+      next.set(path, { scope, version })
+      const denied = remote ? (sessionIds ?? []).filter(s => remote.allows({ kind: 'session', id: s }) === false).sort() : []
+      return [id, path, version, !scope || memory.enabled(scope), scope ? privacy(scope) : [0, []], denied]
+    })
+    mobileGrants = next
+    const settings = memory.settings()
+    const version = digest(JSON.stringify([instances.get(session), session.id, session.header.createdAt,
+      access, privacy('global'), apps.accessVersion(), settings.enabled, settings.skillsEnabled,
+      [...(ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])].sort(), state.get('contextRetired:' + session.id, 0)]))
+    return { version, apps: apps.enabled(), workspaces: workspaces.length, control: memory.writable(session) }
+  }
+
+  function mobileAgent(write = false) {
+    const agent = ctx.agents.get(id())
+    mobileCheck(enabled() && trusted(agent) && !state.get('bondRetire', false), 401, 'revoked')
+    if (write) mobileCheck(open() && memory.writable(agent.session), 403, 'read_only')
+    return agent
+  }
+
+  function mobileOwner(agent: Live, roots: string[]) {
+    if (agent.status !== 'running') return
+    const owner = directUser(agent)
+    const session = agent.session
+    const end = session.seq ?? session.snapshotEvents().length
+    if (owner && history(session, roots, mobileMasks()).include(owner.seq, end - 1)) return owner.seq
+  }
+
+  function writableProject(sessionId: string) {
+    const project = ctx.agents.get(sessionId)
+    const row = ledger.find(sessionId)
+    return !!project && !!row && projectsApi.current(row, project) && memory.writable(project.session)
+  }
+
+  // This is the complete mobile-facing Bond interface. The device guard
+  // also runs synchronously inside the final task cancellation transaction.
+  const mobile = {
+    binding: mobileBinding,
+    wait(revision: number, seq: number, signal: AbortSignal) {
+      const agent = mobileAgent()
+      if (revision === stream.revision && seq === agent.session.seq) return stream.wait(signal)
+    },
+    frame() {
+      const agent = mobileAgent()
+      const roots = sources()
+      const owner = mobileOwner(agent, roots)
+      const draft = owner !== undefined ? stream.read(agent, grantKey(agent.session, roots)) : undefined
+      return { seq: agent.session.seq ?? agent.session.snapshotEvents().length,
+        revision: stream.revision, owner, key: draft?.key, draft: draft?.preparing ? '' : draft?.text ?? '' }
+    },
+    snapshot() {
+      const agent = mobileAgent()
+      const control = memory.writable(agent.session)
+      const tasks = compactTasks().map(task => ({ ...task,
+        canCancel: control && task.canCancel && task.projects.every(p => writableProject(p.sessionId)) }))
+      return { messages: compactMessages(agent, true), tasks }
+    },
+    send(text: string, guard: () => void, signal: AbortSignal) {
+      const agent = mobileAgent(true)
+      guard()
+      return submit(agent, randomUUID(), [{ type: 'text', text }], signal)
+    },
+    cancelReply(target: number, guard: () => void) {
+      const agent = mobileAgent(true)
+      guard()
+      mobileCheck(mobileOwner(agent, sources()) === target, 409, 'conflict')
+      stream.clear()
+      agent.cancel({ kind: 'user' }, { keepInbox: true })
+      return agent.status === 'running' ? 'stopping' : 'stopped'
+    },
+    async cancelTask(taskId: string, guard: () => void) {
+      const result = await projectsApi.cancel(taskId, rows => {
+        mobileAgent(true)
+        mobileCheck(rows.length && ledger.task(taskId).status === 'active' &&
+          rows.every(row => writableProject(row.sessionId)), 409, 'conflict')
+        guard()
+      })
+      return result?.status === 'cancelled' ? 'stopped' : 'stopping'
+    },
   }
 
   async function call(args: Args, signal: AbortSignal): Promise<Record<string, unknown>> {
@@ -1493,6 +1624,7 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
     }
     if (args.op === 'connectors') {
       return apps.settings(args, signal, () => {
+        memory.mobile?.reconcile()
         checkGrants()
         if (state.get('bondRetire', false)) {
           const agent = ctx.agents.get(id()) as Live | undefined
@@ -1543,20 +1675,9 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
     }
     if (args.language === 'zh' || args.language === 'en') state.set('bondLanguage', args.language)
     const requestId = field(args.requestId, 128)
-    if (agent.status !== 'running') startReply(agent.session)
-    const result = await controller().prompt(
-      {
-        sessionId: agent.id,
-        requestId,
-        mode: agent.status === 'running' ? 'steer' : 'queue',
-        content,
-        ...(args.zone ? { clientTimeZone: field(args.zone) } : {}),
-      },
-      signal
-    )
-    if (!result.accepted) endReply(agent.session)
+    const result = await submit(agent, requestId, content, signal, args.zone ? field(args.zone) : undefined)
     if (!sessionId) await schedules.reconcile()
-    return { accepted: result.accepted }
+    return result
   }
 
   let changes = Promise.resolve()
@@ -1586,6 +1707,7 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
   })
   return {
     call,
+    mobile,
     petView,
     petPreview,
     drop,

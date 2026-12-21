@@ -105,6 +105,10 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
   const grants = () => state.get<Partial<Record<App, Grant>>>(key, {})
   const origins = () => Object.values(grants()).map(g => g.origin)
   const enabled = () => Object.keys(grants())
+  // Reads and writes have independent grant lifetimes. Exclude changing
+  // scan cursors and deployment receipts from the authorization version.
+  const accessVersion = () => digest(JSON.stringify(Object.entries(grants()).map(
+    ([id, grant]) => [id, grant.origin, grant.identity, grant.write])))
 
   // Proposals are local to this host, session and grants. A model may request
   // a preview but cannot supply a confirmation or mutate the reviewed payload.
@@ -518,5 +522,5 @@ export function connectors(ctx: Host, state: State, open: () => boolean) {
       }
     }
   }
-  return { settings, read, origins, enabled, followUp, writable, changes, results, propose, decide, deploymentAccess, deployments, recordChecks }
+  return { settings, read, origins, enabled, accessVersion, followUp, writable, changes, results, propose, decide, deploymentAccess, deployments, recordChecks }
 }

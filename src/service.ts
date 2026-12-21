@@ -1,4 +1,5 @@
 import type { Bond } from './bond.ts'
+import type { MobileRuntime } from './mobile/runtime.ts'
 import { ActivityLog } from './activity.ts'
 import { History, ref } from './conversation-search.ts'
 import { Projects } from './domain.ts'
@@ -75,6 +76,7 @@ export class ProjectMemory {
   readonly foreignTurn = new WeakSet<Agent>()
   readonly stop = new AbortController()
   bond?: Bond
+  mobile?: MobileRuntime
   // Only the model-facing path records provenance. Library previews are read-only.
   trackSources?: (reader: string, scope: string, sources: Source[], taskOnly?: boolean, background?: boolean,
     publication?: Source[]) => void
@@ -134,6 +136,7 @@ export class ProjectMemory {
       }
       this.state.set('preferences', { ...saved, ...changes })
     })
+    this.mobile?.reconcile()
     if ('enabled' in changes || 'mcpEnabled' in changes) this.mcp.sync()
     this.skills.changed?.()
     if ('memory' in changes || 'allowCrossProvider' in changes || changes.enabled) this.pipeline.retry()
@@ -159,6 +162,7 @@ export class ProjectMemory {
   enable(scope: string, enabled: boolean) {
     if (scope === 'global') throw Error('use_profile_setting')
     this.state.set('enabled:' + scope, enabled)
+    this.mobile?.reconcile()
     this.skills.changed?.()
     if (enabled) this.pipeline.retry(scope)
   }
@@ -346,6 +350,7 @@ export class ProjectMemory {
 
   async close() {
     this.stop.abort()
+    await this.mobile?.close()
     this.mcp.close()
     await Promise.all([this.pipeline.close(), this.bond?.close()])
     this.state.close()

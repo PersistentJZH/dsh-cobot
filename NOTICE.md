@@ -9,3 +9,31 @@
 该角色包按 [CC BY-NC-SA 4.0（署名—非商业性使用—相同方式共享）](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans) 共享，详见[角色包许可](./avatars/whale-girl/LICENSE)。项目代码和[「墨点」角色包](./avatars/inkdot/LICENSE)继续使用 MIT 许可。
 
 「蓝色大肥鱼」素材仅限非商业使用。分享时请保留作者署名、来源和许可链接。如有改编，请注明修改内容，并按相同协议共享改编版本。
+
+## Forge
+
+局域网自动证书由电脑端使用 [node-forge](https://github.com/digitalbazaar/forge) 创建。发布包中 `dist/mobile/forge/` 的代码按 BSD 3-Clause 许可分发，完整版权声明和许可见该目录下的 `LICENSE`。
+
+## QR Code Generator for JavaScript
+
+配对二维码由 [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 在电脑本地生成。发布包中的 `dist/mobile/qrcode.mjs` 采用 MIT 许可。
+
+Copyright (c) 2009 Kazuhiko Arase
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

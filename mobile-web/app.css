@@ -1,0 +1,74 @@
+:root {
+  color-scheme: light dark;
+  --paper: #fff; --ink: #1b2235; --muted: #5b6375; --line: #e7e9f0;
+  --accent: #434dbb; --wash: #eff1ff; --subtle: #f6f7f9;
+  font: 16px/1.55 system-ui, sans-serif;
+  color: var(--ink); background: var(--paper);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #191a20; --ink: #f4f4f8; --muted: #b9bdca; --line: #363842;
+    --accent: #b3bcff; --wash: #2d3253; --subtle: #24252d;
+  }
+}
+* { box-sizing: border-box; min-width: 0; margin: 0; overflow-wrap: anywhere }
+[hidden], :empty:is(p, #code, #draft, small) { display: none !important }
+main {
+  margin-inline: auto; max-width: 760px; height: 100vh; height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+button, textarea { color: inherit; font: inherit; -webkit-tap-highlight-color: transparent }
+button {
+  padding: 5px 12px; color: var(--accent); font-size: 15px; font-weight: 600; border: 0;
+  min-height: 44px; border-radius: 12px; background: transparent; cursor: pointer; touch-action: manipulation;
+}
+button:focus-visible, textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px }
+button:disabled { opacity: .5; cursor: default }
+button:enabled:active { opacity: .72 }
+.primary { background: #4956c9; color: white; padding-inline: 20px }
+header, nav, .line, #compose, article { display: flex; align-items: center; gap: 10px }
+header { padding: 8px 8px 8px 18px; border-bottom: 1px solid var(--line) }
+header svg { color: var(--accent); flex: none }
+h1 { font-size: 18px; letter-spacing: -.02em; flex: 1 }
+#logout { color: var(--muted); font-size: 14px }
+#pair { margin-block: auto; padding: 24px; overflow-y: auto; text-align: center }
+h2 { font-size: 25px; letter-spacing: -.02em }
+#hint { max-width: 28em; margin: 12px auto 28px; color: var(--muted); text-wrap: pretty }
+#connect { width: min(100%, 300px); padding-block: 13px; font-size: 16px }
+#code {
+  display: inline-block; font: 650 36px/1.4 ui-monospace, monospace; margin-top: 22px; letter-spacing: .15em;
+  padding: 10px 14px 10px 20px; border-radius: 14px; background: var(--wash); color: var(--accent);
+}
+small { color: var(--muted); font-size: 13px }
+#expires { display: block; margin-top: 12px }
+#session { flex: 1; min-height: 0; display: flex; flex-direction: column }
+nav { gap: 4px; padding: 8px 10px }
+nav button { color: var(--muted) }
+nav [aria-pressed=true] { background: var(--wash); color: var(--accent) }
+#refresh { margin-left: auto; font-size: 14px }
+#messages, #list {
+  flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 8px 18px 16px;
+  text-align: start; scrollbar-width: thin;
+}
+#history p, #draft, article > div { white-space: pre-wrap }
+#history { display: flex; flex-direction: column; gap: 20px }
+#history .user {
+  background: var(--wash); padding: 10px 15px; border-radius: 18px 18px 4px 18px;
+  align-self: end; max-width: 88%;
+}
+#draft { margin-top: 20px }
+#draft.working { color: var(--muted); font-size: 14px }
+article { border-bottom: 1px solid var(--line); padding: 14px 0 }
+article div { flex: 1 }
+article small { display: block; margin-top: 4px }
+article button, #stop { flex: none; background: var(--subtle); font-size: 14px }
+footer { border-top: 1px solid var(--line); padding: 10px 15px 12px; max-height: 48%; overflow-y: auto }
+.line { justify-content: space-between }
+#compose { align-items: stretch; margin-top: 8px }
+textarea {
+  width: 100%; resize: vertical; padding: 8px 12px; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--subtle); line-height: 1.45; max-height: 25dvh;
+}
+#send { flex: none; align-self: end; min-height: 48px }
+#notice { margin: 8px 0 0; color: var(--muted); font-size: 14px }

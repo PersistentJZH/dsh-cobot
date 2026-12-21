@@ -43,6 +43,7 @@
     "src/",
     "docs/media/readme/",
     "docs/architecture.zh-CN.md",
+    "docs/mobile-architecture.zh-CN.md",
     "docs/bond-context-optimization.zh-CN.md",
     "docs/benchmark.zh-CN.md",
     "docs/benchmarks/bond-memory/public-input.json",
@@ -71,7 +72,7 @@
   },
   "scripts": {
     "prebuild": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\"",
-    "build": "tsc -p tsconfig.json && node scripts/build-client.mjs",
+    "build": "tsc -p tsconfig.json && node scripts/build-client.mjs && node scripts/build-mobile.mjs",
     "avatars:check": "node scripts/check-avatars.mjs",
     "test": "npm run build && node --disable-warning=ExperimentalWarning --test test/*.test.*",
     "verify:dsh": "node scripts/verify-dsh.mjs",
@@ -95,12 +96,19 @@
   },
   "devDependencies": {
     "@types/node": "24.10.1",
+    "@types/node-forge": "1.3.14",
+    "node-forge": "1.4.5",
     "playwright-core": "1.56.1",
+    "qrcode-generator": "2.0.4",
     "typescript": "5.9.3"
   },
   "icon": "./client/memory-icon.svg",
   "publishConfig": {
     "registry": "https://registry.npmjs.org/",
     "access": "public"
+  },
+  "imports": {
+    "#bond-forge": "./dist/mobile/forge/index.js",
+    "#bond-qr": "./dist/mobile/qrcode.mjs"
   }
 }

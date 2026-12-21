@@ -1,6 +1,6 @@
 export function loadMemoryClient(dictionaries, styles, createHub, createChat, createLibrary, createReceipts, registerAssignments,
   createMentions, hasFileMention, createAvatars, createCatalog, createComposer, createTimeline, createUsage, createActivity,
-  createDashboard, parseReviewDiff, createSkills) {
+  createDashboard, parseReviewDiff, createSkills, createMobile) {
   const section = 'dsh-memory-bond'
   window.__ModuleLoader__.load({
     id: section,
@@ -169,7 +169,8 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       request = { tab, destination, back: back ?? (() => layout.selectPanel(previous)) }
       layout.selectPanel(hubPanel)
     }
-    const Hub = createHub({ ...ui, avatars, createLibrary, createUsage, createActivity, createDashboard, createSkills, call, openBond,
+    const mobile = 'dshDesktop' in window && createMobile?.({ ...ui, call, openHub })
+    const Hub = createHub({ ...ui, mobile, avatars, createLibrary, createUsage, createActivity, createDashboard, createSkills, call, openBond,
       getRequest: () => request, consume: current => { if (request === current) request = undefined } })
     const openLibrary = target => openHub('manage', target)
     const openSkills = target => openHub('skills', target)
@@ -271,6 +272,7 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       const label = wide && h('span', { className: 'mb-chat-name', dir: 'auto' }, title)
       return h('div', { className: 'mb-launch', 'data-wide': wide },
         hide, h('div', null, children),
+        mobile && h(mobile.Sidebar, { wide }),
         wide && h('span', { className: 'mb-launch-label' }, t('assistantGroup')),
         h('button', { type: 'button', 'data-memory': 'bond-launch', onClick: openBond, title,
           'aria-current': active ? 'page' : undefined, 'aria-label': title,

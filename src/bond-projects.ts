@@ -358,9 +358,11 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     }
   }
 
-  async function cancel(id: string) {
+  async function cancel(id: string, beforeCommit?: (rows: Dispatch[]) => void) {
     state.write(() => {
-      check(ledger.projects(id).every(row => permitted(row)), 'task_unavailable')
+      const rows = ledger.projects(id)
+      beforeCommit?.(rows)
+      check(rows.every(row => permitted(row)), 'task_unavailable')
       ledger.closeTask(id, 'cancelled')
     })
     await Promise.all(

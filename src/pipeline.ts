@@ -788,6 +788,7 @@ export class Pipeline {
         if (route) this.m.rememberRoute(target, route)
       }
     })
+    this.m.mobile?.reconcile()
     this.m.skills.purge()
     if (requests.length || selected || blocked.some((r) => this.m.bond?.isBond(r.sessionId))) this.m.bond?.clearPlan()
     return this.cleanTargets(scopes, requests[0] && { range: requests[0], description })
