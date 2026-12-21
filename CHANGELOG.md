@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.0](https://github.com/PersistentJZH/dsh-memory-bond/compare/v2.0.1...v2.1.0) (2026-12-21)
+
+
+### Features
+
+* **bond:** show live assistant progress and improve memory job recovery ([#53](https://github.com/PersistentJZH/dsh-memory-bond/issues/53)) ([8a1e722](https://github.com/PersistentJZH/dsh-memory-bond/commit/8a1e722e524195234978206bd232217f8b9d8445))
+
 ## [2.0.1](https://github.com/PersistentJZH/dsh-memory-bond/compare/v2.0.0...v2.0.1) (2026-12-20)
 
 
