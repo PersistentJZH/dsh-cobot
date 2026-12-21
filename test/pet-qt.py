@@ -53,6 +53,22 @@ pet.receive(dict(type='reset'))
 assert events[-1] == dict(type='position', x=pet.x(), y=pet.y())
 pet.receive(dict(type='status', mood='working', action='delegated', bubble='新任务', unread=True))
 assert pet.bubble.isVisible() and pet.unread and pet.action == 'delegated'
+clear = dict(type='status', clearBubble=True)
+preview = dict(type='status', hasPreview=True, unread=True, activeCount=2, bubble='有 2 个新 PR 等你评审，建议先看 #1451。')
+for text in (preview['bubble'], '<b>会议</b> & 2<5', 'Review ArtifactsAccelerationBuilder.RetryInterruptedJobs before release.'):
+    pet.receive(dict(preview, bubble=text))
+    app.processEvents()
+    assert pet.bubble.isVisible() and pet.notice.textFormat() == Qt.PlainText and pet.notice.text() == text
+    layout = pet.notice.text_layout(pet.notice.width())
+    assert layout.boundingRect().height() <= pet.notice.height()
+    assert all(layout.lineAt(i).naturalTextWidth() <= pet.notice.width() for i in range(layout.lineCount()))
+    pet.receive(clear)
+    assert not pet.bubble.isVisible() and pet.unread and not pet.notice.text()
+    assert pet.toolTip().startswith('2 ')
+pet.receive(preview)
+pet.receive(dict(type='status', bubble='新任务'))
+pet.receive(clear)
+assert pet.bubble.isVisible() and pet.notice.text() == '新任务'
 pet.later.click()
 assert events[-1] == dict(type='snooze') and not pet.unread and not pet.bubble.isVisible()
 pet.receive(dict(type='status', mood='idle'))
@@ -117,6 +133,45 @@ assert history.textCursor().selectedText() == 'memory.search' and bar.value() ==
 assert 'Bond\n完成\nmore' in history.toPlainText()
 pet.receive(dict(rich, draft='结果 &#x202e; 已就绪'))
 assert '\u202e' not in history.toPlainText()
+# Model replies and notifications need an explicit opt-in from the host.
+# Keep user text, reminders, streaming output and non-web targets inert.
+target = 'https://docs.example.invalid/guide?step=2#results'
+sources = dict(view, messages=[
+    dict(id='a', role='user', text='[用户](https://user.example.invalid)', links=True),
+    dict(id='b', role='notification', text='[提醒](https://reminder.example.invalid)'),
+    dict(id='c', role='assistant', text='现在可看 [复测结果](' + target + ')。', links=True),
+    dict(id='d', role='notification', links=True,
+         text='[DOC-58](http://wiki.example.invalid/58)\n\n[本地](file:///tmp/example) [操作](dsh:open) '
+              '[相对](../other) [带凭据](https://name:pass@docs.example.invalid) '
+              '![外部图片](https://img.example.invalid/1.png)'),
+], draft='[草稿](https://draft.example.invalid)')
+with patch.object(module, 'QDesktopServices') as services:
+    pet.receive(sources)
+    app.processEvents()
+    assert '[用户](https://user.example.invalid)' in history.toPlainText()
+    assert not history.openLinks() and not history.openExternalLinks()
+    assert doc.find('复测结果').charFormat().anchorHref() == target
+    assert doc.find('DOC-58').charFormat().anchorHref() == 'http://wiki.example.invalid/58'
+    history.setTextCursor(doc.find('复测结果'))
+    for theme in ('light', 'dark'):
+        pet.receive(dict(type='theme', theme=theme))
+        color = doc.find('复测结果').charFormat().foreground().color()
+        assert (color.lightness() > 128) == (theme == 'dark')
+        assert history.textCursor().selectedText() == '复测结果'
+    for label in ('用户', '提醒', '本地', '操作', '相对', '带凭据', '外部图片', '草稿'):
+        span = doc.find(label)
+        assert not span.isNull() and not span.charFormat().isAnchor() and not span.charFormat().isImageFormat()
+    for bad in ('file:///tmp/example', 'dsh:open', 'https://name:pass@docs.example.invalid/',
+                'https://docs.example.invalid/%5BREDACTED%5D', 'https://docs.example.invalid/%0d'):
+        history.anchorClicked.emit(QUrl(bad))
+    services.openUrl.assert_not_called()
+    cursor = doc.find('复测结果')
+    cursor.setPosition(cursor.selectionStart() + 1)
+    history.setTextCursor(cursor)
+    history.ensureCursorVisible()
+    QTest.mouseClick(history.viewport(), Qt.LeftButton, Qt.NoModifier, history.cursorRect().center())
+    services.openUrl.assert_called_once_with(QUrl(target))
+    assert '复测结果' in history.toPlainText()
 pet.receive(view)
 chat.entry.insertPlainText('检查')
 QTest.keyClick(chat.entry, Qt.Key_Return)
@@ -198,6 +253,10 @@ assert events[-1] == dict(type='panel', visible=False) and not chat.entry.toPlai
 pet.receive(dict(setup, lang='en', motion=False, options=dict(size=96, locked=True, clickThrough=True)))
 assert pet.windowFlags() & Qt.WindowTransparentForInput and not pet.movie and pet.width() == 96
 assert pet.bubble.windowFlags() & Qt.WindowTransparentForInput and pet.reply.isHidden()
+pet.receive(preview)
+assert pet.bubble.isVisible()
+pet.receive(clear)
+assert not pet.bubble.isVisible() and pet.unread
 pet.receive(dict(setup, lang='en'))
 assert not pet.windowFlags() & Qt.WindowTransparentForInput and pet.isVisible()
 pet.show_chat()

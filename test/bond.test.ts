@@ -6,6 +6,7 @@ import { Ledger } from '../src/bond-ledger.ts'
 import { searchScope } from '../src/bond-discovery.ts'
 import { projects, type Live } from '../src/bond-projects.ts'
 import { BondSchedules, quiet, heartbeat } from '../src/bond-schedule.ts'
+import { replyStyle } from '../src/bond-voice.ts'
 import { integrationReport, integrationVerdict } from '../src/bond-worktrees.ts'
 import { conversation, registerBond } from '../src/bond.ts'
 import { digest } from '../src/domain.ts'
@@ -767,6 +768,33 @@ esac
     assert.equal(since(), undefined, 'a new grant must not inherit a pending check')
   })
 
+test('Bond uses the same reply guidance with or without connected apps, including private notices', async t => {
+  const { memory, root, state, tools, config, log } = fixture(t)
+  let section
+  memory.ctx.systemPrompt.section = value => { section = value }
+  const bond = registerBond(memory.ctx, memory)
+  t.after(() => bond.close())
+  state.set('petOptions', { nickname: 'untrusted nickname', style: 'gentle' })
+  log.push(start, user)
+  const chat = section.text({ agent: root })
+  assert.ok(chat.includes(replyStyle))
+  assert.match(chat, /warm and reassuring/)
+  assert.doesNotMatch(chat, /untrusted nickname/)
+  state.set('bondConnectors', { feishu: { origin: 'connector:fixture', identity: 'fixture' } })
+  log.push({ ...start, seq: 3 }, { ...scheduled, seq: 4 })
+  const automatic = section.text({ agent: root })
+  assert.ok(automatic.includes(replyStyle))
+  assert.ok(automatic.length > chat.length)
+  const notice = tools.flatMap(provider => provider.getAll(root)).find(tool => tool.name === 'bond_notify')
+  assert.match(notice.parameters.properties.text.description, /Markdown links/)
+  assert.match(notice.parameters.properties.preview.description, /desktop/)
+  assert.match(automatic, /preview in the same call/)
+  assert.deepEqual(notice.parameters.required, ['text'])
+  assert.equal(section.text({ agent: { ...root, id: 'ordinary' } }), '')
+  config.bondEnabled = false
+  assert.equal(section.text({ agent: root }), '')
+})
+
 test('a batched heartbeat keeps its read-only access when a reminder settles', async t => {
   const { memory, state, scheduler, root, log, tools, listeners } = fixture(t)
   state.set('bondConnectors', { feishu: { origin: 'connector:2', identity: 'fixture' } })
@@ -795,7 +823,7 @@ test('follow-up findings remain read-only, visible once per tick and unavailable
   t.after(() => bond.close())
   await scheduler().reconcile()
   const tool = name => tools.flatMap(provider => provider.getAll(root)).find(tool => tool.name === name)
-  const publish = async text => JSON.parse(await tool('bond_notify').execute({ text }, { agent: root }))
+  const publish = async (text, preview?) => JSON.parse(await tool('bond_notify').execute({ text, preview }, { agent: root }))
   const list = async () => JSON.parse(await tool('bond_connector').execute({ operation: 'list' }, { agent: root }))
   log.push(start, scheduled)
   listeners.get('session/event')(root.session, scheduled)
@@ -803,15 +831,23 @@ test('follow-up findings remain read-only, visible once per tick and unavailable
   schedule.get('1').status = 'paused'
   assert.deepEqual(await publish('Too late'), { published: false })
   schedule.get('1').status = 'active'
-  assert.deepEqual(await publish('CI is blocked'), { published: true })
-  await publish('Duplicate')
+  const hint = 'The latest check failed. Hold off on merging.'
+  assert.deepEqual(await publish('CI is blocked', hint), { published: true })
+  await publish('Duplicate', 'An unrelated retry')
   assert.equal(bond.status().reminder?.kind, 'briefing')
+  const at = bond.status().reminder!.at
+  assert.equal(bond.petPreview(at), hint)
+  assert.equal(bond.petPreview(at + 1), undefined)
+  assert.ok(!JSON.stringify([log, bond.status()]).includes(hint))
   assert.equal(log.filter(e => e.type === 'plugin:memory-bond/notification').length, 1)
   const next = { ...scheduled, seq: 7, data: { ...scheduled.data, id: 'next-check' } }
   log.push({ ...start, seq: 6 }, next)
   listeners.get('session/event')(root.session, next)
-  assert.deepEqual(await publish('CI is blocked'), { published: false })
-  assert.deepEqual(await publish('CI is back'), { published: true })
+  assert.deepEqual(await publish('CI is blocked', 'A new version of the same alert'), { published: false })
+  assert.deepEqual(await publish('CI is back', 'Checks passed this time.'), { published: true })
+  assert.equal(bond.petPreview(at), undefined)
+  const nextAt = bond.status().reminder!.at
+  assert.equal(bond.petPreview(nextAt), 'Checks passed this time.')
   assert.equal(log.filter(e => e.type === 'plugin:memory-bond/notification').length, 2)
   log.push({ ...start, seq: 10 }, { ...user, seq: 11 })
   assert.equal((await list()).previous[0].text, 'CI is back')
@@ -819,6 +855,7 @@ test('follow-up findings remain read-only, visible once per tick and unavailable
   assert.equal((await list()).previous, undefined)
   await bond.call({ op: 'connectors', action: 'set', id: 'github', value: false }, new AbortController().signal)
   assert.equal(bond.status().reminder, undefined)
+  assert.equal(bond.petPreview(nextAt), undefined)
 })
 
 test('a standalone reminder needs no model, compression or wake-up credit', async t => {
@@ -1489,6 +1526,27 @@ test('Sidebar polls read a bounded tail and never guess ownership of a partial t
   assert.equal((await poll()).text, '🎉'.repeat(95) + '…')
 })
 
+test('the chat page inlines sources in model replies and past briefings without editing journal or reminder text', async t => {
+  const { memory, root, log } = fixture(t)
+  const bond = registerBond(memory.ctx, memory)
+  t.after(() => bond.close())
+  const text = 'Please check DOC-4.\n\nDOC-4: https://docs.example/v4'
+  const linked = 'Please check [DOC-4](https://docs.example/v4).'
+  const content = [{ type: 'text', text }]
+  log.push({ ...start, seq: 0 }, { ...user, seq: 1, data: { ...user.data, content } },
+    { type: 'assistant/message', seq: 2, data: { message: { content } } })
+  for (const key of ['follow-up/heartbeat', 'f15caf67-0b4b-4d8f-a4de-843d518ac033', '1/2026-12-17T01:00:00Z', 'approval/task/1']) {
+    log.push({ type: 'plugin:memory-bond/notification', seq: log.length, data: { text, keys: [key], workspaces: [] } as any })
+  }
+  const view = await bond.call({ op: 'view' }, new AbortController().signal) as any
+  assert.deepEqual(view.messages.map(m => m.summary ?? m.text), [text, linked, linked, linked, text, text])
+  assert.ok(view.messages.every(m => m.text === text))
+  const mini = await new PetAssistant(bond).view(new AbortController().signal)
+  assert.deepEqual(mini.messages.map(m => m.text), [text, linked, linked, linked, text, text])
+  assert.deepEqual(mini.messages.map(m => !!m.links), [false, true, true, true, false, false])
+  assert.ok(conversation(root.session, () => true).every(m => m.text === text && !m.summary))
+})
+
 test('view pages are bounded, preserve speaker state, and invalidate on grant changes', async (t) => {
   const { memory, root, log, config, workspaces } = fixture(t)
   const bond = registerBond(memory.ctx, memory)
@@ -1698,6 +1756,108 @@ test('Bond streams visible text before settlement, resumes from a snapshot, then
   assert.deepEqual((await view({ cursor: settled.cursor })).messages, [])
 })
 
+test('progress separates tool preparation from execution and bounds long histories across pages', async t => {
+  const { log, frame, view, root } = streamingChat(t)
+  log.push({ ...start, seq: 0 }, { type: 'step/start', seq: 1, data: { step: 1 } }, { ...user, seq: 2, time: 100 })
+  frame('start', 'one')
+  const initial = await view()
+  assert.equal(initial.progress.step, 1)
+  assert.equal(initial.progress.count, 0)
+  frame('chunk', 'one', { type: 'block-start', blockType: 'tool-call', index: 1 })
+  frame('chunk', 'one', { type: 'tool-call-delta', index: 1, argumentsDelta: 'private' })
+  const preparing = await view({ cursor: initial.cursor, watch: true })
+  assert.deepEqual(preparing.patch, { offset: 0, text: '', preparing: true })
+  assert.equal((await view()).draft.preparing, true)
+  frame('end', 'one')
+  for (let step = 1; step <= 130; step++) {
+    const callId = String(step)
+    const action = step === 130 ? 'delegate' : 'private'
+    log.push({ type: 'tool/call', seq: log.length, data: { step, callId, name: 'bond_task',
+      arguments: JSON.stringify({ action, brief: 'private' }) } })
+    log.push({ type: 'tool/result', seq: log.length, data: { step, message: { toolCallId: callId, isError: step === 1 } } })
+  }
+  log.push({ type: 'assistant/message', seq: log.length, time: 5000,
+    data: { message: { content: [{ type: 'text', text: 'Answer' }] } } })
+  root.status = 'idle'
+  const page = await view()
+  const summary = page.messages[0].progress
+  assert.ok(page.before > 0)
+  assert.equal(summary.count, 130)
+  assert.equal(summary.calls.length, 50)
+  assert.equal(summary.failed, 1)
+  assert.equal(summary.calls.at(-1).action, 'delegate')
+  assert.doesNotMatch(JSON.stringify(page), /private/)
+})
+
+test('tool events wake a waiting chat and the reply retains only safe progress for parallel calls', async t => {
+  const { root, log, listeners, view } = streamingChat(t)
+  log.push({ ...start, seq: 0 }, { ...user, seq: 1, time: 100 })
+  let page = await view()
+  async function update(type: string, time: number, data: HostEvent['data']) {
+    // The normal long poll times out after 2.2 s. Each event must wake it first.
+    const pending = view({ cursor: page.cursor, watch: true }, AbortSignal.timeout(1000))
+    await new Promise(resolve => setImmediate(resolve))
+    const event = { type, data, time, seq: log.length }
+    log.push(event)
+    listeners.get('session/event')(root.session, event)
+    page = await pending
+    assert.doesNotMatch(JSON.stringify(page), /private/)
+    return page.progress
+  }
+  const first = await update('tool/call', 110, {
+    step: 1, callId: 'private-a', name: 'web_search', arguments: '{"query":"private input"}',
+  })
+  assert.equal(first.active, 1)
+  assert.equal(first.calls[0].state, 'running')
+  const both = await update('tool/call', 120, { step: 1, callId: 'private-b', name: 'private_tool' })
+  assert.equal(both.active, 2)
+  const partial = await update('tool/result', 150, {
+    message: { toolCallId: 'private-b', isError: true, content: [{ type: 'text', text: 'private error' }] },
+  })
+  assert.equal(partial.active, 1)
+  assert.equal(partial.failed, 1)
+  const done = await update('tool/result', 190, {
+    callId: 'private-a', message: { content: [{ type: 'text', text: 'private output' }] },
+  })
+  assert.equal(done.active, 0)
+  assert.equal(done.count, 2)
+  assert.equal(done.start, 100)
+  assert.deepEqual(done.calls, [
+    { name: 'web_search', step: 1, state: 'done', ms: 80 },
+    { name: 'other', step: 1, state: 'failed', ms: 30 },
+  ])
+  log.push({ type: 'assistant/message', seq: log.length, time: 220,
+    data: { message: { content: [{ type: 'text', text: 'Answer' }] } } })
+  root.status = 'idle'
+  const settled = await view({ cursor: page.cursor })
+  assert.equal(settled.progress, undefined)
+  assert.deepEqual(settled.messages[0].progress, { ...done, finishedAt: 220 })
+  assert.deepEqual((await view()).messages.at(-1), settled.messages[0])
+  assert.doesNotMatch(JSON.stringify(settled), /private/)
+})
+
+test('progress excludes background work before a steer and disappears on workspace revocation', async t => {
+  const { root, log, view, ledger, workspaces, config } = streamingChat(t)
+  log.push({ ...start, seq: 0 }, { ...scheduled, seq: 1 },
+    { type: 'tool/call', seq: 2, data: { name: 'bond_connector', callId: 'background' } })
+  assert.equal((await view()).progress, undefined)
+  log.push({ ...user, seq: 3, time: 100 },
+    { type: 'tool/result', seq: 4, data: { callId: 'background' } },
+    { type: 'tool/call', seq: 5, data: { name: 'bond_workspace', callId: 'foreground' } })
+  ledger.track(root.id, 5, workspaces[0].path)
+  const live = await view()
+  assert.equal(live.progress.start, 100)
+  assert.deepEqual(live.progress.calls.map(call => call.name), ['bond_workspace'])
+  config.workspaces = ['B']
+  const reset = await view({ cursor: live.cursor })
+  assert.equal(reset.reset, true)
+  assert.equal(reset.progress, undefined)
+  log.push({ type: 'assistant/message', seq: 6, time: 200,
+    data: { message: { content: [{ type: 'text', text: 'Private answer' }] } } })
+  root.status = 'idle'
+  assert.doesNotMatch(JSON.stringify(await view()), /bond_connector|bond_workspace|Private answer/)
+})
+
 test('a heartbeat stays private through a steer, retries and unrelated agent frames', async (t) => {
   const { root, log, view, frame, delta, listeners } = streamingChat(t)
   log.push(start, scheduled)
@@ -1845,6 +2005,28 @@ test('session badges require delivery and access, and only opening the session r
   config.workspaces = []
   assert.deepEqual(p.assignments([sessionId]), { sessionIds: [], pending: [] })
   assert.equal(await p.assignment(sessionId), undefined)
+})
+
+test('delegated replies share Bond’s style while current and previous task descriptions show only the brief', async t => {
+  for (const isolated of [false, true]) {
+    const { p, root, task, agents, goals, memory } = isolatedProject(t)
+    const get = memory.ctx.get
+    const teams = { setEnabled() {}, isEnabled: () => true }
+    memory.ctx.get = name => name === 'agentTeams' ? teams : get(name)
+    const brief = 'Compare both plans.\nKeep the original examples.'
+    const { sessionId } = await p.manage(root, {
+      action: 'delegate', taskId: task.id, workspace: 'A', key: 'compare', brief,
+      worktree: isolated, team: isolated, goal: true, rounds: 1,
+    }, () => true)
+    const goal = { ...goals.get(sessionId) }
+    assert.ok(goal.objective.includes(replyStyle + '\n'))
+    assert.equal(goal.objective.includes('Use the DSH Team board.'), isolated)
+    const events = agents.get(sessionId)!.session.snapshotEvents()
+    events.push({ type: 'goal/change', seq: events.length, data: { operation: 'create', goal } })
+    assert.equal(await p.assignment(sessionId), brief)
+    goal.objective = goal.objective.replace(replyStyle + '\n', '')
+    assert.equal(await p.assignment(sessionId), brief)
+  }
 })
 
 test('worktree assignments show the original Goal brief until Bond sends a continuation', async t => {
@@ -2955,6 +3137,41 @@ test('desktop alerts are content-free, ignore heartbeat, respect quiet hours and
   assert.equal(bond.status().reminder, undefined)
 })
 
+test('a progress bubble is tied to the committed task notice and expires independently of the chat', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { state, memory, root, ledger, controls, workspaces, log, tools } = fixture(t)
+  installSessionStore(state, memory)
+  const task = ledger.start('user', 0, 'direct', 2)
+  const { row } = ledger.reserve(task.id, 'A', workspaces[0].path, 'doc', 1)
+  await controls.create({ workspaceId: 'A', sessionId: row.sessionId })
+  ledger.delivered(row, 'message', 'dispatch', { owner: 0, language: 'zh' })
+  ledger.update(row, 'running')
+  log.push({ ...start, seq: 0 })
+  const bond = registerBond(memory.ctx, memory)
+  t.after(() => bond.close())
+  const tool = tools.flatMap(provider => provider.getAll(root)).find(tool => tool.name === 'bond_notify')
+  const args = { sessionId: row.sessionId, text: 'I finished the draft and started checking the links.',
+    preview: 'The draft is ready. I’m checking the links.' }
+  assert.deepEqual(JSON.parse(await tool.execute(args, { agent: root })), { published: true })
+  const { notification } = bond.status()
+  assert.equal(notification?.kind, 'progress')
+  assert.equal(bond.petPreview(notification!.at), args.preview)
+  assert.ok(!JSON.stringify(state.get('bondNotification', {})).includes(args.preview))
+  t.mock.timers.tick(30_001)
+  assert.equal(bond.petPreview(notification!.at), undefined)
+  assert.equal(conversation(root.session, () => true).at(-1)?.text, args.text)
+})
+
+test('desktop previews do not become search or extraction evidence alongside the original message', () => {
+  const args = { text: 'The build has finished.', preview: 'You can review the build now.' }
+  const event = { seq: 0, type: 'tool/call', data: { name: 'bond_notify', arguments: JSON.stringify(args) } }
+  const range = { start: 0, end: 0, sessionId: 'root' }
+  const [part] = passages([event], range)
+  assert.equal(part.text, 'bond_notify ' + JSON.stringify({ text: args.text }))
+  event.data.arguments = event.data.arguments.slice(0, -1)
+  assert.ok(!JSON.stringify(passages([event], range)).includes(args.preview))
+})
+
 test('only a host-scheduled briefing produces a desktop briefing alert', async t => {
   const { state, memory, root, log, tools, scheduler, workspaces, config } = fixture(t)
   installSessionStore(state, memory)
@@ -2966,11 +3183,13 @@ test('only a host-scheduled briefing produces a desktop briefing alert', async t
   const bond = registerBond(memory.ctx, memory)
   t.after(() => bond.close())
   const tool = tools.flatMap(provider => provider.getAll(root)).find(t => t.name === 'bond_notify')
-  const publish = async () => assert.deepEqual(JSON.parse(await tool.execute({ text: 'private result' }, { agent: root })),
+  const hint = '有两份材料等你确认。'
+  const publish = async (preview?: unknown) => assert.deepEqual(JSON.parse(await tool.execute({ text: 'private result', preview }, { agent: root })),
     { published: true })
   log.push(start, scheduled)
-  await publish()
+  await publish(hint)
   assert.equal(bond.status().reminder, undefined)
+  assert.equal(bond.petPreview(bond.status().latest!), undefined)
   const event = { ...scheduled, seq: 6, data: { ...scheduled.data, id: 'daily',
     content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nHost\nschedule_id_json: "2"\nBriefing' }] } }
   log.push({ ...start, seq: 5 }, event)
@@ -2978,8 +3197,26 @@ test('only a host-scheduled briefing produces a desktop briefing alert', async t
   await publish()
   assert.equal(bond.status().reminder?.kind, 'briefing')
   assert.doesNotMatch(JSON.stringify(bond.status()), /private/)
+  assert.equal(bond.petPreview(bond.status().latest!), undefined, 'Legacy text alone is never used as a bubble')
+  await publish('https://example.org/secret')
+  assert.equal(bond.petPreview(bond.status().latest!), undefined)
+  await publish(hint)
+  const at = bond.status().reminder!.at
+  assert.equal(bond.petPreview(at), hint)
+  assert.ok(!JSON.stringify(await bond.call({ op: 'status' }, new AbortController().signal)).includes(hint))
+  assert.ok(!JSON.stringify(await new PetAssistant(bond).view(new AbortController().signal)).includes(hint))
+  assert.ok(!JSON.stringify(state.db.prepare('SELECT value FROM settings').all()).includes(hint))
+  state.set('petOptions', { previews: false })
+  assert.equal(bond.petPreview(at), undefined)
+  state.set('petOptions', {})
+  const seq = log.at(-1)!.seq
+  memory.ranges = () => [{ sessionId: root.id, start: seq, end: seq }]
+  assert.equal(bond.petPreview(at), undefined)
+  memory.ranges = () => []
+  assert.equal(bond.petPreview(at), hint)
   config.workspaces = ['B']
   assert.equal(bond.status().reminder, undefined)
+  assert.equal(bond.petPreview(at), undefined)
 })
 
 test('quiet hours postpone results, a failed flush retries once, and revoked reports leave cached pages', async t => {

@@ -51,7 +51,7 @@
 }
 .mb .mb-journal-entry:enabled:hover { background: var(--mb-tint) }
 .mb-journal-entry strong { font-size: 15px; font-weight: 570; color: var(--mb-text) }
-.mb-journal-action { display: grid; gap: 2px }
+.mb-journal-action { display: grid; gap: 2px; overflow-wrap: anywhere }
 .mb-journal-node {
   width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px;
   color: var(--hue); background: color-mix(in srgb, var(--hue) 10%, var(--mb-paper))
@@ -84,7 +84,8 @@
   margin: 18px 0 24px; padding: 15px 17px; color: var(--hue); font-size: 14px; line-height: 1.7;
   background: color-mix(in srgb, var(--hue) 6%, var(--mb-paper)); border-radius: 10px
 }
-.mb-journal-result p { margin-top: 3px; color: var(--mb-text) }
+.mb-journal-result p { margin-top: 3px; color: var(--mb-text); overflow-wrap: anywhere }
+.mb-journal-result section + section { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--mb-line) }
 .mb-journal-links { justify-content: flex-end; margin-top: 26px }
 .mb .mb-journal-links button.mb-journal-link { color: var(--mb-blue); background: var(--mb-selection); border-color: transparent }
 .mb-journal .mb-journal-steps { margin-top: 12px }

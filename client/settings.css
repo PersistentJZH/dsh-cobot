@@ -109,6 +109,9 @@
   border-top: 1px solid var(--mb-line); margin-top: 24px; padding-top: 15px
 }
 .mb-settings .mb-status summary { color: var(--mb-muted); padding: 3px 0 }
+.mb-job-errors { min-width: 0; overflow-wrap: anywhere; display: grid; gap: 12px }
+.mb-job-errors strong { font-size: 13px; font-weight: 550; color: var(--mb-text) }
+.mb-job-errors + button { flex: none }
 .mb-settings .mb-path { user-select: text; font-family: ui-monospace, monospace; font-size: 12px }
 .mb .mb-quiet-hours > button {
   display: flex; width: 100%; padding: 4px 0; gap: 12px; text-align: start;

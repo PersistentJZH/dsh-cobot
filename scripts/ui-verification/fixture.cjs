@@ -83,6 +83,7 @@ exports.apply = (ctx, config) => {
         return
       }
       const text = incoming?.content.map(b => b.text).join('')
+      if (text === spec.prose.question) return yield* reply(spec.prose.answer)
       if (text === spec.delegation.parallel && req.tools?.length) {
         if (++parallelStep === 1) {
           await waitForRelease(spec.release.parallel, req.signal)
@@ -210,6 +211,9 @@ exports.apply = (ctx, config) => {
     if (!existsSync(spec.release.history)) return
     const { appendPluginRecord } = load('@deepseek-ai/dsh-session-store')
     const { session } = ctx.agents.get(schedule.target.sessionId)
+    // Exercise a saved briefing when paging back, without changing the four page boundaries.
+    appendPluginRecord(session, 'plugin:memory-bond/notification',
+      { text: spec.briefing, keys: ['follow-up/' + randomUUID()], workspaces: [] })
     // The newest page cannot fill a viewport. Further back an entire page is invisible.
     let number = 0
     for (const visible of [32, 0, 32, 1]) {

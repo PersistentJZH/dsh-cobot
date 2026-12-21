@@ -238,6 +238,7 @@ export function createAvatars({ React, h, t, Problem, useView, useAction, ctx, c
       h('div', { className: 'mb-pet-toggles' },
         toggle('wander'), toggle('follow'), toggle('locked'),
         mac && toggle('hideFullscreen'), toggle('quiet')),
+      toggle('previews', 'pet.previewsHint'),
       toggle('clickThrough', 'pet.passthroughHint'),
       mac && toggle('talk', 'pet.voiceHint'),
       select('frequency', ['off', 'low', 'normal']),

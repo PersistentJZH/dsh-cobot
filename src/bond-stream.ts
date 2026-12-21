@@ -20,6 +20,7 @@ type Attempt = {
   id: string
   grants: string
   blocks: Map<number, TextBlock>
+  preparing?: boolean
   lastIndex?: number
   key: number
 }
@@ -68,6 +69,11 @@ export class BondStream {
     if (!active || active.agent !== agent || active.id !== frame.attemptId) return
     if (frame.type === 'end') return this.clear()
     const chunk = frame.chunk
+    if (!active.preparing && ((chunk.type === 'block-start' && chunk.blockType === 'tool-call') ||
+      chunk.type === 'tool-call-delta')) {
+      active.preparing = true
+      this.notify()
+    }
     const index = chunk.index
     const block = active.blocks.get(index)
     if (block?.closed) return
@@ -96,6 +102,7 @@ export class BondStream {
     const active = this.attempt
     if (!active || active.agent !== agent) return
     if (grants !== active.grants) return this.clear()
-    return { key: active.key, text: [...active.blocks.values()].map((b) => b.text).filter(Boolean).join('\n') }
+    return { key: active.key, preparing: active.preparing,
+      text: [...active.blocks.values()].map((b) => b.text).filter(Boolean).join('\n') }
   }
 }

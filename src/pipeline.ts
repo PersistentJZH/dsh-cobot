@@ -24,7 +24,7 @@ import {
   summaryParts,
   tokens,
 } from './material.ts'
-import { delays, errorCode, Jobs, type Job } from './jobs.ts'
+import { delays, errorCode, Jobs, type FailureInfo, type Job } from './jobs.ts'
 import { skillText } from './learned-skills.ts'
 import * as prompts from './prompts.ts'
 import { bounded, redact } from './redact.ts'
@@ -47,7 +47,7 @@ function blocksSkillHint({ type, data }: HostEvent) {
 }
 
 type RequestSource = { scope: string; provider?: string; restateMissing?: boolean }
-type Attempt = { started: number; sources?: () => Source[] }
+type Attempt = { started: number; sources?: () => Source[]; route?: ModelRoute }
 type Hint = { range: Range; description?: string }
 type ForgetOptions = {
   description?: string
@@ -66,8 +66,20 @@ export class Pipeline {
   private sweep?: NodeJS.Timeout
   constructor(memory: ProjectMemory, model: Model) {
     this.m = memory
-    this.model = model
     this.jobs = new Jobs(memory.state)
+    this.model = async request => {
+      const result = await model(request)
+      // A dedicated memory model may never appear in a normal conversation.
+      // A successful call for another job also confirms that it works again.
+      if (!request.signal.aborted && this.m.writable()) {
+        try {
+          this.jobs.modelSucceeded(request.route)
+        } catch (error) {
+          this.m.warn(error, request.scope, 'recover')
+        }
+      }
+      return result
+    }
   }
 
   private run(key: string, work: () => Promise<void>) {
@@ -83,7 +95,7 @@ export class Pipeline {
   private execute(job: Job, automatic: boolean, work: (attempt: Attempt) => Promise<void>) {
     return this.run(JSON.stringify(job), () => {
       const attempt: Attempt = { started: Date.now() }
-      return this.jobs.run(job, automatic, () => work(attempt)).catch((error) => {
+      return this.jobs.run(job, automatic, () => work(attempt), attempt).catch((error) => {
         this.m.warn(error, job.scope, job.kind, job.session)
         // Jobs has settled the retry by now. A stale draft retried inside writeScope
         // is still a single attempt, and a shutdown cancellation is not a failure.
@@ -92,7 +104,7 @@ export class Pipeline {
           if (!attempt.sources && job.kind !== 'clean') return
           return {
             kind: job.kind, scope: job.scope, started: attempt.started, status: 'failed',
-            sources: attempt.sources?.(), retry: this.jobs.retryAt(job),
+            sources: attempt.sources?.(), ...this.jobs.failure(job),
           }
         })
         throw error
@@ -135,12 +147,37 @@ export class Pipeline {
     if (this.sweep) void this.check()
   }
 
-  private check() {
+  private async retireEmptyExtractions() {
+    const { history, state, ctx } = this.m
+    for (const job of this.jobs.legacyExtractions()) {
+      const { scope, session: id } = job
+      if (this.m.stop.signal.aborted) return
+      try {
+        const pending = history.list(scope, true, id)
+        if (!pending.length || !pending.every(s => history.authorized(s)) || ctx.agents.get(id)?.status === 'running') continue
+        const session = await history.session(id)
+        if (!session || this.m.stop.signal.aborted || !this.m.writable(session)) continue
+        const events = session.snapshotEvents()
+        // Recheck the entire queue after cold log I/O. A new turn, permission
+        // change or another process claiming this job must prevent retirement.
+        state.write(() => {
+          const latest = history.list(scope, true, id)
+          if (latest.length && latest.every(s => history.valid(session, s, events) && history.emptyFailure(events, s))
+              && this.jobs.retireExtraction(job)) history.done(latest)
+        })
+      } catch (error) {
+        this.m.warn(error, scope, 'history', id)
+      }
+    }
+  }
+
+  private check(startup = false) {
     return this.run('recover', async () => {
       this.m.activity.maintain()
       if (!this.m.active('global') || !this.m.writable()) return
       this.m.skills.purge()
       await this.m.history.recover().catch((error) => this.m.warn(error, 'global', 'history'))
+      if (startup) await this.retireEmptyExtractions()
       for (const scope of this.m.files.scopes().reverse()) {
         if (!this.m.active(scope)) continue
         try {
@@ -166,8 +203,9 @@ export class Pipeline {
   }
 
   start() {
-    void this.check()
+    const initial = this.check(true)
     this.sweep = setInterval(() => void this.check(), 60_000).unref()
+    return initial
   }
 
   async close() {
@@ -236,6 +274,10 @@ export class Pipeline {
       const view = files.view(scope)
       const remaining = pending.filter((segment) => {
         if (!history.valid(session, segment, events)) return false
+        if (history.emptyFailure(events, segment)) {
+          history.done([segment])
+          return false
+        }
         const existing = view.entries.find(
           (e) =>
             e.kind === 'session' &&
@@ -313,7 +355,9 @@ export class Pipeline {
           group.every((s) => history.valid(session, s, events)) &&
           (group.length === 1 || sameWorkspace(group[0], source.start, source.end)) &&
           exclusions === JSON.stringify(this.m.ranges(scope))
+        attempt.route = undefined
         const base = this.request(scope, group[0].route, allowed)
+        attempt.route = base.route
         // An immediate note and an unrelated new habit can share a turn.
         // Let extraction see what was actually saved, without replaying tool results.
         const personal = !localOnly && scope !== 'global' && source.origin === 'user'
@@ -545,7 +589,7 @@ export class Pipeline {
     const decisions: Decision[] = []
     let rewritten = rebuild
     let failure: unknown
-    let retry: number | undefined
+    const issues: FailureInfo[] = []
     const completed: (() => Entry[])[] = []
     const failed: Entry[][] = []
     const checks: (() => void)[] = []
@@ -570,6 +614,7 @@ export class Pipeline {
       const changed = entries.filter((e) => reset || changedPaths.has(e.path))
       if (!changed.length && !deleted.length && !edited && !retiring.length) continue
       if (independent && automatic && !this.jobs.ready({ scope, kind: 'organize', session: provider })) continue
+      attempt.route = undefined
       try {
         const route = this.route(scope, provider)
         if (!route) throw Error('provider_unavailable')
@@ -585,6 +630,7 @@ export class Pipeline {
           return entries.every((e) =>
             !seen.has(e.path) || (allowed(e) && !inherited.some((range) => overlaps(range, e.source))))
         })
+        attempt.route = call.route
         const today = new Date().toISOString().slice(0, 10)
         // Only approved statements cross from private review to public
         // organization. Build the ordered publication batches exactly once.
@@ -678,14 +724,16 @@ export class Pipeline {
           seen.has(e.path) && (reset || changedPaths.has(e.path) || e.kind === 'candidate')))
       } catch (error) {
         // Changes to the whole summary must commit together.
-        if (!independent || (!changed.length && !retiring.length) || files.pending(scope) || this.m.stop.signal.aborted) throw error
-        const next = this.jobs.providerResult(scope, provider, error)
-        if (next && (!retry || next < retry)) retry = next
+        if (!independent || (!changed.length && !retiring.length) || files.pending(scope) || this.m.stop.signal.aborted ||
+          errorCode(error) === 'model_cancelled') throw error
+        const issue = this.jobs.providerResult(scope, provider, error, attempt.route)
+        if (issue) issues.push(issue)
         failed.push(changed)
         this.m.warn(error, scope, 'organize')
         failure = error
       }
     }
+    attempt.route = undefined
     // Deleting an unpublished candidate has no owning summary to rewrite.
     const canPublish = checks.length > 0 || view.rebuild || view.deleted.length > 0
     if (!canPublish && !failure) return
@@ -700,8 +748,12 @@ export class Pipeline {
     attempt.sources = undefined
     this.m.activity.record(() => {
       const updates = completed.flatMap(group => group())
+      // Retain individual causes alongside the earliest retry for the batch.
+      const retry = issues.flatMap(issue => issue.retry ? [issue.retry] : [])
+      const issue = issues.length === 1 ? issues[0] : retry.length ? { retry: Math.min(...retry) } :
+        issues.length && issues.every(i => i.paused) ? { paused: true as const } : {}
       return {
-        kind: 'organize', scope, started: attempt.started, retry, changed,
+        kind: 'organize', scope, started: attempt.started, ...issue, ...(issues.length > 1 && { issues }), changed,
         status: failure ? (canPublish ? 'partial' : 'failed') : 'complete',
         sources: [...updates.concat(failed.flat()).map(e => e.source), ...removed],
         summaries: updates.filter(e => e.kind === 'session').length,
@@ -751,7 +803,7 @@ export class Pipeline {
   async cleanup(scope: string, automatic = false, hint?: Hint) {
     let rebuild = false
     await this.writeScope(scope, 'clean', automatic, async (view, attempt) => {
-      if (await this.cleanScope(view, hint)) rebuild = true
+      if (await this.cleanScope(view, attempt, hint)) rebuild = true
       if (view.ledger?.pending) this.m.activity.record(() => ({ kind: 'clean', scope, started: attempt.started }))
     })
     if (rebuild && !this.m.stop.signal.aborted) await this.organize(scope, automatic)
@@ -789,7 +841,7 @@ export class Pipeline {
       messages, hint: description && redact(description) }
   }
 
-  private async cleanScope(view: View, hint?: Hint) {
+  private async cleanScope(view: View, attempt: Attempt, hint?: Hint) {
     const { files, history } = this.m
     const { scope } = view
     if (!view.ledger?.pending) return false
@@ -885,6 +937,7 @@ export class Pipeline {
       }
       const touched = entries.filter(affected)
       if (!ownRequests.length && !ownTerms.size && !touched.length) continue
+      attempt.route = undefined
       const route = this.route(scope, provider)
       if (!route) throw Error('provider_unavailable')
       const targets = entries.filter((e) => erase?.includes(digest(e.path)))
@@ -899,6 +952,7 @@ export class Pipeline {
           shown.every((s) => history.authorized(s, true)) &&
           entries.every(e => !seen.has(e.path) || (allowed(e) && !inherited.some(r => overlaps(r, e.source))))
       })
+      attempt.route = call.route
       checks.push(call.check)
       const tools = fileTools(entries, allowed, seen, { cleanup: true })
       const queries = new Set<string>()

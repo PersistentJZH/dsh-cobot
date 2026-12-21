@@ -4,6 +4,7 @@
 // "$tmp/test-pet"
 // Optional BOND_PET_SCREENSHOT=/tmp/pet.png captures only the two native views.
 // BOND_PET_AVATAR selects a trusted local pack for this capture.
+// BOND_PET_PREVIEW captures a sample plain-text notification instead of the generic success label.
 #define main BondPetMain
 #import "../native/BondPet.m"
 #undef main
@@ -122,6 +123,21 @@ int main(void) {
         NSPanel *bubble = [pet valueForKey:@"bubble"];
         Bubble *card = (Bubble *)bubble.contentView;
         assert(!card.preview && !card.actions.firstObject.hidden && [[pet valueForKey:@"unread"] boolValue]);
+        NSString *preview = @"有 2 个新 PR 等你评审，建议先看 #1451。";
+        NSDictionary *update = @{@"type":@"status", @"bubble":preview, @"hasPreview":@YES, @"unread":@YES};
+        NSDictionary *clear = @{@"type":@"status", @"clearBubble":@YES};
+        for (NSString *text in @[preview, @"Review ArtifactsAccelerationBuilder.RetryInterruptedJobs before release.", @"<b>会议</b> & 2<5"]) {
+            [pet receive:@{@"type":@"status", @"bubble":text, @"hasPreview":@YES}];
+            assert(bubble.visible && [card.label.stringValue isEqual:text]);
+            assert(NSContainsRect(card.bounds, card.label.frame) && NSMinY(card.label.frame) > NSMaxY(card.actions.firstObject.frame));
+            if (text.length > 20) assert(NSHeight(card.label.frame) > card.label.font.pointSize * 1.5);
+            [pet receive:clear];
+            assert(!bubble.visible && !card.label.stringValue.length && [[pet valueForKey:@"unread"] boolValue]);
+        }
+        [pet receive:update];
+        [pet receive:notice];
+        [pet receive:clear];
+        assert(bubble.visible && [card.label.stringValue isEqual:notice[@"bubble"]]);
         [pet position:NSMakePoint(1e6, 1e6) save:NO];
         assert(NSContainsRect(win.screen.visibleFrame, win.frame));
         assert(bubble.visible && NSContainsRect(win.screen.visibleFrame, bubble.frame));
@@ -133,6 +149,7 @@ int main(void) {
         assert(!bubble.visible && ![[pet valueForKey:@"unread"] boolValue]);
         [pet mouseEntered:event];
         [pet hover];
+        [pet receive:clear];
         assert(bubble.visible && card.preview && card.actions.firstObject.hidden);
         assert([card.label.stringValue containsString:@"2"]);
         [pet mouseExited:event];
@@ -238,6 +255,12 @@ int main(void) {
         [pet mouseDragged:event];
         [pet mouseUp:event];
         assert(NSEqualPoints(start, win.frame.origin));
+        configured[@"options"] = @{@"clickThrough":@YES};
+        [pet receive:configured];
+        [pet receive:update];
+        assert(bubble.visible && card.preview && bubble.ignoresMouseEvents);
+        [pet receive:clear];
+        assert(!bubble.visible && !card.label.stringValue.length && [[pet valueForKey:@"unread"] boolValue]);
         [pet receive:pack];
         assert(!win.ignoresMouseEvents && NSWidth(win.frame) == PetSize);
         [pet dock];
@@ -263,8 +286,9 @@ int main(void) {
             [pet receive:setup(env[@"BOND_PET_AVATAR"] ?: @"avatars/inkdot")];
             NSData *data = [NSData dataWithContentsOfFile:@"locale/zh.json"];
             NSDictionary *locale = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            [pet receive:@{@"type":@"status", @"mood":@"idle", @"action":@"success",
-                @"unread":@YES, @"bubble":locale[@"ui"][@"pet.complete"]}];
+            NSString *sample = env[@"BOND_PET_PREVIEW"];
+            [pet receive:@{@"type":@"status", @"mood":@"idle", @"action":sample ? @"greeting" : @"success",
+                @"unread":@YES, @"hasPreview":@(sample != nil), @"bubble":sample ?: locale[@"ui"][@"pet.complete"]}];
             waitFor(0.6);
             capture(win, bubble, env[@"BOND_PET_SCREENSHOT"]);
         }

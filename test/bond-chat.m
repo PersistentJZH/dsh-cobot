@@ -6,6 +6,14 @@ static NSMutableArray *events;
 static void emit(NSDictionary *event) { [events addObject:event]; }
 #import "../native/BondChat.h"
 
+// Exercise NSTextView's own link dispatch without launching a browser.
+@interface TestChat : BondChat
+@property(nonatomic, strong) NSURL *opened;
+@end
+@implementation TestChat
+- (void)openSource:(NSURL *)url { self.opened = url; }
+@end
+
 static void preview(BondChat *chat, NSString *name) {
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.08]];
     NSString *dir = NSProcessInfo.processInfo.environment[@"BOND_CHAT_PREVIEW"];
@@ -22,6 +30,50 @@ static NSFont *fontFor(NSTextView *history, NSString *value) {
     NSRange range = [history.string rangeOfString:value];
     assert(range.location != NSNotFound);
     return [history.textStorage attribute:NSFontAttributeName atIndex:range.location effectiveRange:NULL];
+}
+
+static void checkSources(TestChat *chat, NSPanel *panel, NSTextView *history) {
+    NSString *reply = @"你提到的 [#1434](https://example.org/reviews/1434) 有更新了。"
+        @"我对照了[修复记录](https://docs.example.org/fix)和[复测结果](https://qa.example.org/test?rev=2&lang=zh#notes)，"
+        @"**带公式的单元格还没测**。\n\n"
+        @"如果今天要把表格发给客户，我会先试一下样表里的 `金额` 列，确认导出的公式和计算结果都还在。";
+    [chat receive:@{@"type":@"view", @"enabled":@YES, @"messages":@[
+        @{@"role":@"notification", @"text":reply, @"links":@YES}]}];
+    assert(!chat.opened && ![history.string containsString:@"https:"] && ![history.string containsString:@"]("]);
+    assert(!history.automaticLinkDetectionEnabled && history.displaysLinkToolTips);
+    NSArray *labels = @[@"#1434", @"修复记录", @"复测结果"];
+    NSArray *urls = @[@"https://example.org/reviews/1434", @"https://docs.example.org/fix",
+        @"https://qa.example.org/test?rev=2&lang=zh#notes"];
+    for (NSUInteger i = 0; i < labels.count; i++) {
+        NSRange range = [history.string rangeOfString:labels[i]], run;
+        assert(range.location != NSNotFound);
+        NSURL *link = [history.textStorage attribute:NSLinkAttributeName atIndex:range.location effectiveRange:&run];
+        assert([link.absoluteString isEqual:urls[i]] && NSEqualRanges(range, run));
+        [history clickedOnLink:link atIndex:range.location];
+        assert([chat.opened isEqual:link]);
+        chat.opened = nil;
+    }
+    // The Chinese glyphs may use a system fallback for the monospace font.
+    assert([history.textStorage attribute:NSBackgroundColorAttributeName
+        atIndex:[history.string rangeOfString:@"金额"].location effectiveRange:NULL]);
+    assert(![chat textView:history doCommandBySelector:@selector(insertNewline:)]);
+    panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+    preview(chat, @"sources-light");
+    panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    preview(chat, @"sources-dark");
+    NSString *unsafe = @"[文件](file:///etc/hosts) [其他](dsh://open) [相对](../readme) [登录](https://u:p@example.org/) "
+        @"[脱敏](https://example.org/?token=%5BREDACTED%5D) ![图片](https://example.org/img.png) "
+        @"`[代码](https://example.org)`";
+    [chat receive:@{@"type":@"view", @"enabled":@YES, @"messages":@[
+        @{@"role":@"assistant", @"text":unsafe, @"links":@YES},
+        @{@"role":@"user", @"text":reply, @"links":@YES},
+        @{@"role":@"notification", @"text":reply}]}];
+    [history.textStorage enumerateAttributesInRange:NSMakeRange(0,history.string.length) options:0
+        usingBlock:^(NSDictionary *attrs, NSRange range, BOOL *stop) {
+        assert(!attrs[NSLinkAttributeName] && !attrs[NSAttachmentAttributeName] && !attrs[NSImageURLAttributeName]);
+    }];
+    [history clickedOnLink:[NSURL URLWithString:urls[0]] atIndex:0];
+    assert(!chat.opened);
 }
 
 static void checkTranscript(BondChat *chat, NSPanel *panel, NSTextView *history) {
@@ -72,7 +124,7 @@ int main(void) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
         events = [NSMutableArray array];
-        BondChat *chat = [BondChat new];
+        TestChat *chat = [TestChat new];
         NSString *path = NSProcessInfo.processInfo.environment[@"BOND_CHAT_AVATAR"] ?: @"avatars/inkdot/portrait/idle.png";
         NSData *data = [NSData dataWithContentsOfFile:path];
         assert(data.length);
@@ -93,6 +145,7 @@ int main(void) {
             @"projects":@[@{@"workspace":@"blog", @"title":@"整理中英文 README", @"status":@"complete"},
                 @{@"workspace":@"nanoGPT", @"title":@"检查文档链接", @"status":@"running"}]};
         checkTranscript(chat, panel, history);
+        checkSources(chat, panel, history);
         NSMutableDictionary *state = [@{@"type":@"view", @"enabled":@YES, @"running":@NO,
             @"tasks":@[task], @"draft":@"",
             @"messages":@[@{@"id":@"2", @"role":@"user", @"text":@"我的项目文档整理得怎么样了？"},

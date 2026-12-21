@@ -528,7 +528,7 @@ test('the settings panel localizes job status, filenames and the retry action in
   scope.errors = [
     { kind: 'clean', code: 'provider_unavailable', failures: 4, retry: null },
     { kind: 'organize', code: 'invalid_json', failures: 1, retry: 123 },
-    { kind: 'extract', code: 'invalid_json', failures: 1, retry: 123 },
+    { kind: 'extract', code: 'model_auth', failures: 1, paused: true, route: { provider: 'studio', model: 'mini' } },
   ]
   for (const language of ['zh', 'en']) {
     const dict = JSON.parse(readFileSync(new URL('../locale/' + language + '.json', import.meta.url), 'utf8')).ui
@@ -539,9 +539,9 @@ test('the settings panel localizes job status, filenames and the retry action in
     const Page = createHub({
       getRequest: () => ({ tab: 'preferences' }),
       consume: () => {},
-      createLibrary: ({ Preferences }) => () => Preferences({ settings }),
+      createLibrary: ({ Preferences }) => (request, overrides) => Preferences({ request, settings: { ...settings, ...overrides } }),
       Mark: () => '',
-      React: { useState: (initial) => [typeof initial === 'function' ? initial() : initial], useEffect: fn => fn(),
+      React: { useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}], useEffect: fn => fn(),
         useRef: () => ({ current: null }) },
       h(type, props, ...children) {
         if (typeof type === 'function') return type({ ...props, children })
@@ -554,11 +554,13 @@ test('the settings panel localizes job status, filenames and the retry action in
       useView: (key, input) => ({ data: input?.op === 'projects' ? [] : { settings, scope, models: [] }[key] }),
       useAction: () => ({ busy: false, run: (...args) => actions.push(args) }),
     })
-    const render = () => Page({ useSessions: () => ({ ids: [] }) })
+    const render = () => Page()
     scope.readOnly = false
     const text = render()
-    for (const key of ['cleaning', 'job.clean', 'job.organize', 'job.extract', 'providerMissing', 'retry'])
+    for (const key of ['cleaning', 'job.clean', 'job.organize', 'job.extract', 'providerMissing', 'retry',
+      'memoryFailure.invalid_json', 'memoryFailure.model_auth', 'memoryAdvice.auth', 'memoryPaused'])
       assert.ok(text.includes(dict[key]), key)
+    assert.match(text, /studio \/ mini/)
     assert.ok(text.includes(translate('invalidFiles', { files: 'notes/draft.md' })))
     assert.ok(text.includes(translate('pausedAfter', { count: 4 })))
     assert.ok(text.includes(translate('retryAt', { date: 'date-123' })))
@@ -569,6 +571,13 @@ test('the settings panel localizes job status, filenames and the retry action in
     scope.readOnly = true
     render()
     assert.equal(retry.disabled, true)
+    const models = (memory, allowCrossProvider = false) =>
+      Page({ tab: 'models' }, { enabled: true, bondEnabled: false, memory, allowCrossProvider })
+    const chosen = { provider: 'studio', model: 'mini' }
+    assert.ok(models().includes(dict.memoryFollowChat))
+    assert.ok(models(chosen).includes(dict.memorySameProvider))
+    assert.ok(!models(chosen, true).includes(dict.memorySameProvider))
+    assert.ok(models(chosen, true).includes(dict.crossHint))
   }
 })
 

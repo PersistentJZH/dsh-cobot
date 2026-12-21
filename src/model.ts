@@ -1,4 +1,5 @@
 import type { Host, Message } from './host.ts'
+import { modelErrorCode } from './model-errors.ts'
 import { redact } from './redact.ts'
 
 export type ModelRoute = { provider: string; model: string; reasoningEffort?: string }
@@ -53,8 +54,10 @@ function result(call: Block, available: Record<string, Tool>) {
 // resolve host tools, open a workspace or address any other scope.
 export function hostModel(ctx: Host, sdk: Sdk): Model {
   return async ({ kind, scope, route, system, input, tools = {}, signal: caller, check }) => {
+    if (caller.aborted) throw Error('model_cancelled')
     const signal = AbortSignal.any([caller, AbortSignal.timeout(120_000)])
-    memoryJobs.set(signal, { kind, scope })
+    const interrupted = () => Error(caller.aborted ? 'model_cancelled' : 'model_timeout')
+    const adapterError = (error: unknown) => signal.aborted ? interrupted() : Error(modelErrorCode(error))
     const text = JSON.stringify(input)
     if (Buffer.byteLength(text) > 128000) throw Error('model_input_limit')
     const messages: Message[] = [
@@ -77,32 +80,46 @@ export function hostModel(ctx: Host, sdk: Sdk): Model {
       },
     }))
     const llm = ctx.get('llm')
+    if (!llm) throw Error('model_unavailable')
     const run = async () => {
       let toolBytes = 0
       for (let step = 0; step < 12; step++) {
         signal.throwIfAborted()
         check()
         const config = { ...route, maxTokens: 8192 }
-        const prepared = await llm.prepareCall?.(config, signal)
+        let prepared
+        try {
+          prepared = await llm.prepareCall?.(config, signal)
+        } catch (error) {
+          throw adapterError(error)
+        }
         const controls = prepared?.config ?? config
         if (controls.provider !== route.provider || controls.model !== route.model) throw Error('model_changed')
         signal.throwIfAborted()
         check()
         const assembler = new sdk.BlockAssembler()
-        let finish = ''
-        for await (const chunk of (prepared ?? llm).stream({
-          ...controls,
-          signal,
-          system,
-          messages: [...messages],
-          ...(declarations.length && { tools: declarations }),
-        })) {
-          signal.throwIfAborted()
-          assembler.push(chunk)
-          if (chunk.type === 'finish') finish = chunk.reason.kind
+        let reason: { kind: string; failure?: unknown; error?: unknown } | undefined
+        try {
+          for await (const chunk of (prepared ?? llm).stream({
+            ...controls,
+            signal,
+            system,
+            messages: [...messages],
+            ...(declarations.length && { tools: declarations }),
+          })) {
+            signal.throwIfAborted()
+            assembler.push(chunk)
+            if (chunk.type === 'finish') reason = chunk.reason
+          }
+        } catch (error) {
+          throw adapterError(error)
         }
         check()
         signal.throwIfAborted()
+        const finish = reason?.kind
+        if (finish === 'error' || finish === 'failure') throw adapterError(reason?.failure ?? reason?.error ?? reason)
+        if (finish === 'max-tokens' || finish === 'length') throw Error('model_output_limit')
+        if (finish !== 'stop' && finish !== 'tool-calls') throw Error('incomplete_response')
         const blocks = assembler.blocks()
         const calls = blocks.filter((b) => b.type === 'tool-call')
         if (finish === 'stop' && !calls.length)
@@ -134,9 +151,10 @@ export function hostModel(ctx: Host, sdk: Sdk): Model {
     }
     let abort!: () => void
     const stopped = new Promise<never>((_, reject) => {
-      abort = () => reject(Error(caller.aborted ? 'model_cancelled' : 'model_timeout'))
+      abort = () => reject(interrupted())
       signal.addEventListener('abort', abort, { once: true })
     })
+    memoryJobs.set(signal, { kind, scope })
     try {
       return await Promise.race([run(), stopped])
     } finally {

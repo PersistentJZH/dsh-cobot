@@ -19,6 +19,15 @@
 .mb :is(h2,h3) { font-weight: 600; color: inherit; font-size: 16px }
 .mb small { display: block; color: var(--mb-muted); font-size: 12.5px; margin-top: 3px; font-weight: 400 }
 .mb svg, .mb-launch svg { flex: none; display: block }
+/* DSH inserts its source glyph inside the link. Keep it in the text flow
+   and let the native renderer own its size, alignment and click behavior. */
+.mb [data-markdown-variant] a[href] > svg { display: inline-block }
+.mb [data-markdown-variant=compact] a[href] {
+  color: var(--dsw-alias-link, var(--mb-accent)); font-weight: 500; text-decoration: none; overflow-wrap: anywhere
+}
+.mb [data-markdown-variant=compact] a[href]:is(:hover,:focus-visible) {
+  text-decoration: underline; text-underline-offset: .18em
+}
 .mb :is(button,select,input,textarea), .mb-launch > button { color: inherit; font: inherit; margin: 0 }
 .mb :is(button,select,summary,input[role=switch]), .mb-launch > button { cursor: pointer }
 .mb :is(button,select,input,textarea,summary):focus-visible, .mb-launch > button:focus-visible {

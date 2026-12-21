@@ -1,4 +1,5 @@
 import { connectorOrigin } from './bond-ledger.ts'
+import type { AssistantFrame } from './bond-stream.ts'
 import { digest, inside } from './domain.ts'
 import { overlaps, type Range, type Source } from './files.ts'
 import { messageText, type HostEvent, type Session } from './host.ts'
@@ -34,6 +35,21 @@ export function human(e: HostEvent) {
 function slice(events: HostEvent[], range: Pick<Range, 'start' | 'end'>) {
   const offset = events[0]?.seq ?? 0
   return events.slice(range.start - offset, range.end - offset + 1)
+}
+
+// A provider can fail before committing a reply. Count visible partial text
+// as activity without replaying attempt frames as evidence or retaining them.
+function hasOutcome({ type, data }: HostEvent) {
+  if (type.startsWith('tool/') || type === 'plugin:memory-bond/notification') return true
+  if (type !== 'assistant/message' && type !== 'assistant/attempt') return false
+  if (messageText(data.message).trim() || data.message?.content?.some(b => b.type === 'tool-call')) return true
+  return 'stream' in data && Array.isArray(data.stream) && data.stream.some((frame: AssistantFrame) => {
+    if (frame?.type !== 'chunk') return false
+    const { chunk } = frame
+    const text = chunk?.type === 'text-delta' ? chunk.text
+      : chunk?.type === 'block-end' && chunk.block?.type === 'text' ? chunk.block.text : undefined
+    return typeof text === 'string' && text.trim().length > 0
+  })
 }
 
 function derivedCall({ name, arguments: args }: HostEvent['data']) {
@@ -106,7 +122,15 @@ function evidence(events: HostEvent[], range: Range, inputsOnly = false) {
       text = messageText(e.data.message)
     } else if (e.type === 'tool/call') {
       role = 'tool-call'
-      text = (e.data.name ?? '') + ' ' + (e.data.arguments ?? '')
+      let args = e.data.arguments ?? ''
+      // A desktop preview is a display hint, not a second piece of evidence.
+      if (e.data.name === 'bond_notify') {
+        try {
+          const { preview, ...notice } = JSON.parse(args)
+          if (preview !== undefined) args = JSON.stringify(notice)
+        } catch { args = '' }
+      }
+      text = (e.data.name ?? '') + ' ' + args
     } else if (e.type === 'tool/result') {
       role = e.data.message?.isError || e.data.error ? 'tool-error' : 'tool-result'
       text = messageText(e.data.message)
@@ -367,6 +391,11 @@ export class History {
     return passages(events, source, source.bond && exposed(this.memory, source.sessionId, events, scope, source.end))
   }
 
+  emptyFailure(events: HostEvent[], { source }: Segment) {
+    const end = events[source.end - (events[0]?.seq ?? 0)]
+    return end?.type === 'turn/end' && end.data.reason?.kind === 'error' && !slice(events, source).some(hasOutcome)
+  }
+
   // Keep raw history intact for source checks and erasure. If the owner steers
   // a running heartbeat, start learning at the first non-heartbeat input.
   extractionPassages(events: HostEvent[], segment: Segment) {
@@ -388,7 +417,7 @@ export class History {
     return result
   }
 
-  private record(segment: Segment, done: boolean) {
+  private record(segment: Segment, state: 'pending' | 'recovered' | 'skipped') {
     const m = this.memory
     // A pending cleanup suspends reads. Still queue coordinates of unrelated
     // turns so they can be summarized once that cleanup finishes.
@@ -396,9 +425,9 @@ export class History {
     const { scope, source } = segment
     m.state.db
       .prepare('INSERT OR IGNORE INTO segments VALUES (?,?,?,?,?,?)')
-      .run(source.sessionId, source.start, scope, source.time, JSON.stringify(segment), +done)
-    if (segment.route) m.rememberRoute(scope, segment.route)
-    return segment
+      .run(source.sessionId, source.start, scope, source.time, JSON.stringify(segment), +(state !== 'pending'))
+    if (state !== 'skipped' && segment.route) m.rememberRoute(scope, segment.route)
+    if (state === 'pending') return segment
   }
 
   capture(session: Session, end: HostEvent, events = session.snapshotEvents()) {
@@ -409,8 +438,19 @@ export class History {
     const segment = this.segment(session, turn, this.cwd(session, events, first.seq))
     // Only genuine outcomes should compete with personal or project knowledge.
     if (segment?.source.bond && segment.source.origin === 'schedule' && this.memory.bond?.silentHeartbeat?.(turn)) return
-    if (segment && (segment.source.bond || this.belongs(session, segment.scope, segment.source.start)))
-      return this.record(segment, false)
+    // Keep source coordinates for history and erasure, but don't schedule a
+    // model call or let a failed, unanswered request replace the working route.
+    if (!segment || (!segment.source.bond && !this.belongs(session, segment.scope, segment.source.start))) return
+    const pending = this.record(segment, this.emptyFailure(turn, segment) ? 'skipped' : 'pending')
+    // Only a committed reply identifies a working model. The selected route
+    // may be a fallback, and an attempt can still fail after emitting text.
+    if (pending && end.data.reason?.kind === 'completed') {
+      const reply = turn.findLast(e => e.type === 'assistant/message')?.data.message
+      const { provider, model } = reply?.source ?? {}
+      if (provider && model && !reply?.isError && messageText(reply).trim())
+        this.memory.pipeline.jobs.modelSucceeded({ provider, model })
+    }
+    return pending
   }
 
   // The host balances interrupted cold sessions with synthetic turn/end
@@ -463,7 +503,7 @@ export class History {
         if (!known) continue
         const segment = this.segment(session, slice(events, range), this.cwd(session, events, range.start), true)
         if (segment && segment.source.project === known.project && segment.source.taskId === known.taskId)
-          this.record(segment, true)
+          this.record(segment, 'recovered')
       }
     }
     if (complete) m.state.set('indexed', true)

@@ -279,7 +279,7 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
     if (method === 'pet') {
       if (['darwin', 'win32', 'linux'].includes(process.platform) && host.get('desktopFrameReceiver') !== undefined)
         pet ??= desktopPet(memory.state, bond.status, avatar, () => allowed('global') && !readOnly(),
-          undefined, new PetAssistant(bond), () => memory.settings().bondEnabled)
+          undefined, new PetAssistant(bond), () => memory.settings().bondEnabled, bond.petPreview)
       result = pet ? await pet.call(input, signal) : { available: false }
     } else if (method === 'avatars') {
       result = avatar(input, readOnly())

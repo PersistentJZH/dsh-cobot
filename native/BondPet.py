@@ -6,12 +6,14 @@ import os
 import re
 import sys
 from threading import Thread
+from urllib.parse import unquote
 
-from PySide6.QtCore import QBuffer, QIODevice, QPoint, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import (QColor, QCursor, QFont, QFontDatabase, QIcon, QMovie, QPainter, QPalette, QPixmap,
-                           QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat, QTextListFormat)
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPoint, QPointF, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QFont, QFontDatabase, QIcon, QMovie, QPainter,
+                           QPalette, QPixmap, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument,
+                           QTextFormat, QTextLayout, QTextListFormat, QTextOption)
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QLabel,
-                               QMenu, QPlainTextEdit, QPushButton, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
+                               QMenu, QPlainTextEdit, QPushButton, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 TOOL = Qt.Tool | Qt.WindowStaysOnTopHint
 FLOAT = TOOL | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
@@ -43,12 +45,38 @@ def button(layout, title, action):
     return widget
 
 
-def plain(layout):
-    widget = QLabel()
+def plain(layout, widget_type=QLabel):
+    widget = widget_type()
     widget.setTextFormat(Qt.PlainText)
     widget.setWordWrap(True)
     layout.addWidget(widget)
     return widget
+
+
+class BubbleLabel(QLabel):
+    # QLabel's word wrapping clips identifiers that exceed the bubble width.
+    # Shape the original plain text so even a long word fits without markup.
+    def text_layout(self, width):
+        layout = QTextLayout(self.text(), self.font())
+        options = QTextOption()
+        options.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        layout.setTextOption(options)
+        layout.beginLayout()
+        y = 0
+        while (line := layout.createLine()).isValid():
+            line.setLineWidth(width)
+            line.setPosition(QPointF(0, y))
+            y += line.height()
+        layout.endLayout()
+        return layout
+
+    def heightForWidth(self, width):
+        return math.ceil(self.text_layout(width).boundingRect().height())
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(self.palette().windowText().color())
+        self.text_layout(self.width()).draw(painter, QPointF())
 
 
 def timer(parent, handler, once=True):
@@ -103,7 +131,17 @@ class Reply(QTextDocument):
     def loadResource(self, kind, url):
         return None
 
-    def append_to(self, cursor, text):
+    @staticmethod
+    def source(href):
+        url = QUrl(href, QUrl.StrictMode)
+        if not url.isValid() or url.scheme() not in ('https', 'http') or not url.host() or url.userInfo():
+            return None
+        decoded = unquote(href)
+        if Reply.controls.search(decoded) or re.search(r'[\n\t\\]|\[REDACTED\]|…$', decoded):
+            return None
+        return url
+
+    def append_to(self, cursor, text, link_color=None):
         self.setLayoutEnabled(False)
         # Chat uses literal line breaks. Remove the added hard-break spaces
         # from code blocks, where Markdown treats them as part of the line.
@@ -116,7 +154,7 @@ class Reply(QTextDocument):
             items = block.textList()
             layout = QTextBlockFormat()
             layout.setHeadingLevel(heading)
-            layout.setTopMargin(0 if code else 2 if items else 6 if heading else 4)
+            layout.setTopMargin(0 if code else 2 if items else 4 if block == self.begin() else 8)
             if items:
                 layout.setLeftMargin(min(5, items.format().indent()) * 16)
                 layout.setTextIndent(-14)
@@ -124,8 +162,8 @@ class Reply(QTextDocument):
             if items:
                 marker = items.itemText(block) if items.format().style() == QTextListFormat.ListDecimal else '•'
                 cursor.insertText(marker + ' ')
-            # Copy text and selected typography only. Links lose their targets,
-            # images become alt text, and document objects never cross over.
+            # Reconstruct local styles. Only completed replies can contain
+            # web links. Never transfer images or document objects.
             it = block.begin()
             while not it.atEnd():
                 part = it.fragment()
@@ -142,20 +180,64 @@ class Reply(QTextDocument):
                     style.setBackground(QColor(128, 128, 128, 34))
                 if code:
                     value = value.removesuffix('  ')
+                elif link_color is not None and src.isAnchor() and not src.isImageFormat():
+                    url = self.source(src.anchorHref())
+                    if url:
+                        href = url.toString(QUrl.FullyEncoded)
+                        style.setAnchor(True)
+                        style.setAnchorHref(href)
+                        style.setToolTip(href)
+                        style.setForeground(link_color)
+                        style.setFontUnderline(True)
                 cursor.insertText(self.controls.sub('', value), style)
                 it += 1
             block = block.next()
 
 
-class Transcript(QTextEdit):
+class Transcript(QTextBrowser):
     def __init__(self):
         super().__init__()
         self.setReadOnly(True)
         self.setUndoRedoEnabled(False)
         self.setAcceptDrops(False)
         self.setAcceptRichText(False)
-        self.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        self.setOpenLinks(False)
+        self.setOpenExternalLinks(False)
+        self.setTextInteractionFlags(Qt.TextBrowserInteraction | Qt.TextSelectableByKeyboard)
+        self.anchorClicked.connect(self.open_source)
         self.draft_start = 0
+
+    def loadResource(self, kind, url):
+        return None
+
+    def open_source(self, target):
+        url = Reply.source(target.toString(QUrl.FullyEncoded))
+        if url:
+            QDesktopServices.openUrl(url)
+
+    def link_color(self):
+        # Some Qt platforms keep pure blue even on a dark background.
+        return QColor('#86bbff' if self.palette().base().color().lightness() < 128 else '#165fbc')
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() != QEvent.PaletteChange:
+            return
+        # Recolor existing links without rewriting the transcript or selection.
+        cursor = QTextCursor(self.document())
+        style = QTextCharFormat()
+        style.setForeground(self.link_color())
+        block = self.document().begin()
+        while block.isValid():
+            it = block.begin()
+            while not it.atEnd():
+                part = it.fragment()
+                it += 1
+                if part.charFormat().isAnchor():
+                    cursor.setPosition(part.position())
+                    cursor.setPosition(part.position() + part.length(), QTextCursor.KeepAnchor)
+                    cursor.mergeCharFormat(style)
+            block = block.next()
 
     def show_messages(self, data, previous, pet):
         t = pet.t
@@ -165,7 +247,7 @@ class Transcript(QTextEdit):
         cursor = QTextCursor(self.document())
         cursor.beginEditBlock()
 
-        def message(user, text):
+        def message(user, text, links=False):
             label = QTextBlockFormat()
             if cursor.position():
                 label.setTopMargin(12)
@@ -179,7 +261,7 @@ class Transcript(QTextEdit):
                 cursor.insertBlock(QTextBlockFormat(), QTextCharFormat())
                 cursor.insertText(text)
             else:
-                Reply().append_to(cursor, text)
+                Reply().append_to(cursor, text, self.link_color() if links else None)
 
         # Streaming only replaces the live tail. Leave completed messages
         # and any selection the user is copying in place.
@@ -189,7 +271,8 @@ class Transcript(QTextEdit):
         cursor.removeSelectedText()
         if not same:
             for item in data['messages']:
-                message(item['role'] == 'user', item['text'])
+                message(item['role'] == 'user', item['text'],
+                        item.get('links') is True and item['role'] in ('assistant', 'notification'))
             self.draft_start = cursor.position()
         if data['running']:
             message(False, data['draft'] or t('思考中…', 'Thinking…'))
@@ -401,13 +484,15 @@ class Pet(FileDrop, QWidget):
         self.bubble.setAttribute(Qt.WA_ShowWithoutActivating)
         self.bubble.setFixedWidth(270)
         box = QVBoxLayout(self.bubble)
-        self.notice = plain(box)
+        self.notice = plain(box, BubbleLabel)
+        self.notice.setFixedWidth(self.bubble.rect().marginsRemoved(box.contentsMargins()).width())
+        self.has_preview = False
         actions = QHBoxLayout()
         box.addLayout(actions)
         self.reply = button(actions, '', lambda: self.show_chat())
         self.later = button(actions, '', lambda: self.ack('snooze'))
         self.dismiss = button(actions, '×', lambda: self.ack('dismiss'))
-        self.expire = timer(self, self.bubble.hide)
+        self.expire = timer(self, self.close_bubble)
         self.reaction = timer(self, self.resume)
         self.dream = timer(self, self.sleep)
         self.stroll = timer(self, self.wander)
@@ -457,8 +542,14 @@ class Pet(FileDrop, QWidget):
         self.show()
         self.wake()
 
-    def ack(self, op):
+    def close_bubble(self):
+        self.expire.stop()
         self.bubble.hide()
+        self.notice.clear()
+        self.has_preview = False
+
+    def ack(self, op):
+        self.close_bubble()
         self.unread = False
         self.update()
         emit(op)
@@ -470,7 +561,7 @@ class Pet(FileDrop, QWidget):
 
     def show_chat(self, tab=0):
         self.click.stop()
-        self.bubble.hide()
+        self.close_bubble()
         self.unread = False
         self.wake()
         if not self.chat:
@@ -687,7 +778,7 @@ class Pet(FileDrop, QWidget):
         elif selected == pause:
             if self.chat:
                 self.chat.close()
-            self.bubble.hide()
+            self.close_bubble()
             self.hide()
             self.focus.start(1800000)
         menu.deleteLater()
@@ -718,7 +809,7 @@ class Pet(FileDrop, QWidget):
             self.gaze.start(120)
         self.reaction.stop()
         self.action = None
-        self.bubble.hide()
+        self.close_bubble()
         if self.chat:
             self.chat.setWindowTitle(self.name)
         if first and 'x' in data and 'y' in data:
@@ -747,14 +838,18 @@ class Pet(FileDrop, QWidget):
             self.reset()
         elif kind == 'status':
             self.unread = data.get('unread', self.unread)
+            if self.has_preview and data.get('clearBubble'):
+                self.close_bubble()
             self.mood = data.get('mood', self.mood)
-            count = data.get('activeCount', 0)
-            self.setToolTip(self.t(f'{count} 个进行中任务 · 点击对话', f'{count} active tasks · Click to chat'))
+            if 'activeCount' in data:
+                count = data['activeCount']
+                self.setToolTip(self.t(f'{count} 个进行中任务 · 点击对话', f'{count} active tasks · Click to chat'))
             if data.get('action') or 'mood' in data:
                 self.wake()
                 self.play(data.get('action'))
             if data.get('bubble') and self.isVisible() and not self.options.get('quiet') and not (
                     self.chat and self.chat.isVisible()):
+                self.has_preview = bool(data.get('hasPreview'))
                 self.notice.setText(data['bubble'])
                 self.reply.setText(self.t('查看并回复', 'View and reply'))
                 self.later.setText(self.t('稍后提醒', 'Snooze'))
@@ -763,7 +858,7 @@ class Pet(FileDrop, QWidget):
                 self.bubble.show()
                 self.expire.start(7000)
             if data.get('unread') is False:
-                self.bubble.hide()
+                self.close_bubble()
             self.update()
 
 

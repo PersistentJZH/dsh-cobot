@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Bond } from './bond.ts'
 import { check, field } from './bond-ledger.ts'
+import { inlineSources } from './bond-links.ts'
 import { redact } from './redact.ts'
 
 // Native panels receive text only. Bound each frame and strip control
@@ -39,7 +40,12 @@ export class PetAssistant {
     })
     return {
       enabled: true, running: data.running, quiet: data.quiet, draft: compact(data.draft ?? '', 8000, true), tasks,
-      messages: data.messages.map(({ role, text, id }) => ({ role, text: compact(text), id })),
+      messages: data.messages.map(({ role, text, id, links }) => {
+        // The mini window has no separate details panel. Preserve the full
+        // report and only move explicit sources within the authorized text.
+        const body = compact(links ? inlineSources(text) : text)
+        return { role, text: body, id, ...(links && { links }) }
+      }),
     }
   }
 

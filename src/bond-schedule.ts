@@ -5,6 +5,7 @@ import {
   isEmptyProjection, messageText, movedContextKind, retiredHeartbeat, type Agent, type Host, type HostEvent, type Message,
 } from './host.ts'
 import { redact } from './redact.ts'
+import { petPreviewText } from './pet-preview.ts'
 import type { ProjectMemory } from './service.ts'
 import type { Report } from './bond-reports.ts'
 
@@ -34,7 +35,7 @@ type Binding = {
 type Bindings = Record<string, Binding>
 export type ScheduleNotice = 'reminder' | 'briefing'
 type Publish = (text: string, keys: string[], scopes: string[], report?: Report, notice?: ScheduleNotice,
-  current?: () => boolean | Promise<boolean>) => Promise<void>
+  current?: () => boolean | Promise<boolean>, preview?: string) => Promise<void>
 export type Args = Record<string, unknown>
 const previousPrompts = new Set([
   '[Bond heartbeat] Check active tasks and the plan. Stay silent unless something useful changed.',
@@ -759,7 +760,7 @@ export class BondSchedules {
       if (messages.length) scopes = [...new Set([...scopes, ...this.prior(messages.at(-1)!.seq)])]
       check(this.open() && scopes.every(this.allowed))
       const notice = briefing || key?.startsWith('follow-up/') ? 'briefing' : undefined
-      await this.publish(text, [key ?? randomUUID()], scopes, report, notice, current)
+      await this.publish(text, [key ?? randomUUID()], scopes, report, notice, current, petPreviewText(args.preview))
       return { published: true }
     })
   }

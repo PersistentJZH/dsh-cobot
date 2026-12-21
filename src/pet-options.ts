@@ -3,7 +3,7 @@ import type { State } from './state.ts'
 
 const defaults = {
   size: 112, opacity: 100, locked: false, wander: true, follow: false, clickThrough: false,
-  hideFullscreen: false, quiet: false, motion: true, talk: false, frequency: 'low', nickname: '', style: 'auto',
+  hideFullscreen: false, quiet: false, previews: true, motion: true, talk: false, frequency: 'low', nickname: '', style: 'auto',
 }
 
 export type PetOptions = typeof defaults

@@ -6,6 +6,7 @@ import { test, type TestContext } from 'node:test'
 import { avatars } from '../src/avatars.ts'
 import { desktopPet, petFrame } from '../src/desktop-pet.ts'
 import { petVoice } from '../src/pet-options.ts'
+import { petPreviewText } from '../src/pet-preview.ts'
 import { petPanel } from '../src/pet-panel.ts'
 import { State } from '../src/state.ts'
 import { tempDirectory } from './temp-directory.ts'
@@ -35,7 +36,8 @@ test('A new skill reminder gets one generic bubble outside quiet hours', () => {
   assert.equal(petFrame(idle, { ...card, quiet: true }, labels), undefined)
 })
 
-function fixture(t: TestContext, status: Parameters<typeof desktopPet>[1] = () => idle) {
+function fixture(t: TestContext, status: Parameters<typeof desktopPet>[1] = () => idle,
+  preview?: (at: number) => string | undefined) {
   const state = new State(tempDirectory('pet-'))
   const avatar = avatars(state)
   const frames: any[] = []
@@ -58,7 +60,7 @@ function fixture(t: TestContext, status: Parameters<typeof desktopPet>[1] = () =
     child.stdin.on('finish', () => child.emit('close'))
     return child
   }
-  const pet = desktopPet(state, status, avatar, () => allowed, launch, undefined, () => enabled)
+  const pet = desktopPet(state, status, avatar, () => allowed, launch, undefined, () => enabled, preview)
   const call = (op: string, value?: unknown, signal = new AbortController().signal) =>
     pet.call({ op, value, lang: 'zh' }, signal)
   const emit = (data: object) => children.at(-1)!.stdout.emit('data', JSON.stringify(data) + '\n')
@@ -71,6 +73,68 @@ function fixture(t: TestContext, status: Parameters<typeof desktopPet>[1] = () =
   return { state, avatar, frames, children, pet, call, emit, revoke: () => { allowed = false },
     assistant: (value: boolean) => { enabled = value }, install: (value: boolean) => { runtime = value } }
 }
+
+test('preview text accepts short plain language and refuses suspicious or clipped content', () => {
+  for (const text of [
+    '有 2 个新 PR 等你评审，建议先看 #1451。', '会议提前到 3 点了。', 'The draft is ready for your review.',
+    'The rollout is waiting on the last check.', '请先看 #12，#53 的检查还没过。', '#1451 有两条新回复。',
+  ]) assert.equal(petPreviewText('  ' + text + '  '), text)
+  for (const value of [
+    undefined, null, {}, 25, '', '  ', '🔔', 'a'.repeat(400), '字'.repeat(38), 'do '.repeat(26),
+    'Open https://example.org', 'Read docs.example.org now', 'x＠example.com', '[source](file:///tmp/x)',
+    '文档在 ~/Documents/a', 'C:\\Users\\owner', '<b>Hi</b>', '**Important**', '## Briefing', 'One\nTwo', 'x\u202ey',
+    '密码是 2049', 'API_KEY=private', 'sk-abcdefghijklmnop', '电话 138 1111 2222', 'OTP 5432',
+  ]) assert.equal(petPreviewText(value), undefined)
+})
+
+test('only fresh visible model alerts get previews, revocation clears the bubble and never replays it', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: Date.now() })
+  const calls: number[] = []
+  let current: ReturnType<Parameters<typeof desktopPet>[1]> = idle
+  let allowed = true
+  const { call, frames, state } = fixture(t, () => current, at => {
+    calls.push(at)
+    return allowed ? '有一份文档需要你确认。' : undefined
+  })
+  await call('sync')
+  const tick = (at: number, kind: 'briefing' | 'reminder' | 'skill' = 'briefing') => {
+    current = { ...idle, latest: at, reminder: { at, kind } }
+    state.set('bondLatest', at)
+    t.mock.timers.tick(900)
+  }
+  tick(5)
+  assert.equal(frames.at(-1).bubble, '有一份文档需要你确认。')
+  assert.equal(frames.at(-1).hasPreview, true)
+  assert.deepEqual(calls, [5])
+  allowed = false
+  t.mock.timers.tick(900)
+  assert.deepEqual(frames.at(-1), { type: 'status', clearBubble: true })
+  allowed = true
+  tick(5)
+  tick(6, 'reminder')
+  tick(7, 'skill')
+  assert.deepEqual(calls, [5, 5])
+  await call('options', { previews: false })
+  tick(8)
+  assert.equal(frames.at(-1).bubble, '有条新消息，要看看吗？')
+  await call('options', { previews: true, quiet: true })
+  tick(9)
+  assert.equal(frames.at(-1).bubble, undefined)
+  await call('options', { quiet: false })
+  state.set('bondLatest', 10)
+  await call('read', 10)
+  tick(10)
+  assert.deepEqual(calls, [5, 5])
+  current = { ...idle, latest: 11, notification: { at: 11, kind: 'progress' }, reminder: { at: 10, kind: 'briefing' } }
+  t.mock.timers.tick(900)
+  assert.equal(frames.at(-1).kind, 'progress')
+  assert.equal(frames.at(-1).hasPreview, true)
+  assert.equal(calls.at(-1), 11)
+  current = { ...current, quiet: true }
+  t.mock.timers.tick(900)
+  assert.equal(frames.at(-1).clearBubble, true)
+  assert.equal(frames.filter(frame => frame.hasPreview).length, 2)
+})
 
 test('Desktop sync starts one pet with the chat character by default and remembers opt-outs', async t => {
   const { state, avatar, frames, children, call, emit } = fixture(t)

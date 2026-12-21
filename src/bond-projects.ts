@@ -10,6 +10,7 @@ import { directory, readText, writeText } from './state.ts'
 import type { ProjectMemory } from './service.ts'
 import { check, field, isLive, type Dispatch, type Ledger, type Task, type Worktree } from './bond-ledger.ts'
 import type { Args } from './bond-schedule.ts'
+import { replyStyle } from './bond-voice.ts'
 import { redact } from './redact.ts'
 import { inspectWorktree, prepareIntegration, reviewWorktree } from './bond-review.ts'
 import { prepareSnapshot } from './bond-snapshot.ts'
@@ -509,9 +510,12 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     }
   }
 
-  function objective(brief: string, isolated: boolean) {
+  function objectivePrefix(isolated: boolean) {
     return 'Delegated by Bond. Verify the result. Give a concise final answer in the user’s language with changes, checks and blockers.\n' +
-      (isolated ? 'DSH already placed you in a dedicated Git worktree. Stay on this branch and in this checkout. Leave any requested edits as a local commit for review unless the user asked otherwise. Never push, change the source checkout, or merge back. If a commit is blocked, report it and keep the edits here.\n' : '') + brief
+      (isolated ? 'DSH already placed you in a dedicated Git worktree. Stay on this branch and in this checkout. Leave any requested edits as a local commit for review unless the user asked otherwise. Never push, change the source checkout, or merge back. If a commit is blocked, report it and keep the edits here.\n' : '')
+  }
+  function objective(brief: string, isolated: boolean) {
+    return objectivePrefix(isolated) + replyStyle + '\n' + brief
   }
   const teamRule = 'Use the DSH Team board. Create independent tasks with team_task_create, coordinate subagents ' +
     'with distinct owners and write scopes, and record verified outcomes with team_task_update. ' +
@@ -593,7 +597,9 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       text = messageText(message.data)
     }
     if (typeof text !== 'string') return
-    const prefix = [objective('', !!tree), 'Delegated by Bond. Verify current state and report evidence, changes and blockers.\n']
+    // Older assignments have the same worktree and team instructions but no reply style.
+    const prefix = [objective('', !!tree), objectivePrefix(!!tree),
+      'Delegated by Bond. Verify current state and report evidence, changes and blockers.\n']
       .find(value => text.startsWith(value))
     const header = prefix && text.startsWith(prefix + teamRule) ? prefix + teamRule : prefix
     const suffix = tree && branchRule(tree)

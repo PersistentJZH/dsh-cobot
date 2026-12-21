@@ -52,6 +52,23 @@ const mention = {
   prefix: copy('请阅读 ', 'Read '),
   content: copy('预览命令为 npm run preview。', 'The preview command is npm run preview.'),
 }
+const prose = {
+  question: copy('上次说的表格导出问题解决了吗？', 'How did the spreadsheet export fix turn out?'),
+  answer: copy(
+    '你上次提到的空白行问题已经修好了。我对照了[修复记录](https://github.com/example/export/pull/42)和[复测结果](https://docs.example.org/export)，**带公式的单元格还没测**。\n\n如果今天要把表格发给客户，我会先试一下[对账样表](https://files.example.net/sample)里的 `金额` 列，确认导出的公式和计算结果都还在。',
+    'The blank rows you flagged now survive export. I checked the [fix](https://github.com/example/export/pull/42) and the [test results](https://docs.example.org/export). **Formula cells are still untested.**\n\nBefore sharing the file, I’d export the `Amount` column in the [sample sheet](https://files.example.net/sample) and check both the formulas and their values.'
+  ),
+}
+const briefingBody = copy(
+  '你关注的 #1434 已经可以评审了，#1320 也有更新。\n\n#391 的检查还没通过。上次提到的 #1421 已合并。',
+  'The revised RFC-21 is ready for review. DOC-58 covers the migration.\n\nPLAN-46 still needs an owner. PLAN-35 is complete.'
+)
+const briefingLinks = copy(
+  [1434, 1320, 391].map(id => ['#' + id, 'https://github.com/openkruise/agents/pull/' + id]),
+  [['RFC-21', 'https://docs.example.org/rfc/21'], ['DOC-58', 'https://wiki.example.net/docs/58'],
+    ['PLAN-46', 'https://projects.example.org/plan/46']]
+)
+const briefing = briefingBody + '\n\n' + briefingLinks.map(([label, url]) => label + copy('：', ': ') + url).join('\n')
 const app = process.env.DSH_APP || '/Applications/DeepSeek Harness.app'
 const chrome = process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const resources = join(app, 'Contents/Resources')
@@ -232,6 +249,23 @@ async function expandReceipt(container, count, name, reopened = false) {
   return explicit
 }
 
+async function verifyChatProgress(message, tool, name) {
+  const progress = message.locator('.mb-progress')
+  const toggle = progress.locator('button[data-memory="chat-progress"]')
+  const calls = progress.locator('.mb-progress-list li[data-tool="' + tool + '"]')
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false', 'Tool details start collapsed')
+  await expand(toggle)
+  await calls.first().waitFor()
+  if (tool === 'bond_task') {
+    await calls.getByText(t('chatProgress.task.start'), { exact: true }).first().waitFor()
+    await calls.getByText(t('chatProgress.task.delegate'), { exact: true }).first().waitFor()
+  }
+  assert.doesNotMatch(await progress.innerText(), /SUMMARY\.md|taskId/, 'Tool arguments stay private')
+  await screenshot(message, name)
+  await expand(toggle, false)
+  await calls.first().waitFor({ state: 'hidden' })
+}
+
 async function answerTail(text) {
   const answer = page.locator('[data-chat-turn]').filter({ has: page.getByText(text, { exact: true }) }).first()
   const turn = await answer.getAttribute('data-chat-turn')
@@ -408,7 +442,8 @@ async function verifyLibrary(moduleRoot, profile, { sessionId, workspaceId, arch
     activity.record(() => ({ kind: 'extract', scope: project, started: Date.now() - 60000,
       sources: [latest.source], turns: 3, summaries: 1 }))
     activity.record(() => ({ kind: 'organize', scope: project, started: Date.now() - 1000,
-      sources: [latest.source], summaries: 1, notes: 1, changed: true }))
+      sources: [latest.source], summaries: 1, notes: 1, changed: true, status: 'partial',
+      code: 'model_not_configured', paused: true, route: { provider: 'example-provider', model: 'example-small' } }))
     // Exercise real server pagination without changing the example conversation or search results.
     const archived = copy('归档文档', 'Archived document')
     for (let i = 1; i <= 31; i++) {
@@ -536,6 +571,13 @@ async function verifyLibrary(moduleRoot, profile, { sessionId, workspaceId, arch
     assert.equal(marks.length, 2)
     assert.equal(marks[0], marks[1], 'All memory activities share the system icon')
     await screenshot(hub(), 'activity-memory')
+    await journal.and(page.locator('[data-kind=organize]')).click()
+    const failedActivity = control('activity-detail')
+    await failedActivity.getByText(t('memoryFailure.model_not_configured')).first().waitFor()
+    await failedActivity.getByText(t('journal.paused')).waitFor()
+    await failedActivity.getByText('example-provider / example-small').waitFor()
+    await screenshot(hub(), 'activity-failure')
+    await click('activity-close')
     for (const enabled of [false, true]) {
       await click('activity-enabled')
       await until(() => state.get('activityEnabled', true) === enabled, 'recording switch')
@@ -1211,6 +1253,8 @@ async function verifySettings(workspaceId, archiveWorkspaceId) {
     await hubControl('pet-nickname').fill(nickname)
     await hubControl('pet-style').selectOption('gentle')
     await change(t('pet.follow'), true)
+    assert.equal(await toggle(t('pet.previews')).isChecked(), true)
+    await change(t('pet.previews'), false)
     await change(t('pet.clickThrough'), true)
     const size = hubControl('pet-size')
     const previousSize = await size.inputValue()
@@ -1232,6 +1276,7 @@ async function verifySettings(workspaceId, archiveWorkspaceId) {
     assert.equal(await hubControl('pet-nickname').inputValue(), nickname)
     assert.equal(await hubControl('pet-style').inputValue(), 'gentle')
     assert.equal(await toggle(t('pet.follow')).isChecked(), true)
+    assert.equal(await toggle(t('pet.previews')).isChecked(), false)
     await hubControl('pet-nickname').fill('   ')
     await save('pet-save')
     await launcher().getByText(t('bondTitle'), { exact: true }).waitFor()
@@ -1477,6 +1522,9 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
   await send('Check status')
   await stop.waitFor()
   await chat.locator('.mb-typing').waitFor()
+  const elapsed = chat.locator('.mb-typing [aria-live="off"]')
+  const before = await elapsed.innerText()
+  await until(async () => await elapsed.innerText() !== before, 'the live reply timer', 4000)
   await chat.locator('header [data-mood=thinking]').waitFor()
   await send('Only check docs')
   writeFileSync(release.steer, '')
@@ -1529,11 +1577,12 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
   await stop.waitFor({ state: 'hidden' })
   await streaming.waitFor({ state: 'detached' })
   await send('Check my preferences')
-  await chat.getByText('Checked personal preferences.', { exact: true }).waitFor()
+  await replies.getByText('Checked personal preferences.', { exact: true }).waitFor()
   assert.doesNotMatch(await chat.innerText(), /should never finish|This check must/)
   // DSH may keep the interrupted prefix as one final message in the session.
   assert.ok(await replies.filter({ hasText: 'Interrupted reply' }).count() <= 1)
-  const checkedPreferences = chat.locator('.mb-message').filter({ hasText: 'Checked personal preferences.' })
+  const checkedPreferences = replies.filter({ hasText: 'Checked personal preferences.' })
+  await verifyChatProgress(checkedPreferences, 'memory_read', 'chat-progress')
   const sources = await expandReceipt(checkedPreferences, 1, 'receipt-bond')
   await sources.first().click()
   await library.getByText(personalTitle).first().waitFor()
@@ -1749,6 +1798,14 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
   await thread.evaluate(node => { node.scrollTop = 0 })
   await thread.getByText('Check status', { exact: true }).waitFor()
   assert.equal(await history.count(), 65, 'Scrolling back to the first turn does not duplicate messages')
+  const savedBriefing = replies.filter({ hasText: copy('#1421', 'PLAN-35') })
+  await savedBriefing.scrollIntoViewIfNeeded()
+  const anchors = savedBriefing.locator('a[href]')
+  assert.deepEqual(await anchors.evaluateAll(links => links.map(a => [a.innerText.trim(), a.getAttribute('href')])),
+    briefingLinks, 'Only labels with an explicit source become links')
+  assert.equal((await savedBriefing.innerText()).replace(/\s+/gu, ''), briefingBody.replace(/\s+/gu, ''),
+    'The original prose remains visible without a second list of URLs')
+  await screenshot(savedBriefing, 'chat-source-links')
   await thread.evaluate(node => { node.scrollTop = 0 })
   const latest = chat.locator('[data-memory="chat-latest"]')
   await latest.waitFor()
@@ -1764,6 +1821,7 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
     const cards = chat.locator('.mb-worktrees')
     const card = cards.first()
     await card.locator('[data-memory="tree-stop"]').nth(1).waitFor()
+    await verifyChatProgress(chat.locator('.mb-message[aria-busy=true]'), 'bond_task', 'chat-progress-live')
     assert.ok(await waiting.evaluate(node => node.isConnected), 'Tool calls preserve the same waiting row')
     assert.equal(await cards.count(), 1)
     assert.equal(new Set(await card.locator('.mb-project .mb-branch code:first-of-type').allTextContents()).size, 2)
@@ -1834,6 +1892,33 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
     }
     assert.match(git(repo, 'ls-files', '*.txt'), /^[01]\.txt$/)
   }
+  // Check the actual host renderer, including both site-specific and generic
+  // glyphs. A block-level icon used to split every inline link onto new lines.
+  await send(prose.question)
+  await stop.waitFor({ state: 'hidden' })
+  const reply = replies.filter({ has: page.locator('a[href="https://files.example.net/sample"]') })
+  await reply.locator('code').waitFor()
+  for (const width of mode === 'web' ? [470, 1360] : [null]) {
+    if (width) await page.setViewportSize({ width, height: 800 })
+    await reply.scrollIntoViewIfNeeded()
+    const layout = await reply.evaluate(node => {
+      const body = node.querySelector('[data-markdown-variant]')
+      const [first, second] = body.querySelectorAll('p')
+      const links = [...body.querySelectorAll('a[href]')]
+      return {
+        glyphs: links.map(link => getComputedStyle(link.querySelector('svg')).display),
+        distinct: links.every(link => getComputedStyle(link).color !== getComputedStyle(first).color),
+        gap: second.getBoundingClientRect().top - first.getBoundingClientRect().bottom,
+        overflow: body.scrollWidth - body.clientWidth,
+        codeLines: body.querySelector('code').getClientRects().length,
+        emphasis: !!body.querySelector('strong'),
+      }
+    })
+    assert.deepEqual(layout.glyphs, ['inline-block', 'inline-block', 'inline-block'])
+    assert.equal(layout.codeLines, 1, 'Keep a short inline field name together')
+    assert.ok(layout.distinct && layout.emphasis && layout.gap >= 8 && layout.overflow <= 1, JSON.stringify(layout))
+    await screenshot(reply, width === 470 ? 'chat-prose-narrow' : 'chat-prose')
+  }
 }
 try {
   mkdirSync(dshHome, { recursive: true })
@@ -1851,7 +1936,7 @@ try {
   const fixture = join(temp, 'fixture.cjs')
   copyFileSync(join(root, 'scripts/ui-verification/fixture.cjs'), fixture)
   writeFileSync(spec, JSON.stringify({
-    repo, archive, conversation, delegation, mention, runtime, marker, lookup, correct, release, trigger, heartbeatStarted, checked, cancelled,
+    repo, archive, conversation, delegation, mention, prose, briefing, runtime, marker, lookup, correct, release, trigger, heartbeatStarted, checked, cancelled,
   }))
   const overlay = [
     { id: 'agent-default-model', config: { provider: 'ui-offline', model: 'fixture' } },

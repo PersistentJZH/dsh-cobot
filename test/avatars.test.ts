@@ -6,6 +6,7 @@ import { test, type TestContext } from 'node:test'
 import { MAX_ZIP, zipAvatar } from '../skills/bond-avatar-creator/scripts/pack.mjs'
 import { avatars } from '../src/avatars.ts'
 import type { Host } from '../src/host.ts'
+import { changePetOptions, petOptions } from '../src/pet-options.ts'
 import type { ProjectMemory } from '../src/service.ts'
 import { State } from '../src/state.ts'
 import { uiDispatcher } from '../src/ui.ts'
@@ -63,6 +64,17 @@ test('Avatar preferences persist per profile and the retired logo resolves to In
   assert.throws(() => call('select', { id: 'logo' }), /avatar_unavailable/)
   assert.deepEqual(avatars(state, bundled)({ op: 'current' }, true), { selected: 'inkdot', motion: false, revision })
   assert.equal(existsSync(local), false, 'Listing or selecting never creates an avatar directory')
+})
+
+test('Bubble previews upgrade independently of mute and keep an opt-out across other changes', t => {
+  const { state } = fixture(t)
+  state.set('petOptions', { quiet: true })
+  assert.equal(petOptions(state).previews, true)
+  changePetOptions(state, { previews: false })
+  assert.equal(petOptions(state).quiet, true)
+  changePetOptions(state, { quiet: false })
+  assert.throws(() => changePetOptions(state, { previews: 'true' }), /invalid_input/)
+  assert.equal(petOptions(state).previews, false)
 })
 
 test('Only bundled avatars can use hardlinks to the package store', t => {

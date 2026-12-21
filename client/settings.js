@@ -2,18 +2,47 @@ export function createHub(ui) {
   const { React, h, t, date, Problem, useView, useAction, openBond, avatars } = ui
   const { useState } = React
 
+  // The journal and live job status share the same vocabulary. Do not echo
+  // unknown provider errors or infer the route from today's model selection.
+  const advice = {
+    model_not_configured: 'setup', model_auth: 'auth', model_forbidden: 'access', model_quota: 'quota',
+    model_unavailable: 'model', model_changed: 'model', model_rejected: 'model', model_error: 'model',
+    model_input_limit: 'input', model_output_limit: 'output', model_rate_limit: 'rate',
+    model_network: 'connection', model_timeout: 'connection', model_server: 'connection',
+    incomplete_response: 'response', invalid_json: 'response', invalid_response: 'response',
+    invalid_summary: 'response', invalid_adoption: 'response', invalid_erasure: 'response',
+    model_cancelled: null, access_changed: null, history_unavailable: null, offline: null,
+    summary_too_long: null, organizer_budget: null, tool_input_limit: null,
+  }
+  function memoryIssue({ code, route }) {
+    const known = Object.hasOwn(advice, code)
+    const label = code === 'provider_unavailable' ? 'providerMissing' :
+      code === 'request_unavailable' ? 'requestMissing' :
+      ['request_incomplete', 'request_unverified'].includes(code) ? 'requestUnverified' :
+      'memoryFailure.' + (known ? code : 'unknown')
+    return {
+      reason: t(label),
+      action: known && advice[code] && t('memoryAdvice.' + advice[code]),
+      model: route?.provider && route.model ? route.provider + ' / ' + route.model : '',
+    }
+  }
+
   function Status({ data, disabled, retry, showSkipped = true }) {
     return h('div', { className: 'mb-status' },
       data.pending && h('small', {role:'status'}, t('cleaning')),
       showSkipped && data.skipped.length > 0 && h('details', null, h('summary', null, t('skippedTitle')),
         h('small', {className:'mb-path'}, t('invalidFiles', {files:data.skipped.join(', ')}))),
-      data.errors.length > 0 && h('div', {className:'mb-line'},
-        h('span', {role:'status'}, data.errors.slice(0,3).map((item,index) => h('small',{key:index},
-          t('job.'+item.kind), ' · ', item.code==='provider_unavailable'?t('providerMissing'):
-            item.code==='request_unavailable'?t('requestMissing'):
-            ['request_incomplete', 'request_unverified'].includes(item.code)?t('requestUnverified'):item.code, ' · ',
-          item.retry ? t('retryAt',{date:date(item.retry)}) : t('pausedAfter',{count:item.failures})))),
-        h('button',{type:'button',disabled,onClick:retry},t('retry'))))
+      data.errors.length > 0 && h('div', { className: 'mb-line' },
+        h('div', { role: 'status', className: 'mb-job-errors' }, data.errors.slice(0, 3).map((item, index) => {
+          const issue = memoryIssue(item)
+          const next = item.paused ? t('memoryPaused') : item.retry
+            ? t('retryAt', { date: date(item.retry) }) : t('pausedAfter', { count: item.failures })
+          return h('div', { key: index },
+            h('strong', null, t('job.' + item.kind), ' · ', issue.reason),
+            h('small', null, [issue.model, next].filter(Boolean).join(' · ')),
+            issue.action && h('small', null, issue.action))
+        })),
+        h('button', { type: 'button', disabled, onClick: retry }, t('retry'))))
   }
 
   const icons = {
@@ -149,6 +178,7 @@ export function createHub(ui) {
           onChange: e => { select(e.target.value); grant(false) } },
           h('option', { value: '' }, t('chatDefault')),
           list.map(m => h('option', { key: route(m), value: route(m) }, m.provider + ' / ' + (m.name || m.model))))),
+      !allow && h('small', null, t(model ? 'memorySameProvider' : 'memoryFollowChat')),
       !!model && h(Toggle, { name: 'cross', hint: t('crossHint'), checked: allow, onChange: grant, disabled }),
       changed && h('button', { type: 'button', className: 'mb-solid', 'data-memory': 'save-memory', disabled,
         onClick() {
@@ -382,6 +412,6 @@ export function createHub(ui) {
             h(Notice, { navigate }, t('enableForAppearance')))))
   }
 
-  const Library = ui.createLibrary({ ...ui, Status, Preferences })
+  const Library = ui.createLibrary({ ...ui, Status, Preferences, memoryIssue })
   return Library
 }

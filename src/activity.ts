@@ -2,14 +2,16 @@ import { readFileSync } from 'node:fs'
 import type { Report } from './bond-reports.ts'
 import { digest } from './domain.ts'
 import { overlaps, type Range, type Source } from './files.ts'
+import { failureInfo, type FailureInfo } from './jobs.ts'
 import { redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
 
 type Outcome = 'complete' | 'partial' | 'failed'
 type Evidence = Pick<Source, 'sessionId' | 'start' | 'end' | 'taskId' | 'bond' | 'project' | 'time'>
-type Maintenance = {
+type Maintenance = FailureInfo & {
   kind: 'extract' | 'organize' | 'clean'
   scope: string
+  issues?: FailureInfo[]
   sources?: Evidence[]
   turns?: number
   summaries?: number
@@ -17,7 +19,6 @@ type Maintenance = {
   candidates?: number
   adopted?: number
   changed?: boolean
-  retry?: number
 }
 export type ActivityRead = {
   app: 'feishu' | 'github'
@@ -82,6 +83,10 @@ function matches(item: NonNullable<ReturnType<ReturnType<typeof visibility>>>['i
     parts.push(name('kind.' + item.kind), name(String(item.status)))
     if (item.source === 'memory') {
       const scope = ui[item.personal ? 'personalMemory' : 'projectMemory']
+      for (const issue of item.issues ?? [item]) {
+        if (issue.code) parts.push(issue.code, ui['memoryFailure.' + issue.code])
+        parts.push(issue.route?.provider, issue.route?.model)
+      }
       parts.push(name('memory'), scope, name('action.' + item.kind)?.replace('{scope}', () => item.project || scope))
       if (item.kind === 'extract') parts.push('会话摘要', 'Chat summaries')
       if (item.kind === 'organize') parts.push('总摘要', 'Summary')
@@ -121,14 +126,21 @@ function readsOf(reads?: ActivityRead[]) {
       ({ app, operation, at, status, from, to, ...(empty === true && { empty }) }))
 }
 
+function diagnostics(event: Maintenance) {
+  const issues = event.kind === 'organize' && Array.isArray(event.issues) && event.issues.length > 1
+    ? event.issues.map(failureInfo) : undefined
+  return { ...failureInfo(event), ...(issues && { issues }) }
+}
+
 function metadata(event: Activity) {
   const { kind, status = 'complete' } = event
   if ('scope' in event) {
-    const { scope, turns, summaries, notes, candidates, adopted, changed, retry } = event
-    if (kind === 'clean') return { kind, scope, status, retry }
+    const { scope, turns, summaries, notes, candidates, adopted, changed } = event
+    const failure = status === 'complete' ? {} : diagnostics(event)
+    if (kind === 'clean') return { kind, scope, status, ...failure }
     const sources = event.sources?.map(({ sessionId, start, end, project, taskId, bond, time }) =>
       ({ sessionId, start, end, project, taskId, bond, time: kind === 'extract' ? time : undefined }))
-    return { kind, scope, status, sources, turns, summaries, notes, candidates, adopted, changed, retry }
+    return { kind, scope, status, sources, turns, summaries, notes, candidates, adopted, changed, ...failure }
   }
   const { session, start, end, task, notice, report } = event
   return { kind, status, session, start, end, task, notice, report,
@@ -183,7 +195,7 @@ function visibility(memory: ProjectMemory) {
     const event: Activity = JSON.parse(row.data)
     const base = { id: row.id, started: row.started, ended: row.ended, kind: event.kind, status: event.status }
     if ('scope' in event) {
-      const { scope, turns, summaries, notes, candidates, adopted, changed, retry } = event
+      const { scope, turns, summaries, notes, candidates, adopted, changed } = event
       const personal = scope === 'global'
       const workspace = workspaceFor(scope)
       if (!personal && !workspace) return
@@ -193,7 +205,7 @@ function visibility(memory: ProjectMemory) {
       }
       const library = event.kind === 'organize' || (event.kind === 'extract' && !!summaries)
       const item = { ...base, source: 'memory' as const, personal, project: redact(workspace?.title ?? '').slice(0, 120),
-        turns, summaries, notes, candidates, adopted, changed, retry, library: library && event.status !== 'failed' }
+        turns, summaries, notes, candidates, adopted, changed, ...diagnostics(event), library: library && event.status !== 'failed' }
       return { item, workspace, event }
     }
     const { session, start, end, notice, report, task } = event
