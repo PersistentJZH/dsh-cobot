@@ -60,9 +60,9 @@ export function createComposer({ React, h, t, icon, call, useView, createMention
       !list.length && h('small', { role: 'status' }, t(error || data ? 'noModels' : 'loading')))
   }
 
-  return function Composer({ name, field, draft, write, disabled, readOnly, grants, running, model, onModel, onSend, onStop }) {
+  return function Composer({ name, field, draft, write, disabled, readOnly, grants, running, model, onModel, onSend, onStop, task, missing, removeTask }) {
     const picker = usePicker(field, draft, write, readOnly, grants)
-    const empty = !draft.text.trim() && !draft.files.length
+    const empty = missing || (!draft.text.trim() && !draft.files.length)
     const label = t('write', { name })
     const modelName = model?.model || t('hostDefault')
     const modelLabel = [t('bondModel'), model?.isDefault && t('hostDefault'), model?.provider, model?.model]
@@ -95,7 +95,11 @@ export function createComposer({ React, h, t, icon, call, useView, createMention
 
     return h('form', { className: 'mb-composer', onSubmit: send },
       picker.popup,
-      !!draft.files.length && h('div', { className: 'mb-references' }, draft.files.map(chip)),
+      (!!task || !!draft.files.length) && h('div', { className: 'mb-references' },
+        task && h('button', { type: 'button', disabled, 'data-memory': 'task-reference',
+          title: task, 'aria-label': t('center.remove', { title: task }), onClick: removeTask },
+          icon('activity', 14), h('span', null, task), icon('remove', 13)),
+        draft.files.map(chip)),
       h('textarea', { ref: field, value: draft.text, readOnly, rows: 1, ...picker.input,
         'aria-label': label, placeholder: running ? t('steer', { name }) : label,
         onKeyDown: event => {

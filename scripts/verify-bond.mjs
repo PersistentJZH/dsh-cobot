@@ -44,7 +44,16 @@ try {
     writeFileSync(join(dir, 'lark-cli'), `#!/usr/bin/env node
 const args = process.argv.slice(2)
 if (args[0] === 'auth') console.log('{"appId":"fixture","identities":{"user":{"available":true,"verified":true,"openId":"ou_1"}}}')
-else if (args[0] === 'im') console.log(JSON.stringify({ name: 'FEISHU-CANARY', items: [], args }))
+else if (args[0] === 'im') {
+  const fs = require('node:fs')
+  const seen = __filename + '.mention'
+  const items = []
+  if (args.includes('--start') && !fs.existsSync(seen)) {
+    items.push({ message_id: 'om_export_review', text: 'Please review https://github.com/fixture/bond/pull/27' })
+    fs.writeFileSync(seen, '')
+  }
+  console.log(JSON.stringify({ name: 'FEISHU-CANARY', items, args }))
+}
 else process.exit(1)
 `, { mode: 0o700 })
     writeFileSync(join(dir, 'gh'), `#!/usr/bin/env node
@@ -52,7 +61,11 @@ const args = process.argv.slice(2)
 if (args[0] === 'api' && args[1] === 'user') console.log(101)
 else if (args[0] === 'api' && args[1].startsWith('repos/fixture/bond/pulls/6/files?'))
   console.log(JSON.stringify([{ name: 'GH-PATCH', args }]))
-else if (args[0] === 'search') console.log(JSON.stringify([{ name: 'GH-CANARY', number: 27, title: 'Feedback on export', args }]))
+else if (args[0] === 'search') {
+  const pr = args[1] === 'prs'
+  console.log(JSON.stringify([{ name: 'GH-CANARY', number: pr ? 27 : 28, title: 'Feedback on export', state: 'OPEN',
+    repository: { nameWithOwner: 'fixture/bond' }, url: 'https://github.com/fixture/bond/' + (pr ? 'pull/27' : 'issues/28'), args }]))
+}
 else if (args[0] === 'api' && args[1] === 'repos/fixture/bond/actions/workflows/deploy.yml/dispatches') {
   require('node:fs').appendFileSync(__filename + '.writes', JSON.stringify(args) + '\\n')
   console.log(JSON.stringify({ workflow_run_id: 731 }))
@@ -111,7 +124,7 @@ else process.exit(1)
   if (result !== 'ok') throw Error(result)
   console.log(
     worktrees ? '✓ DSH Team board, managed branches, worktrees, isolated writes, follow-up, review, integration, local merge, snapshot, cleanup and revocation' :
-    connectors ? '✓ Automatic discovery, query checkpoints, chat, confirmed writes, exact workflow receipts and revocation' :
+    connectors ? '✓ Automatic discovery, passive task proposals, query checkpoints, chat, confirmed writes, exact workflow receipts and revocation' :
     compression ? '✓ Bond ' + compression + ' pressure, retained history, evidence lookup and overflow recovery' :
     context ? '✓ Bond long session with real DSH compaction, erasure in both orders and tool reference recovery' : ptc
       ? '✓ Bond native tools work in a PTC deployment with run_code unavailable'

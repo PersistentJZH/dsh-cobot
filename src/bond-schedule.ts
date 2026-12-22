@@ -1,3 +1,4 @@
+import type { Finding } from './bond-items.ts'
 import { randomUUID } from 'node:crypto'
 import { check, field, type Dispatch, type Ledger } from './bond-ledger.ts'
 import { contextKind, human } from './conversation-search.ts'
@@ -35,7 +36,7 @@ type Binding = {
 type Bindings = Record<string, Binding>
 export type ScheduleNotice = 'reminder' | 'briefing'
 type Publish = (text: string, keys: string[], scopes: string[], report?: Report, notice?: ScheduleNotice,
-  current?: () => boolean | Promise<boolean>, preview?: string) => Promise<void>
+  current?: () => boolean | Promise<boolean>, preview?: string, items?: Finding[]) => Promise<void>
 export type Args = Record<string, unknown>
 const previousPrompts = new Set([
   '[Bond heartbeat] Check active tasks and the plan. Stay silent unless something useful changed.',
@@ -110,7 +111,7 @@ function readOnly(name?: string, args?: string) {
       'web_search', 'web_fetch', 'bond_notify'].includes(name ?? '')
   try {
     const { action } = JSON.parse(args ?? '')
-    return action === 'list' || (name === 'bond_task' && action === 'status')
+    return action === 'list' || (name === 'bond_task' && (action === 'status' || action === 'results'))
   } catch { return false }
 }
 
@@ -384,6 +385,21 @@ export class BondSchedules {
 
   wasBriefing(event: HostEvent) {
     return !!this.receipt(event)?.briefings?.length
+  }
+
+  // A delivered notice answers just one check. A mixed batch, a steer or
+  // an unrecognized input may still need the model after publication.
+  singleBriefing(turn: readonly HostEvent[]) {
+    let found = false
+    for (const event of turn) {
+      if (event.type !== 'user/message') continue
+      if (event.data.source?.principal !== undefined) return false
+      if (backgroundInputs.has(event.data.source?.kind ?? '')) continue
+      const receipt = this.receipt(event)
+      if (found || receipt?.ids.length !== 1 || receipt.briefings?.length !== 1) return false
+      found = true
+    }
+    return found
   }
 
   // Tool guards run synchronously after admission. Keep the fact of a
@@ -709,7 +725,7 @@ export class BondSchedules {
     return true
   }
 
-  notify(agent: Agent, args: Args, scopes: string[], key?: string, report?: Report) {
+  notify(agent: Agent, args: Args, scopes: string[], key?: string, report?: Report, items?: Finding[]) {
     return this.serialize(async () => {
       const text = redact(field(args.text, 8000))
       check(this.open() && scopes.every(this.allowed))
@@ -760,7 +776,7 @@ export class BondSchedules {
       if (messages.length) scopes = [...new Set([...scopes, ...this.prior(messages.at(-1)!.seq)])]
       check(this.open() && scopes.every(this.allowed))
       const notice = briefing || key?.startsWith('follow-up/') ? 'briefing' : undefined
-      await this.publish(text, [key ?? randomUUID()], scopes, report, notice, current, petPreviewText(args.preview))
+      await this.publish(text, [key ?? randomUUID()], scopes, report, notice, current, petPreviewText(args.preview), items)
       return { published: true }
     })
   }

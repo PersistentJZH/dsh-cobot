@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { HostEvent, Session } from './host.ts'
 import type { State } from './state.ts'
 
 // Connector origins share the existing provenance checks. They can never
@@ -14,6 +15,7 @@ export function field(value: unknown, max = 256) {
   return value.trim()
 }
 
+export type Stage = 'proposed' | 'following' | 'approved' | 'ignored' | 'resolved'
 export type Task = {
   id: string
   source: 'user' | 'bond'
@@ -22,6 +24,13 @@ export type Task = {
   created: number
   status: 'active' | 'cancelled' | 'ended'
 }
+type TaskOrigin = {
+  session: string
+  created: number
+  owner?: { seq: number; id?: string }
+  receipts: number[]
+}
+type StopPoint = { session?: string; created?: number; seq: number }
 export type Dispatch = {
   sessionId: string
   taskId: string
@@ -40,6 +49,9 @@ export type Worktree = {
   baseBranch?: string
   decision?: 'merged' | 'discarded'
   cleaned?: boolean
+  managed?: { created: number; identity: string }
+  mergedHead?: string
+  branchRemoved?: boolean
   snapshot?: boolean
   dependsOn?: string[]
   parentHead?: string
@@ -65,6 +77,7 @@ type Reservation = {
   messageId?: string
   receipt?: Receipt
 }
+const retention = 7 * 86400_000
 const creationLease = 60_000
 const terminal = ['stopped', 'complete', 'failed', 'unsent']
 const liveDispatch = `status NOT IN ('${terminal.join("','")}')`
@@ -88,6 +101,22 @@ export class Ledger {
         id TEXT PRIMARY KEY, source TEXT NOT NULL, seq INTEGER NOT NULL, request TEXT NOT NULL UNIQUE,
         remaining INTEGER NOT NULL CHECK (remaining>=0), created INTEGER NOT NULL, status TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS bond_retention (
+        taskId TEXT PRIMARY KEY REFERENCES bond_tasks(id) ON DELETE CASCADE,
+        due INTEGER, archived INTEGER, retained INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS bond_due ON bond_retention(due) WHERE due IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS bond_archive ON bond_retention(archived DESC) WHERE archived IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS bond_items (
+        taskId TEXT PRIMARY KEY REFERENCES bond_tasks(id) ON DELETE CASCADE, stage TEXT NOT NULL,
+        snoozeUntil INTEGER, updated INTEGER NOT NULL, closed INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS bond_item_sources (
+        source TEXT PRIMARY KEY, taskId TEXT NOT NULL REFERENCES bond_items(taskId) ON DELETE CASCADE,
+        seq INTEGER NOT NULL, slot INTEGER NOT NULL, revision TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS bond_item_tasks ON bond_item_sources(taskId);
+      CREATE INDEX IF NOT EXISTS bond_item_wake ON bond_items(snoozeUntil) WHERE snoozeUntil IS NOT NULL;
       CREATE TABLE IF NOT EXISTS bond_dispatch (
         sessionId TEXT PRIMARY KEY, taskId TEXT NOT NULL REFERENCES bond_tasks(id),
         workspace TEXT NOT NULL, path TEXT NOT NULL, request TEXT NOT NULL, goalId TEXT, messageId TEXT,
@@ -178,8 +207,47 @@ export class Ledger {
     const query = live
       ? `SELECT * FROM bond_tasks WHERE id IN (SELECT taskId FROM bond_dispatch WHERE ${liveDispatch})
          ORDER BY created DESC`
-      : `SELECT * FROM bond_tasks ORDER BY status='active' DESC, created DESC`
+      : `SELECT * FROM bond_tasks WHERE NOT EXISTS
+         (SELECT 1 FROM bond_retention r WHERE r.taskId=bond_tasks.id AND archived IS NOT NULL)
+         ORDER BY id IN (SELECT taskId FROM bond_items WHERE stage IN ('proposed','following')) DESC,
+         status='active' DESC, created DESC`
     return this.db.prepare(query).iterate() as Iterable<Task>
+  }
+
+  archiveList() {
+    return this.db.prepare(`SELECT t.* FROM bond_retention r JOIN bond_tasks t ON t.id=r.taskId
+      WHERE archived IS NOT NULL ORDER BY archived DESC, t.id`).iterate() as Iterable<Task>
+  }
+
+  retention(id: string) {
+    return this.db.prepare('SELECT * FROM bond_retention WHERE taskId=?').get(id) as
+      { due: number | null; archived: number | null; retained: number } | undefined
+  }
+
+  nextCleanup() {
+    return this.db.prepare(`SELECT taskId FROM bond_retention r WHERE due<=? AND archived IS NULL AND
+      EXISTS (SELECT 1 FROM bond_dispatch d WHERE d.taskId=r.taskId) ORDER BY due LIMIT 1`)
+      .get(Date.now())?.taskId as string | undefined
+  }
+
+  deferCleanup(id: string) {
+    // An unsuccessful early manual attempt must not shorten the grace
+    // period or re-enable automatic cleanup after an explicit restore.
+    this.db.prepare('UPDATE bond_retention SET due=max(due,?), retained=1 WHERE taskId=? AND archived IS NULL')
+      .run(Date.now() + 86400_000, id)
+  }
+
+  archive(id: string, archive: boolean) {
+    // Restoring opts this task out of future automatic cleanup.
+    this.state.write(() => {
+      this.db.prepare('UPDATE bond_retention SET archived=?,due=NULL,retained=0 WHERE taskId=?')
+        .run(archive ? Date.now() : null, id)
+      this.state.set('bondArchiveRevision', this.state.get('bondArchiveRevision', 0) + 1)
+    })
+  }
+
+  stage(id: string) {
+    return this.db.prepare('SELECT stage FROM bond_items WHERE taskId=?').get(id)?.stage as Stage | undefined
   }
 
   task(id: string) {
@@ -188,11 +256,40 @@ export class Ledger {
     return task as Task
   }
 
-  start(source: Task['source'], seq: number, request: string, budget: number) {
-    this.db
-      .prepare(`INSERT OR IGNORE INTO bond_tasks VALUES(?,?,?,?,?,?,'active')`)
-      .run(randomUUID(), source, seq, request, budget, Date.now())
-    return this.db.prepare('SELECT * FROM bond_tasks WHERE request=?').get(request) as Task
+  start(source: Task['source'], seq: number, request: string, budget: number,
+    chat?: { session: Session; owner?: HostEvent }) {
+    return this.state.write(() => {
+      const id = randomUUID()
+      const inserted = this.db.prepare(`INSERT OR IGNORE INTO bond_tasks VALUES(?,?,?,?,?,?,'active')`)
+        .run(id, source, seq, request, budget, Date.now())
+      // An integration click and a background check also have a seq, but
+      // neither points to an owner message. Bind only actual user events.
+      if (chat && inserted.changes) {
+        this.db.prepare('INSERT INTO bond_retention(taskId) VALUES(?)').run(id)
+        const { session, owner } = chat
+        this.state.set('bondTaskOrigin:' + id, {
+          session: session.id, created: session.header.createdAt, receipts: [],
+          ...(owner && { owner: { seq: owner.seq, id: owner.data.id } }),
+        } satisfies TaskOrigin)
+      }
+      return this.db.prepare('SELECT * FROM bond_tasks WHERE request=?').get(request) as Task
+    })
+  }
+
+  taskOrigin(id: string, session: Session) {
+    const source = this.state.get<TaskOrigin | undefined>('bondTaskOrigin:' + id, undefined)
+    if (source?.session === session.id && source.created === session.header.createdAt) return source
+  }
+
+  // Index the actual flushed receipts, never a copy of their content. A
+  // later receipt may become the first visible one after access changes.
+  taskReceipt(id: string, session: Session, seq: number) {
+    this.state.write(() => {
+      const source = this.taskOrigin(id, session)
+      if (!source || source.receipts.includes(seq)) return
+      source.receipts.push(seq)
+      this.state.set('bondTaskOrigin:' + id, source)
+    })
   }
 
   find(sessionId: string) {
@@ -425,6 +522,7 @@ export class Ledger {
       WHERE sessionId=? AND ${ongoing} AND (status<>? OR ?)`
       ).run(status, Number(event), row.sessionId, status, Number(newRequest))
       if (changed.changes) {
+        this.state.set('bondTaskUpdated:' + row.taskId, Date.now())
         this.state.set(key, status === 'waiting' ? approval : undefined)
         this.db.prepare('UPDATE bond_handoffs SET revision=revision+1 WHERE sessionId=?').run(row.sessionId)
       }
@@ -460,8 +558,17 @@ export class Ledger {
   // Revision zero is the immediate receipt. Positive revisions describe
   // later state transitions. Never downgrade a concurrently delivered update.
   reported(row: Handoff, revision: number, resultSeq?: number) {
-    this.db.prepare('UPDATE bond_handoffs SET reported=?, resultSeq=? WHERE sessionId=? AND reported<?')
+    const updated = this.db.prepare('UPDATE bond_handoffs SET reported=?, resultSeq=? WHERE sessionId=? AND reported<?')
       .run(revision, resultSeq ?? null, row.sessionId, revision)
+    if (updated.changes && revision > 0) {
+      const complete = row.status === 'complete' && resultSeq !== undefined && resultSeq >= 0
+      this.db.prepare('UPDATE bond_retention SET due=?,retained=0 WHERE taskId=? AND archived IS NULL')
+        .run(complete ? Date.now() + retention : null, row.taskId)
+    }
+  }
+
+  acknowledgePause(row: Dispatch) {
+    this.db.prepare('UPDATE bond_handoffs SET reported=revision WHERE sessionId=? AND reported>=0').run(row.sessionId)
   }
 
   acknowledge(row: Dispatch) {
@@ -477,12 +584,27 @@ export class Ledger {
     this.state.set('bondApproval:' + row.sessionId, undefined)
   }
 
+  // Fence a manual stop against the owner's already-running turn, including
+  // after a restart. Work that was independently issued may finish.
+  recordStop(id: string, session?: Session) {
+    const through = session?.seq === undefined ? session?.snapshotEvents().at(-1)?.seq : session.seq - 1
+    this.state.set('bondStop:' + id, {
+      session: session?.id, created: session?.header.createdAt, seq: through ?? this.task(id).seq,
+    } satisfies StopPoint)
+  }
+
+  stopPoint(id: string) {
+    return this.state.get<StopPoint | undefined>('bondStop:' + id, undefined)
+  }
+
   closeTask(id: string, status: 'ended' | 'cancelled') {
     this.state.write(() => {
       if (this.task(id).status !== 'active') return
       const rows = this.projects(id)
       if (status === 'ended') check(!rows.some(isLive), 'still_running')
       this.db.prepare('UPDATE bond_tasks SET status=? WHERE id=?').run(status, id)
+      this.state.set('bondTaskUpdated:' + id, Date.now())
+      if (status === 'cancelled') this.db.prepare('UPDATE bond_retention SET due=NULL WHERE taskId=?').run(id)
       for (const row of rows) {
         if (isLive(row)) this.stop(row, false)
         else this.acknowledge(row)

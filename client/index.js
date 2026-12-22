@@ -1,6 +1,6 @@
 export function loadMemoryClient(dictionaries, styles, createHub, createChat, createLibrary, createReceipts, registerAssignments,
   createMentions, hasFileMention, createAvatars, createCatalog, createComposer, createTimeline, createUsage, createActivity,
-  createDashboard, parseReviewDiff, createSkills) {
+  createDashboard, parseReviewDiff, createSkills, createTaskCenter) {
   const section = 'dsh-memory-bond'
   window.__ModuleLoader__.load({
     id: section,
@@ -174,9 +174,9 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
     const openLibrary = target => openHub('manage', target)
     const openSkills = target => openHub('skills', target)
     const Receipt = createReceipts({ ...ui, call, openLibrary, openSkills, openBond })
-    registerAssignments({ ...ui, call, avatars })
+    const assignmentLookup = registerAssignments({ ...ui, call, avatars })
     const Chat = createChat({ ...ui, avatars, Receipt, openHub, call, createMentions, hasFileMention, createComposer, createTimeline,
-      parseReviewDiff })
+      parseReviewDiff, createTaskCenter })
 
     function PluginAction({ subject }) {
       if (subject.kind !== 'bundle' || subject.pkg.name !== section) return null
@@ -205,6 +205,11 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       const selected = usePanelInfo(info => info.activePanelId)
       const active = selected === panel
       const { data } = useView('bond', { op: 'status' }, 3000)
+      // Batch mounted rows only when an archive changes. Polling all rows
+      // with every status refresh would repeatedly read unrelated sessions.
+      useEffect(() => {
+        if (assignmentLookup) changes.dispatchEvent(new CustomEvent('refresh', { detail: assignmentLookup }))
+      }, [data?.archiveRevision, data?.enabled])
       const [seen, mark] = useState(0)
       const previous = React.useRef()
       const popup = React.useRef()

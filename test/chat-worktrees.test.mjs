@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { createChat } from '../client/chat.js'
+import { createTaskCenter } from '../client/task-center.js'
 import { parseReviewDiff } from '../client/review-diff.js'
 import { createTimeline } from '../client/timeline.js'
 
@@ -17,7 +18,10 @@ async function panel(t, reports, language = 'zh') {
     role: 'notification', kind: id === projects.length ? 'complete' : 'delegated', project, id, at: Date.now(), text: '',
   }))
   const ui = { visible: false, checks: [], actions: [], projects,
-    data: { enabled: true, messages, tasks: [{ projects }] } }
+    data: { enabled: true, messages, tasks: [{ projects, id: 'task', source: 'user', remaining: 4, status: 'active' }] } }
+  const prior = globalThis.document
+  globalThis.document = { activeElement: {} }
+  t.after(() => { globalThis.document = prior })
   const previous = globalThis.IntersectionObserver
   globalThis.IntersectionObserver = class {
     constructor(callback) { this.callback = callback }
@@ -42,12 +46,15 @@ async function panel(t, reports, language = 'zh') {
       useCallback: fn => fn,
       memo: fn => fn,
     },
-    createTimeline, parseReviewDiff, createComposer: () => () => '', date: () => '',
+    createTaskCenter, createTimeline, parseReviewDiff,
+    createComposer: () => props => { ui.composer = props; return '' }, date: at => at ? String(at) : '',
     avatars: { useAvatar: () => ({}), useMood: () => ({}), Avatar: () => '' },
     Markdown: ({ text }) => text, Problem: () => '',
     t: (key, args) => dict[key].replace(/\{(\w+)\}/g, (_, field) => args[field]),
-    useView(_, args, interval, merge) {
+    useView(method, args, interval, merge) {
       if (merge) ui.merge = merge
+      if (!method) return {}
+      if (args.op === 'taskHistory') return { data: ui.history(args) }
       return { data: args.op === 'view' ? ui.data : ui.review }
     },
     useAction: () => ({ busy: false, run: async (_, args) => { ui.actions.push(args); return true } }),
@@ -56,9 +63,15 @@ async function panel(t, reports, language = 'zh') {
       return { head: 'head-' + sessionId, ...reports[sessionId] }
     },
     h(type, props, ...children) {
+      // Keep drawer hooks independent of the number of chat messages.
+      if (type?.name === 'TaskCenter') index = 500
+      if (type?.name === 'Archive') index = 800
+      if (type?.name === 'Review') index = 1000
       if (type?.name === 'StreamingReply') ui.waiting = props.key
       if (typeof type === 'function') return type({ ...props, children })
-      if (props?.ref) props.ref.current = { closest() {}, showModal() {} }
+      if (props?.ref) props.ref.current = { closest() {}, showModal() {}, focus() {}, scrollIntoView() {},
+        querySelectorAll() { return [] } }
+      if (type === 'aside' && props?.role === 'dialog') ui.drawer = props
       const key = props?.['data-memory']
       if (key) (controls[key] ??= []).push(props)
       return children.flat(Infinity).filter(Boolean).join(' ')
@@ -70,13 +83,22 @@ async function panel(t, reports, language = 'zh') {
     controls = {}
     ui.waiting = undefined
     const text = Chat({})
+    // Closing the drawer unmounts its local selection and archive search.
+    if (!controls['chat-back']) for (let key = 500; key < Math.min(hooks.length, 1000); key++) delete hooks[key]
     for (const fn of effects) fn()
     await new Promise(resolve => setImmediate(resolve))
     return text
   }
+  ui.control = (key, index = 0) => controls[key]?.[index]
+  ui.menu = async (key = 'task-more', index = 0) => {
+    ui.control(key, index).onClick({ currentTarget: { focus() {} } })
+    return ui.render()
+  }
   ui.controls = key => controls['tree-' + key] || []
   ui.remount = async () => {
     hooks.length = 0
+    await ui.render()
+    ui.control('task-open').onClick()
     return ui.render()
   }
   ui.click = async key => {
@@ -87,6 +109,11 @@ async function panel(t, reports, language = 'zh') {
   }
   await ui.render()
   assert.deepEqual(ui.checks, [])
+  assert.equal(ui.controls('select').length, 0)
+  assert.equal(ui.controls('review').length, 0)
+  assert.equal(ui.controls('integrate').length, 0)
+  assert.equal(ui.control('activity-project'), undefined)
+  ui.control('task-open').onClick()
   ui.visible = true
   await ui.render()
   return ui
@@ -228,7 +255,7 @@ test('A steer can hide a summary without hiding the reviewed commit or splitting
   await ui.click('merge')
   assert.equal(ui.actions.length, 1)
   await ui.click('confirm')
-  assert.deepEqual(ui.actions[1], { op: 'merge', sessionId: 'csv', revision: 'reviewed' })
+  assert.deepEqual(ui.actions[1], { op: 'merge', sessionId: 'csv', revision: 'reviewed', viaChat: false })
 })
 
 test('Missing evidence never bypasses Git status or the reviewed merge verdict', async t => {
@@ -249,7 +276,7 @@ test('The integration result retains its test provenance and merges only after r
   await ui.click('merge')
   assert.deepEqual(ui.actions, [])
   await ui.click('confirm')
-  assert.deepEqual(ui.actions, [{ op: 'merge', sessionId: 'result', revision: 'exact' }])
+  assert.deepEqual(ui.actions, [{ op: 'merge', sessionId: 'result', revision: 'exact', viaChat: false }])
   const project = ui.projects[0]
   ui.projects[0] = { ...project, worktree: { ...project.worktree, decision: 'merged' } }
   assert.match(await ui.render(), /已合并到 feature/)
@@ -325,4 +352,384 @@ test('Fresh replies and receipts reveal only unseen text, without replaying hist
   globalThis.matchMedia = () => ({ matches: false })
   ui.data = ui.merge(base, page)
   assert.match(await ui.render(), /🎬 已经安排三个任务/)
+})
+
+test('The task center counts requests and keeps cancelled results reviewable in Finished only', async t => {
+  const ui = await panel(t, {
+    a: { state: 'changes' }, b: { state: 'changes' }, c: { state: 'changes' },
+    test: { status: 'ended', state: 'changes', tree: { integration: { outcome: 'unknown', count: 3 } } },
+    previous: { state: 'included' }, closed: { state: 'clean' },
+  })
+  const [a, b, c, integration, included, clean] = ui.projects
+  const task = (id, status, ...members) => ({ id, status, source: 'user', title: 'Task ' + id,
+    projects: members.map(member => ({ ...member, taskId: id })) })
+  ui.data.tasks = [
+    task('task', 'ended', a, b, c), task('test', 'cancelled', integration),
+    task('included', 'ended', included), task('clean', 'cancelled', clean),
+    task('run', 'active', { sessionId: 'run', status: 'running', title: 'Running' }),
+    task('blocked', 'active', { sessionId: 'permission', status: 'waiting', title: 'Approval' }),
+  ]
+  await ui.render()
+  assert.equal(ui.control('chat-activity')['aria-label'], '任务中心 · 2 项待处理')
+  ui.control('task-back').onClick()
+  const view = await ui.render()
+  assert.match(view, /当前任务 3.*已结束 3.*待我处理 2.*Task blocked.*等待输入.*Task task.*3 项变更待审阅.*进行中 1.*Task run/)
+  assert.doesNotMatch(view, /Task test|Task included|Task clean/)
+  assert.equal(ui.control('task-cancelled'), undefined)
+  ui.control('task-ended').onClick()
+  assert.match(await ui.render(), /Task test.*已取消.*Task included.*Task clean.*已取消/)
+  ui.control('task-toggle').onClick()
+  assert.match(await ui.render(), /Task test.*已有结果和改动会保留.*需复测.*查看变更/)
+  assert.ok(ui.control('tree-review'))
+  ui.data.tasks[0].projects.forEach(p => { p.worktree = { ...p.worktree, decision: 'merged' } })
+  ui.data.tasks[1].projects[0].worktree = { ...integration.worktree, decision: 'discarded' }
+  ui.data.tasks.pop()
+  await ui.render()
+  assert.equal(ui.control('chat-activity')['aria-label'], '任务中心 · 1 项进行中')
+  ui.data.tasks.pop()
+  await ui.render()
+  assert.equal(ui.control('chat-activity')['aria-label'], '任务中心')
+})
+
+test('Board and list share search, ordering, source filters and the task index', async t => {
+  const ui = await panel(t, { seed: { status: 'running' } })
+  ui.control('task-back').onClick()
+  const github = { app: 'github', label: 'Release issue' }
+  const feishu = { app: 'feishu', label: '需求评审记录' }
+  ui.data.tasks = [
+    { id: 'a', title: '旧消息', status: 'ended', stage: 'proposed', updated: 1, evidence: [github, feishu] },
+    { id: 'b', title: '新消息', status: 'ended', stage: 'proposed', updated: 2, evidence: [github] },
+    { id: 'c', title: '另一个来源', status: 'ended', stage: 'following', evidence: [feishu] },
+  ]
+  assert.match(await ui.render(), /新消息.*旧消息.*另一个来源/)
+  assert.equal(ui.control('task-board')['aria-pressed'], true)
+  assert.equal(ui.control('task-resize').role, 'separator')
+  ui.control('task-expand').onClick()
+  await ui.render()
+  assert.equal(ui.drawer['aria-modal'], true)
+  assert.equal(ui.control('task-resize'), undefined)
+  ui.control('task-expand').onClick()
+  ui.control('task-lane-following').onClick()
+  await ui.render()
+  assert.equal(ui.control('task-lane-following')['aria-pressed'], true)
+  ui.control('task-list').onClick()
+  await ui.menu('task-filter')
+  ui.control('task-filter-github').onClick()
+  const filtered = await ui.render()
+  assert.match(filtered, /新消息.*旧消息/)
+  assert.doesNotMatch(filtered, /另一个来源/)
+  await ui.menu('task-filter')
+  assert.equal(ui.control('task-filter-github')['aria-checked'], true)
+  ui.control('task-filter-oldest').onClick()
+  assert.match(await ui.render(), /旧消息.*新消息/)
+  ui.control('task-toggle').onClick()
+  assert.match(await ui.render(), /返回列表.*旧消息.*需求评审记录/)
+  assert.ok(ui.control('task-prev-item').disabled)
+  ui.control('task-next-item').onClick()
+  await ui.render()
+  assert.equal(ui.control('task-index', 1)['aria-current'], 'true')
+  assert.ok(ui.control('task-next-item').disabled)
+  ui.drawer.onKeyDown({ key: 'Escape', stopPropagation() {}, preventDefault() {} })
+  await ui.render()
+  assert.equal(ui.control('task-list')['aria-pressed'], true)
+  ui.control('task-search').onChange({ target: { value: '评审记录' } })
+  const matched = await ui.render()
+  assert.match(matched, /旧消息/)
+  assert.doesNotMatch(matched, /新消息/)
+  ui.control('task-search').onChange({ target: { value: '无此消息' } })
+  assert.match(await ui.render(), /没有匹配的任务/)
+  ui.control('task-clear').onClick()
+  assert.match(await ui.render(), /新消息.*旧消息.*另一个来源/)
+  assert.deepEqual(ui.actions, [])
+})
+
+test('The card menu uses per-project controls, confirms cancellation and removes actions while stopping', async t => {
+  const ui = await panel(t, { build: { status: 'running' }, docs: { status: 'paused' }, other: { status: 'running' } })
+  const [task] = ui.data.tasks
+  Object.assign(task, { title: '交付新版', canCancel: true })
+  task.projects[0].canPause = true
+  task.projects[1].canResume = true
+  ui.control('task-back').onClick()
+  await ui.render()
+  assert.equal(ui.control('task-more')['aria-haspopup'], 'menu')
+  assert.match(await ui.menu(), /暂停 · build.*继续执行 · docs/)
+  assert.equal(ui.control('task-pause', 1), undefined)
+  assert.equal(ui.control('task-pause').role, 'menuitem')
+  await ui.control('task-pause').onClick()
+  await ui.render()
+  assert.equal(ui.control('task-pause'), undefined)
+  ui.control('task-toggle').onClick()
+  await ui.render()
+  await ui.control('task-resume').onClick()
+  ui.control('task-back').onClick()
+  await ui.render()
+  await ui.menu()
+  ui.control('task-cancel').onClick()
+  assert.match(await ui.render(), /任务会移到「已结束」.*结果和改动会保留.*保留任务.*确认取消任务/)
+  ui.control('task-dismiss').onClick()
+  await ui.render()
+  assert.deepEqual(ui.actions, [
+    { op: 'pauseProject', sessionId: 'build' }, { op: 'resumeProject', sessionId: 'docs' },
+  ])
+  await ui.menu()
+  ui.control('task-cancel').onClick()
+  await ui.render()
+  await ui.control('task-cancel-confirm').onClick()
+  assert.deepEqual(ui.actions.at(-1), { op: 'cancelTask', taskId: 'task' })
+  task.status = 'stopping'
+  assert.match(await ui.render(), /进行中 1.*交付新版.*停止中/)
+  assert.equal(ui.control('chat-activity')['aria-label'], '任务中心 · 1 项进行中')
+  await ui.menu()
+  for (const name of ['pause', 'resume', 'cancel']) assert.equal(ui.control('task-' + name), undefined)
+})
+
+test('The card menu offers tracking and stopping follow-up without starting a project', async t => {
+  const ui = await panel(t, { seed: { status: 'running' } })
+  ui.control('task-back').onClick()
+  const suggestion = { id: 'item', title: '确认上线', status: 'ended', stage: 'proposed' }
+  ui.data.tasks = [suggestion]
+  await ui.render()
+  await ui.menu()
+  assert.ok(ui.control('task-later'))
+  ui.drawer.onKeyDown({ key: 'Escape', stopPropagation() {}, preventDefault() {} })
+  await ui.render()
+  assert.equal(ui.control('task-more')['aria-expanded'], false)
+  await ui.menu()
+  await ui.control('task-track').onClick()
+  suggestion.stage = 'following'
+  await ui.render()
+  assert.match(await ui.menu(), /停止跟进/)
+  assert.equal(ui.control('task-track'), undefined)
+  await ui.control('task-ignore').onClick()
+  assert.deepEqual(ui.actions, ['follow', 'ignore'].map(decision => ({ op: 'taskDecision', taskId: 'item', decision })))
+})
+
+test('A proposed item can be discussed with its sources and a removable reference before any work starts', async t => {
+  const ui = await panel(t, { seed: { status: 'running' } })
+  ui.data.tasks = [{
+    id: 'task', origin: '1', stage: 'proposed', status: 'active', title: '确认评审时间',
+    summary: '请核对周三的时间。<b>请回复</b>',
+    evidence: [
+      { app: 'feishu', label: '评审记录', url: 'https://team.feishu.cn/doc/123' },
+      { app: 'github', label: 'Issue 42', url: 'https://github.com/example/demo/issues/42' },
+      { app: 'feishu', label: '仅提供标题' },
+      { app: 'feishu', label: '非来源域名', url: 'https://fakefeishu.cn/doc/123' },
+      { app: 'github', label: '其他端口', url: 'https://github.com:8123/example' },
+      { app: 'github', label: '带用户信息', url: 'https://user@github.com/example' },
+      { app: 'github', label: '不安全链接', url: 'javascript:void(0)' },
+    ],
+  }]
+  const view = await ui.render()
+  assert.match(view, /待我处理 1.*确认评审时间.*飞书 · GitHub.*待确认.*请核对周三的时间。<b>请回复<\/b>.*仅提供标题/)
+  assert.equal(ui.control('task-source').href, 'https://team.feishu.cn/doc/123')
+  assert.equal(ui.control('task-source', 1).href, 'https://github.com/example/demo/issues/42')
+  assert.equal(ui.control('task-source', 1).rel, 'noopener noreferrer')
+  assert.equal(ui.control('task-source', 2), undefined)
+  assert.ok(ui.control('task-origin'))
+  assert.equal(ui.control('task-cancel'), undefined)
+  assert.equal(ui.control('activity-project'), undefined)
+  ui.composer.write('这次先分析风险')
+  await ui.render()
+  const frame = globalThis.requestAnimationFrame
+  t.after(() => { globalThis.requestAnimationFrame = frame })
+  globalThis.requestAnimationFrame = fn => fn()
+  ui.control('task-follow').onClick()
+  await ui.render()
+  assert.equal(ui.composer.task, '确认评审时间')
+  assert.equal(ui.composer.draft.taskId, 'task')
+  assert.equal(ui.composer.draft.text, '这次先分析风险')
+  ui.composer.removeTask()
+  await ui.render()
+  assert.equal(ui.composer.draft.taskId, null)
+  assert.equal(ui.composer.draft.text, '这次先分析风险')
+  assert.deepEqual(ui.actions, [])
+})
+
+test('A shared notice links each visible task to its own details, even without a project assignment', async t => {
+  const ui = await panel(t, { seed: { status: 'running' } })
+  ui.control('chat-back').onClick()
+  ui.data.tasks = ['first', 'second'].map(id => ({
+    id, status: 'ended', stage: 'proposed', title: '事项 ' + id, summary: '详情 ' + id, origin: '42',
+  }))
+  ui.data.messages = [{ id: '42', role: 'notification', at: Date.now(), text: '两项新进展',
+    taskIds: ['first', 'unavailable', 'second'] }]
+  assert.match(await ui.render(), /两项新进展.*事项 first.*事项 second/)
+  assert.equal(ui.control('task-open', 2), undefined)
+  ui.control('task-open', 1).onClick()
+  const view = await ui.render()
+  assert.match(view, /待我处理 2.*详情 second/)
+  assert.doesNotMatch(view, /详情 first|unavailable/)
+  assert.equal(ui.control('task-index', 1)['aria-current'], 'true')
+  ui.control('chat-back').onClick()
+  // Old chat pages can arrive before the host has registered the tasks.
+  delete ui.data.messages[0].taskIds
+  ui.data.tasks = [{ ...ui.data.tasks[0], notices: [42] }]
+  assert.match(await ui.render(), /两项新进展.*事项 first/)
+  assert.ok(ui.control('task-open'))
+  assert.equal(ui.control('task-open', 1), undefined)
+})
+
+test('Follow-ups defer attention for one day and keep local decisions separate from active assignments', async t => {
+  const ui = await panel(t, { check: { status: 'running' } }, 'en')
+  const [task] = ui.data.tasks
+  const projects = task.projects
+  Object.assign(task, { title: 'Release review', stage: 'proposed', projects: [] })
+  ui.data.readOnly = true
+  await ui.render()
+  assert.ok(ui.control('task-later').disabled && ui.control('task-resolve').disabled && ui.control('task-ignore').disabled)
+  ui.data.readOnly = false
+  await ui.render()
+  await ui.control('task-later').onClick()
+  const now = Date.now()
+  task.stage = 'following'
+  task.snoozeUntil = now + 86_400_000
+  assert.match(await ui.render(), /Following up 1.*Release review.*Snoozed until/)
+  assert.equal(ui.control('chat-activity')['aria-label'], 'Task center')
+  t.mock.method(Date, 'now', () => now + 86_400_001)
+  assert.match(await ui.render(), /Needs your attention 1.*Awaiting confirmation/)
+  delete task.snoozeUntil
+  assert.match(await ui.render(), /Following up 1.*Monitoring/)
+  await ui.control('task-ignore').onClick()
+  task.stage = 'ignored'
+  assert.match(await ui.render(), /Finished 1.*Release review.*Ignored/)
+  assert.equal(ui.control('task-ignore'), undefined)
+  task.stage = 'proposed'
+  await ui.render()
+  await ui.control('task-resolve').onClick()
+  task.stage = 'resolved'
+  assert.match(await ui.render(), /Finished 1.*Release review.*Resolved/)
+  assert.deepEqual(ui.actions, ['later', 'ignore', 'resolve'].map(decision => ({ op: 'taskDecision', taskId: 'task', decision })))
+  task.stage = 'following'
+  task.projects = projects
+  assert.match(await ui.render(), /In progress 1.*Release review/)
+  assert.equal(ui.control('task-later'), undefined)
+  assert.equal(ui.control('task-ignore'), undefined)
+  assert.equal(ui.control('task-resolve'), undefined)
+})
+
+test('An unresolved Git review takes priority over an external stage or a cleanup candidate', async t => {
+  const ui = await panel(t, { code: { state: 'changes' } })
+  const [task] = ui.data.tasks
+  Object.assign(task, { status: 'ended', title: '检查部署', stage: 'ignored', canCleanup: true })
+  assert.match(await ui.render(), /待我处理 1.*检查部署.*1 项变更待审阅/)
+  assert.ok(ui.control('tree-review'))
+  assert.equal(ui.control('task-cleanup'), undefined)
+  task.projects[0].worktree.decision = 'merged'
+  task.retained = true
+  assert.match(await ui.render(), /待我处理 1.*已保留，仍有资源待核对/)
+  ui.control('task-cleanup').onClick()
+  assert.match(await ui.render(), /任务记录和对话会保留.*无法还原.*确认整理/)
+  assert.deepEqual(ui.actions, [])
+  await ui.control('task-cleanup-confirm').onClick()
+  assert.deepEqual(ui.actions, [{ op: 'cleanupTask', taskId: 'task' }])
+  delete task.retained
+  assert.match(await ui.render(), /已结束 1.*整理任务/)
+  assert.equal(ui.control('task-cleanup-confirm'), undefined)
+  ui.control('task-back').onClick()
+  await ui.render()
+  ui.control('task-ended').onClick()
+  assert.match(await ui.render(), /已结束 1.*交付 7 天后/)
+  ui.data.tasks.push({ id: 'old', status: 'cancelled', title: '保留现场', canCleanup: true })
+  ui.control('task-organize').onClick()
+  const candidates = await ui.render()
+  assert.match(candidates, /逐项确认整理.*整理工作区 1.*检查部署/)
+  assert.doesNotMatch(candidates, /保留现场/)
+  assert.equal(ui.actions.length, 1)
+  ui.control('task-toggle').onClick()
+  await ui.render()
+  assert.ok(ui.control('task-cleanup'))
+})
+
+test('Archive search is lazy and paginated, with restoration required before following up', async t => {
+  const ui = await panel(t, { seed: { status: 'running' } })
+  const calls = []
+  ui.data.tasks = []
+  ui.data.hasArchive = true
+  ui.history = args => {
+    calls.push(args)
+    const title = args.query ? '销售周报' : '设计方案 ' + args.page
+    const archived = args.query ? { projects: [{ sessionId: 'sales', workspace: 'sales', status: 'complete',
+      worktree: { cleaned: true, branchRemoved: true } }] } : { stage: 'resolved' }
+    return { tasks: [{ id: 'past' + args.page, title, origin: '2', status: 'ended', summary: '已提交汇总', ...archived }],
+      more: !args.page }
+  }
+  assert.doesNotMatch(await ui.render(), /设计方案|暂无任务/)
+  assert.deepEqual(calls, [])
+  ui.control('task-archived').onClick()
+  assert.match(await ui.render(), /已归档.*设计方案 0.*第 1 页/)
+  assert.deepEqual(calls.at(-1), { op: 'taskHistory', query: '', page: 0 })
+  assert.equal(ui.control('task-search').maxLength, 160)
+  assert.ok(ui.control('task-previous').disabled)
+  ui.control('task-toggle').onClick()
+  assert.match(await ui.render(), /设计方案 0.*已解决.*查看原对话.*恢复任务/)
+  ui.control('task-back').onClick()
+  await ui.render()
+  ui.control('task-next').onClick()
+  assert.match(await ui.render(), /设计方案 1.*第 2 页/)
+  assert.deepEqual(calls.at(-1), { op: 'taskHistory', query: '', page: 1 })
+  assert.ok(ui.control('task-next').disabled)
+  ui.control('task-search').onChange({ target: { value: ' 周报 ' } })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  assert.doesNotMatch(await ui.render(), /设计方案/)
+  t.mock.timers.tick(250)
+  assert.match(await ui.render(), /销售周报.*第 1 页/)
+  assert.deepEqual(calls.at(-1), { op: 'taskHistory', query: '周报', page: 0 })
+  ui.control('task-toggle').onClick()
+  assert.match(await ui.render(), /已提交汇总.*临时分支已回收.*查看原对话.*移回工作区/)
+  assert.ok(ui.control('task-origin'))
+  assert.equal(ui.control('task-follow'), undefined)
+  assert.equal(ui.control('task-cleanup'), undefined)
+  await ui.control('task-restore').onClick()
+  assert.deepEqual(ui.actions, [{ op: 'restoreTask', taskId: 'past0' }])
+})
+
+test('A live branch selection outlasts the five-minute remount cache', async t => {
+  const ui = await panel(t, { a: { state: 'changes' }, b: { state: 'changes' }, c: { state: 'changes' } })
+  await ui.render()
+  ui.controls('select')[1].onChange({ target: { checked: false } })
+  const later = Date.now() + 301_000
+  t.mock.method(Date, 'now', () => later)
+  await ui.render()
+  await ui.render()
+  assert.deepEqual(ui.controls('select').map(c => c.checked), [true, false, true])
+  ui.controls('select')[0].onChange({ target: { checked: false } })
+  await ui.render()
+  assert.equal(ui.control('tree-integrate').disabled, true)
+  ui.controls('select')[1].onChange({ target: { checked: true } })
+  await ui.render()
+  await ui.click('integrate')
+  assert.deepEqual(ui.actions[0].sessionIds, ['b', 'c'])
+})
+
+test('owner can review a chat request, inspect and explicitly approve without the task drawer', async t => {
+  const ui = await panel(t, { filter: { state: 'changes' } })
+  await ui.render()
+  ui.control('chat-back').onClick()
+  ui.data.taskPrompt = { id: 'request', taskId: 'task', sessionId: 'filter' }
+  ui.review = { canMerge: true, diff: '+filter', revision: 'rev' }
+  await ui.render()
+  assert.equal(ui.control('task-toggle'), undefined)
+  assert.equal(ui.control('tree-merge'), undefined)
+  assert.ok(ui.control('chat-review'))
+  ui.control('chat-confirm').onClick()
+  await ui.render()
+  assert.match(await ui.click('merge'), /feature/)
+  assert.deepEqual(ui.actions, [])
+  await ui.click('confirm')
+  assert.deepEqual(ui.actions, [{ op: 'merge', sessionId: 'filter', revision: 'rev', viaChat: true }])
+})
+
+test('early cleanup is a separate owner confirmation in the main chat', async t => {
+  const ui = await panel(t, { docs: { state: 'clean' } })
+  await ui.render()
+  ui.control('chat-back').onClick()
+  ui.data.taskPrompt = { id: 'cleanup', taskId: 'task' }
+  assert.match(await ui.render(), /移回会话无法还原/)
+  assert.equal(ui.control('task-toggle'), undefined)
+  assert.deepEqual(ui.actions, [])
+  await ui.control('chat-confirm').onClick()
+  assert.deepEqual(ui.actions, [{ op: 'cleanupTask', taskId: 'task', promptId: 'cleanup' }])
+  ui.data.readOnly = true
+  await ui.render()
+  assert.equal(ui.control('chat-confirm'), undefined)
 })

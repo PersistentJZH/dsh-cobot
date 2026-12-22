@@ -40,6 +40,7 @@ Bond, the personal assistant, can **follow up on activity in systems you authori
 - **[Proactive follow-ups](#proactive-follow-ups-and-scheduled-reminders)** let Bond alert you through the [desktop pet](#chat-avatars-and-desktop-pet) and suggest next steps when work stalls or you need to make a decision.
 - **[External integrations](#external-integrations)** track Feishu messages and GitHub activity. With permission and individual approval, Bond can reply to messages, close issues or publish releases.
 - **[Cross-workspace scheduling](#tasks-across-workspaces)** coordinates native DSH project sessions by dependency and collects their results. Agent teams collaborate within a single session.
+- **[Task center](#task-center)** shows progress across projects, puts tasks that need your input first and links back to the original chat.
 - **[Parallel development](#parallel-development-with-git-worktrees)** gives each task its own worktree. Bond merges selected changes into the original local branch only after integration tests pass and you approve.
 - **[Skill learning](#turn-workflows-into-skills)** turns recurring workflows into draft skills. Once approved, a skill can be reused in one or more projects.
 - **[Read-only MCP access](#read-memory-from-an-mcp-client)** lets other local AI clients read summaries and notes from the personal or project memory you authorize.
@@ -114,6 +115,21 @@ When GitHub returns a run ID, Bond checks that exact run on subsequent routine c
 Bond plans work around the task goal, project memory and workspace permissions. The model identifies which tasks can run in parallel and which depend on earlier results. Each project session receives only the instructions relevant to its workspace. The model selects authorized DSH tools and adjusts its plan as results come in.
 
 **Bond coordinates work across sessions.** It schedules project sessions in different workspaces, uses DSH worktrees for parallel development in the same repository and collects the results. **DSH agent teams coordinate work within a session.** When the host supports Team mode, you can ask Bond to enable the shared task board for a new assignment. The setting applies only to that project session.
+
+#### Task center
+
+**You can manage tasks entirely in chat.** Tell Bond “Test sorting and filtering together. Leave search separate for now.” Ask for progress, stop an assignment or continue work. Say “Show me the sorting changes” to open a diff from chat. Merging, discarding changes and manual cleanup each require your confirmation.
+
+With access to Feishu or GitHub, Bond can identify items that need your attention. Ordinary notifications stay in chat. Bond deduplicates updates from the same source and can group related messages and issues. New items await confirmation or follow-up. Recording an item never delegates work or writes to an external app. Try “Remind me tomorrow” or “Track these two together.” You can also ignore an item, mark it as resolved or explicitly ask Bond to take it on.
+
+Open **Task center** at the top of chat to see what needs your attention, what’s in progress and what Bond is following up on. Each task counts once, even with several branches awaiting review. Search, filter by source, switch to a list or expand the board. Chat and the board share the available space. Drag the divider to resize them or double-click to restore the default split. In narrow windows, Task center fills the chat area and keeps your draft ready when you return.
+
+- Hover over a card and open **···** to cancel a task. Bond stops its assignments and keeps existing changes. The task stays under **In progress** while stopping and moves to **Finished** once confirmed. To stop just one assignment, use its details or say “Stop search and keep working on sorting and filters.” Pausing an eligible goal lets its current round finish.
+- Panel actions leave a short record in chat. Cancelling from the board requires no model call. Next, you can say “Test the two finished changes together.” Bond can check the retained results and start a separate integration task. The original task stays cancelled and merging still requires your confirmation.
+
+- Open a task link in chat to check sources, progress and results, select branches to **Integrate and test** or cancel the task. **View in chat** takes you to the original message. **Follow up** adds a removable task reference to your draft. See the [Activity log](#activity-log-and-troubleshooting) for background checks.
+- Bond archives items without assignments **seven days after you ignore or resolve them**. For delegated tasks, the seven days start when the results are delivered. Bond hides eligible sessions that nobody has taken over. Task and chat history stay available and the native DSH archive stays unchanged. Search and restore tasks in chat or under **Archived**.
+- Cleanup only removes unchanged or merged temporary worktrees managed by Bond and temporary branches it can safely delete. Bond keeps anything it cannot verify for your review. Restoring a session to the sidebar does not recreate removed worktrees or branches.
 
 #### Parallel development with Git worktrees
 
@@ -316,7 +332,7 @@ By default, parallel tasks in the same workspace start from the same commit in s
 
 - **Routine checks run hourly by default.** If no tasks or plans need follow-up and no connectors are enabled, the check ends locally without calling a model or using a wake-up credit. With connectors enabled, checks can consume tokens even when Bond sends no notification.
 - **The plugin checks for duplicate assignments and notifications separately.** It stores assignment status in SQLite and checks the original project session if delivery is uncertain. It identifies duplicate task reports by session and status version, and duplicate reminders by schedule and due time.
-- **Bond sends one reminder per automatic skill draft.** After quiet hours, Bond checks permissions and makes sure the draft still needs review. The desktop pet, if enabled, only announces that a draft is ready. Approving or dismissing it clears the suggestion from chat and the task panel.
+- **Bond sends one reminder per automatic skill draft.** After quiet hours, Bond checks permissions and makes sure the draft still needs review. The desktop pet, if enabled, only announces that a draft is ready. Approving or dismissing it clears the suggestion from chat and Task center.
 - **Quiet hours and a daily limit govern automatic wake-ups.** During quiet hours, Bond defers task updates. Scheduled reminders still appear in the chat without a desktop alert. Delivering a reminder on its own requires no model call.
 
 ### Data and privacy

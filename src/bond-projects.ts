@@ -9,12 +9,13 @@ import type { Range } from './files.ts'
 import { directory, readText, writeText } from './state.ts'
 import type { ProjectMemory } from './service.ts'
 import { check, field, isLive, type Dispatch, type Ledger, type Task, type Worktree } from './bond-ledger.ts'
+import { assigned } from './bond-archive.ts'
 import type { Args } from './bond-schedule.ts'
 import { replyStyle } from './bond-voice.ts'
 import { redact } from './redact.ts'
 import { inspectWorktree, prepareIntegration, reviewWorktree } from './bond-review.ts'
 import { prepareSnapshot } from './bond-snapshot.ts'
-import { changesCheckout, cleanWorktree, integrationBrief, integrationVerdict } from './bond-worktrees.ts'
+import { changesCheckout, cleanWorktree, integrationBrief, integrationVerdict, reclaimWorktree, worktreeIdentity } from './bond-worktrees.ts'
 
 function sameCheckout(events: HostEvent[], tree?: Worktree) {
   const changes = events.filter(e => e.type === 'workspace-root/change')
@@ -60,6 +61,7 @@ export type Live = Agent & {
   }
   followup(message: Message): void
   cancel(cause: { kind: 'user' }, options: { keepInbox: true }): void
+  whenIdle?(): Promise<void>
 }
 type Workspace = { id: string; path: string; title: string; sessionIds: string[]; status(): Promise<string> }
 
@@ -99,7 +101,8 @@ export function directUser(agent: Agent) {
   }
 }
 
-export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => boolean) {
+export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => boolean,
+  itemAllowed: (id: string) => boolean = () => true) {
   const { ctx, state } = memory
   const registry = () => ctx.get('workspaceRegistry')
   const controller = () => ctx.get('sessionController')
@@ -196,14 +199,60 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
   function checkout(sessionId: string) {
     const tree = ledger.worktree(sessionId)
     if (!tree) return {}
-    const { branch, baseCommit, baseBranch, decision, cleaned, snapshot, dependsOn, integration } = tree
+    const { branch, baseCommit, baseBranch, decision, cleaned, branchRemoved, snapshot, dependsOn, integration } = tree
     return { worktree: { branch, baseCommit, ...(baseBranch && { baseBranch }), ...(decision && { decision }),
-      ...(cleaned && { cleaned }), ...(snapshot && { snapshot }), ...(dependsOn && { dependsOn }),
+      ...(cleaned && { cleaned }), ...(branchRemoved && { branchRemoved }), ...(snapshot && { snapshot }), ...(dependsOn && { dependsOn }),
       ...(integration && { integration: { count: integration.inputs.length,
         ...(integration.outcome && { outcome: integration.outcome }) } }) } }
   }
-  function project({ sessionId, taskId, workspace, status, resultSeq }: Dispatch & { resultSeq?: number | null }) {
+  function goalControl(row: Dispatch, target?: Live) {
+    if (!row.goalId || !isLive(row) || !target || row.status === 'waiting' ||
+      !ledger.active(row) || !current(row, target) || ledger.task(row.taskId).source !== 'user' ||
+      memory.writable?.(target.session) === false || typeof ctx.get('sessions')?.flush !== 'function') return
+    const service = goals()
+    if (typeof service?.get !== 'function' || typeof service.pause !== 'function' || typeof service.resume !== 'function') return
+    const goal = service.get(target)
+    if (goal?.id !== row.goalId || !Number.isSafeInteger(goal.roundsStarted) ||
+      goal.roundsStarted < 0 || !Number.isSafeInteger(goal.maxGoalRounds) ||
+      goal.roundsStarted >= goal.maxGoalRounds || !Number.isSafeInteger(goal.revision)) return
+    const ref = { id: goal.id, revision: goal.revision }
+    if (goal.phase === 'active' && goal.activation === 'armed') return { action: 'pause', ref }
+    if (target.status === 'idle' && target.inbox && !target.inbox.nextTurn.length && !target.inbox.nextStep.length &&
+      (goal.phase === 'paused' || goal.phase === 'blocked' ||
+        (goal.phase === 'active' && goal.activation === 'disarmed'))) return { action: 'resume', ref }
+  }
+
+  // Pause disarms subsequent rounds. It never interrupts a running turn.
+  // A panel resume spends no extra budget and cannot raise the Goal cap.
+  async function changeGoal(sessionId: string, action: 'pause' | 'resume', valid: () => boolean) {
+    const prior = ledger.find(sessionId)
+    check(valid() && prior?.goalId && permitted(prior) && ledger.active(prior), 'goal_unavailable')
+    const target = await resolve(sessionId)
+    const row = ledger.find(sessionId)
+    check(valid() && row && row.goalId === prior.goalId && row.taskId === prior.taskId, 'goal_unavailable')
+    const control = goalControl(row, target)
+    check(control?.action === action, 'goal_unavailable')
+    goals()[action](target, control.ref)
+    const status = stateOf(target, row)
+    check(status === (action === 'pause' ? 'paused' : 'running'), 'goal_unavailable')
+    state.write(() => {
+      ledger.update(row, status)
+      ledger.acknowledge(row)
+      // An owner-requested pause already has a receipt. Do not report it as
+      // an unexpected project failure on the next status check.
+      if (action === 'pause') ledger.acknowledgePause(row)
+    })
+    check(await ctx.get('sessions')?.flush?.(target.session) && valid() && current(row, target) &&
+      ledger.active(row), 'goal_unavailable')
+    return { sessionId, status: ledger.find(sessionId)?.status }
+  }
+  const pauseGoal = (sessionId: string, valid: () => boolean) => changeGoal(sessionId, 'pause', valid)
+  const resumeGoal = (sessionId: string, valid: () => boolean) => changeGoal(sessionId, 'resume', valid)
+
+  function project(row: Dispatch & { resultSeq?: number | null }) {
+    let { sessionId, taskId, workspace, status, resultSeq } = row
     const agent = ctx.agents.get(sessionId)
+    const control = goalControl(row, agent as Live | undefined)
     const title = agent && (ctx.get('sessionTitle')?.get(agent.session)?.title || titles.get(agent))
     const workspaceTitle = registry()?.get(workspace)?.title || workspace
     const { worktree } = checkout(sessionId)
@@ -214,19 +263,26 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       status = integration.outcome === 'failed' ? 'failed' : 'ended'
     else if (status === 'complete' && resultSeq === -1) status = 'ended'
     return { sessionId, taskId, workspace, workspaceTitle, title: title ? redact(title) : workspaceTitle,
+      ...(control?.action === 'pause' && { canPause: true }), ...(control?.action === 'resume' && { canResume: true }),
       ...(worktree && { worktree }), status }
   }
   function visibleTask(task: Task, ui = false, available = workspaces(), liveOnly = false) {
+    if (!itemAllowed(task.id)) return
     const rows = ledger.projects(task.id)
     const visible = rows.filter(row => permitted(row, available))
     if (!visible.length && rows.length) return
     if (liveOnly && !visible.some(isLive)) return
     // Session titles may contain a private brief. Only the owner's view
     // needs them. The model's task list remains directory metadata.
-    const projects = visible.map(row => ui ? project(row) : ({
-      sessionId: row.sessionId, workspace: row.workspace, status: row.status, title: registry()?.get(row.workspace)?.title,
-      ...checkout(row.sessionId),
-    }))
+    const projects = visible.map(row => {
+      if (ui) return project(row)
+      const control = goalControl(row, ctx.agents.get(row.sessionId) as Live | undefined)
+      return {
+        sessionId: row.sessionId, workspace: row.workspace, status: row.status, title: registry()?.get(row.workspace)?.title,
+        ...(control?.action === 'pause' && { canPause: true }), ...(control?.action === 'resume' && { canResume: true }),
+        ...checkout(row.sessionId),
+      }
+    })
     const { id, remaining, created, source } = task
     const status = task.status === 'cancelled' && projects.some(p => p.status === 'stopping') ? 'stopping' : task.status
     const canCancel = task.status === 'active' && projects.length === rows.length
@@ -274,7 +330,13 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     // A task can outlive all of its dispatches. A delivered result alone should
     // not keep waking Bond, but a plan can still call for a review of that result.
     if (ledger.hasUndelegatedTask() || activeDispatches().some(row =>
-      !['creating', 'uncertain'].includes(row.status) && !awaitingOwner(row))) return true
+      !['creating', 'uncertain', 'paused', 'resume_required'].includes(row.status) && !awaitingOwner(row))) return true
+    return planned()
+  }
+
+  // If we cannot associate an unfinished plan with an exact task, leave
+  // its resources in place just as we would keep the scheduled check.
+  function planned(id?: string) {
     let text: string
     try {
       text = readPlan().trim()
@@ -293,7 +355,23 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     // Older free-form plans may have no IDs. Cancellation leaves the file intact.
     if (!refs) return true
     const ids = new Set(refs.map(id => id.toLowerCase()))
-    return ledger.activeTasks().some(task => ids.has(task.id) && visibleTask(task))
+    if (id) return ids.has(id.toLowerCase())
+    return ledger.activeTasks().some(task => ids.has(task.id) && !ledger.stopPoint(task.id) &&
+      !ledger.projects(task.id).some(row => ['paused', 'resume_required'].includes(row.status)) && visibleTask(task))
+  }
+
+  function recordStop(id: string) {
+    ledger.recordStop(id, ctx.agents.get(state.get('bondSession', ''))?.session)
+  }
+
+  // A late model response to the original request (or a scheduled review
+  // of its plan) is not a new instruction to restart stopped work.
+  function afterStop(agent: Agent, task: Task) {
+    const point = ledger.stopPoint(task.id)
+    if (!point && task.status !== 'cancelled') return true
+    const owner = directUser(agent)
+    return !!owner && (!point?.session || (point.session === agent.id &&
+      point.created === agent.session.header.createdAt)) && owner.seq > (point?.seq ?? task.seq)
   }
 
   // A crash can leave a reservation with no host session, or a host Goal
@@ -325,12 +403,18 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     return agent
   }
 
-  async function stop(row: Dispatch) {
-    ledger.stop(row, false)
+  async function stop(row: Dispatch, manual = false) {
+    if (row.status !== 'stopping') state.write(() => {
+      const current = ledger.find(row.sessionId)
+      if (!current || !isLive(current) || current.status === 'stopping') return
+      if (manual) recordStop(row.taskId)
+      ledger.stop(current, false)
+    })
     try {
       const agent = await recover(row)
       if (!agent) return
       row = ledger.find(row.sessionId)!
+      if (row.status !== 'stopping') return
       const goal = goals()?.get(agent)
       if (row.goalId && !goal) return
       if (goal && goal.id === row.goalId && goal.phase === 'active')
@@ -348,11 +432,24 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
           e.type === 'user/message' &&
           (e.data.id === row.messageId || (row.goalId && (e.data.source as { goalId?: string })?.goalId === row.goalId))
       )
-      if (running && ownTurn) agent.cancel({ kind: 'user' }, { keepInbox: true })
+      if (running && ownTurn) {
+        agent.cancel({ kind: 'user' }, { keepInbox: true })
+        // DSH settles asynchronously. Give it a bounded chance to flush
+        // now, leaving the durable stopping state for later reconciliation.
+        if (agent.whenIdle && agent.status !== 'idle') {
+          let timer: ReturnType<typeof setTimeout> | undefined
+          try {
+            await Promise.race([agent.whenIdle(), new Promise<void>(done => { timer = setTimeout(done, 1000) })])
+          } finally {
+            clearTimeout(timer)
+          }
+        }
+      }
       if (agent.status !== 'idle' || (await ctx.get('sessions')?.flush?.(agent.session)) !== true) return
       const latest = row.goalId && goals()?.get(agent)
       if (row.goalId && (!latest || (latest.id === row.goalId && latest.phase === 'active'))) return
-      if (agent.status === 'idle' && ![...inbox.nextTurn, ...inbox.nextStep].some(ours)) ledger.stop(row, true)
+      if (ctx.agents.get(agent.id) === agent && agent.status === 'idle' &&
+        ![...inbox.nextTurn, ...inbox.nextStep].some(ours)) ledger.stop(row, true)
     } catch {
       /* Remains stopping, including across restart. Never claim rollback. */
     }
@@ -361,19 +458,20 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
   async function cancel(id: string) {
     state.write(() => {
       check(ledger.projects(id).every(row => permitted(row)), 'task_unavailable')
+      if (ledger.task(id).status === 'active') recordStop(id)
       ledger.closeTask(id, 'cancelled')
     })
     await Promise.all(
       ledger
         .projects(id)
         .filter((row) => row.status === 'stopping')
-        .map(stop)
+        .map(row => stop(row))
     )
     return visibleTask(ledger.task(id))
   }
 
   async function stopProject(row: Dispatch) {
-    if (isLive(row)) await stop(row)
+    if (isLive(row)) await stop(row, true)
     return { status: ledger.find(row.sessionId)?.status }
   }
 
@@ -383,6 +481,56 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
   function idle(target: Agent & Pick<Live, 'inbox'>) {
     return target.status === 'idle' && !target.inbox?.nextStep.length && !target.inbox?.nextTurn.length &&
       goals()?.get(target)?.phase !== 'active'
+  }
+
+  // Reclaim only a finished Bond session whose last completed turn belongs
+  // to the exact recorded delivery. A later human message is a takeover,
+  // even if the user left the worktree clean and the session is now idle.
+  async function reclaim(request: Dispatch, signal: AbortSignal,
+    ready: () => boolean = () => true): Promise<{ cleaned: boolean; branchRemoved?: boolean }> {
+    const { path, sessionId } = request
+    if (merging.has(path) || signal.aborted) return { cleaned: false }
+    merging.add(path)
+    try {
+      const row = ledger.find(sessionId)
+      const tree = ledger.worktree(sessionId)
+      check(ready() && row && row.workspace === request.workspace && row.taskId === request.taskId && row.path === path &&
+        row.status === 'complete' && !row.pending && ledger.task(row.taskId).status === 'ended' && visibleSession(row) &&
+        tree?.managed && !tree.cleaned && !tree.snapshot && tree.decision !== 'discarded' && !creating.has(sessionId))
+      const target = await resolve(sessionId)
+      const { session } = target
+      const proof = assigned(row, session, tree)
+      check(proof && current(row, target) && target.inbox)
+      const records = session.snapshotEvents().filter(e => e.type === 'plugin:worktree/created')
+      const created = records[0]?.data as Partial<Worktree> & { repositoryRoot?: string }
+      check(records.length === 1 && created.repositoryRoot === path && created.path === tree.path &&
+        created.branch === tree.branch && created.baseCommit === (tree.parentHead ?? tree.baseCommit))
+      const recorded = JSON.stringify(tree)
+      const valid = (removed: boolean) => {
+        const latest = ledger.find(sessionId)
+        const agents = ctx.agents.list?.()
+        const goal = goals()?.get(target)
+        return !signal.aborted && ready() && !!agents && agents.includes(target) && !agents.some(other =>
+          other.session.header.parentSession === sessionId ||
+          (other !== target && inside(tree.path, ctx.workingDirectory.get(other.session)))) &&
+          !registry()?.pinnedSessionIds?.includes(sessionId) &&
+          !ctx.get('typertGateway')?.getPendingRemoteEvents?.().some((e: { agentId: string }) => e.agentId === sessionId) &&
+          latest?.status === 'complete' && latest.taskId === row.taskId && !latest.pending &&
+          latest.workspace === row.workspace && latest.path === path && latest.messageId === row.messageId &&
+          latest.goalId === row.goalId && (row.goalId ? goal?.id === row.goalId && goal.phase === 'complete' : !goal) &&
+          ledger.task(row.taskId).status === 'ended' && JSON.stringify(ledger.worktree(sessionId)) === recorded &&
+          !creating.has(sessionId) && target.session === session && (session.seq ?? session.snapshotEvents().length) === proof.count &&
+          idle(target) && memory.writable(session) && memory.permissions(target) && visibleSession(row) &&
+          ctx.workingDirectory.get(session) === tree.path && (removed || current(row, target))
+      }
+      const branchRemoved = await reclaimWorktree(ctx, target, path, tree, signal, valid)
+      ledger.saveWorktree(row, { ...tree, cleaned: true, branchRemoved })
+      return { cleaned: true, branchRemoved }
+    } catch {
+      return { cleaned: false }
+    } finally {
+      merging.delete(path)
+    }
   }
 
   function inputRow(sessionId: string, path: string) {
@@ -492,16 +640,16 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     const revision = field(args.revision)
     merging.add(row.path)
     try {
-      await reviewWorktree(ctx, target, row.path, tree, signal, {
+      const { mergedHead } = await reviewWorktree(ctx, target, row.path, tree, signal, {
         revision, valid: () => valid() && ready() && tested(target) && memory.writable(target.session),
         checkInputs: () => inputsCurrent(tree, row.path, signal),
       })
       state.write(() => {
-        ledger.saveWorktree(row, { ...tree, decision: 'merged' })
+        ledger.saveWorktree(row, { ...tree, decision: 'merged', mergedHead })
         for (const { sessionId, head } of tree.integration?.inputs ?? []) {
           const input = inputRow(sessionId, row.path)
           if (input && memory.projects.checkoutBase(input.tree.path)?.baseCommit === head)
-            ledger.saveWorktree(input.row, { ...input.tree, decision: 'merged' })
+            ledger.saveWorktree(input.row, { ...input.tree, decision: 'merged', mergedHead: head })
         }
       })
       return { decision: 'merged' }
@@ -624,7 +772,18 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       const row = ledger.find(field(id))
       check(row?.taskId === first.taskId && row.workspace === first.workspace && permitted(row), 'task_unavailable')
     }
-    const key = digest(JSON.stringify([first.taskId, sessionIds, field(plan ? args.key : args.requestId)]))
+    const source = ledger.task(first.taskId)
+    const follow = plan && source.status !== 'active' ? directUser(agent) : undefined
+    // A panel click binds the exact selected heads. Chat needs a fresh
+    // foreground owner. Neither route ever reopens a cancelled task.
+    if (plan) check((source.status === 'active' || follow) && afterStop(agent, source), 'direct_request_required')
+    if (source.status === 'cancelled') check(!ledger.projects(source.id).some(isLive), 'still_running')
+    const currentSource = () => valid() && !signal.aborted && ledger.task(source.id).status === source.status &&
+      !ledger.retention(source.id)?.archived && (!plan || (afterStop(agent, source) &&
+        (!follow || directUser(agent)?.seq === follow.seq)))
+    check(currentSource(), 'task_unavailable')
+    const key = digest(JSON.stringify([first.taskId, sessionIds, field(plan ? args.key : args.requestId),
+      ...(follow ? [agent.id, follow.seq] : [])]))
     const language = plan ? state.get('bondLanguage', 'en') : args.language === 'zh' ? 'zh' : 'en'
     check(!merging.has(first.path), 'review_unavailable')
     merging.add(first.path)
@@ -639,16 +798,18 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       const same = activeDispatches().find(row => row.path === first.path &&
         ledger.worktree(row.sessionId)?.integration?.inputs.some(input => sessionIds.includes(input.sessionId)))
       if (same) throw Error('review_unavailable')
-      check(valid(), 'revoked')
-      const owner = agent.session.seq ?? agent.session.snapshotEvents().length
-      const task = plan ?? ledger.start('user', owner, key, memory.settings().taskBudget)
+      check(currentSource(), 'task_unavailable')
+      const owner = follow?.seq ?? plan?.seq ?? agent.session.seq ?? agent.session.snapshotEvents().length
+      if (follow) check(directUser(agent)?.seq === follow.seq, 'direct_request_required')
+      const task = plan && !follow ? plan : ledger.start('user', owner, key, memory.settings().taskBudget,
+        { session: agent.session, owner: follow })
       const title = language === 'zh' ? '集成并测试' : 'Integrate and test'
       try {
         return await delegate(agent, task, { key, workspace: first.workspace, brief: args.brief ?? title, title, worktree: true },
-          () => valid() && inputs.every(input => inputRow(input.sessionId, first.path)), signal,
-          { inputs, language, owner: plan ? plan.seq : owner, userClick: !plan })
+          () => currentSource() && inputs.every(input => inputRow(input.sessionId, first.path)), signal,
+          { inputs, language, owner, userClick: !plan })
       } catch (error) {
-        if (!plan && ledger.projects(task.id).every(row => row.status === 'unsent')) ledger.closeTask(task.id, 'ended')
+        if ((!plan || follow) && ledger.projects(task.id).every(row => row.status === 'unsent')) ledger.closeTask(task.id, 'ended')
         throw error
       }
     } finally {
@@ -697,6 +858,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     if (args.worktree) check(worktrees?.create, 'worktree_unavailable')
     const base = args.worktree ? memory.projects.checkoutBase(w.path) : undefined
     if (args.worktree) check(base, 'worktree_requires_git_root')
+    check(afterStop(agent, task), 'direct_request_required')
     const autonomous = task.source === 'bond' || (!direct && !batch?.userClick)
     const { row, fresh } = ledger.reserve(
       task.id,
@@ -738,6 +900,8 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
           ctx.workingDirectory.get(target.session) === path && memory.projects.linkedCheckout(w.path, path))
         const tree: Worktree = { ...pinned, path, branch,
           ...(parent && { dependsOn: [parent.tree.branch], parentHead: parent.head }) }
+        const identity = !tree.snapshot && worktreeIdentity(w.path, tree)
+        if (identity) tree.managed = { created: target.session.header.createdAt, identity }
         ledger.saveWorktree(row, tree)
         // DSH queues a workspace-root notice on nextStep when it enters a new
         // worktree. The checkout must still be pristine, before the first turn.
@@ -902,6 +1066,28 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     }
   }
 
+  // Return only current Git metadata, never a patch or the session's prompts.
+  // The caller resolves assignment titles from the authorized Bond receipts.
+  async function results(agent: Agent, task: Task, valid: () => boolean, signal: AbortSignal) {
+    const item = visibleTask(task)
+    check(item, 'task_unavailable')
+    const assignments = []
+    for (const project of item.projects) {
+      const { sessionId, worktree } = project
+      const row = ledger.find(sessionId)!
+      track(agent, row.path)
+      let git
+      if (worktree && !worktree.cleaned && !isLive(row)) {
+        const report = await projectAction({ op: 'treeStatus', sessionId }, signal).catch(() => undefined)
+        git = report && 'state' in report ? report : { state: 'unavailable' }
+      }
+      check(valid() && permitted(row), 'revoked')
+      assignments.push({ ...project, git })
+    }
+    check(assignments.every(p => permitted(ledger.find(p.sessionId)!)), 'revoked')
+    return { ...item, projects: assignments }
+  }
+
   async function manage(agent: Agent, args: Args, valid: () => boolean, signal?: AbortSignal) {
     if (args.action !== 'status') check(
       [args.beforeSeq, args.evidenceSeq, args.evidenceRef, args.offset].every(v => v === undefined), 'invalid_input')
@@ -928,28 +1114,35 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       const seq = owner?.seq ?? currentTurn(agent)[0]?.seq
       check(seq !== undefined)
       const request = digest([agent.id, owner?.seq ?? 'autonomous', field(args.key)].join('/'))
-      return visibleTask(ledger.start(owner ? 'user' : 'bond', seq, request, memory.settings().taskBudget))
+      return visibleTask(ledger.start(owner ? 'user' : 'bond', seq, request, memory.settings().taskBudget,
+        { session: agent.session, owner }))
     }
     const task = ledger.task(field(args.taskId))
     check(visibleTask(task), 'task_unavailable')
-    if (args.action === 'cancel') return cancel(task.id)
+    if (args.action === 'cancel') {
+      check(owner && valid(), 'direct_request_required')
+      return cancel(task.id)
+    }
     if (args.action === 'finish') {
       ledger.closeTask(task.id, 'ended')
       return visibleTask(ledger.task(task.id))
     }
     if (args.action === 'delegate') return delegate(agent, task, args, valid, signal)
     if (args.action === 'integrate') return integrate(agent, args, valid, signal ?? new AbortController().signal, task)
-    check(args.action === 'status' || args.action === 'resume' || args.action === 'continue' || args.action === 'stop')
+    check(args.action === 'status' || args.action === 'pause' || args.action === 'resume' ||
+      args.action === 'continue' || args.action === 'stop')
     const row = ledger.find(field(args.sessionId))
     check(row && row.taskId === task.id && permitted(row))
     track(agent, row.path)
     if (args.action === 'status') return inspect(agent, row, args, valid)
-    check(owner && task.source === 'user', 'direct_request_required')
+    check(valid() && owner && task.source === 'user', 'direct_request_required')
     if (args.action === 'stop') return stopProject(row)
+    if (args.action === 'pause') return pauseGoal(row.sessionId, () => valid() && directUser(agent)?.seq === owner.seq)
+    check(afterStop(agent, task), 'direct_request_required')
     if (args.action === 'continue') {
       const target = await resolve(row.sessionId)
       const tree = ledger.worktree(row.sessionId)
-      check(owner.seq > task.seq && directUser(agent)?.seq === owner.seq, 'direct_request_required')
+      check(afterStop(agent, task) && owner.seq > task.seq && directUser(agent)?.seq === owner.seq, 'direct_request_required')
       check(current(row, target) && valid() && !merging.has(row.path), 'workspace_unavailable')
       if (tree) {
         check(!tree.decision && !tree.cleaned && !tree.snapshot, 'worktree_unavailable')
@@ -981,7 +1174,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       }
       return { sessionId: row.sessionId, status: ledger.find(row.sessionId)?.status }
     }
-    return inspect(agent, row, args, () => valid() && directUser(agent)?.seq === owner.seq, {
+    return inspect(agent, row, args, () => valid() && afterStop(agent, task) && directUser(agent)?.seq === owner.seq, {
       seq: owner.seq,
       rounds: Number(args.rounds ?? 1),
     })
@@ -1057,10 +1250,16 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     permitted,
     activeDispatches,
     hasFollowUp,
+    planned,
     tasks,
+    visibleTask,
+    results,
     resolve,
+    pauseGoal,
+    resumeGoal,
     cancel,
     projectAction,
+    reclaim,
     integrate,
     reconcile,
     onEvent,

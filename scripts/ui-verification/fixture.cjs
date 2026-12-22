@@ -47,7 +47,7 @@ exports.apply = (ctx, config) => {
   const personalReads = [['memory_read', { scope: 'global', path: 'SUMMARY.md' }]]
   let saved = false
   let correction
-  let workspaceId, docsTask, delegateStep = 0, parallelStep = 0, parallelTask
+  let workspaceId, docsTask, delegateStep = 0, parallelStep = 0, parallelTask, reviewStep = 0
   let readingFile = false
   class Offline extends LlmAdapter {
     async listModels(provider) { return [await this.resolveModel(provider, 'fixture')] }
@@ -103,6 +103,16 @@ exports.apply = (ctx, config) => {
             title: check, workspace: workspaceId, brief: check })
         }
         return yield* reply(spec.delegation.parallelNote)
+      }
+      if (text === spec.delegation.review && req.tools?.length) {
+        if (++reviewStep === 1) return yield* call('bond_task', { action: 'results', taskId: parallelTask })
+        const result = ctx.agents.get(req.sessionId).session.snapshotEvents().findLast(e => e.type === 'tool/result')
+        const response = JSON.parse(result.data.message.content[0].text)
+        if (reviewStep === 2) {
+          const docs = response.projects.find(p => p.title === spec.delegation.titles[0])
+          return yield* call('bond_task', { action: 'review', taskId: parallelTask, sessionId: docs.sessionId })
+        }
+        return yield* reply(response.confirmation === 'pending' ? spec.delegation.reviewNote : 'No review available.')
       }
       if (text?.startsWith(spec.mention.prefix + '@bblog/') && req.tools?.length) {
         if (readingFile) {

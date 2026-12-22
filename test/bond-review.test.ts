@@ -1,17 +1,17 @@
 import { strict as assert } from 'node:assert'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import { inspectWorktree, prepareIntegration, reviewWorktree } from '../src/bond-review.ts'
-import { cleanWorktree } from '../src/bond-worktrees.ts'
+import { cleanWorktree, worktreeIdentity } from '../src/bond-worktrees.ts'
 import { Ledger, type Worktree } from '../src/bond-ledger.ts'
 import { projects } from '../src/bond-projects.ts'
 import type { Agent, Host, HostEvent } from '../src/host.ts'
 import { ProjectMemory } from '../src/service.ts'
 import { tempDirectory } from './temp-directory.ts'
 
-function fixture() {
+function fixture(branch = 'task') {
   const source = tempDirectory('review bond ')
   const path = join(source, '.agents', 'worktrees', 'task')
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
@@ -32,8 +32,8 @@ function fixture() {
   const pool = join(source, '.agents', 'worktrees')
   mkdirSync(pool, { recursive: true })
   writeFileSync(join(pool, '.gitignore'), '*\n')
-  git(source, 'worktree', 'add', '-b', 'task', path)
-  const tree: Worktree = { path, branch: 'task', baseBranch: 'main', baseCommit: git(source, 'rev-parse', 'HEAD') }
+  git(source, 'worktree', 'add', '-b', branch, path)
+  const tree: Worktree = { path, branch, baseBranch: 'main', baseCommit: git(source, 'rev-parse', 'HEAD') }
   function sibling(sessionId: string, file: string, contents: string) {
     const root = join(pool, sessionId)
     git(source, 'worktree', 'add', '-b', sessionId, root, tree.baseCommit)
@@ -50,7 +50,8 @@ function fixture() {
       spawn({ argv: [bound, file, ...args], cwd, env, stdio }: any) {
         assert.equal(bound, cwd)
         assert.equal(file, 'git')
-        const { status, stdout } = spawnSync(file, args, { cwd, encoding: 'utf8', env: { ...process.env, ...env } })
+        const { status, stdout } = spawnSync(file, args, { cwd, encoding: 'utf8', env: { ...process.env, ...env },
+          input: stdio.stdin?.data })
         const readFrom = () => ({ text: stdout, lossy: stdout.length > stdio.stdout.maxBytes })
         return { done: { exitCode: status }, collected: { stdout: { readFrom } }, terminate() {}, waitForExit() {} }
       },
@@ -66,6 +67,190 @@ function fixture() {
     cleanWorktree(ctx, agent, source, tree, head, new AbortController().signal, () => true)
   return { source, path, git, commit, tree, policy, review, inspect, prepare, sibling, clean, services }
 }
+
+function managed(t: TestContext, finish: 'ended' | 'cancelled' | 'active' = 'ended') {
+  const f = fixture('dsh-12345678-abcd')
+  const { tree, path, source, services, policy } = f
+  const workspace = { id: 'w', path: source, sessionIds: [] as string[] }
+  const registry = { get: () => workspace, list: () => [workspace], archivedSessionIds: [] as string[] }
+  const agents = new Map<string, Agent>()
+  const host: Record<string, unknown> = { ...services, workspaceRegistry: registry, sandboxPolicy: { resolve: () => policy } }
+  const ctx = { agents: { get: id => agents.get(id), list: () => [...agents.values()] },
+    workingDirectory: { get: () => path }, get: (key: string) => host[key] } as unknown as Host
+  const memory = new ProjectMemory(ctx, tempDirectory('managed-memory-'), async () => ({ summary: 'Verified' }))
+  t.after(() => memory.close())
+  const ledger = new Ledger(memory.state)
+  const task = ledger.start('user', 1, 'test', 1)
+  const { row } = ledger.reserve(task.id, workspace.id, source, 'check', 1)
+  const events: HostEvent[] = [
+    { seq: 0, type: 'workspace-root/change', data: { cwd: path } },
+    { seq: 1, type: 'plugin:worktree/created', data: { ...tree, repositoryRoot: source } as HostEvent['data'] },
+    { seq: 2, type: 'turn/start', data: { turn: 1 } },
+    { seq: 3, type: 'user/message', data: { id: 'brief', source: { kind: 'bond', taskId: task.id } } },
+    { seq: 4, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Checked' }] } } },
+    { seq: 5, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  ]
+  const id = row.sessionId
+  const session = { id, header: { id, cwd: source, createdAt: 1 }, inheritedEventCount: 0, snapshotEvents: () => events }
+  const agent = { id, session, status: 'idle', inbox: { nextStep: [], nextTurn: [] } }
+  agents.set(id, agent)
+  workspace.sessionIds.push(id)
+  const identity = worktreeIdentity(source, tree)
+  assert.ok(identity)
+  tree.managed = { created: 1, identity }
+  ledger.saveWorktree(row, tree)
+  ledger.delivered(row, 'message', 'brief')
+  ledger.update(row, 'complete')
+  if (finish !== 'active') ledger.closeTask(task.id, finish)
+  const api = projects(memory, ledger, () => true)
+  const signal = new AbortController().signal
+  const action = (op: string, revision?: string) => api.projectAction({ sessionId: id, op, revision }, signal)
+  const reclaim = (ready?: () => boolean) => api.reclaim(ledger.find(id)!, signal, ready)
+  return { ...f, ledger, agent, agents, id, reclaim, events, action, api, registry, row }
+}
+
+test('automatic cleanup removes only the DSH checkout and its exact untouched or reviewed branch', async t => {
+  for (const merged of [false, true]) {
+    const { ledger, id, api, action, commit, git, tree, path, source, reclaim } = managed(t)
+    if (merged) {
+      commit(path, 'feature', 'ready')
+      const { revision } = await action('review') as { revision: string }
+      assert.deepEqual(await action('merge', revision), { decision: 'merged' })
+      assert.equal(ledger.worktree(id)?.mergedHead, git(path, 'rev-parse', 'HEAD'))
+    }
+    const head = git(source, 'rev-parse', 'HEAD')
+    assert.deepEqual(await reclaim(), { cleaned: true, branchRemoved: true })
+    assert.equal(existsSync(path), false)
+    assert.equal(git(source, 'branch', '--list', tree.branch), '')
+    assert.equal(git(source, 'rev-parse', 'HEAD'), head)
+    assert.equal(api.tasks(true)[0].projects[0].worktree?.branchRemoved, true)
+    assert.deepEqual(await reclaim(), { cleaned: false })
+  }
+})
+
+test('automatic cleanup skips unowned, discarded, failed, occupied, archived and owner-edited worktrees', async t => {
+  for (const finish of ['cancelled', 'active'] as const) {
+    const { path, reclaim } = managed(t, finish)
+    assert.deepEqual(await reclaim(), { cleaned: false })
+    assert.ok(existsSync(path))
+  }
+  const { ledger, agent, agents, events, row, registry, path, tree, reclaim } = managed(t)
+  const skip = async () => {
+    assert.deepEqual(await reclaim(), { cleaned: false })
+    assert.ok(existsSync(path))
+  }
+  for (const patch of [{ managed: undefined }, { snapshot: true }, { decision: 'discarded' as const },
+    { decision: 'merged' as const }, { integration: { inputs: [], outcome: 'failed' as const } }]) {
+    ledger.saveWorktree(row, { ...tree, ...patch })
+    await skip()
+  }
+  ledger.saveWorktree(row, tree)
+  agent.status = 'running'
+  await skip()
+  agent.status = 'idle'
+  registry.archivedSessionIds.push(agent.id)
+  await skip()
+  registry.archivedSessionIds.pop()
+  agents.set('other', { ...agent, id: 'other' })
+  await skip()
+  agents.delete('other')
+  events.splice(2, 0, { type: 'user/message', seq: 2, data: { source: { kind: 'user' } } })
+  await skip()
+  events.splice(2, 1)
+  events[1].type = 'unknown'
+  await skip()
+  events[1].type = 'plugin:worktree/created'
+  events[3].data.source!.taskId = 'other'
+  await skip()
+})
+
+test('automatic cleanup rechecks task eligibility and preserves detached commits', async t => {
+  const { tree, path, git, commit, reclaim, services } = managed(t)
+  let eligible = true
+  const spawn = services.subprocess.spawn
+  services.subprocess.spawn = input => {
+    if (input.argv.includes('ls-files')) eligible = false
+    return spawn(input)
+  }
+  assert.deepEqual(await reclaim(() => eligible), { cleaned: false })
+  assert.equal(eligible, false)
+  services.subprocess.spawn = spawn
+  git(path, 'switch', '--detach')
+  commit(path, 'local', 'keep')
+  const detached = git(path, 'rev-parse', 'HEAD')
+  git(path, 'switch', tree.branch)
+  assert.deepEqual(await reclaim(), { cleaned: false })
+  assert.ok(git(path, 'reflog', 'show', '--format=%H', 'HEAD').includes(detached))
+})
+
+test('automatic cleanup preserves ignored files, an upstream, other checkouts and commits added after merge', async t => {
+  const { source, path, git, tree, commit, action, reclaim } = managed(t)
+  const keep = async () => {
+    assert.deepEqual(await reclaim(), { cleaned: false })
+    assert.ok(existsSync(path))
+    assert.equal(git(path, 'branch', '--show-current'), tree.branch)
+  }
+  writeFileSync(join(source, '.git', 'info', 'exclude'), 'ignored-local\n')
+  writeFileSync(join(path, 'ignored-local'), 'keep')
+  await keep()
+  unlinkSync(join(path, 'ignored-local'))
+  git(path, 'branch', '--set-upstream-to=main')
+  await keep()
+  git(path, 'branch', '--unset-upstream')
+  const other = join(source, '.agents', 'worktrees', 'other')
+  git(source, 'worktree', 'add', '--detach', other, tree.baseCommit)
+  git(other, 'symbolic-ref', 'HEAD', 'refs/heads/' + tree.branch)
+  await keep()
+  git(source, 'worktree', 'remove', other)
+  commit(path, 'test', 'change')
+  await keep()
+  await action('merge', (await action('review') as { revision: string }).revision)
+  const approved = git(path, 'rev-parse', 'HEAD')
+  commit(path, 'personal', 'keep')
+  await keep()
+  git(path, 'reset', '--keep', approved)
+  await keep()
+})
+
+test('a concurrent branch change after checkout removal preserves the new tip and prevents retries', async t => {
+  const { source, path, git, tree, commit, ledger, id, reclaim, services } = managed(t)
+  commit(source, 'next', 'new tip')
+  const next = git(source, 'rev-parse', 'HEAD')
+  const spawn = services.subprocess.spawn
+  services.subprocess.spawn = input => {
+    if (input.argv.includes('update-ref')) git(source, 'update-ref', 'refs/heads/' + tree.branch, next, tree.baseCommit)
+    return spawn(input)
+  }
+  assert.deepEqual(await reclaim(), { cleaned: true, branchRemoved: false })
+  assert.equal(existsSync(path), false)
+  assert.equal(ledger.worktree(id)?.cleaned, true)
+  assert.deepEqual(await reclaim(), { cleaned: false })
+  assert.equal(git(source, 'rev-parse', tree.branch), next)
+})
+
+test('a target rewind after removal cannot delete the only remaining reference to the merged work', async t => {
+  const { source, path, git, tree, action, commit, reclaim, services } = managed(t)
+  commit(path, 'feature', 'retain')
+  const tip = git(path, 'rev-parse', 'HEAD')
+  await action('merge', (await action('review') as { revision: string }).revision)
+  const spawn = services.subprocess.spawn
+  services.subprocess.spawn = input => {
+    if (input.argv.includes('update-ref')) git(source, 'reset', '--keep', tree.baseCommit)
+    return spawn(input)
+  }
+  assert.deepEqual(await reclaim(), { cleaned: true, branchRemoved: false })
+  assert.equal(git(source, 'rev-parse', 'HEAD'), tree.baseCommit)
+  assert.equal(git(source, 'rev-parse', tree.branch), tip)
+})
+
+test('a replacement checkout with the original name and commit needs a new explicit decision', async t => {
+  const { source, path, git, tree, reclaim } = managed(t)
+  git(source, 'worktree', 'remove', path)
+  git(source, 'worktree', 'add', path, tree.branch)
+  assert.deepEqual(await reclaim(), { cleaned: false })
+  assert.equal(git(path, 'rev-parse', 'HEAD'), tree.baseCommit)
+  assert.equal(git(path, 'branch', '--show-current'), tree.branch)
+})
 
 test('cleaning a merged checkout preserves authorized history and cold extraction, never live access', async t => {
   const { source, path, tree, git, commit, services, policy } = fixture()

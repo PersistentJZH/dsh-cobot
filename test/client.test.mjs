@@ -291,6 +291,37 @@ test('the sidebar batches visible sessions and retries only a pending delivery w
   ])
 })
 
+test('sidebar hides only archived assignments and drops the style on restore or lookup failure', async t => {
+  const css = globalThis.CSS
+  globalThis.CSS = { escape: value => value.replaceAll('"', '\\"') }
+  t.after(() => { if (css) globalThis.CSS = css; else delete globalThis.CSS })
+  let Badge, data
+  const id = 'delegated"row'
+  let result = { sessionIds: [id], archived: [id, 'other'] }
+  const lookup = registerAssignments({
+    ctx: { slots: { inject: (_, mount) => mount(), register({ name }, component) {
+      if (name === 'sidebar.session.row.trailing') Badge = component
+    } } },
+    h: (type, props, ...children) => ({ type, props, children }), t: key => key, avatars: {},
+    useView: () => ({ data }),
+    async call() { if (!result) throw Error('unavailable'); return result },
+  })
+  const signal = new AbortController().signal
+  async function render(sessionId) {
+    data = await lookup({ sessionId }, signal)
+    return Badge({ sessionId })
+  }
+  const suppressed = await render(id)
+  assert.equal(suppressed.type, 'style')
+  assert.ok(suppressed.children[0].includes('session:delegated\\"row'))
+  assert.match(suppressed.children[0], /:not\(\[aria-selected="true"\]\)/)
+  assert.equal(await render('other'), null)
+  result = { sessionIds: [id], archived: [] }
+  assert.equal((await render(id)).props['data-memory'], 'assignment-badge')
+  result = null
+  assert.equal(await render(id), null)
+})
+
 test('the turn tail batches completed turns including automatic context and drops unmounted replies', async () => {
   const calls = []
   let Tail, load

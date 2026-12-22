@@ -1,0 +1,351 @@
+.mb.mb-chat { flex-direction: row; container: bond-shell / inline-size }
+.mb-chat-main { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; min-width: 0; container: bond-chat / inline-size }
+.mb-activity-layer {
+  position: relative; flex: 0 0 var(--mb-center-size, 56%); display: flex; min-height: 0
+}
+.mb-activity {
+  --board-bg: color-mix(in srgb, var(--mb-text) 3.5%, var(--mb-paper));
+  --board-tint: color-mix(in srgb, var(--mb-accent) 10%, var(--mb-paper));
+  --board-ink: color-mix(in srgb, var(--mb-accent) 80%, var(--mb-text));
+  --board-danger: color-mix(in srgb, #d43c3c 76%, var(--mb-text));
+  --group: var(--mb-muted);
+  position: relative; display: flex; flex: none; flex-direction: column; min-height: 0;
+  width: var(--mb-center-size, 100%);
+  background: var(--mb-paper); border-inline-start: 1px solid var(--mb-line);
+  box-shadow: -5px 0 22px #26325d07; container: bond-board / inline-size
+}
+.mb-activity-layer[data-max] { position: absolute; inset: 0; z-index: 4; width: 100% }
+.mb-activity-layer[data-max] .mb-activity { border: none; width: 100% }
+.mb-center-drag {
+  position: absolute; z-index: 1; inset: 0 auto 0 -6px; width: 11px; display: grid; place-items: center;
+  cursor: col-resize; touch-action: none; user-select: none
+}
+.mb-center-drag::before { content: ""; width: 4px; height: 42px; border-radius: 4px; background: var(--mb-line) }
+.mb-center-drag:is(:focus-visible,:hover,:active)::before { height: 62px; background: var(--mb-accent) }
+@media (prefers-reduced-motion: no-preference) {
+  /* Move the shared edge. Only chat reflows as the panel slides into place. */
+  .mb-activity-layer { animation: mb-dock .18s cubic-bezier(.2,.7,.3,1) }
+  .mb-activity-layer[data-max] .mb-activity { animation: mb-drawer .16s ease-out }
+  .mb-center-card, .mb-center-track span { transition: border-color .15s, box-shadow .15s, width .2s }
+}
+@keyframes mb-dock { from { flex-basis: 0px } }
+@keyframes mb-drawer { from { opacity: 0; transform: translateX(24px) } }
+.mb-chat-actions [data-badge] {
+  display: inline-flex; align-items: center; gap: 4px; border-radius: 12px; min-width: 19px; justify-content: center;
+  background: color-mix(in srgb, var(--mb-accent) 13%, var(--mb-paper)); padding: 1px 7px;
+  color: color-mix(in srgb, var(--mb-accent) 79%, var(--mb-text)); font: 550 11.5px/18px system-ui, sans-serif
+}
+.mb-chat-actions [data-badge=attention] { background: color-mix(in srgb, #ec9433 16%, var(--mb-paper)); color: color-mix(in srgb, #ce781b 69%, var(--mb-text)) }
+@container bond-chat (max-width: 760px) {
+  .mb-chat-actions [data-badge] span { display: none }
+  .mb-chat-actions [data-badge] { padding-inline: 5px }
+}
+.mb-message [data-memory=task-open] {
+  color: color-mix(in srgb, var(--mb-accent) 78%, var(--mb-text)); background: transparent; gap: 5px;
+  padding: 2px 6px; margin: 0 0 0 -6px; min-height: 26px; font-size: 12.5px
+}
+.mb-message[data-message-id]:focus { outline: 2px solid color-mix(in srgb, var(--mb-accent) 50%, transparent); outline-offset: 4px; border-radius: 12px }
+.mb-task-quote, .mb-center-jump {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 7px; color: var(--mb-muted); font-size: 12px
+}
+.mb-activity [data-group=attention] { --group: color-mix(in srgb, #dc861e 72%, var(--mb-text)) }
+.mb-activity [data-group=active] { --group: color-mix(in srgb, #4e74e3 82%, var(--mb-text)) }
+.mb-activity [data-group=following] { --group: color-mix(in srgb, #8855d9 80%, var(--mb-text)) }
+.mb-activity [data-group=ended] { --group: color-mix(in srgb, #249474 80%, var(--mb-text)) }
+.mb-activity > [role=alert] { padding: 8px 20px; margin: 0; border-top: 1px solid var(--mb-line) }
+.mb-activity :is(.mb-activity-heading,.mb-center-nav,.mb-center-tabs,.mb-center-layout,.mb-center-footer,
+  .mb-center-meta,.mb-center-state,.mb-center-progress,.mb-center-crumb,.mb-center-actions,.mb-center-filters,
+  .mb-center-pages,.mb-center-ref,.mb-center-source,.mb-center-search,h3) {
+  display: flex; align-items: center; gap: 8px
+}
+.mb-activity :is(.mb-activity-heading,.mb-center-nav,.mb-center-crumb,.mb-center-footer,.mb-center-tabs,.mb-center-layout,
+  .mb-center-pages) button { background: transparent; color: var(--mb-muted); gap: 6px; padding: 5px 8px }
+.mb-activity-heading { min-height: 68px; padding: 0 21px 0 25px; flex: none }
+.mb-activity-heading > svg { color: var(--mb-accent) }
+.mb-activity-heading h2 { margin-inline-end: auto; font-size: 20px; white-space: nowrap }
+.mb-center-search {
+  padding: 0 9px; border: 1px solid var(--mb-line); border-radius: 9px; height: 35px;
+  width: clamp(148px, 24cqw, 260px); background: var(--board-bg); color: var(--mb-muted)
+}
+.mb-center-search:focus-within { border-color: var(--mb-accent); box-shadow: 0 0 0 3px var(--board-tint) }
+.mb-center-search input[type=search] {
+  flex: 1; min-width: 0; font-size: 13px; padding: 0; color: var(--mb-text); border: none; background: transparent; outline: none
+}
+.mb-center-search kbd {
+  flex: none; font: 12px/17px system-ui; width: 17px; text-align: center; border-radius: 4px;
+  border: 1px solid var(--mb-line); background: var(--mb-paper)
+}
+.mb-activity-heading button[data-memory=task-filter] { border: 1px solid var(--mb-line); min-height: 35px }
+.mb-activity-heading button[data-active], .mb-center-footer button[aria-pressed=true] { background: var(--board-tint); color: var(--board-ink) }
+.mb-center-nav { padding: 0 24px; min-height: 48px; justify-content: space-between; border-bottom: 1px solid var(--mb-line) }
+.mb-center-nav .mb-center-tabs { gap: 24px; align-self: stretch }
+.mb-activity .mb-center-tabs button {
+  padding: 6px 0 12px; border-radius: 0; font-size: 14px; color: var(--mb-muted); position: relative
+}
+.mb-activity .mb-center-tabs button:is([aria-pressed=true],:enabled:hover) { color: var(--board-ink); background: transparent }
+.mb-center-tabs [aria-pressed=true]::after {
+  content: ""; height: 3px; border-radius: 3px; position: absolute; inset: auto 0 -1px; background: var(--mb-accent)
+}
+.mb-center-number {
+  font: 550 12px/19px system-ui; font-variant-numeric: tabular-nums; padding: 0 6px; min-width: 19px;
+  border-radius: 6px; color: var(--mb-muted); background: var(--mb-tint); text-align: center
+}
+.mb-center-tabs [aria-pressed=true] .mb-center-number { color: var(--board-ink); background: var(--board-tint) }
+.mb-center-nav .mb-center-layout { padding: 3px; gap: 1px; background: var(--mb-tint); border-radius: 9px; margin-bottom: 7px }
+.mb-activity .mb-center-layout button { min-height: 26px; font-size: 12.5px; border-radius: 6px }
+.mb-activity :is(.mb-center-layout,.mb-center-lanes) [aria-pressed=true] {
+  background: var(--mb-paper); box-shadow: 0 1px 3px #1a1c421c, 0 0 0 1px #23244b05; color: var(--mb-text)
+}
+.mb-center-lanes { display: none }
+.mb-center-filters { padding: 10px 22px 0; background: var(--board-bg) }
+.mb-center-filters button { min-height: 26px; font-size: 12px; color: var(--board-ink); gap: 5px; background: var(--board-tint) }
+.mb-activity .mb-center-hint { margin: 0; padding: 12px 22px 0; background: var(--board-bg); text-wrap: pretty }
+.mb-center-board, .mb-center-list, .mb-center-empty {
+  flex: 1; min-height: 0; background: var(--board-bg); padding: 0 clamp(14px, 2.4cqw, 25px)
+}
+.mb-center-board { display: grid; grid-template: minmax(0, 1fr) / repeat(3, minmax(0, 1fr)); gap: clamp(10px, 1.65cqw, 17px) }
+.mb-center-board section, .mb-center-detail article { display: flex; flex-direction: column; min-height: 0 }
+.mb-center-board section { overflow: hidden; padding-inline: 3px; margin-inline: -3px }
+.mb-center-board .mb-center-deck, .mb-center-list, .mb-center-info, .mb-center-index, .mb-center-menu,
+.mb-center-events, .mb-center-skills { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin }
+.mb-center-board .mb-center-deck {
+  flex: 1; min-height: 0; padding: 1px 3px 20px; margin-inline: -3px; scrollbar-width: none
+}
+.mb-activity h3 { padding: 18px 4px 13px; font-size: 15px; font-weight: 590 }
+.mb-activity h3 svg { color: var(--group) }
+.mb-center-blank {
+  margin-top: 4px; padding: 38px 12px; text-align: center; font-size: 13px; color: var(--mb-muted);
+  border: 1px dashed var(--mb-line); border-radius: 13px
+}
+.mb-center-blank svg, .mb-center-empty svg { margin: 0 auto 9px; color: var(--mb-muted) }
+.mb-center-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center }
+.mb-center-empty button { margin-top: 12px }
+.mb-center-card {
+  position: relative; border-radius: 13px; background: var(--mb-paper); border: 1px solid var(--mb-line);
+  margin-bottom: 13px; box-shadow: 0 2px 4px #15104004, 0 1px 2px #27285c05
+}
+.mb-center-card:is(:hover,:focus-within) {
+  border-color: color-mix(in srgb, var(--mb-accent) 44%, var(--mb-line)); box-shadow: 0 3px 9px #2921680c
+}
+.mb-center-card button[data-memory=task-toggle] {
+  display: block; background: transparent; width: 100%; padding: 14px 16px 12px; border-radius: inherit;
+  text-align: start; font-weight: 400; line-height: 1.55
+}
+.mb-center-meta, .mb-center-state { justify-content: space-between; color: var(--mb-muted); font-size: 12px }
+.mb-center-meta { min-height: 22px }
+.mb-center-meta > time, .mb-center-card time { flex: none; font-size: 11.5px; color: var(--mb-muted); font-variant-numeric: tabular-nums }
+.mb-center-card .mb-center-meta { padding-inline-end: 24px }
+.mb-center-source { font-size: 12px; font-weight: 500; color: color-mix(in srgb, var(--mb-muted) 84%, var(--mb-text)) }
+.mb-center-source > span:last-child, .mb-center-parts span > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.mb-center-brand { flex: none; border-radius: 6px; color: var(--mb-text) }
+.mb-center-brand[data-app=bond] { background: var(--board-tint); color: var(--mb-accent) }
+.mb-center-brand + .mb-center-brand {
+  margin-inline-start: -12px; box-shadow: 0 0 0 2px var(--mb-paper); border-radius: 50%; background: var(--mb-paper)
+}
+.mb-center-caption { display: block }
+.mb-center-caption > * { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden }
+.mb-center-caption strong { font-size: 15px; margin: 10px 0 4px; font-weight: 600; text-wrap: pretty }
+.mb-center-caption > span { color: var(--mb-muted); font-size: 13px; line-height: 1.68 }
+.mb-center-parts { display: grid; gap: 6px; margin-top: 10px; padding: 10px 0; border-block: 1px solid var(--mb-tint) }
+.mb-center-parts > span { display: flex; align-items: center; gap: 6px; font-size: 12.5px }
+.mb-center-parts svg { color: #21967a }
+.mb-center-ref, .mb-center-progress { margin-top: 11px; color: var(--mb-muted); font-size: 12px }
+.mb-center-track { flex: 1; height: 5px; border-radius: 4px; background: var(--mb-tint) }
+.mb-center-track > span { display: block; height: 100%; border-radius: inherit; background: var(--group) }
+.mb-center-state { margin-top: 12px; flex-wrap: wrap }
+.mb-center-state > span + span { display: flex; align-items: center; gap: 4px; color: var(--board-ink); font-weight: 500 }
+.mb-center-chip {
+  font-size: 12px; font-weight: 510; padding: 2px 7px; border-radius: 6px; color: var(--group);
+  background: color-mix(in srgb, var(--group) 10%, transparent)
+}
+.mb-center-chip[data-alert] { --group: var(--board-danger) }
+.mb-center-chip[data-muted] { --group: var(--mb-muted) }
+.mb-center-card button[data-memory=task-more] {
+  position: absolute; inset: 9px 7px auto auto; padding: 4px; width: 29px; min-height: 29px;
+  background: transparent; color: var(--mb-muted); border-radius: 7px
+}
+@media (hover:hover) and (pointer:fine) {
+  .mb-center-card:not(:hover,:focus-within) [data-memory=task-more]:not([aria-expanded=true]) { opacity: 0 }
+  .mb-center-card:not(:hover,:focus-within) .mb-center-meta { padding-inline-end: 0 }
+}
+.mb-center-list { padding-bottom: 24px }
+.mb-center-list .mb-center-deck { background: var(--mb-paper); border: 1px solid var(--mb-line); border-radius: 12px }
+.mb-center-list .mb-center-card { border: 0; margin: 0; border-radius: 0; box-shadow: none }
+.mb-center-list .mb-center-card + .mb-center-card { border-top: 1px solid var(--mb-line) }
+.mb-center-list .mb-center-card button[data-memory=task-toggle] {
+  display: grid; grid-template-columns: 122px minmax(0, 1fr) auto auto; gap: 16px; min-height: 68px;
+  align-items: center; padding: 10px 48px 10px 15px
+}
+.mb-center-card button[data-memory=task-toggle]:enabled:hover { background: transparent }
+.mb-center-list .mb-center-card button[data-memory=task-toggle]:enabled:hover { background: var(--board-bg) }
+.mb-center-list .mb-center-card .mb-center-meta { padding: 0 }
+.mb-center-list .mb-center-caption strong { margin: 0; font-size: 14px; -webkit-line-clamp: 2 }
+.mb-center-list .mb-center-caption > span { font-size: 12.5px; -webkit-line-clamp: 1 }
+.mb-center-list .mb-center-state { max-width: 170px; margin: 0 }
+.mb-center-list button[data-memory=task-more] { top: 50%; transform: translateY(-50%) }
+.mb-center-detail { display: flex; flex: 1; min-height: 0; border-top: 1px solid var(--mb-line) }
+.mb-center-detail article { flex: 1 }
+.mb-center-index {
+  width: clamp(198px,27cqw,300px); border-inline-end: 1px solid var(--mb-line); background: var(--board-bg);
+  padding: 12px 11px 20px
+}
+.mb-center-index h3 { font-size: 12px; color: var(--mb-muted); padding: 14px 10px 5px }
+.mb-center-index button {
+  display: block; text-align: start; width: 100%; padding: 10px 11px; margin-block: 2px;
+  line-height: 1.6; color: var(--mb-text); background: transparent
+}
+.mb-center-index button small { font-size: 11.5px }
+.mb-center-index button[aria-current] { background: var(--board-tint); color: var(--board-ink) }
+.mb-center-crumb { flex: none; padding: 9px 16px; border-bottom: 1px solid var(--mb-line) }
+.mb-center-crumb small { margin-inline-start: auto; font-variant-numeric: tabular-nums }
+.mb-center-info { flex: 1; min-height: 0; padding: 22px clamp(20px,3.4cqw,46px) 32px; font-size: 13px }
+.mb-center-info > div { max-width: 740px; margin: auto }
+.mb-center-info h2 { margin: 14px 0 8px; font-size: 21px; line-height: 1.4 }
+.mb-center-info .mb-center-summary { margin: 10px 0; line-height: 1.75; font-size: 14px; white-space: pre-wrap }
+.mb-center-sources {
+  display: grid; gap: 5px; margin: 7px 0 10px; padding: 8px 10px; border-radius: 8px;
+  list-style: none; background: var(--mb-tint); color: var(--mb-muted); font-size: 12.5px
+}
+.mb-center-sources a { color: color-mix(in srgb, var(--mb-accent) 80%, var(--mb-text)); text-decoration: none }
+.mb-center-sources a:hover, .mb-center-sources a:focus-visible { text-decoration: underline }
+.mb-center-sources a svg { display: inline-block; margin-inline-start: 3px; vertical-align: -2px }
+.mb-center-info .mb-worktrees { margin-block: 15px }
+.mb-center-info .mb-worktrees > .mb-line { flex-wrap: wrap; gap: 4px }
+.mb-center-info .mb-project:not([data-tree]) { margin-top: 12px }
+.mb-center-info .mb-project > button { width: 100%; justify-content: flex-start }
+.mb-center-info .mb-project-title { white-space: normal }
+.mb-center-info .mb-project-status { margin-inline-start: auto }
+.mb-center-branch summary { color: var(--mb-muted); font-size: 12px; padding-block: 4px }
+.mb-center-branch[open] { flex-basis: 100% }
+.mb-center-budget { padding-block: 12px }
+.mb-center-actions, .mb-center-footer, .mb-center-pages {
+  padding: 11px 18px; flex: none; flex-wrap: wrap; border-top: 1px solid var(--mb-line)
+}
+.mb-center-actions { justify-content: flex-end; max-height: 35%; overflow: auto }
+.mb-center-actions:empty { display: none }
+.mb-center-actions button { flex: 0 1 auto; max-width: 100%; padding: 5px 10px; gap: 5px; font-size: 13px }
+.mb-center-actions :is([data-memory=task-follow],[data-memory=task-restore]) {
+  color: var(--board-ink); background: var(--board-tint); margin-inline-end: auto
+}
+.mb-activity [data-memory=task-cancel] { color: var(--board-danger) }
+.mb-center-footer, .mb-center-pages { justify-content: space-between }
+.mb-center-footer button { max-width: 100%; font-size: 12.5px }
+.mb-center-events, .mb-center-skills { padding: 0 24px 6px; max-height: 27%; flex: none }
+.mb-center-events { border-top: 1px solid var(--mb-line); color: var(--mb-muted); padding-block: 0 }
+.mb-center-events[open] { padding-bottom: 9px }
+.mb-center-pages { padding-block: 5px }
+.mb-center-menu {
+  position: absolute; z-index: 2; padding: 7px; border-radius: 13px; border: 1px solid var(--mb-line);
+  min-width: min(174px, 95%); max-width: min(300px, 96%); max-height: 80%; background: var(--mb-paper);
+  box-shadow: 0 10px 28px #171a4417, 0 1px 4px #28234a0a
+}
+.mb-center-menu small { margin: 4px 9px }
+.mb-center-menu button {
+  width: 100%; justify-content: space-between; text-align: start; padding: 7px 10px;
+  gap: 8px; min-height: 34px; background: transparent
+}
+.mb-center-menu button[aria-checked=true] { background: var(--board-tint); color: var(--board-ink) }
+.mb-center-menu button:focus-visible { outline-offset: -2px }
+.mb-center-confirm {
+  color: var(--mb-text); width: min(94%, 425px); margin: auto; text-align: end; padding: 21px;
+  background: var(--mb-paper); border: 1px solid var(--mb-line); border-radius: 16px; box-shadow: 0 10px 50px #10193627
+}
+.mb-center-confirm::backdrop { background: #14182c50 }
+.mb-center-confirm h2, .mb-center-confirm p { text-align: start }
+.mb-center-confirm p { margin-block: 10px 20px; font-size: 14px; line-height: 1.7 }
+.mb-center-confirm button + button { margin-inline-start: 7px; color: var(--board-danger) }
+@container bond-board (max-width: 860px) {
+  .mb-center-card button[data-memory=task-toggle] { padding-inline: 12px }
+  .mb-center-meta { gap: 5px }
+  .mb-activity-heading { min-height: 63px; padding-inline: 17px }
+  .mb-activity-heading > svg { width: 19px; height: 19px }
+  .mb-activity-heading h2 { font-size: 17px }
+  .mb-center-info h2 { font-size: 18px; margin: 10px 0 6px }
+  .mb-center-info { padding: 16px 18px 22px }
+  .mb-center-crumb { padding: 6px 12px }
+  .mb-center-nav { padding-inline: 18px }
+  .mb-center-nav .mb-center-tabs { gap: 17px }
+  .mb-center-nav .mb-center-tabs button { font-size: 13px }
+}
+/* Align the three decks even when a translated heading wraps. */
+@container bond-board (min-width: 508px) {
+  .mb-center-board { grid-template-rows: auto minmax(0, 1fr); row-gap: 0 }
+  .mb-center-board section { display: grid; grid-row: 1 / -1; grid-template-rows: subgrid }
+}
+@container bond-board (max-width: 507px) {
+  .mb-center-lanes { display: flex; padding: 11px 14px; gap: 4px; background: var(--board-bg) }
+  .mb-center-lanes button { flex: 1; gap: 5px; padding: 6px 4px; font-size: 13px; background: transparent }
+  .mb-center-board { grid-template-columns: minmax(0, 1fr) }
+  .mb-center-board section:not([data-current]), .mb-center-board section h3 { display: none }
+}
+@container bond-board (max-width: 739px) {
+  .mb-center-list .mb-center-meta { display: none }
+  .mb-center-list .mb-center-card button[data-memory=task-toggle] { grid-template-columns: minmax(0,1fr) auto auto }
+  .mb-center-index { width: 26cqw; padding: 7px }
+  .mb-center-index h3 { padding: 11px 7px 7px }
+  .mb-center-index button { padding: 8px; font-size: 12.5px }
+  .mb-center-index button small { font-size: 11.5px }
+  .mb-center-crumb { padding: 5px 10px }
+  .mb-center-info { padding: 14px 16px 22px }
+  .mb-center-info .mb-worktrees { margin-block: 12px; padding-inline: 11px; border-radius: 10px }
+  .mb-center-info .mb-project { padding-block: 5px 7px }
+  .mb-center-info .mb-project > button { min-height: 30px; gap: 6px }
+  .mb-center-info .mb-worktrees > .mb-line { padding-block: 5px }
+  .mb-center-info .mb-worktrees .mb-tree-dirty { margin-bottom: 5px; line-height: 1.55 }
+  .mb-center-budget { padding-block: 6px }
+  .mb-center-actions, .mb-center-footer { padding: 8px 12px }
+}
+@container bond-board (max-width: 629px) {
+  .mb-center-index { display: none }
+}
+@container bond-board (min-width: 508px) and (max-width: 739px) {
+  .mb-center-board { padding-inline: 11px; column-gap: 9px }
+  .mb-center-board h3 { font-size: 13px; gap: 5px; padding: 14px 1px 10px }
+  .mb-center-board h3 svg { width: 15px; height: 15px }
+  .mb-center-board .mb-center-card { border-radius: 10px; margin-bottom: 10px }
+  .mb-center-board button[data-memory=task-toggle] { padding: 9px 10px 10px }
+  .mb-center-board .mb-center-meta, .mb-center-board .mb-center-source { gap: 5px }
+  .mb-center-board .mb-center-source, .mb-center-board .mb-center-chip { font-size: 11.5px }
+  .mb-center-board .mb-center-brand svg { width: 16px; height: 16px }
+  .mb-center-board .mb-center-caption strong { font-size: 13.5px; line-height: 1.5; margin-block: 7px 4px }
+  .mb-center-board .mb-center-caption > span { font-size: 12px; line-height: 1.55 }
+  .mb-center-board .mb-center-state { margin-top: 9px; gap: 4px }
+  .mb-center-board .mb-center-chip { padding: 2px 5px }
+  .mb-center-board .mb-center-state > span + span, .mb-center-board .mb-center-ref { display: none }
+  .mb-center-board .mb-center-parts { margin-top: 7px; gap: 4px; padding: 7px 0 }
+  .mb-center-board .mb-center-parts :is(small,span) { font-size: 12px }
+  .mb-center-board [data-memory=task-more] { top: 5px; right: 3px }
+  .mb-center-board .mb-center-card:is(:hover,:focus-within,:has([aria-expanded=true])) time { display: none }
+  .mb-center-blank { padding: 26px 6px; font-size: 12px; border-radius: 10px }
+}
+@container bond-board (max-width: 580px) {
+  .mb-activity .mb-activity-heading { padding-inline: 14px 10px; gap: 6px }
+  .mb-center-search kbd, .mb-center-list .mb-center-card time { display: none }
+  .mb-center-search { width: clamp(116px, 32cqw, 168px); padding-inline: 7px; height: 32px }
+  .mb-activity .mb-activity-heading button { padding: 5px 7px; min-height: 32px }
+  .mb-activity-heading button[data-memory=task-filter] { min-width: 32px }
+  .mb-center-nav { padding-inline: 14px; gap: 3px; min-height: 43px }
+  .mb-center-nav .mb-center-tabs { gap: 13px }
+  .mb-center-nav .mb-center-tabs button { gap: 4px }
+  .mb-center-nav .mb-center-layout button { padding-inline: 6px }
+  .mb-center-list .mb-center-card button[data-memory=task-toggle] {
+    grid-template-columns: minmax(0,1fr) auto; gap: 8px; padding-inline: 12px 44px
+  }
+  .mb-center-list .mb-center-state { max-width: 98px }
+  .mb-center-crumb { padding-inline: 8px }
+  .mb-center-actions button, .mb-center-footer button { font-size: 12px }
+  .mb-center-actions, .mb-center-footer { padding-block: 10px max(10px, env(safe-area-inset-bottom)); gap: 5px }
+  .mb-center-footer button svg:last-child { display: none }
+  .mb-center-events, .mb-center-skills { padding-inline: 14px }
+}
+@container bond-board (max-width: 487px) {
+  .mb-activity .mb-activity-heading { padding-inline: 12px; gap: 5px }
+  .mb-activity-heading > svg, .mb-activity-heading button > span, .mb-center-layout button span { display: none }
+}
+@container bond-board (max-width: 420px) {
+  .mb-center-nav .mb-center-tabs { gap: 9px }
+  .mb-center-nav .mb-center-tabs button:not([aria-pressed=true]) .mb-center-number { display: none }
+  .mb-activity .mb-center-lanes button { font-size: 12px; gap: 3px }
+  .mb-center-lanes .mb-center-number { padding-inline: 3px; min-width: 15px; font-size: 11px }
+  .mb-center-info { padding-inline: 12px }
+}

@@ -31,6 +31,8 @@ const delegation = {
   parallelNote: copy('如果其中一项需要你确认，另一项会继续执行。', 'If one assignment needs your input, the other can continue.'),
   check: copy('只读核验两项提交', 'Verify both commits without editing'),
   verified: copy('两项提交已核验。', 'Both commits were verified.'),
+  review: copy('只看这次文档的改动。', 'Show me just the docs changes.'),
+  reviewNote: copy('文档改动已准备好，你可以在这里审阅。', 'The docs changes are ready to review here.'),
   titles: [copy('更新文档', 'Edit docs'), copy('更新测试', 'Edit tests')],
   title: copy('更新 README 安装说明', 'Update project README'),
   request: copy('帮我更新 bblog 的 README 安装说明，再检查示例项目。', 'Update the bblog README installation steps and check the sample project.'),
@@ -298,6 +300,52 @@ async function verifyChatLayout(chat) {
       rows: toolbar.top - field.bottom }
   })
   assert.ok(Math.abs(metrics.delta) <= 1 && metrics.gap >= 0 && metrics.rows >= 0, JSON.stringify(metrics))
+}
+
+// Reproduce the available Bond content width, regardless of DSH's sidebar
+// width. Start with the sidebar visible even when coming from a phone layout.
+async function sizeTaskBoard(chat) {
+  let width = 1280
+  for (let i = 0; i < 4; i++) {
+    await page.setViewportSize({ width, height: 820 })
+    await page.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      await Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished))
+    })
+    const delta = 938 - (await chat.boundingBox()).width
+    if (Math.abs(delta) <= 1) return
+    width = Math.round(width + delta)
+  }
+  assert.fail('Expected 938px for Bond, got ' + (await chat.boundingBox()).width)
+}
+
+async function verifyTaskSplit(chat) {
+  await chat.locator('[data-memory=task-resize]').waitFor()
+  // The panel slides in on first mount unless reduced motion is enabled.
+  await chat.locator('.mb-activity-layer').evaluate(el =>
+    Promise.allSettled([...el.getAnimations(), ...el.querySelector('.mb-activity').getAnimations()].map(a => a.finished)))
+  const layout = await chat.evaluate(node => {
+    const main = node.querySelector('.mb-chat-main')
+    const activity = node.querySelector('.mb-activity')
+    const editor = main.querySelector('.mb-composer textarea').getBoundingClientRect()
+    const shell = node.getBoundingClientRect()
+    const left = main.getBoundingClientRect()
+    const right = activity.getBoundingClientRect()
+    const containers = node.querySelectorAll('.mb-chat-main, .mb-activity, .mb-activity-heading, .mb-center-nav, ' +
+      '.mb-center-board, .mb-center-detail, .mb-center-info, .mb-center-actions, .mb-worktrees, .mb-tree-actions')
+    return {
+      shell: shell.width, chat: left.width, board: right.width, gap: right.left - left.right,
+      interactive: !main.inert && activity.getAttribute('aria-modal') !== 'true' &&
+        editor.width > 0 && editor.right <= right.left && right.right <= shell.right + 1,
+      overflow: [node, ...containers].filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1)
+        .map(el => [el.className, el.clientWidth, el.scrollWidth]),
+    }
+  })
+  const expected = Math.min(layout.shell * .56, 798)
+  assert.ok(layout.interactive && Math.abs(layout.gap) <= 1 && layout.chat >= 340 &&
+    Math.abs(layout.board - expected) <= 6 && layout.board <= layout.shell * .6, JSON.stringify(layout))
+  assert.deepEqual(layout.overflow, [])
+  return layout
 }
 
 async function verifyWelcome() {
@@ -1667,17 +1715,134 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
   await until(() => existsSync(heartbeatStarted), 'the first heartbeat text delta')
   const activity = chat.locator('.mb-activity')
   await input.fill(delegation.followUp)
+  const boardSize = mode === 'web' && page.viewportSize()
+  if (boardSize) await page.setViewportSize({ width: 1640, height: 900 })
   await chat.locator('header [data-memory="chat-activity"]').click()
-  await activity.locator('details summary').click()
+  await activity.locator('.mb-center-events summary').click()
   await activity.getByText(t('heartbeat'), { exact: false }).first().waitFor()
+  const currentTask = activity.locator('[data-group=active] [data-memory=task-toggle]').filter({ hasText: delegation.title })
+  const activeLane = activity.locator('[data-memory=task-lane-active]')
+  if (await activeLane.isVisible()) await activeLane.click()
+  await currentTask.waitFor()
+  await chat.locator('header [data-badge=active]').waitFor()
+  if (boardSize) {
+    await activity.locator('.mb-center-events summary').click()
+    const split = activity.locator('[data-memory=task-resize]')
+    await split.waitFor()
+    const width = async () => (await activity.boundingBox()).width
+    const initial = (await verifyTaskSplit(chat)).board
+    await split.press('ArrowRight')
+    await until(async () => (await width()) < initial, 'resizing the board')
+    await split.press('Enter')
+    await until(async () => Math.abs(await width() - initial) < 1, 'restoring the default board width')
+    await input.focus()
+    assert.ok(await input.evaluate(node => document.activeElement === node))
+    await screenshot(chat, 'task-board')
+    const more = activity.locator('article').filter({ has: page.locator('[data-memory=task-toggle]').filter({
+      hasText: delegation.title }) }).locator('[data-memory=task-more]')
+    await currentTask.hover()
+    await more.click()
+    const menu = activity.getByRole('menu')
+    await menu.locator('[data-memory=task-cancel]').waitFor()
+    await screenshot(chat, 'task-board-menu')
+    await menu.locator('[data-memory=task-cancel]').click()
+    const confirm = activity.locator('.mb-center-confirm')
+    await confirm.locator('[data-memory=task-cancel-confirm]').waitFor()
+    await screenshot(chat, 'task-board-cancel')
+    await confirm.getByRole('button', { name: t('center.keepTask'), exact: true }).click()
+    await currentTask.waitFor()
+    await activity.locator('[data-memory=task-list]').click()
+    await activity.locator('.mb-center-list').waitFor()
+    await screenshot(chat, 'task-board-list')
+    const search = activity.locator('[data-memory=task-search]')
+    await search.fill('deliberately-missing-title')
+    await currentTask.waitFor({ state: 'hidden' })
+    await search.fill('')
+    await activity.locator('[data-memory=task-board]').click()
+    await sizeTaskBoard(chat)
+    const normal = await verifyTaskSplit(chat)
+    if (await activeLane.isVisible()) await activeLane.click()
+    await currentTask.waitFor()
+    assert.equal(await input.inputValue(), delegation.followUp)
+    await input.click()
+    assert.ok(await input.evaluate(node => node === document.activeElement))
+    await input.fill(delegation.followUp + '…')
+    assert.equal(await input.inputValue(), delegation.followUp + '…')
+    await input.fill(delegation.followUp)
+    await screenshot(chat, 'task-board-938')
+    await screenshot(page, 'task-board-host-938')
+    const divider = await split.boundingBox()
+    const x = divider.x + divider.width / 2
+    const y = divider.y + divider.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 55, y, { steps: 6 })
+    await page.mouse.up()
+    await until(async () => Math.abs(await width() - (normal.board - 55)) < 2, 'dragging the shared edge')
+    await split.dblclick()
+    await verifyTaskSplit(chat)
+    await split.press('Home')
+    const home = await width()
+    await split.press('End')
+    const end = await width()
+    const widest = Math.max(home, end)
+    assert.ok(Math.min(home, end) < normal.board && widest > normal.board &&
+      widest <= Math.min(normal.shell * .65, normal.shell - 340) + 1, JSON.stringify({ home, end, normal }))
+    await split.press('Enter')
+    await until(async () => Math.abs(await width() - normal.board) < 1, 'resetting the 938px split')
+    const expand = activity.locator('[data-memory=task-expand]')
+    await expand.click()
+    await activity.locator('[data-memory=task-expand][aria-pressed=true]').waitFor()
+    assert.ok(await chat.locator('.mb-chat-main').evaluate(el => el.inert))
+    assert.ok(Math.abs(await width() - normal.shell) <= 1)
+    await expand.click()
+    await verifyTaskSplit(chat)
+    assert.equal(await input.inputValue(), delegation.followUp)
+  }
+  await currentTask.click()
   await activity.locator('[data-memory="activity-project"]').filter({ hasText: delegation.title }).waitFor()
-  assert.deepEqual(await activity.locator('.mb-activity-body > h3').allTextContents(), [t('tasks')])
-  await screenshot(chat, 'chat-activity')
+  const activeCard = activity.locator('[data-group=active] article[data-expanded=true]')
+  const currentId = await activeCard.getAttribute('data-task-id')
+  assert.ok(currentId)
+  assert.equal(await activeCard.locator('.mb-center-decisions, [data-memory=task-cleanup]').count(), 0,
+    'An active assignment cannot be postponed, dismissed or cleaned up')
+  if (boardSize) {
+    await verifyTaskSplit(chat)
+    await input.click()
+    assert.equal(await input.inputValue(), delegation.followUp)
+    await screenshot(chat, 'task-detail-938')
+    await page.setViewportSize({ width: 470, height: 740 })
+    await activity.locator('[data-memory=task-resize]').waitFor({ state: 'hidden' })
+    await narrow('.mb-activity', 'task-detail-narrow')
+    assert.ok(await chat.locator('.mb-chat-main').evaluate(el => el.inert))
+    assert.equal(await activeCard.getAttribute('data-task-id'), currentId)
+    await sizeTaskBoard(chat)
+    await verifyTaskSplit(chat)
+    assert.equal(await activeCard.getAttribute('data-task-id'), currentId)
+    assert.equal(await input.inputValue(), delegation.followUp)
+    await page.setViewportSize({ width: 1640, height: 900 })
+    await verifyTaskSplit(chat)
+  }
+  await screenshot(chat, 'chat-task-center')
+  await chat.locator('[data-memory="chat-back"]').press('Escape')
+  await currentTask.waitFor()
   await chat.locator('[data-memory="chat-back"]').press('Escape')
   await activity.waitFor({ state: 'hidden' })
   assert.ok(await chat.locator('[data-memory="chat-activity"]').evaluate(node => node === document.activeElement),
     'Closing the drawer returns focus to its trigger')
+  if (boardSize) await page.setViewportSize(boardSize)
   assert.equal(await input.inputValue(), delegation.followUp, 'Closing the drawer preserves the draft')
+  await chat.locator('[data-memory=task-open]').first().click()
+  assert.equal(await activeCard.getAttribute('data-task-id'), currentId, 'The dispatch link selects its own task')
+  await activity.locator('[data-memory=task-origin]').click()
+  await chat.locator('.mb-message[data-author=user]:focus').filter({ hasText: delegation.request }).waitFor()
+  await chat.locator('[data-memory=task-open]').first().click()
+  await activity.locator('[data-memory=task-follow]').click()
+  const reference = chat.locator('[data-memory=task-reference]').filter({ hasText: delegation.title })
+  await reference.waitFor()
+  assert.equal(await input.inputValue(), delegation.followUp, 'Following a task preserves the current draft')
+  await reference.click()
+  await reference.waitFor({ state: 'detached' })
   await links.first().waitFor()
   assert.equal(await streaming.count(), 0, 'Background work must not stream into the chat')
   assert.doesNotMatch(await chat.innerText(), /This check must/)
@@ -1818,14 +1983,32 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
     await send(delegation.parallel)
     const waiting = await chat.locator('.mb-typing').elementHandle()
     writeFileSync(release.parallel, '')
-    const cards = chat.locator('.mb-worktrees')
-    const card = cards.first()
-    await card.locator('[data-memory="tree-stop"]').nth(1).waitFor()
+    const handoff = replies.filter({ hasText: t('center.assigned', { count: 2 }) })
+    const open = handoff.locator('[data-memory=task-open]')
+    await open.waitFor()
     await verifyChatProgress(chat.locator('.mb-message[aria-busy=true]'), 'bond_task', 'chat-progress-live')
     assert.ok(await waiting.evaluate(node => node.isConnected), 'Tool calls preserve the same waiting row')
-    assert.equal(await cards.count(), 1)
-    assert.equal(new Set(await card.locator('.mb-project .mb-branch code:first-of-type').allTextContents()).size, 2)
-    await screenshot(chat, 'chat-worktrees')
+    assert.equal(await thread.locator('.mb-worktrees, .mb-branch, .mb-tree-actions').count(), 0)
+    await screenshot(chat, 'chat-worktree-handoff')
+    await open.click()
+    const expanded = activity.locator('article[data-expanded=true]')
+    const card = expanded.locator('.mb-worktrees')
+    const closeCenter = () => activity.locator('[data-memory=chat-back]').click()
+    await card.locator('[data-memory="tree-stop"]').nth(1).waitFor()
+    const taskId = await expanded.getAttribute('data-task-id')
+    assert.ok(taskId)
+    const branches = card.locator('.mb-center-branch')
+    assert.equal(await branches.count(), 2)
+    assert.equal(await card.locator('.mb-branch:visible').count(), 0, 'Branch metadata starts collapsed')
+    for (const branch of await branches.all()) await branch.locator('summary').click()
+    assert.equal(new Set(await card.locator('.mb-branch:visible code:first-of-type').allTextContents()).size, 2)
+    await screenshot(chat, 'task-center-worktrees')
+    const previous = page.viewportSize()
+    await sizeTaskBoard(chat)
+    await verifyTaskSplit(chat)
+    assert.equal(await expanded.getAttribute('data-task-id'), taskId)
+    await screenshot(chat, 'task-worktrees-938')
+    await page.setViewportSize(previous)
     const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim()
     const trees = git(repo, 'worktree', 'list', '--porcelain').split('\n').filter(line => line.startsWith('worktree ')).slice(1)
     assert.equal(trees.length, 2)
@@ -1840,7 +2023,7 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
     writeFileSync(release.trees, '')
     const details = card.locator('.mb-tree-result')
     await details.nth(1).waitFor()
-    assert.equal(await cards.count(), 1, 'Completed assignments share a single set of controls')
+    assert.equal(await card.count(), 1, 'Completed assignments share a single set of controls')
     await details.first().locator('summary').click()
     await details.first().getByText('Committed the change for review.').waitFor()
     await details.first().locator('summary').click()
@@ -1851,35 +2034,56 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
     await select.first().uncheck()
     assert.equal(await select.first().isChecked(), false)
     assert.ok(await card.locator('[data-memory="tree-integrate"]').isDisabled())
+    await closeCenter()
     writeFileSync(release.verify, '')
-    await chat.locator('.mb-message-body').filter({ hasText: delegation.verified }).waitFor()
+    const verified = replies.filter({ hasText: delegation.verified })
+    const taskDetails = verified.locator('[data-memory=task-open]')
+    await taskDetails.waitFor()
     await stop.waitFor({ state: 'hidden' })
-    assert.equal(await cards.count(), 1)
-    assert.equal(await select.count(), 2)
-    assert.equal(await select.first().isChecked(), false, 'Verification preserves the previous selection')
-    assert.ok(await card.evaluate((node, text) => {
-      const message = node.closest('.mb-message')
-      const body = message.querySelector('.mb-message-body')
-      return !message.nextElementSibling && body.innerText.includes(text) &&
-        body.getBoundingClientRect().bottom <= node.getBoundingClientRect().top
-    }, delegation.verified), 'The batch actions sit below the final report from the original checkout')
+    await replies.filter({ hasText: delegation.parallelNote }).waitFor()
+    assert.equal(await open.count(), 1, 'The original handoff remains actionable when results arrive')
+    assert.equal(new Set(await thread.locator('.mb-result-name').allTextContents()).size, 2,
+      'Parallel results are identified by the work assigned, even when their answers are identical')
+    assert.equal(await thread.locator('.mb-worktrees, .mb-branch, .mb-tree-actions').count(), 0)
+    await screenshot(chat, 'chat-worktree-results')
+    await taskDetails.click()
+    await activity.locator('[data-group=attention] [data-expanded=true] [data-memory=tree-integrate]').waitFor()
+    assert.equal(await expanded.getAttribute('data-task-id'), taskId)
+    assert.equal(await select.count(), 2, 'The read-only check is never an integration input')
+    assert.equal(await select.first().isChecked(), false, 'The center preserves selection across reports and reopening')
     await select.first().check()
-    await screenshot(chat, 'chat-worktree-select')
+    await expanded.getByText(t('center.review', { count: 2 }), { exact: true }).waitFor()
+    assert.equal(await expanded.locator('[data-memory=task-cleanup]').count(), 0, 'Pending changes prevent cleanup')
+    await screenshot(chat, 'task-center-review')
     await card.locator('[data-memory="tree-integrate"]').click()
-    const combined = cards.nth(1)
+    await closeCenter()
+    const failed = replies.filter({ hasText: 'One integration check failed.' })
+    await failed.locator('[data-memory=task-open]').click()
+    assert.doesNotMatch(await failed.innerText(), /BOND_TEST/)
+    assert.notEqual(await expanded.getAttribute('data-task-id'), taskId)
     // Wait for the Git status response. A failed verdict must remain visible
     // when the host also reports that the worktree requires a retest.
-    await combined.locator('[data-memory="tree-review"]:enabled').waitFor()
-    await combined.getByText(t('worktree.outcome.failed'), { exact: false }).waitFor()
+    await card.locator('[data-memory="tree-review"]:enabled').waitFor()
+    await card.locator('.mb-tree-outcome').filter({ hasText: t('worktree.outcome.failed') }).waitFor()
+    await expanded.getByText(t('center.retest'), { exact: true }).waitFor()
     assert.equal(await input.inputValue(), '')
     assert.equal(git(repo, 'ls-files', '*.txt'), '')
-    await combined.locator('[data-memory="tree-review"]').click()
+    await card.locator('[data-memory="tree-review"]').click()
     const combinedReview = chat.locator('.mb-tree-review')
     await combinedReview.getByText(t('worktree.retest')).waitFor()
     assert.equal(await combinedReview.locator('[data-memory="tree-merge"]').count(), 0)
     await combinedReview.locator('[data-memory="tree-keep"]').click()
+    await closeCenter()
     for (const op of ['merge', 'discard']) {
-      await card.locator('[data-memory="tree-review"]').first().click()
+      if (op === 'merge') {
+        await send(delegation.review)
+        await replies.filter({ hasText: delegation.reviewNote }).waitFor()
+        await stop.waitFor({ state: 'hidden' })
+        await chat.locator('[data-memory=chat-approval]').getByText(delegation.titles[0]).waitFor()
+        assert.equal(await activity.count(), 0)
+        await screenshot(chat, 'chat-direct-review')
+        await chat.locator('[data-memory=chat-confirm]').click()
+      } else await card.locator('[data-memory="tree-review"]').first().click()
       const review = chat.locator('.mb-tree-review')
       await review.locator('.mb-diff-line[data-change="add"] code').filter({ hasText: 'Isolated edit' }).waitFor()
       await review.locator('[data-memory="tree-raw"]').click()
@@ -1888,8 +2092,51 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
       await review.locator('[data-memory="tree-' + op + '"]').click()
       if (op === 'merge') await screenshot(page, 'chat-worktree-review')
       await review.locator('[data-memory="tree-confirm"]').click()
+      if (op === 'merge') {
+        await review.waitFor({ state: 'hidden' })
+        await chat.locator('[data-memory=chat-approval]').waitFor({ state: 'hidden' })
+        assert.equal(await activity.count(), 0)
+        await taskDetails.click()
+        assert.equal(await expanded.getAttribute('data-task-id'), taskId)
+      }
       await card.getByText(t('worktree.' + (op === 'merge' ? 'merged' : 'discarded'))).waitFor()
     }
+    assert.match(git(repo, 'ls-files', '*.txt'), /^[01]\.txt$/)
+    await closeCenter()
+    for (const action of ['merge', 'discard']) {
+      const receipt = thread.locator('[data-memory=task-event][data-action=' + action + ']')
+      await receipt.waitFor()
+      assert.equal(await receipt.count(), 1)
+      assert.equal(await receipt.locator('.mb-avatar').count(), 0)
+    }
+    await thread.evaluate(node => { node.scrollTop = node.scrollHeight })
+    await screenshot(chat, 'chat-task-events')
+    // The failed check still belongs to the open integration task. Cancel
+    // it through the card menu, retaining the earlier merge and its evidence.
+    await page.setViewportSize({ width: 1640, height: 900 })
+    await chat.locator('[data-memory=chat-activity]').click()
+    const retry = activity.locator('[data-group=attention] .mb-center-card').filter({ hasText: t('center.retest') })
+    await retry.hover()
+    const integrationId = await retry.getAttribute('data-task-id')
+    assert.ok(integrationId && integrationId !== taskId)
+    await retry.locator('[data-memory=task-more]').click()
+    await activity.getByRole('menu').locator('[data-memory=task-cancel]').click()
+    await activity.locator('[data-memory=task-cancel-confirm]').click()
+    const cancelled = thread.locator('[data-memory=task-event][data-action=cancel]')
+    await cancelled.waitFor()
+    await retry.waitFor({ state: 'detached' })
+    await activity.locator('[data-memory=task-ended]').click()
+    const kept = activity.locator('.mb-center-card[data-task-id="' + integrationId + '"]')
+    await kept.getByText(t('cancelled'), { exact: true }).waitFor()
+    await thread.evaluate(node => { node.scrollTop = node.scrollHeight })
+    await screenshot(chat, 'task-board-cancelled')
+    await closeCenter()
+    await cancelled.locator('[data-memory=task-open]').click()
+    assert.equal(await expanded.getAttribute('data-task-id'), integrationId)
+    await card.locator('[data-memory=tree-review]').waitFor()
+    assert.equal(await expanded.locator('[data-memory=task-cancel]').count(), 0)
+    await sizeTaskBoard(chat)
+    await verifyTaskSplit(chat)
     assert.match(git(repo, 'ls-files', '*.txt'), /^[01]\.txt$/)
   }
   // Check the actual host renderer, including both site-specific and generic
@@ -1898,6 +2145,14 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
   await stop.waitFor({ state: 'hidden' })
   const reply = replies.filter({ has: page.locator('a[href="https://files.example.net/sample"]') })
   await reply.locator('code').waitFor()
+  if (mode === 'web') {
+    await verifyTaskSplit(chat)
+    await activity.locator('article[data-expanded=true]').waitFor()
+    await screenshot(chat, 'task-chat-reply-938')
+    await activity.locator('[data-memory=chat-back]').click()
+    await activity.waitFor({ state: 'hidden' })
+    assert.equal((await chat.locator('.mb-chat-main').boundingBox()).width, (await chat.boundingBox()).width)
+  }
   for (const width of mode === 'web' ? [470, 1360] : [null]) {
     if (width) await page.setViewportSize({ width, height: 800 })
     await reply.scrollIntoViewIfNeeded()

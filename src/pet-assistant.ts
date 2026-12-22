@@ -71,7 +71,7 @@ export class PetAssistant {
         const op = event.type
         if (op === 'cancel') check(current.running, 'conflict')
         else check(current.tasks.some(t => t.id === event.id && t.active), 'conflict')
-        await this.bond.call(op === 'cancel' ? { op } : { op, taskId: field(event.id) }, signal)
+        await this.bond.call(op === 'cancel' ? { op } : { op, taskId: field(event.id), viaPet: true }, signal)
         break
       }
       default:

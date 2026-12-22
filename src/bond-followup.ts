@@ -20,7 +20,7 @@ export function deploymentReceipt(result: Terminal, zh: boolean) {
     : 'Deployment workflow ' + link + ' ended with ' + conclusion + '. Check the run logs before proceeding.'
 }
 type Query = { app: 'github' | 'feishu'; operation: string; params: Args }
-type Result = { text: string; truncated: boolean; skipped?: boolean }
+type Result = { text: string; truncated: boolean; skipped?: boolean; taskRefs?: string[] }
 
 // Project only a short lead per item. Keep identifiers for a targeted lookup,
 // including when the CLI has returned more than the default page size.
@@ -74,7 +74,7 @@ export async function discover(enabled: string[], deployments: Deployment[], rea
           completed.push({ repo: String(query.params.repo), runId: databaseId, conclusion })
         return { ...query, status, conclusion, url, headSha }
       }
-      return { ...query, items: leads(data), truncated: response.truncated }
+      return { ...query, items: leads(data), ...(response.taskRefs?.length && { taskRefs: response.taskRefs }), truncated: response.truncated }
     } catch {
       // One offline account must not suppress evidence from another.
       return { ...query, unavailable: true }

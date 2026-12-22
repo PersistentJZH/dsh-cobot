@@ -206,6 +206,8 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       assert.match(JSON.stringify(attempts), /DSH already assigned/)
       const { tasks, messages } = await view()
       assert.equal(tasks[0].projects.length, 3)
+      assert.equal(tasks[0].origin, messages.find(m => m.role === 'user').id)
+      assert.match(tasks[0].title, /^Run three independent/)
       assert.equal(messages.filter(m => m.kind === 'delegated' && m.project.worktree).length, 3)
       assert.ok(usage.view().rows.some(r => r.kind === 'delegated' && r.calls))
       for (const { sessionId, worktree } of assignments) {
@@ -229,9 +231,12 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       const checkout = ctx.workingDirectory.get(ctx.agents.get(sessionId).session)
       const inspect = () => ['bond_task', { action: 'status', taskId: tasks[0].id, sessionId }]
       actions.push(inspect)
-      await send('Check search results.')
+      await bond.call({ op: 'send', text: 'Check search results.', requestId: randomUUID(), taskId: tasks[0].id }, signal)
       await until(() => answers.length === 5, 'worktree evidence')
       await root.whenIdle()
+      const follow = (await view()).messages.findLast(m => m.role === 'user')
+      assert.equal(follow.text, 'Check search results.')
+      assert.equal(follow.reference, tasks[0].title)
       assert.match(JSON.stringify(answers[4].evidence), /Checked\./)
       actions.push(() => ['bond_task', { action: 'continue', taskId: tasks[0].id, sessionId, brief: 'Recheck search' }])
       await send('Recheck search in the same session.')
@@ -283,6 +288,9 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       const report = async () => (await view()).tasks.flatMap(t => t.projects)
         .find(p => p.sessionId === integration.sessionId)
       await until(async () => (await report())?.worktree.integration.outcome === 'passed', 'integration report')
+      const after = await view()
+      const combined = after.tasks.find(t => t.projects.some(p => p.sessionId === integration.sessionId))
+      assert.equal(combined.origin, after.messages.find(m => m.kind === 'delegated' && m.project.sessionId === integration.sessionId).id)
       assert.match(await brief(integration.sessionId), /Assert both files are non-empty/)
       assert.equal((await status(integration.sessionId)).retest, false)
       assert.equal(git(a.path, 'ls-files', 'pet.txt'), '')
@@ -386,8 +394,10 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       actions.push(reviews)
       actions.push(() => ['bond_connector', { app: 'github', operation: 'diff', params: { repo: 'fixture/bond', number: 6 } }])
       const preview = 'A new review is waiting for you.'
-      actions.push(() => ['bond_notify', { text: 'Review available', preview }])
-      actions.push(() => ['bond_notify', { text: 'Duplicate interruption', preview: 'Do not replace the first bubble.' }])
+      const proposal = { title: 'Review export changes', summary: 'The Feishu mention requests a review of PR #27.',
+        refs: ['feishu:om_export_review', 'github:fixture/bond#27'] }
+      actions.push(() => ['bond_notify', { text: 'Review available', preview, items: [proposal] }])
+      const beforeTick = requests
       const ran = await ctx.schedule.run({ id: tick })
       assert.ok(ran.lastDelivery, JSON.stringify(ran))
       await root.whenIdle()
@@ -396,6 +406,12 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       assert.match(answers[2]?.text ?? '', /FEISHU-CANARY/)
       assert.match(answers[3]?.text ?? '', /GH-CANARY/)
       assert.match(answers[4]?.text ?? '', /GH-PATCH/)
+      assert.deepEqual(answers[1].taskRefs, [proposal.refs[0]])
+      assert.deepEqual(answers[3].taskRefs, [proposal.refs[1]])
+      assert.equal(answers[5]?.published, true, JSON.stringify(answers[5]))
+      assert.equal(requests - beforeTick, 6, 'five reads and one notification, no invisible summary')
+      const discovery = latest.flatMap(m => m.content).findLast(part => part.text?.startsWith('[Bond routine checks'))?.text
+      for (const ref of proposal.refs) assert.ok(discovery?.includes('"taskRefs":["' + ref + '"]'))
       const { rounds, rows } = usage.view()
       const [followup] = rounds.filter(row => row.kind === 'followup')
       assert.equal(rounds.filter(row => row.kind === 'followup').length, 1)
@@ -405,9 +421,18 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       checkWindow(answers[1], answers[3])
       assert.doesNotMatch(answers[2].text, /--start|--end/)
       assert.doesNotMatch(answers[4].text, /updated:/)
-      const { messages } = await view()
+      const { messages, tasks } = await view()
       assert.ok(messages.some(m => m.text === 'Review available'), JSON.stringify(answers))
-      assert.ok(!messages.some(m => m.text === 'Duplicate interruption'))
+      assert.equal(tasks.length, 1, 'the Feishu request and GitHub review are one proposal')
+      const [pending] = tasks
+      assert.equal(pending.stage, 'proposed')
+      assert.equal(pending.title, proposal.title)
+      assert.deepEqual(pending.evidence.map(source => source.ref), proposal.refs)
+      assert.deepEqual(messages.find(m => m.text === 'Review available').taskIds, [pending.id])
+      assert.equal(pending.status, 'ended')
+      assert.deepEqual(pending.projects, [], 'discovery alone cannot delegate work')
+      assert.equal(existsSync(join(dir, 'gh.writes')), false)
+      assert.equal(messages.filter(m => m.text === 'Review available').length, 1)
       assert.equal(bond.status().reminder?.kind, 'briefing')
       assert.equal(bond.petPreview(bond.status().reminder.at), preview)
       assert.ok(!JSON.stringify([messages, bond.status(), await bond.call({ op: 'status' }, signal)]).includes(preview))
@@ -571,6 +596,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       // Changing an unrelated grant invalidates mixed-source drafts and
       // observations, while the verified GitHub dispatch remains actionable.
       await apps('feishu', false)
+      assert.ok(!(await view()).tasks.some(task => task.id === pending.id), 'revocation hides the mixed-source proposal')
       await apps('feishu', true)
       await checkWorkflow()
       const recovered = bond.status()
@@ -920,8 +946,42 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
     )
     assert.deepEqual(await search('global', 'A-ONLY-CANARY'), [])
 
+    // A panel decision writes a receipt, without impersonating an owner
+    // message or waking the model. The next real question carries the update.
+    assert.ok((await view()).tasks.find(t => t.id === taskId)?.canCancel)
+    const priorEvents = root.session.snapshotEvents().length
+    const priorCalls = requests
+    const cancelled = await bond.call({ op: 'cancelTask', taskId }, signal)
+    assert.ok(['cancelled', 'stopping'].includes(cancelled.status))
+    await root.whenIdle()
+    const appended = root.session.snapshotEvents().slice(priorEvents)
+    assert.ok(!appended.some(e => e.type === 'user/message' || e.type === 'turn/start'))
+    assert.equal(requests, priorCalls, 'panel cancellation must not ask the model to summarize it')
+    const receipts = (await view()).messages.filter(m => m.taskAction?.taskId === taskId && m.taskAction.action === 'cancel')
+    assert.equal(receipts.length, 1)
+    assert.equal(receipts[0].role, 'notification')
+    assert.equal(receipts[0].taskAction.source, 'panel')
+    assert.equal(receipts[0].taskAction.status, cancelled.status)
+    assert.match(receipts[0].text, /取消|停止|cancel|stop/i)
+    assert.ok(!receipts[0].text.includes(taskId), 'the internal task ID belongs in metadata only')
+    const question = 'What changed since we last spoke?'
+    await send(question)
+    await root.whenIdle()
+    const updateAt = latest.findLastIndex(m => m.source?.kind === 'bond-task-updates')
+    const questionAt = latest.findLastIndex(m => m.source?.kind === 'user' && m.content.some(p => p.text?.includes(question)))
+    assert.ok(updateAt >= 0 && updateAt < questionAt, 'the task update precedes the real question')
+    const update = latest[updateAt].content.map(p => p.text).join('')
+    assert.match(update, /^\[Bond task updates\]/)
+    const facts = JSON.parse(update.split('\n', 1)[0].slice('[Bond task updates]'.length))
+    const fact = facts.find(item => item.taskId === taskId && item.action === 'cancel')
+    assert.equal(fact?.source, 'panel')
+    assert.equal(fact.status, cancelled.status)
+    assert.ok(fact.completedSessionIds.includes(singleAgent.id), 'cancellation keeps the completed result')
+    assert.equal((await view()).messages.findLast(m => m.role === 'user').text, question)
+
     await memory.update({ workspaces: [b.id] })
     assert.deepEqual(await notices(), [])
+    assert.ok(!(await view()).messages.some(m => m.taskAction?.taskId === taskId))
     assert.ok((await reports()).every(m => m.project.sessionId === singleAgent.id))
     assert.equal((await reports()).filter(m => m.kind === 'complete').length, 1)
     assert.equal(memory.history.authorized(deliveries[0]), false)
@@ -930,6 +990,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
     assert.deepEqual((await memory.history.search(scopeA, 'A-ONLY-CANARY', undefined, 0, root.id)).records, [])
     await send('After revocation')
     await root.whenIdle()
+    assert.ok(!latest.some(m => m.source?.kind === 'bond-task-updates'))
     assert.doesNotMatch(JSON.stringify(latest), /Private marker 1701|A-ONLY-CANARY/)
     assert.match(JSON.stringify(latest), /After revocation/)
     assert.deepEqual(

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { createChat } from '../client/chat.js'
+import { createTaskCenter } from '../client/task-center.js'
 import { createHub } from '../client/settings.js'
 import { createTimeline } from '../client/timeline.js'
 
@@ -27,7 +28,7 @@ function panel(language, data) {
       return children.flat(Infinity).filter(Boolean).join(' ')
     },
     Problem: () => '', date: () => '', Markdown: () => assert.fail('Suggestions must be plain text'),
-    createTimeline, createComposer: () => () => '', createLibrary: ({ Preferences }) => Preferences,
+    createTaskCenter, createTimeline, createComposer: () => () => '', createLibrary: ({ Preferences }) => Preferences,
     avatars: { useAvatar: () => ({}), useMood: () => ({}), Avatar: () => '' },
     useView: () => ({ data }),
     useAction: () => ({ busy: false, run: (method, args) =>

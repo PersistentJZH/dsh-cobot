@@ -286,7 +286,7 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
       if (['select', 'motion', 'remove', 'import'].includes(String(input.op))) pet?.artwork()
     } else if (method === 'bond') {
       if (!(input.op === 'skillSuggestion' && input.action === 'review') &&
-        (typeof input.op !== 'string' || !['status', 'view', 'assignments', 'assignment'].includes(input.op)))
+        (typeof input.op !== 'string' || !['status', 'view', 'taskHistory', 'assignments', 'assignment'].includes(input.op)))
         check(!readOnly(), 'read_only')
       const view = await bond.call(input, signal)
       // The client retains the last full view's name and model across text patches.

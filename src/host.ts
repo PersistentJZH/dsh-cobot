@@ -149,13 +149,25 @@ export function registerConditionalTool<T extends { name: string }>(
   })
 }
 export const fileReferenceHeader = '\n[Bond file references]\n'
+export const taskReferenceHeader = '\n[Bond task reference]\ntaskId='
+
+export function taskReference(message?: Message) {
+  const parts = message?.content
+  if (message?.source?.kind !== 'user' || !parts || parts[0]?.type !== 'text' ||
+    !(parts.length === 2 || (parts.length === 3 && parts[1].type === 'text' &&
+      parts[1].text?.startsWith(fileReferenceHeader)))) return
+  const last = parts.at(-1)!
+  if (last.type === 'text' && last.text?.startsWith(taskReferenceHeader))
+    return last.text.slice(taskReferenceHeader.length)
+}
 
 export function messageText(message: Message | undefined) {
-  // Bond adds a separate routing block for the model. Keep it out of
+  // Bond adds separate routing blocks for the model. Keep them out of
   // conversation history, user quotations and memory extraction.
   const parts = message?.content
-  if (message?.source?.kind === 'user' && parts?.length === 2 && parts[0].type === 'text' &&
-    parts[1].type === 'text' && parts[1].text?.startsWith(fileReferenceHeader)) return parts[0].text ?? ''
+  if (message?.source?.kind === 'user' && parts?.[0]?.type === 'text' &&
+    (taskReference(message) || parts.length === 2 && parts[1].type === 'text' &&
+      parts[1].text?.startsWith(fileReferenceHeader))) return parts[0].text ?? ''
   return (message?.content ?? [])
     .filter((block) => block.type === 'text')
     .map((block) => block.text ?? '')

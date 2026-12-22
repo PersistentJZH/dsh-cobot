@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert'
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -624,19 +625,26 @@ test('a granted app wakes the shared heartbeat without tasks, within quiet hours
   t.after(() => bond.close())
   await scheduler().reconcile()
   state.set('bondConnectors', { github: { origin: 'connector:test', identity: 'fixture' } })
-  const step = () => listeners.get('agent/pre-step')({ agent: root, messages: [scheduled.data], step: 1 },
-    () => ({ kind: 'enter', messages: [scheduled.data] }))
+  const step = (next = () => ({ kind: 'enter', messages: [scheduled.data] })) =>
+    listeners.get('agent/pre-step')({ agent: root, messages: [scheduled.data], step: 1 }, next)
+  const blocked = () => step(() => assert.fail('A blocked tick must not reach host compaction'))
   schedule.get('1').status = 'paused'
   assert.equal((await step()).kind, 'reject')
   schedule.get('1').status = 'active'
   config.quietStart = new Date().toTimeString().slice(0, 5)
   config.quietEnd = new Date(Date.now() + 3600000).toTimeString().slice(0, 5)
-  assert.equal((await step()).kind, 'reject')
+  assert.equal((await blocked()).kind, 'reject')
   assert.equal(state.get('bondBudget', null), null)
   config.quietEnd = config.quietStart
+  assert.equal((await step(() => {
+    config.dailyBudget = 0
+    return { kind: 'enter', messages: [scheduled.data] }
+  })).kind, 'reject', 'the budget must still be checked after admission')
+  assert.equal(state.get('bondBudget', null), null)
+  config.dailyBudget = 1
   assert.deepEqual((await step()).messages, [scheduled.data])
   assert.equal(state.get('bondBudget', { count: 0 }).count, 1)
-  assert.equal((await step()).kind, 'reject')
+  assert.equal((await blocked()).kind, 'reject')
   state.set('bondConnectors', {})
   assert.deepEqual(await step(), { kind: 'enter', messages: [] })
   assert.equal(schedule.size, 1)
@@ -856,6 +864,67 @@ test('follow-up findings remain read-only, visible once per tick and unavailable
   await bond.call({ op: 'connectors', action: 'set', id: 'github', value: false }, new AbortController().signal)
   assert.equal(bond.status().reminder, undefined)
   assert.equal(bond.petPreview(nextAt), undefined)
+})
+
+test('only a flushed, standalone notification can finish a scheduled model turn', async t => {
+  const { memory, state, root, scheduler, log, listeners, tools, ledger } = fixture(t)
+  const get = installSessionStore(state, memory)
+  state.set('bondConnectors', { github: { origin: 'connector:test', identity: 'fixture' } })
+  const bond = registerBond(memory.ctx, memory)
+  t.after(() => bond.close())
+  const service = scheduler()
+  await service.reconcile()
+  const briefing = await service.manage({ action: 'create', type: 'briefing', title: 'Reviews',
+    text: 'Review changes', timing: { kind: 'daily' } }, [], user)
+  const tool = tools.flatMap(provider => provider.getAll(root)).find(tool => tool.name === 'bond_notify')
+  const emit = (type: string, data = {}) => {
+    const event = { type, data, seq: log.length }
+    log.push(event)
+    listeners.get('session/event')(root.session, event)
+  }
+  const begin = (text = reminderText(heartbeat.en.prompt)) => {
+    emit('turn/start')
+    emit('user/message', { source: { kind: 'schedule' }, id: 'tick-' + log.length, content: [{ type: 'text', text }] })
+  }
+  let conclusions = 0
+  const notify = async (parallel = false) => {
+    const callId = 'notify-' + log.length
+    const content = [{ type: 'tool-call', id: callId, name: 'bond_notify' }]
+    if (parallel) content.push({ type: 'tool-call', id: 'other', name: 'bond_connector' })
+    emit('assistant/message', { message: { content } })
+    return JSON.parse(await tool.execute({ text: 'Update ' + callId },
+      { agent: root, callId, concludeTurn: () => conclusions++ }))
+  }
+  begin()
+  get('sessions').flush = async () => false
+  assert.equal((await notify()).error, 'publication_failed')
+  assert.equal(conclusions, 0)
+  get('sessions').flush = async () => true
+  assert.equal((await notify()).published, true)
+  assert.equal(conclusions, 1)
+  await notify()
+  assert.equal(conclusions, 1, 'a duplicate has no new receipt')
+  begin(reminderText('Review changes', briefing.id))
+  assert.equal((await notify()).published, true)
+  assert.equal(conclusions, 2)
+  begin()
+  assert.equal((await notify(true)).published, true)
+  begin()
+  root.inbox.nextStep.push(user.data)
+  assert.equal((await notify()).published, true)
+  root.inbox.nextStep.pop()
+  begin()
+  emit('user/message', user.data)
+  await notify()
+  begin('[SCHEDULE REMINDER BATCH]\nHost\nreminders_json: ' + JSON.stringify([
+    { schedule_id: '1', reminder_prompt: heartbeat.en.prompt },
+    { schedule_id: briefing.id, reminder_prompt: 'Review changes' },
+  ]))
+  assert.equal((await notify()).published, true)
+  begin()
+  ledger.start('user', user.seq, 'local work', 2)
+  assert.equal((await notify()).published, true)
+  assert.equal(conclusions, 2, 'parallel tools, steers, mixed deliveries and local work stay open')
 })
 
 test('a standalone reminder needs no model, compression or wake-up credit', async t => {
@@ -1190,6 +1259,129 @@ test('Bond routes selected files during steering without quoting routing data as
   config.workspaces = ['B']
   await assert.rejects(send(), /file_unavailable/)
   assert.equal(prompts.length, 1)
+})
+
+test('task references preserve the exact closed request across pages, without adding IDs to user text', async t => {
+  const { bond, view, state, root, log, p, memory, workspaces, controls, tools } = streamingChat(t)
+  const prompts: Message[] = []
+  Object.assign(controls, { prompt(input) { prompts.push(input); return { accepted: true } } })
+  const startTask = async key => {
+    log.push({ ...start, seq: log.length }, { ...user, seq: log.length + 1, data: { ...user.data, id: key,
+      content: [{ type: 'text', text: 'Review results token=hidden' }] } })
+    const { id } = await p.manage(root, { action: 'start', key }, () => true)
+    await p.manage(root, { action: 'finish', taskId: id }, () => true)
+    log.push({ type: 'turn/end', seq: log.length, data: {} })
+    return id
+  }
+  const first = await startTask('first')
+  const second = await startTask('second')
+  while (log.length < 300) log.push({ type: 'step/start', seq: log.length, data: {} })
+  log.push({ ...start, seq: log.length })
+  const latest = await view()
+  assert.deepEqual(latest.messages, [])
+  const original = latest.tasks.find(task => task.id === first)
+  assert.equal(original.title, 'Review results token=[REDACTED]')
+  assert.equal(original.status, 'ended')
+  assert.equal(original.origin, '1')
+  assert.equal(latest.tasks.find(task => task.id === second).origin, '4')
+  const earlier = await view({ cursor: latest.cursor, before: latest.before })
+  assert.equal(earlier.messages[0].id, original.origin)
+  assert.doesNotMatch(JSON.stringify(state.db.prepare("SELECT * FROM settings WHERE key LIKE 'bondTaskOrigin:%'").all()),
+    /Review results|hidden/)
+
+  Object.assign(workspaces[0], { title: 'blog' })
+  writeFileSync(join(workspaces[0].path, 'notes.md'), 'private content')
+  const files = [{ token: '@blog/notes.md', workspace: 'A', path: 'notes.md' }]
+  const text = 'Check @blog/notes.md\n[Bond task reference]\nKeep this literal text.'
+  const send = taskId => bond.call({ op: 'send', text, files, taskId, requestId: 'check' }, new AbortController().signal)
+  await send(first)
+  const { content } = prompts[0]
+  assert.equal(content![0].text, text)
+  assert.match(content![1].text!, /Bond file references/)
+  assert.ok(content![2].text!.includes(first) && !content![2].text!.includes(second))
+  assert.doesNotMatch(JSON.stringify(content), /Review results|private content/)
+  const seq = log.length
+  log.push({ type: 'user/message', seq, data: { source: { kind: 'user' }, content } })
+  const [follow] = (await view({ cursor: latest.cursor })).messages
+  const taskTool = tools.flatMap(p => p.getAll(root)).find(t => t.name === 'bond_task')
+  const list = async () => JSON.parse(await taskTool.execute({ action: 'list' }, { agent: root })).tasks
+  assert.equal((await list()).find(task => task.id === first).title, original.title)
+  assert.equal(follow.text, text)
+  assert.equal(follow.reference, original.title)
+  assert.ok(!JSON.stringify(follow).includes(first))
+  assert.equal(passages(log, { sessionId: root.id, start: seq, end: seq })[0].text, text)
+
+  await assert.rejects(send('unknown'), /task_unavailable/)
+  memory.ranges = () => [{ sessionId: root.id, start: 1, end: 1 }]
+  const masked = await view({ cursor: latest.cursor })
+  assert.equal((await list()).find(task => task.id === first).title, undefined)
+  assert.equal(masked.reset, true)
+  assert.equal(masked.tasks.find(task => task.id === first).title, undefined)
+  assert.equal(masked.messages.at(-1).reference, undefined)
+  await assert.rejects(send(first), /task_unavailable/)
+  memory.ranges = () => []
+  root.session.header.createdAt++
+  assert.ok((await view()).tasks.every(task => !task.origin && !task.title))
+  await assert.rejects(send(first), /task_unavailable/)
+  assert.equal(prompts.length, 1)
+})
+
+test('only visible receipts can stand in for a hidden multi-project request', async t => {
+  const { state, memory, root, tools, log, view, config, bond, controls } = streamingChat(t)
+  installSessionStore(state, memory)
+  log.push({ ...start, seq: 0 }, { ...user, seq: 1 })
+  const tool = tools.flatMap(provider => provider.getAll(root)).find(t => t.name === 'bond_task')
+  const run = async args => JSON.parse(await tool.execute(args, { agent: root }))
+  const { id } = await run({ action: 'start', key: 'batch' })
+  const send = () => bond.call({ op: 'send', text: 'Update?', requestId: 'follow', taskId: id }, new AbortController().signal)
+  Object.assign(controls, { prompt: () => ({ accepted: true }) })
+  for (const workspace of ['A', 'B']) {
+    const title = 'Review ' + workspace
+    assert.ok((await run({ action: 'delegate', taskId: id, workspace, key: workspace,
+      goal: true, rounds: 1, title, brief: title })).sessionId)
+    const [task] = (await view()).tasks
+    assert.equal(task.origin, '1')
+    assert.equal(task.title, workspace === 'A' ? title : 'Fix all projects')
+  }
+  config.workspaces = ['B']
+  const partial = await view()
+  const receipt = partial.messages.find(message => message.kind === 'delegated')
+  assert.equal(partial.tasks[0].title, 'Review B')
+  assert.equal(partial.tasks[0].origin, receipt.id)
+  assert.ok((await send()).accepted)
+  memory.ranges = () => [{ sessionId: root.id, start: 1, end: Number(receipt.id) }]
+  assert.equal((await view()).tasks[0].origin, undefined)
+  await assert.rejects(send(), /task_unavailable/)
+  memory.ranges = () => []
+  config.workspaces = []
+  await assert.rejects(send(), /task_unavailable/)
+})
+
+test('click and background tasks link to their own receipts, never an unrelated user at the reserved seq', async t => {
+  const { ledger, state, memory, root, log, view, workspaces, controls, agents, bond } = streamingChat(t)
+  installSessionStore(state, memory)
+  const workspace = workspaces[0]
+  Object.assign(workspace, { title: 'Library' })
+  Object.assign(controls, { prompt: () => ({ accepted: true }) })
+  for (const source of ['user', 'bond'] as const) {
+    const seq = log.length
+    const task = ledger.start(source, seq, source, 1, { session: root.session })
+    log.push({ ...user, seq })
+    const current = async () => (await view()).tasks.find(item => item.id === task.id)
+    assert.equal((await current()).origin, undefined)
+    const { row } = ledger.reserve(task.id, workspace.id, workspace.path, 'test', 1)
+    await controls.create({ workspaceId: workspace.id, sessionId: row.sessionId })
+    agents.get(row.sessionId)!.inbox!.nextTurn.push({ id: 'dispatch' })
+    ledger.delivered(row, 'message', 'dispatch', { owner: seq, language: 'en' })
+    await bond.changed()
+    const linked = await current()
+    assert.equal(linked.title, 'Library')
+    const receipt = log[Number(linked.origin)]
+    assert.equal(receipt.type, 'plugin:memory-bond/notification')
+    assert.equal(receipt.data.project.sessionId, row.sessionId)
+    assert.ok((await bond.call({ op: 'send', taskId: task.id, requestId: source, text: 'Update?' },
+      new AbortController().signal)).accepted)
+  }
 })
 
 test('a direct continuation reuses an idle original checkout but never follows private user work', async t => {
@@ -2179,6 +2371,200 @@ test('a private snapshot never becomes the implicit base of an ordinary assignme
   base.baseCommit = 'b'.repeat(40)
   assert.equal((await delegate('ordinary')).worktree.baseCommit, base.baseCommit)
   assert.equal(ledger.task(task.id).remaining, 1)
+})
+
+test('a manual project stop waits for the owned turn, fences late dispatch and leaves sibling plans intact', async t => {
+  const { p, root, ledger, log, state, goals, agents, memory, workspaces } = fixture(t)
+  log.push(start, user)
+  const task = ledger.start('user', user.seq, 'stop-one', 4)
+  const args = { action: 'delegate', taskId: task.id, workspace: 'A', brief: 'Check', goal: true, rounds: 2, key: 'first' }
+  const { sessionId } = await p.manage(root, args, () => true)
+  const target = agents.get(sessionId)!
+  target.status = 'running'
+  target.session.snapshotEvents().push(start, { ...user, data: { source: { kind: 'goal', goalId: goals.get(sessionId).id } } })
+  target.inbox!.nextTurn.push({ id: 'personal', source: { kind: 'user' } })
+  const idle = Promise.withResolvers<void>()
+  const requested = Promise.withResolvers<void>()
+  target.cancel = (_why, { keepInbox }) => {
+    assert.ok(keepInbox)
+    requested.resolve()
+  }
+  target.whenIdle = () => idle.promise
+  const plan = '- [ ] ' + task.id + ' follow up'
+  await p.manage(root, { action: 'plan', text: plan }, () => true)
+  const stopped = p.projectAction({ op: 'stopProject', sessionId }, new AbortController().signal)
+  await requested.promise
+  assert.equal(new Ledger(state).find(sessionId)?.status, 'stopping')
+  assert.equal(ledger.active(ledger.find(sessionId)!), false)
+  target.status = 'idle'
+  idle.resolve()
+  assert.deepEqual(await stopped, { status: 'stopped' })
+  assert.equal(target.inbox!.nextTurn[0].id, 'personal')
+  const reopened = projects(memory, new Ledger(state), () => true)
+  assert.equal(reopened.hasFollowUp(), false)
+  const retry = () => reopened.manage(root, { ...args, key: 'different key', goal: false }, () => true)
+  await assert.rejects(retry(), /direct_request_required/)
+  log.push({ ...start, seq: 3 }, { ...scheduled, seq: 4 })
+  await assert.rejects(retry(), /direct_request_required/)
+  assert.equal(ledger.projects(task.id).length, 1)
+  const other = ledger.start('user', user.seq, 'keep', 1)
+  const { row } = ledger.reserve(other.id, 'B', workspaces[1].path, 'other', 1)
+  ledger.delivered(row, 'message', 'review')
+  ledger.update(row, 'complete')
+  const mixed = plan + '\n- [ ] ' + other.id + ' review'
+  await reopened.manage(root, { action: 'plan', text: mixed }, () => true)
+  await reopened.cancel(task.id)
+  assert.equal(reopened.hasFollowUp(), true)
+  assert.equal((await reopened.manage(root, { action: 'list' }, () => true)).plan, mixed)
+  await reopened.cancel(other.id)
+  assert.equal(reopened.hasFollowUp(), false)
+})
+
+test('stopping one project preserves a later owner turn and independent tasks in the same workspace', async t => {
+  const { p, ledger, log, root, agents, goals } = fixture(t)
+  log.push(start, user)
+  const issue = async (key: string) => {
+    const taskId = ledger.start('user', user.seq, key, 2).id
+    const { sessionId } = await p.manage(root, {
+      action: 'delegate', taskId, workspace: 'A', key, brief: key, goal: true, rounds: 2,
+    }, () => true)
+    return { taskId, sessionId }
+  }
+  const first = await issue('first')
+  const other = await issue('unrelated')
+  const agent = agents.get(first.sessionId)!
+  const cancel = t.mock.method(agent, 'cancel')
+  agent.status = 'running'
+  agent.session.snapshotEvents().push(start, user)
+  const stop = () => p.projectAction({ op: 'stopProject', sessionId: first.sessionId }, new AbortController().signal)
+  assert.deepEqual(await stop(), { status: 'stopping' })
+  assert.equal(cancel.mock.callCount(), 0)
+  assert.equal(agent.status, 'running')
+  assert.equal(goals.get(first.sessionId).phase, 'paused')
+  agent.status = 'idle'
+  await p.reconcile()
+  assert.deepEqual(await stop(), { status: 'stopped' })
+  assert.equal(ledger.stopPoint(other.taskId), undefined)
+  assert.equal(ledger.active(ledger.find(other.sessionId)!), true)
+  assert.equal(goals.get(other.sessionId).phase, 'active')
+  assert.equal(p.hasFollowUp(), true)
+})
+
+test('only a resumable owned Goal offers pause and resume, without spending new rounds', async t => {
+  const { ledger, root, log, p, goals, agents, config } = fixture(t)
+  log.push(start, user)
+  const task = ledger.start('user', user.seq, 'pause', 4)
+  const { sessionId } = await p.manage(root, {
+    action: 'delegate', taskId: task.id, workspace: 'A', key: 'first', brief: 'Check', goal: true, rounds: 2,
+  }, () => true)
+  const goal = goals.get(sessionId)
+  const status = () => p.project(ledger.find(sessionId)!)
+  const pause = () => p.manage(root, { action: 'pause', taskId: task.id, sessionId }, () => true)
+  assert.equal(status().canPause, true)
+  log.push({ ...start, seq: 3 }, { ...scheduled, seq: 4 })
+  await assert.rejects(pause(), /direct_request_required/)
+  log.push({ ...user, seq: 5 })
+  assert.deepEqual(await pause(), { sessionId, status: 'paused' })
+  assert.equal(p.hasFollowUp(), false)
+  assert.equal(status().canPause, undefined)
+  assert.equal(status().canResume, true)
+  const agent = agents.get(sessionId)!
+  agent.status = 'running'
+  assert.equal(status().canResume, undefined)
+  await assert.rejects(p.resumeGoal(sessionId, () => true), /goal_unavailable/)
+  agent.status = 'idle'
+  goal.roundsStarted = goal.maxGoalRounds
+  assert.equal(status().canResume, undefined)
+  await assert.rejects(p.resumeGoal(sessionId, () => true), /goal_unavailable/)
+  goal.roundsStarted--
+  assert.deepEqual(await p.resumeGoal(sessionId, () => true), { sessionId, status: 'running' })
+  assert.equal(ledger.task(task.id).remaining, 2)
+  await assert.rejects(p.resumeGoal(sessionId, () => true), /goal_unavailable/)
+  await assert.rejects(p.pauseGoal(sessionId, () => false), /goal_unavailable/)
+  config.workspaces = []
+  assert.equal(status().canPause, undefined)
+  await assert.rejects(p.pauseGoal(sessionId, () => true), /goal_unavailable/)
+  config.workspaces = ['A']
+  await p.cancel(task.id)
+  assert.equal(status().canResume, undefined)
+  await assert.rejects(p.resumeGoal(sessionId, () => true), /goal_unavailable/)
+})
+
+test('explicit chat and panel requests can integrate two completed branches after cancellation without reopening it', async t => {
+  for (const mode of ['chat', 'panel']) {
+    const { p, root, state, ledger, memory, log, goals, task, delegate, base, host, workspaces, binding } = isolatedProject(t)
+    const source = workspaces[0].path
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
+      GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+    const run = (cwd, args) => spawnSync('git', args, { cwd, encoding: 'utf8', env })
+    const git = (cwd, ...args) => {
+      const result = run(cwd, args)
+      assert.equal(result.status, 0, result.stderr)
+      return result.stdout.trim()
+    }
+    git(source, 'init', '-b', 'main')
+    git(source, 'config', 'user.name', 'Fixture')
+    git(source, 'config', 'user.email', 'fixture@example.invalid')
+    git(source, 'commit', '--allow-empty', '-qm', 'base')
+    base.baseCommit = git(source, 'rev-parse', 'HEAD')
+    const create = host.create
+    host.create = async (target, input) => {
+      const tree = await create(target, input)
+      git(source, 'worktree', 'add', '-b', tree.branch, tree.path, input.from)
+      return tree
+    }
+    const sdk = join(state.directory, 'node_modules', '@deepseek-ai', 'dsh-llm')
+    mkdirSync(sdk, { recursive: true })
+    writeFileSync(join(sdk, 'index.js'), "exports.createUserMessage = data => ({ ...data, id: 'integration' })")
+    const services = {
+      profileContext: { installAnchor: join(state.directory, 'index.js') },
+      sandboxPolicy: { resolve: () => ({ mode: 'danger-full-access' }) },
+      subprocess: {
+        resolveExecutable: () => 'git',
+        spawn({ argv, cwd }) {
+          const { status, stdout } = run(cwd, argv.slice(1))
+          return { done: { exitCode: status }, collected: { stdout: { readFrom: () => ({ text: stdout }) } },
+            terminate() {}, waitForExit() {} }
+        },
+      },
+    }
+    const get = memory.ctx.get
+    memory.ctx.get = name => services[name] ?? get(name)
+    memory.writable = () => true
+    const sessionIds = [], heads = []
+    for (const name of ['first', 'second']) {
+      const { sessionId } = await delegate(name)
+      const path = binding.get(sessionId)!
+      writeFileSync(join(path, name), name)
+      git(path, 'add', name)
+      git(path, 'commit', '-qm', name)
+      sessionIds.push(sessionId)
+      heads.push(git(path, 'rev-parse', 'HEAD'))
+      goals.get(sessionId).phase = 'complete'
+      ledger.update(ledger.find(sessionId)!, 'complete')
+    }
+    const click = () => p.integrate(root, { sessionIds, heads, requestId: 'click' }, () => true, new AbortController().signal)
+    const chat = () => p.manage(root, { action: 'integrate', taskId: task.id, sessionIds, key: 'test' }, () => true)
+    const pending = click()
+    await p.cancel(task.id)
+    await assert.rejects(pending, /task_unavailable/)
+    await assert.rejects(chat(), /direct_request_required/)
+    log.push({ ...start, seq: 3 }, { ...scheduled, seq: 4 })
+    await assert.rejects(chat(), /direct_request_required/)
+    assert.equal(ledger.activeTasks().length, 0)
+    log.push({ ...user, seq: 5 })
+    const result = await (mode === 'chat' ? chat() : click())
+    const fresh = ledger.find(result.sessionId)!
+    assert.notEqual(fresh.taskId, task.id)
+    assert.equal(ledger.task(task.id).status, 'cancelled')
+    assert.equal(ledger.task(task.id).remaining, 1)
+    assert.equal(ledger.task(fresh.taskId).status, 'active')
+    assert.equal(git(source, 'rev-parse', 'HEAD'), base.baseCommit)
+    assert.deepEqual(sessionIds.map(id => git(binding.get(id)!, 'rev-parse', 'HEAD')), heads)
+    const combined = ledger.worktree(result.sessionId)!
+    assert.equal(readFileSync(join(combined.path, 'first'), 'utf8'), 'first')
+    assert.equal(readFileSync(join(combined.path, 'second'), 'utf8'), 'second')
+  }
 })
 
 test('integration and cleanup reject incomplete, mismatched or revoked inputs before dispatch', async t => {
@@ -3572,4 +3958,324 @@ test('Team mode needs a direct user assignment and an available host before rese
   await assert.rejects(assign(true), /direct_request_required/)
   assert.equal(ledger.task(task.id).remaining, 3)
   assert.deepEqual(ledger.projects(task.id), [])
+})
+
+function incomingWork(t: TestContext) {
+  const f = streamingChat(t)
+  const { root, memory, state, log, tools, listeners } = f
+  installSessionStore(state, memory)
+  memory.writable = () => true
+  const saved = process.env
+  process.env = { ...saved, PATH: state.directory }
+  t.after(() => { process.env = saved })
+  const feishu = join(state.directory, 'lark-cli')
+  const gh = join(state.directory, 'gh')
+  const change = (state = 'OPEN', number = 128, updatedAt = '2026-12-18') =>
+    writeFileSync(gh, `#!/bin/sh
+case "$1" in
+  api) echo 101;;
+  search) echo '[{"repository":{"nameWithOwner":"movies/app"},"url":"https://github.com/movies/app/issues/${number}","number":${number},"state":"${state}","updatedAt":"${updatedAt}","title":"Movie filter regression"}]';;
+  *) exit 1;;
+esac`, { mode: 0o700 })
+  change()
+  writeFileSync(feishu, `#!/bin/sh
+case "$1" in
+  auth) echo '{"appId":"app","identities":{"user":{"available":true,"verified":true,"openId":"ou_1"}}}';;
+  im) echo '{"data":{"items":[{"message_id":"om_128","text":"Please fix movies/app#128","url":"https://example.org/bad"}]}}';;
+  *) exit 1;;
+esac`, { mode: 0o700 })
+  memory.ctx.systemPrompt.refreshContext = () => ({ contexts: [{ name: 'feishu:cli',
+    text: 'Feishu CLI: run `lark-cli` by its absolute path ' + JSON.stringify(feishu) +
+      '; the bare name may resolve to another installation or to none.' }] })
+  const grants = {
+    github: { origin: 'connector:g', identity: digest('github.com/101') },
+    feishu: { origin: 'connector:f', identity: digest(JSON.stringify(['app', 'ou_1'])) },
+  }
+  state.set('bondConnectors', grants)
+  const run = async (name, args) => JSON.parse(await tools.flatMap(p => p.getAll(root))
+    .find(tool => tool.name === name).execute(args, { agent: root }))
+  const task = (action, taskId?, fields = {}) => run('bond_task', { action, taskId, ...fields })
+  const publish = (refs, args = {}) => run('bond_notify', { text: 'A regression needs your attention.',
+    items: [{ refs, title: 'Fix movie search', summary: 'Filter clears the search. Check this in the app.', ...args }] })
+  const read = async (app = 'github') => {
+    const result = await run('bond_connector', app === 'github'
+      ? { app, operation: 'issues', params: { query: 'involves:@me' }, history: true }
+      : { app, operation: 'messages', params: { mentions: true }, history: true })
+    assert.ok(result.taskRefs?.length, JSON.stringify(result))
+    return result.taskRefs[0]
+  }
+  const begin = (event = user) => {
+    const input = { ...event, seq: log.length + 1 }
+    log.push({ ...start, seq: log.length }, input)
+    listeners.get('session/event')(root.session, input)
+  }
+  return { ...f, change, grants, task, publish, read, begin }
+}
+
+test('external work is a passive, source-bound suggestion until accepted in chat without opening the drawer',
+  { skip: process.platform === 'win32' }, async t => {
+    const { scheduler, state, ledger, workspaces, task, publish, read, begin, grants, memory, view } = incomingWork(t)
+    await scheduler().reconcile()
+    begin(scheduled)
+    const refs = [await read('github'), await read('feishu')]
+    assert.deepEqual(refs, ['github:movies/app#128', 'feishu:om_128'])
+    assert.equal((await publish(['github:movies/app#999'])).error, 'source_unverified')
+    assert.equal((await publish(refs)).published, true)
+    const [item] = (await view()).tasks
+    assert.ok(item && item.origin)
+    assert.equal(item.stage, 'proposed')
+    assert.equal(item.title, 'Fix movie search')
+    assert.equal(item.evidence.length, 2)
+    assert.equal(item.evidence.find(e => e.app === 'feishu').url, undefined)
+    assert.deepEqual((await view()).messages.at(-1).taskIds, [item.id])
+    assert.deepEqual(ledger.activeTasks(), [])
+    assert.equal(ledger.hasUndelegatedTask(), false)
+    assert.equal((await task('accept', item.id)).error, 'direct_request_required')
+    assert.equal((await task('delegate', item.id, { key: 'fix', workspace: 'A' })).error, 'accept_existing_task')
+    assert.ok(workspaces.every(w => !w.sessionIds.length))
+    assert.equal((await publish(refs)).unchanged, true)
+    assert.equal((await view()).tasks.length, 1)
+    state.set('bondConnectors', { github: grants.github })
+    assert.deepEqual((await view()).tasks, [])
+    assert.deepEqual((await task('list')).tasks, [])
+    state.set('bondConnectors', grants)
+    memory.ranges = () => [{ sessionId: 'root', start: +item.origin, end: +item.origin }]
+    assert.deepEqual((await view()).tasks, [])
+    memory.ranges = () => []
+    begin()
+    assert.equal((await publish(refs)).error, 'source_unverified')
+    assert.equal((await task('list')).tasks[0].title, item.title)
+    assert.equal((await task('later', item.id, { seconds: 3600 })).stage, 'following')
+    assert.ok((await view()).tasks[0].snoozeUntil > Date.now())
+    assert.equal((await task('accept', item.id)).stage, 'approved')
+    const sent = await task('delegate', item.id, { key: 'search', workspace: 'A', title: 'Preserve query',
+      brief: 'Test search and filter', goal: true, rounds: 1 })
+    assert.ok(sent.sessionId, JSON.stringify(sent))
+    const result = await task('results', item.id)
+    assert.equal(result.projects[0].title, 'Preserve query')
+    assert.equal(result.projects[0].sessionId, sent.sessionId)
+    assert.equal((await view()).tasks.length, 1)
+    assert.equal((await view()).tasks[0].origin, item.origin)
+    assert.equal((await task('ignore', item.id)).error, 'still_running')
+    ledger.update(ledger.find(sent.sessionId)!, 'complete')
+    const before = ledger.task(item.id)
+    begin()
+    assert.equal((await task('follow', item.id)).stage, 'following')
+    assert.deepEqual(ledger.activeTasks(), [])
+    begin()
+    assert.equal((await task('accept', item.id)).stage, 'approved')
+    assert.deepEqual(ledger.task(item.id), before, 'return to the same work and budget after waiting')
+  })
+
+test('a snoozed task returns once in chat after quiet hours, without dispatching work',
+  { skip: process.platform === 'win32' }, async t => {
+    const { task, publish, read, begin, config, bond, state, root, view, ledger } = incomingWork(t)
+    begin()
+    await publish([await read()])
+    const [item] = (await view()).tasks
+    await task('later', item.id)
+    const until = (await view()).tasks[0].snoozeUntil
+    assert.ok(Math.abs(until - Date.now() - 86_400_000) < 5000)
+    root.status = 'idle'
+    state.db.prepare('UPDATE bond_items SET snoozeUntil=1').run()
+    config.quietStart = new Date().toTimeString().slice(0, 5)
+    config.quietEnd = new Date(Date.now() + 3600_000).toTimeString().slice(0, 5)
+    await bond.changed()
+    assert.equal((await view()).tasks[0].stage, 'following')
+    config.quietEnd = config.quietStart
+    await bond.changed()
+    await bond.changed()
+    const { tasks, messages } = await view()
+    assert.equal(tasks[0].stage, 'proposed')
+    assert.equal(tasks[0].origin, item.origin)
+    assert.equal(messages.filter(m => m.text.includes(item.title)).length, 1)
+    assert.deepEqual(messages.at(-1).taskIds, [item.id])
+    assert.deepEqual(ledger.activeTasks(), [])
+  })
+
+test('chat can combine external work, update it, ignore, search and restore without a project session',
+  { skip: process.platform === 'win32' }, async t => {
+    const { task, publish, read, begin, change, view, state, ledger, root } = incomingWork(t)
+    begin()
+    assert.equal((await publish([await read()])).published, true)
+    const [first] = (await view()).tasks
+    assert.equal((await publish([await read('feishu')])).published, true)
+    const second = (await view()).tasks.find(item => item.id !== first.id)
+    assert.ok((await task('combine', second.id, { targetTaskId: first.id })).combined)
+    assert.equal((await view()).tasks.length, 1)
+    assert.equal((await view()).tasks[0].evidence.length, 2)
+    change('OPEN', 128, '2026-12-20')
+    assert.ok((await publish([await read()], { summary: 'New details', following: true })).published)
+    const [tracked] = (await view()).tasks
+    assert.equal(tracked.stage, 'following')
+    assert.equal(tracked.summary, 'New details')
+    assert.equal(tracked.origin, first.origin)
+    assert.equal((await task('ignore', tracked.id)).stage, 'ignored')
+    change('OPEN', 128, '2026-12-25')
+    assert.ok((await publish([await read()])).unchanged)
+    state.db.prepare('UPDATE bond_items SET closed=0').run()
+    root.status = 'idle'
+    const { taskItems } = await import('../src/bond-items.ts')
+    taskItems(state, ledger, () => true, () => false).sweep()
+    assert.equal((await view()).tasks.length, 0)
+    assert.equal((await view()).hasArchive, true)
+    const found = await task('history', undefined, { query: 'movie' })
+    assert.equal(found.tasks[0].id, first.id)
+    assert.equal((await task('history', undefined, { query: 'unknown' })).tasks.length, 0)
+    assert.equal((await task('restore', first.id)).restored, true)
+    assert.equal((await view()).tasks[0].id, first.id)
+    assert.equal(ledger.projects(first.id).length, 0)
+  })
+
+test('only a live owner can request Git review in chat and the offered target is rechecked on every view', async t => {
+  const { state, memory, root, task, delegate, tools, ledger, config, log } = isolatedProject(t)
+  installSessionStore(state, memory)
+  const { sessionId } = await delegate('Search')
+  ledger.update(ledger.find(sessionId)!, 'complete')
+  const bond = registerBond(memory.ctx, memory)
+  t.after(() => bond.close())
+  const run = async action => JSON.parse(await tools.flatMap(p => p.getAll(root)).find(tool => tool.name === 'bond_task')
+    .execute({ action, taskId: task.id, sessionId }, { agent: root }))
+  const view = () => bond.call({ op: 'view' }, new AbortController().signal)
+  assert.equal((await run('review')).confirmation, 'pending')
+  assert.equal((await view()).taskPrompt.sessionId, sessionId)
+  assert.equal(ledger.worktree(sessionId)?.decision, undefined)
+  assert.ok((await run('merge')).error)
+  config.workspaces = []
+  assert.equal((await view()).taskPrompt, undefined)
+  config.workspaces = ['A']
+  assert.equal((await view()).taskPrompt, undefined)
+  log.splice(0, log.length, start, scheduled)
+  assert.equal((await run('review')).error, 'direct_request_required')
+})
+
+test('a confirmed closure retires a pending GitHub issue, without executing or duplicating it', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const { publish, read, begin, change, view, ledger } = incomingWork(t)
+  begin()
+  const ref = await read()
+  await publish([ref])
+  const [first] = (await view()).tasks
+  change('CLOSED')
+  await read()
+  assert.equal((await publish([ref], { summary: 'Confirmed closed.' })).published, true)
+  const current = (await view()).tasks
+  assert.equal(current.length, 1)
+  assert.equal(current[0].id, first.id)
+  assert.equal(current[0].stage, 'resolved')
+  assert.equal(current[0].summary, 'Confirmed closed.')
+  assert.deepEqual(ledger.projects(first.id), [])
+  assert.ok((await publish([ref])).unchanged)
+})
+
+test('panel cancellation survives a delayed host stop and only informs the next local owner turn', async t => {
+  const { memory, root, state, log, bond, ledger, workspaces, view, listeners } = streamingChat(t)
+  installSessionStore(state, memory)
+  const sdk = join(state.directory, 'node_modules', '@deepseek-ai', 'dsh-llm')
+  mkdirSync(sdk)
+  writeFileSync(join(sdk, 'index.js'), 'exports.createUserMessage = m => ({ id:"context", ...m })')
+  state.set('bondLanguage', 'zh')
+  const owner = { ...user, seq: 1 }
+  log.push({ ...start, seq: 0 }, owner)
+  const { id } = ledger.start('user', 1, 'movies', 6, { session: root.session, owner })
+  const rows = workspaces.map(w => ledger.reserve(id, w.id, w.path, w.id, 1).row)
+  ledger.delivered(rows[2], 'message', 'late')
+  rows.forEach((row, index) => ledger.update(row, index < 2 ? 'complete' : 'running'))
+  const cancel = () => bond.call({ op: 'cancelTask', taskId: id }, new AbortController().signal)
+  assert.equal((await cancel()).status, 'stopping')
+  await cancel()
+  const receipts = async () => (await view()).messages.filter(m => m.taskAction)
+  const [pending] = await receipts()
+  assert.equal((await receipts()).length, 1)
+  assert.match(pending.text, /正在等待.*2 项/)
+  assert.equal(pending.taskAction.status, 'stopping')
+  assert.equal(pending.taskAction.source, 'panel')
+  assert.equal(root.inbox.nextTurn.length, 0)
+  ledger.stop(rows[2], true)
+  await bond.changed()
+  await bond.changed()
+  assert.deepEqual((await receipts()).map(m => m.taskAction.status), ['stopping', 'cancelled'])
+  assert.deepEqual(ledger.projects(id).map(p => p.status).sort(), ['complete', 'complete', 'stopped'])
+  const step = async (...messages: Message[]) => (await listeners.get('agent/pre-step')({ agent: root, messages },
+    () => ({ kind: 'enter', messages }))).messages
+  const remote = { source: { kind: 'user', principal: 'remote' } }
+  assert.deepEqual(await step(remote), [remote])
+  log.push({ ...start, seq: log.length })
+  const admitted = await step(user.data)
+  assert.deepEqual(admitted.map(m => m.source.kind), ['bond-task-updates', 'user'])
+  const text = admitted[0].content[0].text
+  const facts = JSON.parse(text.split('\n')[0].slice('[Bond task updates] '.length))
+  assert.deepEqual(facts.map(item => item.status), ['stopping', 'cancelled'])
+  assert.deepEqual(facts.flatMap(item => item.completedSessionIds ?? []).sort(), rows.slice(0, 2).map(row => row.sessionId).sort())
+  assert.deepEqual(facts.filter(item => item.currentStatus).map(item => item.currentStatus), ['cancelled'])
+  assert.ok(text.includes(id) && text.includes(rows[0].sessionId) && text.includes(rows[1].sessionId))
+  assert.ok(!text.includes(rows[2].sessionId) && !text.includes(workspaces[0].path))
+  for (const data of admitted) {
+    const event = { type: 'user/message', data, seq: log.length }
+    log.push(event)
+    listeners.get('session/event')(root.session, event)
+    assert.deepEqual(ledger.origins(root.id, event.seq, event.seq).sort(), workspaces.map(w => w.path).sort())
+  }
+  assert.equal(state.get('bondBudget', null), null)
+  assert.deepEqual(await step(user.data), [user.data])
+})
+
+test('panel follow-up, snooze and dismissal are passive, scoped and reflected in chat',
+  { skip: process.platform === 'win32' }, async t => {
+    const { publish, read, begin, view, state, bond, ledger, grants } = incomingWork(t)
+    begin()
+    await publish([await read(), await read('feishu')])
+    const [{ id }] = (await view()).tasks
+    const decide = decision => bond.call({ op: 'taskDecision', decision, taskId: id }, new AbortController().signal)
+    await assert.rejects(decide('accept'), /task_unavailable/)
+    for (const action of ['follow', 'later', 'ignore']) {
+      await decide(action)
+      const { tasks, messages } = await view()
+      const last = messages.at(-1)
+      assert.equal(last.taskAction.action, action)
+      assert.equal(last.taskAction.taskId, id)
+      assert.equal(last.taskAction.status, tasks[0].stage)
+      assert.doesNotMatch(last.text, /movie|movies\/app|om_128/i)
+      assert.equal(ledger.projects(id).length, 0)
+      assert.deepEqual(ledger.activeTasks(), [])
+    }
+    const { messages, cursor } = await view()
+    assert.equal(messages.filter(m => m.taskAction).length, 3)
+    await assert.rejects(decide('ignore'))
+    state.set('bondConnectors', { github: grants.github })
+    const next = await view({ cursor })
+    assert.ok(next.reset)
+    assert.ok(!next.messages.some(m => m.taskAction))
+    await assert.rejects(decide('follow'))
+  })
+
+test('owner pause and resume RPCs share the chat Goal without extra notifications or new budget', async t => {
+  const { ledger, root, log, p, bond, state, memory, view, config } = streamingChat(t)
+  installSessionStore(state, memory)
+  memory.writable = () => true
+  const owner = { ...user, seq: 1 }
+  log.push({ ...start, seq: 0 }, owner)
+  const task = ledger.start('user', owner.seq, 'pause-rpc', 4, { session: root.session, owner })
+  const { sessionId } = await p.manage(root, {
+    action: 'delegate', taskId: task.id, workspace: 'A', key: 'first', brief: 'Check', goal: true, rounds: 2,
+  }, () => true)
+  const call = op => bond.call({ op, sessionId }, new AbortController().signal)
+  const status = async () => (await view()).tasks.find(t => t.id === task.id).projects[0]
+  await bond.changed()
+  assert.ok((await status()).canPause)
+  const before = log.length
+  assert.equal((await call('pauseProject')).status, 'paused')
+  assert.ok((await status()).canResume)
+  await bond.changed()
+  await assert.rejects(call('pauseProject'), /goal_unavailable/)
+  assert.equal((await call('resumeProject')).status, 'running')
+  assert.ok((await status()).canPause)
+  await bond.changed()
+  const updates = log.slice(before).filter(e => e.type === 'plugin:memory-bond/notification')
+  assert.deepEqual(updates.map(e => e.data.taskAction?.action), ['pause', 'resume'])
+  assert.equal(ledger.task(task.id).remaining, 2)
+  config.workspaces = []
+  await assert.rejects(call('pauseProject'), /task_unavailable/)
+  assert.equal((await view()).messages.some(m => m.taskAction), false)
 })

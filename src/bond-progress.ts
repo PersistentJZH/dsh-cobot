@@ -7,7 +7,7 @@ const tools = new Set([
   'web_search', 'web_fetch', 'memory_search', 'conversation_search', 'memory_read', 'memory_note',
   'memory_skill', 'bond_workspace', 'bond_connector', 'bond_task', 'bond_schedule', 'bond_notify',
 ])
-export const taskActions = ['list', 'start', 'delegate', 'integrate', 'status', 'stop', 'continue', 'resume', 'finish', 'cancel', 'plan']
+export const taskActions = ['list', 'start', 'delegate', 'integrate', 'results', 'cleanup', 'review', 'accept', 'ignore', 'resolve', 'later', 'follow', 'combine', 'history', 'restore', 'status', 'stop', 'continue', 'pause', 'resume', 'finish', 'cancel', 'plan']
 
 function taskAction(args?: string) {
   if (!args) return

@@ -1,4 +1,5 @@
 import type { Dispatch, Handoff, Worktree } from './bond-ledger.ts'
+import { integrationReport } from './bond-worktrees.ts'
 import { type Agent, type HostEvent, messageText } from './host.ts'
 import { redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
@@ -114,21 +115,21 @@ export function taskReport(row: Handoff, project: Project, delegated: boolean,
   if (delegated && project.worktree) {
     const { integration, snapshot } = project.worktree
     if (integration) return message(zh
-      ? `正在独立工作树中集成并测试 ${integration.count} 项变更。合回 ${name} 前会请你确认。`
-      : `Integrating and testing ${integration.count} changes in a separate worktree. You'll review the result before merging into ${name}.`,
+      ? `我已安排在独立工作树中集成并测试这 ${integration.count} 项改动。合回 ${name} 前需要你确认。`
+      : `I’ve scheduled a joint test of the ${integration.count} changes in a separate worktree. Merging into ${name} requires your approval.`,
       'delegated')
     if (snapshot) return message(zh
       ? `已为 ${name} 创建本地检查快照。只包含符合条件的已跟踪文本改动，不含未跟踪、敏感或忽略的文件。`
       : `Created a local inspection snapshot of ${name} with eligible tracked text edits. Untracked, sensitive and ignored files are excluded.`,
       'delegated')
     return message(zh
-      ? `已在 ${name} 的独立工作树中安排任务。检查基于已提交的代码，原目录的未提交改动不会带入。`
-      : `I started work in a separate worktree for ${name} from committed code. Local edits stay in the original checkout.`,
+      ? `我已把「${title}」安排在独立工作树里，基于已提交的代码执行。原目录的未提交改动会留在原处。`
+      : `I’ve assigned “${title}” to a separate worktree based on committed code. Local edits stay in the original checkout.`,
       'delegated')
   }
   if (delegated) return message(zh
-    ? `已交给 ${name} 工作区处理，完成后我会在这里告诉你。`
-    : `I sent this to the ${name} workspace. I’ll let you know here when it finishes.`,
+    ? `我已安排「${title}」，有结果会在这里告诉你。`
+    : `I’ve assigned “${title}”. I’ll report back here.`,
     'delegated')
   switch (row.status) {
     case 'complete': {
@@ -138,6 +139,9 @@ export function taskReport(row: Handoff, project: Project, delegated: boolean,
           : `“${title}” left its assigned branch. Save local edits, review and bring the intended commits back to ${project.worktree.branch}, then refresh the worktree.`,
         'attention', { project: { ...project, status: 'ended' } })
       const integration = project.worktree?.integration
+      // Decode the assignee's wire format only for integrations. The verdict
+      // comes from the host's independent checks, never from the prose.
+      const body = integration && answer ? integrationReport(answer.text).text : answer?.text
       if (integration && integration.outcome !== 'passed') {
         const failed = integration.outcome === 'failed'
         const heading = failed
@@ -145,11 +149,16 @@ export function taskReport(row: Handoff, project: Project, delegated: boolean,
             : `Integration tests failed for “${title}”. Review the failure, fix it and test again.`
           : zh ? `「${title}」尚未确认集成测试通过。请在任务会话中核对并重新测试。`
             : `Integration tests for “${title}” are unverified. Review the task conversation and test again.`
-        return message(heading + (answer ? '\n\n' + answer.text : ''), failed ? 'failed' : 'attention',
+        return message(heading + (body ? '\n\n' + body : ''), failed ? 'failed' : 'attention',
           answer && { resultSeq: answer.seq })
       }
-      if (answer) return message(resultPrefix(project, zh) + answer.text,
-        'complete', { resultSeq: answer.seq })
+      if (answer) {
+        const verdict = integration && (zh
+          ? '项目会话报告集成测试已通过。请核对测试范围，再决定是否合并。'
+          : 'The project reported passing integration tests. Review what the tests covered before approving a merge.')
+        return message(resultPrefix(project, zh) + [verdict, body].filter(Boolean).join('\n\n'),
+          'complete', { resultSeq: answer.seq })
+      }
       return message(zh ? `「${title}」执行已结束，暂时没有可核实的结果。请打开任务会话查看。`
         : `“${title}” ended without a verifiable result. Open the task conversation to review it.`,
         'attention', { project: { ...project, status: 'ended' } })

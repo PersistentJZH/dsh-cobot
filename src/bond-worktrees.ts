@@ -1,9 +1,10 @@
-import { realpathSync } from 'node:fs'
+import { lstatSync, realpathSync } from 'node:fs'
+import { join } from 'node:path'
 import { messageText, type Agent, type Host, type HostEvent } from './host.ts'
 import { evidenceEvents, human } from './conversation-search.ts'
 import { check, type Worktree } from './bond-ledger.ts'
 import { worktreeGit } from './bond-review.ts'
-import { inside } from './domain.ts'
+import { digest, inside } from './domain.ts'
 
 // Catch direct checkout commands from a delegated worker. This is a
 // convenience guard, not a shell parser. Review still checks Git itself.
@@ -29,7 +30,7 @@ export function integrationReport(text: string) {
   const [line, ...rest] = text.split(/\r?\n/)
   const match = /^BOND_TEST (?:passed ([0-9a-f]{40}|[0-9a-f]{64})|(failed|unknown))$/.exec(line.trim())
   const outcome = match?.[1] ? 'passed' : match?.[2] === 'failed' ? 'failed' : 'unknown'
-  return { outcome, testedHead: match?.[1], text: match && rest.join('').trim() ? rest.join('\n').trim() : text } as const
+  return { outcome, testedHead: match?.[1], text: match ? rest.join('\n').trim() : text } as const
 }
 
 // A manual follow-up never authorizes quoting the new conversation in Bond.
@@ -71,10 +72,8 @@ export function integrationVerdict(events: HostEvent[], head: string | undefined
 
 // Removing a checkout also drops ignored files, even without --force. Refuse
 // to touch these and any index entries hidden from normal Git status.
-export async function cleanWorktree(ctx: Host, agent: Agent, source: string, tree: Worktree, head: string,
-  signal: AbortSignal, valid: () => boolean) {
-  check(inside(source, tree.path) && realpathSync(tree.path) === tree.path, 'clean_unavailable')
-  const { git, original, task, ancestor, checkout } = await worktreeGit(ctx, agent, source, tree, signal, valid)
+async function removable(repo: Awaited<ReturnType<typeof worktreeGit>>, tree: Worktree, head: string) {
+  const { git, original, task, ancestor, checkout } = repo
   check(!original.busy && task.branch !== original.branch && task.branch === tree.branch && task.head === head &&
     (head === tree.baseCommit || (original.branch === tree.baseBranch && await ancestor(head, original.head))),
     'clean_unavailable')
@@ -85,5 +84,98 @@ export async function cleanWorktree(ctx: Host, agent: Agent, source: string, tre
   const latest = await checkout(tree.path)
   check(latest.common === original.common && latest.branch === tree.branch && latest.head === head &&
     !latest.busy && !latest.changes.length, 'clean_unavailable')
+}
+
+export async function cleanWorktree(ctx: Host, agent: Agent, source: string, tree: Worktree, head: string,
+  signal: AbortSignal, valid: () => boolean) {
+  check(inside(source, tree.path) && realpathSync(tree.path) === tree.path, 'clean_unavailable')
+  const repo = await worktreeGit(ctx, agent, source, tree, signal, valid)
+  await removable(repo, tree, head)
+  await repo.git(source, ['worktree', 'remove', '--', tree.path])
+}
+
+// Capture only at DSH creation. A directory or branch recreated later at
+// the same name and commit must not inherit the old checkout's eligibility.
+function identity(path: string, directory: boolean, version = false) {
+  const stat = lstatSync(path, { bigint: true })
+  check(realpathSync(path) === path && stat.ino && stat.birthtimeNs &&
+    (directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1n))
+  return [path, stat.dev, stat.ino, stat.birthtimeNs, ...(version ? [stat.size, stat.mtimeNs] : [])].join(':')
+}
+
+function branchLog(source: string, tree: Worktree, version = false) {
+  return identity(join(source, '.git', 'logs', 'refs', 'heads', tree.branch), false, version)
+}
+
+export function worktreeIdentity(source: string, tree: Worktree) {
+  if (source === tree.path || !inside(source, tree.path) || !/^dsh-[a-z0-9-]+$/i.test(tree.branch)) return
+  try {
+    return digest(JSON.stringify([identity(join(source, '.git'), true), identity(tree.path, true),
+      identity(join(tree.path, '.git'), false), branchLog(source, tree)]))
+  } catch {
+    // Missing reflogs, symlinks and unsupported layouts require manual cleanup.
+    return
+  }
+}
+
+// Automatic cleanup has a narrower scope than an owner's manual command.
+// In particular, a branch being reachable now is not proof of what landed.
+export async function reclaimWorktree(ctx: Host, agent: Agent, source: string, tree: Worktree,
+  signal: AbortSignal, valid: (removed: boolean) => boolean) {
+  const head = tree.decision === 'merged' ? tree.mergedHead : tree.baseCommit
+  const recorded = tree.managed?.identity
+  check(head && recorded && tree.baseBranch && !tree.snapshot && !tree.cleaned && tree.decision !== 'discarded' &&
+    (!tree.integration || (tree.decision === 'merged' && tree.integration.outcome === 'passed' &&
+      tree.integration.testedHead === head)))
+  const owned = () => worktreeIdentity(source, tree) === recorded
+  check(owned() && valid(false))
+  const log = branchLog(source, tree, true)
+  let removed = false
+  const repo = await worktreeGit(ctx, agent, source, tree, signal, () => valid(removed) &&
+    branchLog(source, tree, true) === log && (removed ? !lstatSync(tree.path, { throwIfNoEntry: false }) : owned()))
+  const { git, original, task, ancestor } = repo
+  check(original.branch === tree.baseBranch && !original.changes.length && !original.busy &&
+    task.branch === tree.branch && task.head === head && !task.busy && !task.changes.length &&
+    await ancestor(tree.baseCommit, head) && await ancestor(head, original.head))
+  const ref = 'refs/heads/' + tree.branch
+  const target = 'refs/heads/' + tree.baseBranch
+  await git(source, ['check-ref-format', target])
+  // A reset or a detached checkout can hide unique local commits in the
+  // reflogs even when HEAD is back on the approved commit.
+  const reflog = async (name: string) =>
+    (await git(tree.path, ['reflog', 'show', '--format=%H', name])).text.trim().split(/\r?\n/)
+  const branch = await reflog(ref)
+  const local = await reflog('HEAD')
+  const commits = [...new Set([...branch, ...local])]
+  check(branch[0] === head && local[0] === head && branch.at(-1) === (tree.parentHead ?? tree.baseCommit) &&
+    commits.length <= 128 && commits.every(id => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id)) &&
+    (tree.decision === 'merged' || branch.length === 1 && commits.length === 1))
+  if (commits.length > 1)
+    check(!(await git(source, ['rev-list', '--max-count=1', ...commits, '--not', head, '--'])).text)
+  async function privateBranch() {
+    // Any branch-local settings (including an upstream) indicate ownership
+    // outside this assignment. Never remove the settings or their branch.
+    const config = await git(source, ['config', '--name-only', '--get-regexp', '^branch\\.' + tree.branch + '\\.'], [0, 1])
+    check(config.exitCode === 1 && (await git(source, ['symbolic-ref', '-q', ref], [0, 1])).exitCode === 1)
+    const list = (await git(source, ['worktree', 'list', '--porcelain', '-z'])).text
+    const uses = list.split('\0\0').map(record => record.split('\0')).filter(fields => fields.includes('branch ' + ref))
+    check(removed ? !uses.length : uses.length === 1 && uses[0].includes('worktree ' + tree.path) &&
+      uses[0].includes('HEAD ' + head) && !uses[0].some(field => /^(locked|prunable)\b/.test(field)))
+  }
+  await privateBranch()
+  await removable(repo, tree, head)
   await git(source, ['worktree', 'remove', '--', tree.path])
+  removed = true
+  try {
+    await privateBranch()
+    // Pin both refs in one Git transaction. Unlike an unchecked branch
+    // deletion, a concurrent write to either side leaves the branch intact.
+    await git(source, ['update-ref', '--no-deref', '--stdin'], [0],
+      'verify ' + target + ' ' + original.head + '\ndelete ' + ref + ' ' + head + '\n')
+    return true
+  } catch {
+    // The directory is already gone. Keep the branch and never retry its
+    // deletion later, when the user may have taken ownership of that name.
+    return false
+  }
 }

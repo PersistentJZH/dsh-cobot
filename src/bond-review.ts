@@ -244,5 +244,6 @@ export async function reviewWorktree(ctx: Host, agent: Agent, source: string, tr
     }
     await advance(source, result)
   }
-  return { diff, truncated: patch.truncated, revision, canMerge: !reason, reason }
+  return { diff, truncated: patch.truncated, revision, canMerge: !reason, reason,
+    ...(merge && { mergedHead: task.head }) }
 }
