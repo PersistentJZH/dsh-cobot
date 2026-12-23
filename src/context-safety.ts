@@ -228,6 +228,12 @@ export function contextSafety(memory: ProjectMemory, sdk: Sdk) {
     checked.add(agent.session)
   }
 
+  function bondAccess(agent: Agent) {
+    const roots = memory.bond!.roots()
+    return memory.permissions(agent) && memory.settings().bondEnabled && !state.get('bondRetire', false) &&
+      state.get<string[]>('bondGranted', []).every(root => roots.includes(root))
+  }
+
   function check(request: StreamRequest) {
     const agent = request.sessionId && ctx.agents.get(request.sessionId)
     const proof = request.sessionId && read(request.sessionId)
@@ -242,11 +248,7 @@ export function contextSafety(memory: ProjectMemory, sdk: Sdk) {
       if (state.get(revision, 0) !== before || (proof && !valid(agent, proof, request.provider)))
         throw Error('memory_context_changed')
     }
-    if (memory.bond?.isBond(agent.id)) {
-      const roots = memory.bond.roots()
-      if (!memory.permissions(agent) || !memory.settings().bondEnabled || state.get('bondRetire', false) ||
-        state.get<string[]>('bondGranted', []).some(root => !roots.includes(root))) throw Error('workspace_access_changed')
-    }
+    if (memory.bond?.isBond(agent.id) && !bondAccess(agent)) throw Error('workspace_access_changed')
     if (!proof) {
       if (background.length || (!checked.has(agent.session) && unverified(memory, agent.session)))
         throw Error('memory_context_unverified')
@@ -261,5 +263,5 @@ export function contextSafety(memory: ProjectMemory, sdk: Sdk) {
     }
     return confirm
   }
-  return { prepare, check }
+  return { prepare, check, bondAccess }
 }

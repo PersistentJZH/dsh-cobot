@@ -1,6 +1,6 @@
 import { digest } from './domain.ts'
 import { searchPage } from './bond-discovery.ts'
-import { check, field, isLive, type Ledger, type Stage } from './bond-ledger.ts'
+import { check, field, isLive, type Ledger, type Stage, type Task } from './bond-ledger.ts'
 import type { Args } from './bond-schedule.ts'
 import type { HostEvent, Session } from './host.ts'
 import { redact } from './redact.ts'
@@ -11,7 +11,7 @@ type Fact = Source & { origin: string; closed: boolean }
 export type Finding = {
   title: string; summary: string; sources: Source[]; taskId?: string; stage: 'proposed' | 'following' | 'resolved'
 }
-type Attachment = { items?: Finding[]; workspaces: string[] }
+type Attachment = { items?: Finding[]; savedTask?: { title: string; summary: string }; workspaces: string[] }
 type Item = { taskId: string; updated: number; stage: Stage; snoozeUntil: number | null }
 const day = 86400_000
 const pending = (s?: Stage) => s === 'proposed' || s === 'following'
@@ -92,7 +92,7 @@ export function taskItems(state: State, ledger: Ledger, allowed: (origin: string
     const origins = new Set<string>()
     const evidence: Pick<Source, 'app' | 'label' | 'url' | 'ref'>[] = []
     const notices = new Set<number>()
-    let latest: Finding | undefined
+    let latest: Pick<Finding, 'title' | 'summary'> | undefined
     const readNotice = (seq: number) => {
       const event = session.eventAt ? session.eventAt(seq) : session.snapshotEvents()[seq]
       if (event?.type !== 'plugin:memory-bond/notification' || event.seq !== seq || hidden(session, seq)) return
@@ -112,7 +112,14 @@ export function taskItems(state: State, ledger: Ledger, allowed: (origin: string
     }
     // Keep the initial anchor even when all of its sources were updated.
     const first = base.receipts[0]
-    if (first !== undefined && evidence.length && !notices.has(first) && !base.owner && !readNotice(first)) return
+    if (first !== undefined && !notices.has(first) && !base.owner) {
+      const prior = readNotice(first)
+      if (!prior) return
+      // An attached issue may supply evidence, but must never replace
+      // the user's own description of the work.
+      latest = prior.savedTask ?? latest
+      if (!prior.savedTask && !evidence.length) notices.delete(first)
+    }
     if (!latest && !base.owner && !base.receipts.length) return
     return {
       stage: item.stage, updated: item.updated, ...(item.snoozeUntil && { snoozeUntil: item.snoozeUntil }),
@@ -192,7 +199,52 @@ export function taskItems(state: State, ledger: Ledger, allowed: (origin: string
       stage=excluded.stage,snoozeUntil=excluded.snoozeUntil,updated=excluded.updated,closed=excluded.closed`)
       .run(id, stage, until ?? null, now, stage === 'ignored' || stage === 'resolved' ? now : null)
   }
-  function decide(session: Session, id: string, decision: string, owner?: HostEvent, budget = 0,
+  // A manually saved item has no connector references. Its only copy lives
+  // on the same erasable journal surface as incoming suggestions.
+  function save(session: Session, event: HostEvent, key: string) {
+    return state.write(() => {
+      const note = event.data as Attachment
+      check(note.savedTask && note.workspaces.every(allowed) && !hidden(session, event.seq), 'task_unavailable')
+      const task = ledger.start('bond', event.seq, key, 0, { session })
+      if (!ledger.stage(task.id)) {
+        ledger.closeTask(task.id, 'ended')
+        ledger.taskReceipt(task.id, session, event.seq)
+        set(task.id, 'proposed')
+      }
+      return { id: task.id, stage: ledger.stage(task.id) }
+    })
+  }
+  function undoDispatch(id: string, key: string, prior?: { task: Task; item: Item }) {
+    state.write(() => {
+      if (ledger.task(id).status !== 'active') return
+      const request = digest(key)
+      if (db.prepare("SELECT 1 FROM bond_dispatch WHERE taskId=? AND request=? AND status<>'unsent'").get(id, request)) return
+      // No host delivery occurred. Keep a saved to-do retryable and avoid
+      // creating an empty task each time the host rejects a new session.
+      db.prepare("DELETE FROM bond_dispatch WHERE taskId=? AND request=? AND status='unsent'").run(id, request)
+      if (prior) {
+        if (ledger.stage(id) !== 'approved' || ledger.projects(id).some(isLive)) return
+        const { task, item } = prior
+        db.prepare("UPDATE bond_tasks SET status='ended', source=?, seq=?, remaining=? WHERE id=?")
+          .run(task.source, task.seq, task.remaining, id)
+        db.prepare('UPDATE bond_items SET stage=?, updated=?, snoozeUntil=? WHERE taskId=?')
+          .run(item.stage, item.updated, item.snoozeUntil, id)
+      } else if (!ledger.projects(id).length) {
+        db.prepare('DELETE FROM bond_tasks WHERE id=?').run(id)
+        state.set('bondTaskOrigin:' + id, undefined)
+      }
+    })
+  }
+  function acceptDispatch(session: Session, id: string, seq: number, budget: number) {
+    return state.write(() => {
+      const task = ledger.task(id)
+      const item = find(id)
+      check(item && pending(item.stage) && !ledger.stopPoint(id), 'task_unavailable')
+      decide(session, id, 'accept', { seq }, budget)
+      return { task, item }
+    })
+  }
+  function decide(session: Session, id: string, decision: string, owner?: Pick<HostEvent, 'seq'>, budget = 0,
     seconds = 86400, targetId?: string) {
     return state.write(() => {
       const current = read(session, id)
@@ -214,7 +266,7 @@ export function taskItems(state: State, ledger: Ledger, allowed: (origin: string
         }
         set(id, 'approved')
       } else if (decision === 'combine') {
-        check(owner && current && pending(current.stage) && !rows.length && targetId && targetId !== id &&
+        check(owner && current?.evidence?.length && pending(current.stage) && !rows.length && targetId && targetId !== id &&
           ledger.taskOrigin(targetId, session) && !ledger.retention(targetId)?.archived, 'task_unavailable')
         const target = ledger.task(targetId)
         const prior = read(session, targetId)
@@ -228,7 +280,9 @@ export function taskItems(state: State, ledger: Ledger, allowed: (origin: string
         return { id: targetId, combined: true }
       } else {
         check(['ignore', 'resolve', 'later', 'follow'].includes(decision), 'invalid_input')
-        check(pending(current?.stage) || (owner && (decision === 'follow' || decision === 'later' ||
+        const delivered = decision === 'resolve' && (!current || current.stage === 'approved') &&
+          rows.length && rows.every(row => row.status === 'complete')
+        check(pending(current?.stage) || delivered || (owner && (decision === 'follow' || decision === 'later' ||
           (current?.stage === 'approved' && decision === 'resolve'))), 'task_unavailable')
         if (decision === 'later') check(Number.isSafeInteger(seconds) && seconds >= 60 && seconds <= 365 * 86400, 'invalid_input')
         ledger.closeTask(id, 'ended')
@@ -258,5 +312,5 @@ export function taskItems(state: State, ledger: Ledger, allowed: (origin: string
     })
     return { restored: true }
   }
-  return { desk, prepare, record, read, decide, sweep, wake, restore }
+  return { desk, prepare, record, read, save, acceptDispatch, undoDispatch, decide, sweep, wake, restore }
 }

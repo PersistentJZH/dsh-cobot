@@ -3,11 +3,11 @@ export function createTimeline(t) {
   const clock = new Intl.DateTimeFormat(t('language'), { hour: '2-digit', minute: '2-digit' })
   const calendar = new Intl.DateTimeFormat(t('language'), { dateStyle: 'medium' })
   // Only ordinary dispatch acknowledgements can yield to the assistant's
-  // reply. Keep warnings, decisions and actual results in chronological order.
-  const receipt = message => message?.kind === 'delegated' && message.project?.taskId &&
+  // reply. Keep warnings, execution decisions and results in chronological order.
+  const receipt = message => message?.kind === 'delegated' && !message.fromPanel && message.project?.taskId &&
     !message.project.worktree?.integration && !message.project.worktree?.snapshot
 
-  return function timeline(messages = [], now = new Date()) {
+  return function timeline(messages = [], now = new Date(), byId = new Map()) {
     const today = now.toDateString()
     const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).toDateString()
     function day(at) {
@@ -17,10 +17,27 @@ export function createTimeline(t) {
       return calendar.format(at)
     }
 
-    const rows = [], events = [], reports = new Map()
+    // Registration may follow the notice, and a merge can change its task IDs
+    // after the page was loaded. Resolve links against the current grants.
+    const notices = new Map(), anchors = new Map()
+    for (const item of byId.values()) for (const seq of item.task.notices || []) {
+      const key = String(seq)
+      if (!notices.has(key)) notices.set(key, [])
+      notices.get(key).push(item)
+    }
+    const rows = [], reports = new Map()
     for (const message of messages) {
-      if (message.role === 'activity') {
-        events.push(message)
+      if (message.role === 'activity') continue
+      const change = message.taskAction
+      const anchor = change?.source === 'panel' && anchors.get(change.taskId)
+      // Only fold tracking decisions when the visible notification can show
+      // their outcome. Keep standalone receipts on partial history pages.
+      if (anchor && ((change.action === 'ignore' && change.status === 'ignored' && anchor.task.stage === 'ignored') ||
+          (['follow', 'later'].includes(change.action) && change.status === 'following' &&
+            ['following', 'ignored'].includes(anchor.task.stage)))) {
+        anchor.decision = change
+        anchor.decidedAt = message.at
+        anchor.decisionTime = clock.format(message.at)
         continue
       }
       const tail = rows.at(-1)
@@ -49,8 +66,18 @@ export function createTimeline(t) {
       const continued = !separator && !message.taskAction && !previous.taskAction &&
         (related || (!previous.project && !message.project)) && !previous.skill && !message.skill &&
         role !== 'user' && previous.role !== 'user' && Math.floor(previous.at / 60000) === Math.floor(at / 60000)
-      rows.push({ message, separator, continued })
+      const row = { message, separator, continued }
+      if (role === 'notification' && !change) {
+        const items = notices.get(String(message.id)) || message.taskIds?.map(id => byId.get(id))
+          .filter(item => item && !item.task.notices)
+        if (items?.length) row.linked = items.map(item => {
+          const link = anchors.get(item.task.id) || { ...item }
+          anchors.set(item.task.id, link)
+          return link
+        })
+      }
+      rows.push(row)
     }
-    return { rows, events, reports }
+    return { rows, reports }
   }
 }

@@ -24,7 +24,8 @@ if (process.argv.includes('--compression')) {
 const compression = process.argv.find(arg => arg.startsWith('--compression='))?.slice('--compression='.length)
 if (compression !== undefined && !policies.includes(compression)) throw Error('Unknown compression policy')
 const context = !!compression || process.argv.includes('--context')
-const connectors = process.argv.includes('--connectors')
+const followup = process.argv.includes('--followup')
+const connectors = followup || process.argv.includes('--connectors')
 const worktrees = process.argv.includes('--worktrees')
 const ptc = process.argv.includes('--ptc')
 const socket = createServer().listen(0, '127.0.0.1')
@@ -92,7 +93,7 @@ else process.exit(1)
         : []),
       { insert: [
         ...(worktrees ? [{ id: 'worktree', name: '@deepseek-ai/dsh-experimental-worktree' }] : []),
-        { id: 'bond-host-fixture', name: fixture, config: { dir, marker, ptc, context, compression, connectors, worktrees } },
+        { id: 'bond-host-fixture', name: fixture, config: { dir, marker, ptc, context, compression, connectors, worktrees, followup } },
       ] },
     ])
   )
@@ -123,6 +124,8 @@ else process.exit(1)
   const result = readFileSync(marker, 'utf8')
   if (result !== 'ok') throw Error(result)
   console.log(
+    followup ? '✓ Bond routine checks, stable tool prefix, full evidence and foreground recovery. Estimated input ' +
+      readFileSync(marker + '.estimates', 'utf8') :
     worktrees ? '✓ DSH Team board, managed branches, worktrees, isolated writes, follow-up, review, integration, local merge, snapshot, cleanup and revocation' :
     connectors ? '✓ Automatic discovery, passive task proposals, query checkpoints, chat, confirmed writes, exact workflow receipts and revocation' :
     compression ? '✓ Bond ' + compression + ' pressure, retained history, evidence lookup and overflow recovery' :

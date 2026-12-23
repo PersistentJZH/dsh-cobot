@@ -32,6 +32,7 @@ npm run verify:dsh -- --skills
 npm run verify:bond
 npm run verify:bond -- --ptc
 npm run verify:bond -- --connectors
+npm run verify:bond -- --followup
 npm run verify:bond -- --context
 npm run verify:bond -- --compression
 npm run verify:bond -- --worktrees
@@ -41,6 +42,7 @@ npm run verify:desktop
 ```
 
 - 无界面测试覆盖记忆注入、项目隔离、本轮不记与遗忘。安装测试还会安装和卸载打包后的插件。
+- `--followup` 在临时工作区对比长会话例行检查的完整输入、精简输入与按需回读。检查工具声明稳定性、续步压缩、前台恢复、撤权和事件回放。输出按字符估算的输入量。
 - `--skills` 验证草稿审核、原生加载、项目隔离、手动调用和关闭开关，并输出[技能输入开销](../benchmark.zh-CN.md#技能输入开销)。
 - 默认的 Bond 检查覆盖委托、Goal、调度和工作区撤权。加上 `--ptc` 会让宿主启用 PTC，检查 Bond 仍可直接调用原生任务工具，且无法使用 `run_code`。
 - `--worktrees` 验证为指定项目会话开启 DSH 团队任务板并写入任务，拦截重复建分支的命令。在临时 Git 仓库中验证 DSH 并行写入、原目录保护、回执、依赖派单、续改、集成测试、过期结果拦截、确认合并、快照、清理和撤权。Web 测试还会验证分支选择、测试失败时禁止合并和单项审阅。

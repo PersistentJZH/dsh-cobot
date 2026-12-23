@@ -3,6 +3,9 @@ import { contextKind, human } from './conversation-search.ts'
 import { writeHelp } from './bond-writes.ts'
 import { cliHelp } from './bond-cli.ts'
 import { deploymentReceipt, discover } from './bond-followup.ts'
+import { bondToolPrefix } from './bond-tool-prefix.ts'
+import { followUpContext } from './bond-followup-context.ts'
+import type { Experiments } from './bond-context.ts'
 import { connectorHint, connectorOperations, connectors } from './bond-connectors.ts'
 import { petOptions, petVoice } from './pet-options.ts'
 import { replyStyle } from './bond-voice.ts'
@@ -41,7 +44,7 @@ import { BondSchedules, scheduleActivity, quiet, type Args, type ScheduleNotice 
 import { compressionPolicies } from './compression.ts'
 import { endReply, recordConnector, recordIdle, startReply } from './usage.ts'
 import { BondStream, type AssistantFrame } from './bond-stream.ts'
-import { replyProgress, taskActions } from './bond-progress.ts'
+import { replyProgress, taskActions, toolActivity } from './bond-progress.ts'
 import { droppedFiles, searchFiles, validateFiles } from './bond-files.ts'
 
 const preset = 'memory-bond'
@@ -95,6 +98,7 @@ type Status = {
   sessionId?: string
   latest?: number
   mood: 'idle' | 'thinking' | 'speaking' | 'working' | 'waiting'
+  activity?: 'idle' | 'thinking' | 'writing' | 'working' | 'waiting' | 'check' | 'file' | 'search' | 'memory' | 'connector'
   notification?: { at: number; kind: Report['kind'] }
   delegated?: number
   reminder?: { at: number; kind: ReminderKind }
@@ -192,6 +196,7 @@ export function conversation(session: Session, allowed: (path: string) => boolea
         const links = notice.text.includes('://') && (notice.kind === 'progress' || !!report?.summary ||
           key?.startsWith('follow-up/') || /^[0-9a-f-]{36}$/i.test(key ?? ''))
         messages.push({ ...stamp, role: 'notification', text: notice.text, ...(links && { links }),
+          ...(notice.fromPanel && { fromPanel: true }),
           ...(notice.project && { project: notice.project, kind: notice.kind, ...report }) })
       }
     }
@@ -289,7 +294,7 @@ function page(agent: Agent, args: Args, roots: string[], stream: BondStream,
   }
 }
 
-export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { compression?: unknown } = {}) {
+export function registerBond(ctx: Host, memory: ProjectMemory, experiments: Experiments = {}) {
   const { state } = memory
   const ledger = new Ledger(state)
   const stream = new BondStream()
@@ -311,8 +316,10 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
   const apps = connectors(ctx, state, open)
   let followUp: ReturnType<typeof apps.followUp> | undefined
   let background: Background | undefined
+  let scanning: Agent | undefined
   const connected = () => apps.enabled().length > 0
   const schedules = new BondSchedules(memory, ledger, allowed, open, publish, connected)
+  const followUpHistory = followUpContext(memory)
   const sources = () => [...projectsApi.roots(), ...apps.origins()]
   function allowed(origin: string): boolean {
     return connectorOrigin(origin) ? enabled() && apps.origins().includes(origin) : projectsApi.allowed(origin)
@@ -338,15 +345,35 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
   const available = (agent?: Agent) => open() && trusted(agent)
   let handedOff: number | undefined
   const hasReceipt = (agent: Agent) => handedOff !== undefined && handedOff === directUser(agent)?.seq
-  // Keep background checks invisible. Only expose a coarse mood to the
-  // sidebar, without loading a cold session or returning project details.
-  function avatarMood(rows: Dispatch[], agent?: Agent) {
-    if (rows.some(row => row.status === 'waiting')) return 'waiting'
-    if (agent?.status === 'running' && trusted(agent) && directUser(agent))
-      return stream.read(agent, grantKey(agent.session, sources()))?.text ? 'speaking' : 'thinking'
-    return rows.some(row => ['creating', 'queued', 'running'].includes(row.status)) ? 'working' : 'idle'
+  // Only fixed labels leave Bond. Background work never supplies a chat
+  // draft, a notification or a task count just because the pet is busy.
+  function avatarState(rows: Dispatch[], agent?: Agent): Pick<Status, 'mood' | 'activity'> {
+    if (rows.some(row => row.status === 'waiting')) return { mood: 'waiting', activity: 'waiting' }
+    if (agent?.status === 'running' && trusted(agent)) {
+      const owner = directUser(agent)
+      if (owner) {
+        const { session } = agent
+        const roots = sources()
+        if (stream.read(agent, grantKey(session, roots))?.text) return { mood: 'speaking', activity: 'writing' }
+        if (session.eventAt && session.seq !== undefined) {
+          const progress = replyProgress(i => session.eventAt!(i), session.seq)
+          if (progress?.active) {
+            const visible = observedHistory(session, roots)?.include(owner.seq, session.seq - 1)
+            return { mood: 'working', activity: visible ? toolActivity(progress.calls) : 'working' }
+          }
+        }
+        return { mood: 'thinking', activity: 'thinking' }
+      }
+      if (scanning === agent || background) return { mood: 'working', activity: 'check' }
+    }
+    const mood = rows.some(row => ['creating', 'queued', 'running'].includes(row.status)) ? 'working' : 'idle'
+    return { mood, activity: mood }
   }
   function visible(notice: Notice, masks?: ActivityMasks) {
+    // An appended save receipt can be visible before the host flush
+    // succeeds. Only show it once its task has actually been indexed.
+    if (notice.keys?.[0]?.startsWith('saved/') &&
+        !state.db.prepare('SELECT 1 FROM bond_tasks WHERE request=?').get(notice.keys[0])) return false
     if (notice.taskAction) {
       const { taskId } = notice.taskAction
       const root = ctx.agents.get(id())
@@ -440,6 +467,7 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
     }
     const agent = await resolve(id())
     check(available(agent))
+    toolPrefix.prepare(agent)
     selectModel(agent)
     return agent
   }
@@ -511,13 +539,14 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
     const fresh = !keys.some((k) => already.has(k))
     if (fresh) {
       const payload: Notice = { text, keys, workspaces, ...report, ...(proposals && { items: proposals }) }
-      // A panel integration already has a normal dispatch acknowledgement.
+      // A panel dispatch already has a normal acknowledgement.
       // Index that same receipt for the next question without another chat row.
       const project = report?.project
-      if (report?.kind === 'delegated' && project?.worktree?.integration && project.taskId &&
-        ledger.task(project.taskId).source === 'user' && !ledger.taskOrigin(project.taskId, agent.session)?.owner)
+      if (report?.kind === 'delegated' && project?.taskId && (report.fromPanel ||
+        (project.worktree?.integration && ledger.task(project.taskId).source === 'user' &&
+          !ledger.taskOrigin(project.taskId, agent.session)?.owner)))
         payload.taskAction = { taskId: project.taskId, sessionId: project.sessionId,
-          source: 'panel', action: 'integrate', status: project.status }
+          source: 'panel', action: report.fromPanel ? 'dispatch' : 'integrate', status: project.status }
       hostSdk('dsh-session-store').appendPluginRecord(agent.session, notification, payload)
       stream.notify()
     }
@@ -750,7 +779,11 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
     const run: Background = { kind: 'followup', reads: [], origins: new Set() }
     const watch = apps.deploymentAccess()
     const jobs = watch ? apps.deployments(watch.scope) : []
-    const result = await discover(apps.enabled(), jobs, async args => {
+    const enabledApps = apps.enabled()
+    // Discovery runs before the host commits the scheduled input. Skipped
+    // ticks never get here, and a failed scan must not leave the pet busy.
+    scanning = agent
+    const result = await discover(enabledApps, jobs, async args => {
       let origin = ''
       const response = await apps.read(args, signal, path => { check(valid(), 'revoked'); origin = path }, scan, (origin, read) => {
         run.origins.add(origin)
@@ -759,7 +792,7 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
       if (response.skipped) run.skipped = true
       const taskRefs = origin && items.desk.capture(agent.session, start.seq, origin, args, response.text)
       return taskRefs ? { ...response, taskRefs } : response
-    })
+    }).finally(() => { scanning = undefined })
     signal.throwIfAborted()
     const tick = admitted.find(m => schedules.delivery(m)?.ticks.length)
     const active = async () => !!tick && await schedules.activeBriefing(tick) && valid() &&
@@ -893,7 +926,7 @@ export function registerBond(ctx: Host, memory: ProjectMemory, experiments: { co
 status takes taskId and sessionId for one assignment. sameAsCall means unchanged. Use full:true to repeat evidence. For older evidence set beforeSeq to nextBeforeSeq. Read one item with evidenceSeq and evidenceRef, then offset=nextOffset for more. Pending host approvals require the user in the project session.
 results takes taskId for current worktree states. integrate tests selected changes in a new worktree. For a closed task, only a direct user request can initiate another integration using the original taskId.
 On explicit user instruction use taskId and sessionId to pause future rounds of a goal with canPause, stop one assignment, continue a completed or failed assignment for one turn in its original checkout with a new brief, or resume a goal. At the round limit, rounds allocates additional rounds from the remaining budget (default 1).
-Use taskId to finish verified work or cancel a task at the user's request. On direct requests: accept a proposed or following item to start work on its SAME taskId. Only then delegate. Use follow to track without dispatch, later with seconds to snooze, ignore, resolve or combine with targetTaskId. history searches archives with query and zero-based page. restore moves a taskId back. review with taskId and sessionId presents a review for owner-only merge/discard. cleanup with taskId requests confirmation to reclaim safe resources. These two actions never confirm anything by themselves. plan replaces the plan file with text using task IDs only. Set text to "" to clear it.`,
+Use taskId to finish verified work or cancel a task at the user's request. On direct requests: use save with text and a stable key to record a new to-do without executing it. Accept a proposed or following item to start work on its SAME taskId. Only then delegate. Use follow to track without dispatch, later with seconds to snooze, ignore, resolve or combine with targetTaskId. history searches archives with query and zero-based page. restore moves a taskId back. review with taskId and sessionId presents a review for owner-only merge/discard. cleanup with taskId requests confirmation to reclaim safe resources. These two actions never confirm anything by themselves. plan replaces the plan file with text using task IDs only. Set text to "" to clear it.`,
     {
       action: { enum: taskActions, type: 'string' },
       key: string,
@@ -908,7 +941,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       evidenceSeq: { type: 'integer', minimum: 0 },
       evidenceRef: string,
       offset: { type: 'integer', minimum: 0 },
-      full: { type: 'boolean' },
+      full: { type: 'boolean', description: 'On list, use true to restore original results behind bondFollowUpPreview entries for the next step.' },
       title: { type: 'string', description: 'For delegate, name the specific change or check in the user’s language. Distinguish parallel assignments by what they do.' },
       brief: { type: 'string', description: 'Describe the work only. DSH creates and names worktree branches. Never instruct a worker to create, name or switch branches or worktrees.' },
       worktree: { type: 'boolean', description: 'On delegate, create a fresh DSH Git worktree from committed HEAD for this assignment. Use for each independent parallel coding task.' },
@@ -1018,23 +1051,12 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     text: ({ agent }: { agent?: Agent } = {}) =>
       available(agent) ? persona + (connected() ? proactive : '') + '\n' + replyStyle + petVoice(state) : '',
   })
-  const masks = new Map<Agent, () => void>()
-  function restrict(agent: Agent) {
-    const tools = agent.ctx?.tools
-    if (!tools?.restrict || masks.has(agent)) return
-    const deny =
-      tools
-        .getAll?.(agent)
-        .map((t) => t.name)
-        .filter((n) => !toolNames.has(n)) ?? []
-    if (deny.length) masks.set(agent, tools.restrict({ deny }))
-  }
+  const toolPrefix = bondToolPrefix(toolNames)
   ctx.on(
     'agent/disposed',
     ({ agent }) => {
       stream.clear(agent)
-      masks.get(agent)?.()
-      masks.delete(agent)
+      toolPrefix.release(agent)
     },
     { global: true }
   )
@@ -1189,7 +1211,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     if (isBond(agent.id)) {
       if (!available(agent)) return { kind: 'reject' }
       retire(agent)
-      restrict(agent)
+      toolPrefix.prepare(agent)
       // DSH can claim different inputs together. Keep a scheduled check's
       // scope intact and let its own reminder/briefing rules run unchanged.
       const resultWake = messages.some(m => m.source?.kind === resultKind)
@@ -1252,6 +1274,20 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
           if (evidence) admitted.push(evidence)
         }
       } else if (resultWake && !includeResults(agent, admitted, true)) return { kind: 'enter', messages: [] }
+      if (experiments.followUpContext !== false && !resultWake && !signal?.aborted &&
+        step === 1 && deliveries.length && deliveries.every((d, i) => messages[i].source?.principal === undefined &&
+          (d?.kind === 'heartbeat' || d?.kind === 'event')) &&
+        wakeups.size && [...wakeups].every(kind => kind === 'heartbeat' || kind === 'event') &&
+        admitted.every(m => m.source?.principal === undefined &&
+          (m.source?.kind === 'schedule' || ['runtime-context', contextKind, 'bond-discovery'].includes(m.source?.kind ?? '')))) {
+        try {
+          followUpHistory.shorten(agent.session)
+        } catch {
+          // The host commits the entire edit or none. Preserve the check on
+          // older hosts that cannot price or apply a batch of replacements.
+          ctx.logger.warn('Memory Bond kept full history for this follow-up.')
+        }
+      }
       return { ...result, messages: admitted }
     }
     const row = ledger.find(agent.id)
@@ -1293,8 +1329,50 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       .catch(() => ctx.logger.warn('Bond will retry pending work.'))
       .finally(() => (checking = undefined)))
   }
+  // A draft belongs to one fresh local session. Keep no text or task
+  // reservation while the owner is still editing in the DSH composer.
+  const drafts = new WeakMap<Session, {
+    root: Session; workspace: string; path: string; taskId?: string; updated?: unknown; language: string
+  }>()
+  function checkTaskVersion(session: Session, taskId: string, updated: unknown) {
+    const task = projectsApi.visibleTask(ledger.task(taskId))
+    check(task && task.projects.length === ledger.projects(taskId).length &&
+      (updated === undefined || updated === describe(task, session, history(session, sources())).updated),
+      'task_unavailable')
+  }
+  function acceptDraft(session: Session, event: HostEvent) {
+    const draft = drafts.get(session)
+    if (!draft) return
+    drafts.delete(session)
+    const { root, taskId, workspace, path, language } = draft
+    const target = ctx.agents.get(session.id)
+    const owner = ctx.agents.get(root.id)
+    const messageId = event.data.id
+    if (!human(event) || !messageId || typeof event.surfaceOp === 'object' || session.inheritedEventCount ||
+      !target || target.session !== session || !owner || owner.session !== root || !available(owner) ||
+      !memory.writable(root) || !projectsApi.current({ sessionId: session.id, workspace, path }, target)) return
+    try {
+      state.write(() => {
+        if (taskId) checkTaskVersion(root, taskId, draft.updated)
+        const seq = root.seq ?? root.snapshotEvents().length
+        const budget = memory.settings().taskBudget
+        if (taskId) items.acceptDispatch(root, taskId, seq, budget)
+        const key = taskId ?? ledger.start('user', seq, 'draft/' + session.id, budget, { session: root }).id
+        ledger.attachDraft(key, session.id, workspace, path, messageId, language)
+      })
+    } catch {
+      // The owner can resolve or reassign a to-do while a draft is open.
+      // A stale link must never interfere with the normal workspace turn.
+      return
+    }
+    projectsApi.rememberTitle(target, redact(messageText(event.data)), workspace)
+    stream.notify()
+    void reportChanges()
+  }
   ctx.on('session/event', (session: Session, event: HostEvent) => {
     if (closed) return
+    if (event.type === 'user/message' && event.data.source?.kind === 'user') acceptDraft(session, event)
+    if (event.type === 'turn/end') drafts.delete(session)
     if ((event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'step/start' ||
       human(event)) && isBond(session.id)) stream.notify()
     if (badConnectorCalls && (event.type === 'turn/start' || event.type === 'turn/end' || human(event)) &&
@@ -1351,7 +1429,12 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       followUp = undefined
       const run = background
       background = undefined
-      if (event.type !== 'turn/end') return
+      if (event.type === 'turn/start') {
+        // A restored session may wake on a schedule before the UI calls live().
+        const agent = ctx.agents.get(session.id)
+        if (agent?.session === session && available(agent)) toolPrefix.prepare(agent)
+        return
+      }
       endReply(session)
       const log = session.snapshotEvents()
       const turn = log.slice(log.findLastIndex((e) => e.type === 'turn/start'))
@@ -1411,7 +1494,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     return {
       sessionId, latest: active ? state.get('bondLatest', 0) : undefined,
       enabled: active, quiet: silent, activeCount: new Set(running.map(item => item.taskId)).size,
-      mood: active && sessionId ? avatarMood(running, ctx.agents.get(sessionId)) : 'idle',
+      ...avatarState(running, active && sessionId ? ctx.agents.get(sessionId) : undefined),
       notification: alert && row && permitted(row) ? { at: alert.at, kind: alert.kind } : undefined,
       delegated: assigned && permitted(assigned) ? handoff?.at : undefined,
       reminder: notify && reminder && sessionId && reminder.sessionId === sessionId &&
@@ -1463,7 +1546,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
         request = previewText(messageText(event.data), 48)
       }
     }
-    if (requestOnly) return { title: request }
+    if (requestOnly && request) return { title: request }
     let assignment: string | undefined
     if (!origin || task.projects.length === 1 || !request) {
       for (const seq of source.receipts) {
@@ -1471,6 +1554,15 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
         const project = receipt?.project
         if (receipt?.id !== String(seq) || receipt.kind !== 'delegated' || project?.taskId !== task.id ||
           !task.projects.some(p => p.sessionId === project.sessionId)) continue
+        if (requestOnly) {
+          // Only an owner query can use an explicit panel dispatch in
+          // place of a chat request. Keep its workspace provenance.
+          if (!receipt.fromPanel) continue
+          const row = ledger.find(project.sessionId)
+          const agent = ctx.agents.get(session.id)
+          if (!row || !agent || agent.session !== session || !permitted(row)) continue
+          track(agent, row.path)
+        }
         origin ??= receipt.id
         if (project.title && project.title !== project.workspaceTitle && project.title !== project.workspace)
           assignment = previewText(project.title, 48)
@@ -1518,11 +1610,15 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       state.get('contextRetired:' + session.id, 0), state.get('bondRetire', false)]))
   }
 
+  function observedHistory(session: Session, roots: string[]) {
+    const global = memory.files.observedRanges('global')
+    return global ? history(session, roots, { global, projects: new Map() }) : undefined
+  }
+
   function activityAccess() {
     const origins = enabled() && memory.permits(id()) ? sources() : []
     const agent = ctx.agents.get(id())
-    const global = enabled() && trusted(agent) ? memory.files.observedRanges('global') : null
-    const chat = agent && global ? history(agent.session, origins, { global, projects: new Map() }) : undefined
+    const chat = enabled() && trusted(agent) ? observedHistory(agent.session, origins) : undefined
     return {
       origins,
       notice: (seq: number) => !!chat?.read(seq, seq + 1, seq).some(m => m.role === 'notification' && m.id === String(seq)),
@@ -1645,6 +1741,28 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     return { id, taskId, sessionId }
   }
 
+  async function saveTask(agent: Agent, input: unknown, request: string, workspaces: string[], valid: () => boolean) {
+    const { session } = agent
+    const text = redact(field(input, 16000))
+    const key = 'saved/' + digest(JSON.stringify([session.id, session.header.createdAt, request]))
+    const match = (event: HostEvent) => event.type === notification && (event.data as Notice).keys?.[0] === key
+    check(valid() && workspaces.every(allowed), 'task_unavailable')
+    if (!session.snapshotEvents().some(match)) {
+      const zh = state.get<string>('bondLanguage', 'en') === 'zh'
+      const title = previewText(text.split('\n')[0], 64) || (zh ? '新任务' : 'New task')
+      hostSdk('dsh-session-store').appendPluginRecord(session, notification, {
+        text: (zh ? '已保存待办 · ' : 'Saved to-do · ') + title, keys: [key], workspaces,
+        savedTask: { title, summary: title === text ? '' : text },
+      })
+    }
+    check(await ctx.get('sessions').flush(session), 'publication_failed')
+    const event = session.snapshotEvents().findLast(match)
+    check(event && available(agent), 'task_unavailable')
+    const result = items.save(session, event, key)
+    stream.notify()
+    return result
+  }
+
   async function manageTask(agent: Agent, args: Args, valid: () => boolean, signal: AbortSignal) {
     const action = field(args.action)
     const owner = directUser(agent)
@@ -1655,6 +1773,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     if (action === 'list') {
       const result = await projectsApi.manage(agent, args, valid, signal)
       check(result && 'tasks' in result)
+      if (args.full === true) followUpHistory.requestFull(agent.session)
       // On a direct question the owner's own words can identify old work,
       // without expanding private project briefs or reading session titles.
       const chat = owner && history(agent.session, sources())
@@ -1671,9 +1790,18 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       }) }
     }
     const reference = owner && taskReference(owner.data)
+    if (action === 'save') {
+      check(owner && !reference, 'direct_request_required')
+      return saveTask(agent, args.text, 'chat/' + owner.seq + '/' + field(args.key), scopes(agent),
+        () => valid() && directUser(agent)?.seq === owner.seq)
+    }
     if (reference && !['status', 'results', 'plan'].includes(action)) {
       if (action === 'start') check(!['proposed', 'following'].includes(ledger.stage(reference) ?? ''), 'accept_existing_task')
-      else check(reference === args.taskId || (action === 'combine' && reference === args.targetTaskId), 'task_unavailable')
+      // A follow-up to closed work may need a fresh assignment. Only the
+      // new task created by this exact user message can accompany the reference.
+      else check(reference === args.taskId || (action === 'combine' && reference === args.targetTaskId) ||
+        (action === 'delegate' && ledger.taskOrigin(field(args.taskId), agent.session)?.owner?.seq === owner.seq),
+        'task_unavailable')
     }
     if (action === 'start' || action === 'plan') return projectsApi.manage(agent, args, valid, signal)
     const id = field(args.taskId)
@@ -2004,7 +2132,82 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
         tasks,
       }
     }
+    if (args.op === 'discardTaskDraft') {
+      const target = ctx.agents.get(field(args.sessionId))
+      if (target) drafts.delete(target.session)
+      return {}
+    }
     check(open(), 'assistant_disabled')
+    if (args.op === 'taskWorkspaces') {
+      return { workspaces: projectsApi.workspaces().map(({ id, title }) => ({ id, title: title || id })) }
+    }
+    if (args.op === 'prepareTaskDraft') {
+      const workspace = field(args.workspace)
+      const w = projectsApi.workspaces().find(w => w.id === workspace)
+      check(w && await w.status() === 'ok', 'workspace_unavailable')
+      const owner = await live()
+      const root = owner.session
+      const taskId = args.taskId === undefined ? undefined : field(args.taskId)
+      const updated = args.updated
+      const valid = () => {
+        check(available(owner) && memory.writable(root) && !signal.aborted, 'task_unavailable')
+        if (!taskId) return
+        checkTaskVersion(root, taskId, updated)
+        const stage = ledger.stage(taskId)
+        check((stage === 'proposed' || stage === 'following') && !ledger.retention(taskId)?.archived, 'task_unavailable')
+      }
+      valid()
+      // Never reuse a workspace's blank session. It may have a local draft
+      // or attachments that the host cannot see.
+      const sessionId = randomUUID()
+      check((await controller().create({ workspaceId: workspace, sessionId }))?.sessionId === sessionId, 'workspace_unavailable')
+      const target = await resolve(sessionId)
+      valid()
+      check(projectsApi.current({ sessionId, workspace, path: w.path }, target) &&
+        !target.session.snapshotEvents().some(e => e.type === 'turn/start'), 'workspace_unavailable')
+      drafts.set(target.session, { root, workspace, path: w.path, taskId, updated,
+        language: args.language === 'zh' ? 'zh' : 'en' })
+      return { sessionId }
+    }
+    if (args.op === 'saveTask' || args.op === 'dispatchTask') {
+      const request = 'panel/' + field(args.requestId, 128)
+      const brief = field(args.text, 16000)
+      const agent = await live()
+      const { session } = agent
+      const valid = () => available(agent) && memory.writable(session) && !signal.aborted
+      check(valid(), 'task_unavailable')
+      const language = args.language === 'zh' ? 'zh' : 'en'
+      state.set('bondLanguage', language)
+      if (args.op === 'saveTask') return saveTask(agent, brief, request, [], valid)
+      const workspace = field(args.workspace)
+      check(projectsApi.workspaces().some(w => w.id === workspace), 'workspace_unavailable')
+      const key = digest(JSON.stringify([session.id, session.header.createdAt, request]))
+      const seq = session.seq ?? session.snapshotEvents().length
+      const budget = memory.settings().taskBudget
+      const id = args.taskId === undefined ? undefined : field(args.taskId)
+      // Take ownership of a pending item in place. Completed work stays
+      // intact when the user explicitly starts another project session.
+      let prior
+      if (id) {
+        checkTaskVersion(session, id, args.updated)
+        prior = items.acceptDispatch(session, id, seq, budget)
+      }
+      const task = id ? ledger.task(id) : ledger.start('user', seq, key, budget, { session })
+      if (!id) check(ledger.projects(task.id).every(row => row.workspace === workspace && permitted(row)), 'task_unavailable')
+      const current = () => valid() && !!ledger.taskOrigin(task.id, session) && !ledger.retention(task.id)?.archived &&
+        (!id || (items.read(session, id)?.stage === 'approved' && ledger.projects(id).every(row => permitted(row))))
+      try {
+        const result = await projectsApi.dispatch(agent, task, { workspace, brief, key, language }, current, signal)
+        return { taskId: task.id, ...result }
+      } catch (error) {
+        // Only a known non-delivery is safe to offer for retry.
+        items.undoDispatch(task.id, key, prior)
+        throw error
+      } finally {
+        stream.notify()
+        await reportChanges()
+      }
+    }
     if (args.op === 'taskDecision' || args.op === 'dismissTaskPrompt') {
       const agent = sessionId && ctx.agents.get(sessionId)
       check(agent && trusted(agent), 'task_unavailable')
@@ -2018,8 +2221,10 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       const task = projectsApi.visibleTask(ledger.task(id))
       check(task && task.projects.length === ledger.projects(id).length &&
         (decision === 'ignore' || decision === 'resolve' || decision === 'later' || decision === 'follow'), 'task_unavailable')
+      const prior = ledger.stage(id)
       const result = items.decide(agent.session, id, decision)
-      await reportDecision(agent, { taskId: id, action: decision, source: 'panel', status: result.stage! })
+      await reportDecision(agent, { taskId: id, action: decision, source: 'panel', status: result.stage!,
+        ...(decision === 'ignore' && { wasFollowing: prior === 'following' }) })
       return result
     }
     if (args.op === 'connectorDecision') {
@@ -2134,8 +2339,9 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     if (args.taskId !== undefined) {
       const id = field(args.taskId)
       const task = projectsApi.tasks(true).find(task => task.id === id)
-      check(agent.id === sessionId && task && describe(task, agent.session, history(agent.session, sources())).origin,
-        'task_unavailable')
+      const selected = task && describe(task, agent.session, history(agent.session, sources()))
+      check(agent.id === sessionId && selected?.origin && (args.updated === undefined ||
+        (args.updated === selected.updated && ['proposed', 'following'].includes(selected.stage ?? ''))), 'task_unavailable')
       content.push({ type: 'text', text: taskReferenceHeader + id })
     }
     if (args.language === 'zh' || args.language === 'en') state.set('bondLanguage', args.language)
@@ -2187,6 +2393,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     petPreview,
     drop,
     status,
+    followUpHistory,
     activityAccess,
     isBond,
     contextAccess: () => ledger.contextAccess(id(), enabled(), sources),
@@ -2218,7 +2425,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       clearTimeout(resultTimer)
       clearInterval(timer)
       await Promise.allSettled([changes, checking, starting, reporting, schedules.close(), maintenance.close()])
-      for (const dispose of masks.values()) dispose()
+      toolPrefix.close()
       if (registration) await (await registration)()
     },
   }

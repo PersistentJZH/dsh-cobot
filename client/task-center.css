@@ -40,9 +40,52 @@
   .mb-chat-actions [data-badge] span { display: none }
   .mb-chat-actions [data-badge] { padding-inline: 5px }
 }
-.mb-message [data-memory=task-open] {
+.mb-task-line [data-memory=task-open] {
   color: color-mix(in srgb, var(--mb-accent) 78%, var(--mb-text)); background: transparent; gap: 5px;
   padding: 2px 6px; margin: 0 0 0 -6px; min-height: 26px; font-size: 12.5px
+}
+.mb-linked-tasks {
+  container: linked-tasks / inline-size; margin-top: 11px; color: var(--mb-muted);
+  font-size: 12.5px; line-height: 20px
+}
+.mb-linked-line, .mb-linked-label { display: flex; align-items: center; gap: 6px }
+.mb-linked-label { font-weight: 500; flex: none; margin-inline-end: 4px }
+.mb-linked-label svg { color: var(--mb-accent) }
+.mb-linked-tasks button {
+  background: transparent; padding: 3px 7px; min-height: 26px; gap: 6px;
+  font-size: inherit; line-height: inherit; white-space: nowrap; font-weight: 450
+}
+.mb-linked-line button[data-memory=task-open] {
+  flex: 0 1 auto; padding-inline: 9px; font-weight: 500;
+  color: color-mix(in srgb, var(--mb-accent) 82%, var(--mb-text));
+  background: color-mix(in srgb, var(--mb-accent) 10%, var(--mb-paper))
+}
+.mb-linked-line button[data-memory=task-open]:enabled:hover {
+  background: color-mix(in srgb, var(--mb-accent) 17%, var(--mb-paper))
+}
+.mb-linked-tasks :is(.mb-link-name,.mb-link-state) {
+  white-space: nowrap; text-overflow: ellipsis; overflow: hidden
+}
+.mb-linked-line .mb-link-state { flex-shrink: 0; max-width: 72% }
+.mb-linked-line .mb-link-state:first-child { flex-shrink: 1; max-width: 100% }
+.mb-linked-line [aria-expanded=true] svg { transform: rotate(180deg) }
+.mb-linked-list { margin-top: 7px; border: 1px solid var(--mb-line); border-radius: 10px }
+.mb-linked-list button { width: 100%; min-height: 36px; padding: 7px 10px; text-align: start; white-space: normal; border-radius: 0 }
+.mb-linked-list .mb-link-name { flex: 1; overflow-wrap: anywhere; white-space: normal }
+.mb-linked-list button + button { border-top: 1px solid var(--mb-line) }
+.mb-linked-list time { font-size: 12px; white-space: nowrap }
+@container linked-tasks (max-width: 450px) {
+  .mb-linked-label span { display: none }
+  .mb-linked-line, .mb-linked-tasks button { gap: 4px }
+  .mb-linked-label { margin: 0 }
+  .mb-linked-line button[data-memory=task-open] { padding-inline: 6px }
+  .mb-linked-line[data-multiple] .mb-link-name + .mb-link-state { display: none }
+  .mb-linked-list time { display: none }
+}
+@container linked-tasks (max-width: 330px) {
+  .mb-linked-label { display: none }
+  .mb-linked-line button { font-size: 12px; padding-inline: 4px }
+  .mb-linked-line button[data-memory=task-open] svg { display: none }
 }
 .mb-message[data-message-id]:focus { outline: 2px solid color-mix(in srgb, var(--mb-accent) 50%, transparent); outline-offset: 4px; border-radius: 12px }
 .mb-task-quote, .mb-center-jump {
@@ -107,7 +150,7 @@
 .mb-center-board section, .mb-center-detail article { display: flex; flex-direction: column; min-height: 0 }
 .mb-center-board section { overflow: hidden; padding-inline: 3px; margin-inline: -3px }
 .mb-center-board .mb-center-deck, .mb-center-list, .mb-center-info, .mb-center-index, .mb-center-menu,
-.mb-center-events, .mb-center-skills { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin }
+.mb-center-skills { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin }
 .mb-center-board .mb-center-deck {
   flex: 1; min-height: 0; padding: 1px 3px 20px; margin-inline: -3px; scrollbar-width: none
 }
@@ -214,25 +257,41 @@
 .mb-center-info .mb-project:not([data-tree]) { margin-top: 12px }
 .mb-center-info .mb-project > button { width: 100%; justify-content: flex-start }
 .mb-center-info .mb-project-title { white-space: normal }
-.mb-center-info .mb-project-status { margin-inline-start: auto }
+.mb-center-info .mb-project-status { margin-inline-start: auto; max-width: 36% }
+.mb-center-view { flex: none; color: var(--board-ink); font-size: 12.5px; font-weight: 550 }
+.mb-center-view + svg { color: var(--board-ink) }
+.mb-center-branch-warning { border-top: 1px solid var(--mb-line); line-height: 1.6 }
+.mb-center-branch-warning summary { color: color-mix(in srgb, #ce781b 68%, var(--mb-text)); font-size: 12px }
+.mb-center-branch-warning[open] { padding-bottom: 10px }
+.mb-center-branch-warning ul { padding-inline-start: 18px; margin-block: 8px }
+.mb-center-branch-warning li + li { margin-top: 5px }
 .mb-center-branch summary { color: var(--mb-muted); font-size: 12px; padding-block: 4px }
 .mb-center-branch[open] { flex-basis: 100% }
-.mb-center-budget { padding-block: 12px }
+.mb-center-budget { font-variant-numeric: tabular-nums }
+@container bond-board (max-width: 480px) {
+  .mb-center-info .mb-project > button:has(.mb-center-view) {
+    display: grid; grid-template-columns: auto minmax(0,1fr) auto auto; row-gap: 1px
+  }
+  .mb-center-info .mb-project > button:has(.mb-center-view) .mb-project-status {
+    grid-row: 2; grid-column: 2; max-width: none; margin-inline-start: 0
+  }
+  .mb-center-info .mb-center-view { grid-column: 3; grid-row: 1 / 3 }
+  .mb-center-info .mb-center-view + svg { grid-column: 4; grid-row: 1 / 3 }
+}
 .mb-center-actions, .mb-center-footer, .mb-center-pages {
   padding: 11px 18px; flex: none; flex-wrap: wrap; border-top: 1px solid var(--mb-line)
 }
 .mb-center-actions { justify-content: flex-end; max-height: 35%; overflow: auto }
 .mb-center-actions:empty { display: none }
 .mb-center-actions button { flex: 0 1 auto; max-width: 100%; padding: 5px 10px; gap: 5px; font-size: 13px }
-.mb-center-actions :is([data-memory=task-follow],[data-memory=task-restore]) {
+.mb-center-actions [data-memory=task-follow] { background: transparent; color: var(--board-ink); margin-inline-end: auto }
+.mb-center-actions [data-memory=task-restore] {
   color: var(--board-ink); background: var(--board-tint); margin-inline-end: auto
 }
 .mb-activity [data-memory=task-cancel] { color: var(--board-danger) }
 .mb-center-footer, .mb-center-pages { justify-content: space-between }
 .mb-center-footer button { max-width: 100%; font-size: 12.5px }
-.mb-center-events, .mb-center-skills { padding: 0 24px 6px; max-height: 27%; flex: none }
-.mb-center-events { border-top: 1px solid var(--mb-line); color: var(--mb-muted); padding-block: 0 }
-.mb-center-events[open] { padding-bottom: 9px }
+.mb-center-skills { padding: 0 24px 6px; max-height: 27%; flex: none }
 .mb-center-pages { padding-block: 5px }
 .mb-center-menu {
   position: absolute; z-index: 2; padding: 7px; border-radius: 13px; border: 1px solid var(--mb-line);
@@ -253,7 +312,47 @@
 .mb-center-confirm::backdrop { background: #14182c50 }
 .mb-center-confirm h2, .mb-center-confirm p { text-align: start }
 .mb-center-confirm p { margin-block: 10px 20px; font-size: 14px; line-height: 1.7 }
-.mb-center-confirm button + button { margin-inline-start: 7px; color: var(--board-danger) }
+.mb-center-confirm > button + button { margin-inline-start: 7px; color: var(--board-danger) }
+.mb-activity .mb-activity-heading button[data-memory=task-new],
+.mb-center-assign button[data-memory=task-assign-bond] {
+  background: var(--board-tint); color: var(--board-ink); gap: 4px
+}
+.mb-center-assign, .mb-center-modes, .mb-center-submit { display: flex; gap: 7px; flex-wrap: wrap }
+.mb-center-assign { margin-block: 14px }
+.mb-center-card .mb-center-assign { padding: 0 10px 10px; margin: 0; gap: 3px }
+.mb-center-card .mb-center-assign button { flex: 1 1 auto; padding: 4px; font-size: 12px; min-height: 27px }
+.mb-center-compose {
+  text-align: start; width: min(94%, 460px); max-height: 92dvh; padding: clamp(14px, 4vw, 22px)
+}
+.mb-center-compose h2 { font-size: 18px }
+.mb-center-compose strong { display: block; margin-block-start: 10px; font-size: 14px; overflow-wrap: anywhere }
+.mb-center-compose label { display: block; margin-top: 14px; font-size: 13px; font-weight: 500 }
+.mb-center-compose :is(textarea,select) {
+  display: block; width: 100%; border-radius: 9px; padding: 9px; border: 1px solid var(--mb-line);
+  margin-top: 6px; color: var(--mb-text); background: var(--mb-paper); font-size: 14px; font-weight: 400; line-height: 1.55
+}
+.mb-center-compose textarea { resize: vertical; min-height: 80px }
+.mb-center-compose small { display: block; margin-top: 8px; line-height: 1.6; color: var(--mb-muted) }
+.mb-center-workspaces { margin-top: 12px; max-height: 42dvh; overflow-y: auto; border: 1px solid var(--mb-line); border-radius: 10px }
+.mb-center-workspaces button {
+  justify-content: space-between; width: 100%; padding: 11px 12px; gap: 10px; text-align: start;
+  background: transparent; border-radius: 0; white-space: normal; overflow-wrap: anywhere
+}
+.mb-center-workspaces button + button { border-top: 1px solid var(--mb-line) }
+.mb-center-workspaces button:is(:hover,:focus-visible) { background: var(--board-tint); color: var(--board-ink) }
+.mb-center-workspaces svg { flex-shrink: 0; color: var(--mb-muted) }
+.mb-center-modes { margin-top: 14px; padding: 3px; gap: 2px; border-radius: 10px; background: var(--mb-tint) }
+.mb-center-modes button { flex: 1; background: transparent; padding-inline: 4px }
+.mb-center-modes button[aria-pressed=true] { background: var(--mb-paper); color: var(--board-ink); box-shadow: 0 1px 3px #171a4417 }
+.mb-center-submit { justify-content: flex-end; margin-top: 20px }
+.mb-center-submit button { padding-inline: 9px }
+.mb-center-submit button[data-memory=task-save] { margin-inline-end: auto; color: var(--board-ink); background: transparent }
+@container bond-board (max-width: 550px) {
+  .mb-activity-heading button[data-memory=task-new] span { display: none }
+  .mb-activity-heading button[data-memory=task-new] { min-width: 32px }
+  .mb-activity-heading button[data-memory=task-filter] span { display: none }
+  .mb-center-search { flex: 1 1 auto }
+}
 @container bond-board (max-width: 860px) {
   .mb-center-card button[data-memory=task-toggle] { padding-inline: 12px }
   .mb-center-meta { gap: 5px }
@@ -336,7 +435,7 @@
   .mb-center-actions button, .mb-center-footer button { font-size: 12px }
   .mb-center-actions, .mb-center-footer { padding-block: 10px max(10px, env(safe-area-inset-bottom)); gap: 5px }
   .mb-center-footer button svg:last-child { display: none }
-  .mb-center-events, .mb-center-skills { padding-inline: 14px }
+  .mb-center-skills { padding-inline: 14px }
 }
 @container bond-board (max-width: 487px) {
   .mb-activity .mb-activity-heading { padding-inline: 12px; gap: 5px }

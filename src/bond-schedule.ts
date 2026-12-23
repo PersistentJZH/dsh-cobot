@@ -135,11 +135,20 @@ export function quietCheck(events: readonly HostEvent[]) {
 function quietHeartbeatRanges(turn: HostEvent[], nodes: readonly number[]) {
   if (!quietCheck(turn)) return
   const pending = new Map<string, string>()
+  const historical = new Set<number>()
   const ranges: number[][] = []
   let group: number[] | undefined
   for (const event of turn) {
     const { type, data, surfaceOp } = event
     if (surfaceOp && surfaceOp !== 'append') {
+      // One-to-one previews and restores edit earlier tool pairs, never a
+      // call from this exchange. A restore may target this turn's preview.
+      const target = surfaceOp.startSeq
+      if (type === 'tool/result' && target === surfaceOp.endSeq && event.sourceEventSeqs?.length === 1 &&
+        event.sourceEventSeqs[0] === target && (target < turn[0].seq || historical.has(target))) {
+        historical.add(event.seq)
+        continue
+      }
       // Consecutive ticks may begin by retiring their predecessor or by
       // refreshing a memory node. Neither operation belongs to this exchange.
       if (surfaceOp.startSeq < turn[0].seq && surfaceOp.endSeq < turn[0].seq && (retiredHeartbeat(event) ||

@@ -2,7 +2,8 @@
 // tmp=$(mktemp -d)
 // clang -fobjc-arc -framework Cocoa -framework ImageIO -framework CoreGraphics test/desktop-pet.m -o "$tmp/test-pet"
 // "$tmp/test-pet"
-// Optional BOND_PET_SCREENSHOT=/tmp/pet.png captures only the two native views.
+// Optional BOND_PET_SCREENSHOT=/tmp/pet.png captures only the native views.
+// BOND_PET_CAPTIONS=/tmp writes light and dark status samples to an existing folder.
 // BOND_PET_AVATAR selects a trusted local pack for this capture.
 // BOND_PET_PREVIEW captures a sample plain-text notification instead of the generic success label.
 #define main BondPetMain
@@ -75,6 +76,68 @@ static void capture(NSWindow *avatar, NSWindow *bubble, NSString *file) {
     assert([png writeToFile:file atomically:YES]);
 }
 
+static void checkCaption(Pet *pet, NSPanel *win, NSDictionary *pack) {
+    NSString *samples = NSProcessInfo.processInfo.environment[@"BOND_PET_CAPTIONS"];
+    NSDictionary *file = @{@"type":@"status", @"mood":@"working", @"activity":@"file"};
+    NSDictionary *idle = @{@"type":@"status", @"mood":@"idle", @"activity":@"idle"};
+    [pet receive:file];
+    NSPanel *caption = [pet valueForKey:@"caption"];
+    PetCaption *label = (PetCaption *)caption.contentView;
+    assert(caption.visible && caption.ignoresMouseEvents && !caption.keyWindow);
+    assert([label.title isEqual:@"正在读取文件"] && [pet.accessibilityValue isEqual:label.title]);
+    assert(NSMaxY(caption.frame) <= NSMinY(win.frame));
+    assert(fabs(NSMidX(caption.frame) - NSMidX(win.frame)) <= 1);
+    [pet receive:@{@"type":@"status", @"unread":@NO}];
+    assert([label.title isEqual:@"正在读取文件"]);
+    [pet receive:@{@"type":@"status", @"mood":@"working", @"activity":@"search"}];
+    assert([label.title isEqual:@"正在搜索网页"]);
+    [pet dock];
+    assert(NSMinY(caption.frame) >= NSMaxY(win.frame));
+    [pet receive:@{@"type":@"status", @"bubble":@"New update"}];
+    NSPanel *bubble = [pet valueForKey:@"bubble"];
+    assert(bubble.visible && !NSIntersectsRect(caption.frame, bubble.frame));
+    [pet closeBubble];
+    [pet position:NSMakePoint(1e6,1e6) save:NO];
+    assert(NSContainsRect(win.screen.visibleFrame, caption.frame));
+    [pet focus];
+    assert(!caption.visible);
+    [pet endFocus];
+    assert(caption.visible);
+    [pet reset];
+    [pet receive:@{@"type":@"status", @"mood":@"working", @"activity":@"private-path"}];
+    assert(!caption.visible && !label.title.length);
+    [pet receive:file];
+    NSMutableDictionary *options = [pack mutableCopy];
+    options[@"lang"] = @"en";
+    options[@"motion"] = @NO;
+    [pet receive:options];
+    assert(caption.visible && [label.title isEqual:@"Reading a file"]);
+    [pet receive:pack];
+    assert([label.title isEqual:@"正在读取文件"]);
+    NSDictionary *done = @{@"type":@"status", @"mood":@"idle", @"action":@"success"};
+    [pet receive:done];
+    [pet receive:@{@"type":@"status", @"mood":@"waiting", @"action":@"success"}];
+    assert([label.title isEqual:@"等你确认"]);
+    [pet receive:done];
+    waitFor(1.8);
+    assert([label.title isEqual:@"任务已完成"] && caption.visible);
+    waitFor(1.35);
+    assert(!caption.visible);
+    if (samples) {
+        [pet receive:setup(@"avatars/whale-girl")];
+        for (NSString *key in @[@"check", @"file", @"writing", @"waiting"]) {
+            NSString *mood = [key isEqual:@"writing"] ? @"speaking" : [key isEqual:@"waiting"] ? key : @"working";
+            [pet receive:@{@"type":@"theme", @"theme":[mood isEqual:@"working"] ? @"light" : @"dark"}];
+            [pet receive:@{@"type":@"status", @"mood":mood, @"activity":key}];
+            waitFor(.25);
+            capture(win, caption, [samples stringByAppendingPathComponent:[key stringByAppendingString:@".png"]]);
+        }
+        [pet receive:pack];
+    }
+    [pet receive:idle];
+    assert(!caption.visible);
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -92,6 +155,7 @@ int main(void) {
         assert([pet accessibilityPerformPress]);
         assert([[pet valueForKey:@"chat"] visible]);
         [[pet valueForKey:@"chat"] close];
+        checkCaption(pet, win, pack);
 
         [pet receive:@{@"type":@"status", @"mood":@"working"}];
         if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {

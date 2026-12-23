@@ -20,21 +20,26 @@ const effects = {
   delegated: 'delegated', complete: 'success', failed: 'error', attention: undefined, progress: undefined,
   reminder: 'greeting', briefing: 'greeting', skill: 'greeting',
 }
+type PetFrame = Pick<Status, 'mood' | 'activity'> & {
+  type: 'status'; kind?: keyof typeof effects; action?: string; bubble?: string
+}
 
 // A status projection can be sampled while the renderer is minimized. Never
 // replay an old receipt after startup, profile changes or quiet hours.
-export function petFrame(before: Status | undefined, status: Status, copy: Record<string, string>) {
-  const { mood, notification, delegated, reminder } = status
+export function petFrame(before: Status | undefined, status: Status, copy: Record<string, string>): PetFrame | undefined {
+  const { mood, activity, notification, delegated, reminder } = status
+  const frame: PetFrame = { type: 'status', mood, ...(activity && { activity }) }
   const after = before?.sessionId && before.sessionId === status.sessionId ? before.latest : undefined
   const kind = after === undefined || status.quiet || status.enabled === false ? undefined :
     reminder && reminder.at > Math.max(after, notification?.at ?? 0, delegated ?? 0) ? reminder.kind :
     notification && notification.at > Math.max(after, delegated ?? 0) ? notification.kind :
     delegated && delegated > after ? 'delegated' : undefined
   if (kind && Object.hasOwn(effects, kind)) {
-    return { type: 'status', mood, kind, action: effects[kind], bubble: copy['pet.' + kind] }
+    return { ...frame, kind, action: effects[kind], bubble: copy['pet.' + kind] }
   }
-  if (before?.mood !== mood || before?.activeCount !== status.activeCount)
-    return { type: 'status', mood, action: !before && mood === 'idle' ? 'greeting' : undefined }
+  // Looking up a file and searching the web share the same animation.
+  if (before?.mood !== mood || before?.activity !== activity || before?.activeCount !== status.activeCount)
+    return { ...frame, action: !before && mood === 'idle' ? 'greeting' : undefined }
 }
 
 export function desktopPet(state: State, status: Bond['status'], avatar: ReturnType<typeof avatars>,
@@ -218,7 +223,7 @@ export function desktopPet(state: State, status: Bond['status'], avatar: ReturnT
         // The main window can mark the message read before our next tick.
         const frame = petFrame(previous && readThrough > (previous.latest ?? 0)
           ? { ...previous, latest: readThrough } : previous, current, t)
-        const info = { type: 'status', mood: current.mood, activeCount: current.activeCount ?? 0 }
+        const info = { type: 'status', mood: current.mood, activity: current.activity, activeCount: current.activeCount ?? 0 }
         previous = current
         // Only ask for private text after selecting a fresh, unread alert.
         // Keep monitoring that exact alert while a bubble may still be open.

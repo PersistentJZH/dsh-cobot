@@ -45,6 +45,8 @@ type ProjectionKind = typeof retiredHeartbeatKind | typeof movedContextKind
 type Replacement = { surfaceOp: { op: 'replace'; startSeq: number; endSeq: number }; sourceEventSeqs: number[] }
 type Projection = ['developer/message', { turn: number; step: number; message: Message }, Replacement]
 export type SurfaceEdit = Projection | ['user/message', Message, { surfaceOp: 'append' }]
+  | ['compaction/prune', { shadowedRange: { start: number; end: number }; shadowedSeqs: number[]; shadowedTokenCount: number }]
+  | ['tool/result', HostEvent['data'], Replacement]
 
 // DSH keeps the cited nodes in the audit log, but derives no model message
 // for an empty developer record. A user message would still reach the model.
@@ -88,6 +90,7 @@ export function afterStepStart(ctx: Host, session: Session, event: HostEvent, ed
 export interface Session {
   readonly seq?: number
   surface?: { nodes: readonly number[] }
+  requestHeader?(): { config: { provider: string; model: string } } | undefined
   eventAt?(seq: number): HostEvent | undefined
   append?(type: 'user/message', message: unknown, intent: Replacement): unknown
   append?(batch: SurfaceEdit[]): unknown

@@ -22,7 +22,7 @@ exports.inject = [
   'goals',
   'schedule',
 ]
-exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors, worktrees }) => {
+exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors, worktrees, followup: followupTest }) => {
   assert.equal(ctx.profileContext.dir, join(dir, 'home/dsh/profiles/web'))
   const { ProjectMemory } = await import('../dist/service.js')
   const { registerBond } = await import('../dist/bond.js')
@@ -51,6 +51,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
     actions = []
   const workers = new Set()
   const checks = new Set()
+  const bondSchemas = []
   let switchAttempt, teamLead
   let latest,
     readInProject,
@@ -79,6 +80,10 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       if (req.tools?.length) {
         let call
         if (bond.isBond(req.sessionId)) {
+          // The live registry may already have changed by pre-step. Inspect
+          // the actual declarations delivered to the adapter on cold start.
+          if (followupTest) sent.push(req)
+          if (!context && !connectors && !worktrees) bondSchemas.push(req.tools)
           const system = req.messages.filter(m => m.role === 'system').flatMap(m => m.content.map(b => b.text)).join('\n')
           assert.ok(system.includes(replyStyle), 'The shared reply guidance reaches the Bond model')
           latest = req.messages
@@ -367,6 +372,9 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       }
       assert.ok(names().includes('bond_connector'))
       assert.deepEqual(memory.state.get('bondSchedules', {}), initial)
+      if (followupTest) return require('./bond-followup-host.cjs')({
+        ctx, root, memory, bond, experiments, send, sent, actions, answers, a, b, tick, marker, assertReplayable,
+      })
       assert.ok(!('schedules' in await view()))
       const grants = () => memory.state.get('bondConnectors', {})
       const mentions = () => ['bond_connector', { app: 'feishu', operation: 'messages', params: { mentions: true } }]
@@ -388,7 +396,10 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       await ctx.schedule.edit({ id: tick, action: 'update', patch: {
         timing: { kind: 'every', every_seconds: 5 * 3600 },
       } }, root.id)
-      actions.push(() => ['bond_connector', { operation: 'list' }])
+      actions.push(() => {
+        assert.equal(bond.status().mood, 'working')
+        return ['bond_connector', { operation: 'list' }]
+      })
       actions.push(mentions)
       actions.push(() => ['bond_connector', { app: 'feishu', operation: 'thread', params: { threadId: 'omt_123' } }])
       actions.push(reviews)
@@ -401,6 +412,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       const ran = await ctx.schedule.run({ id: tick })
       assert.ok(ran.lastDelivery, JSON.stringify(ran))
       await root.whenIdle()
+      assert.equal(bond.status().mood, 'idle')
       assert.deepEqual(answers[0]?.apps, ['github', 'feishu'], JSON.stringify(answers))
       assert.match(answers[1]?.text ?? '', /FEISHU-CANARY/, JSON.stringify(answers))
       assert.match(answers[2]?.text ?? '', /FEISHU-CANARY/)
@@ -604,8 +616,8 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       assert.deepEqual(recovered.reminder, { kind: 'briefing', at: recovered.latest })
       assert.equal(root.session.snapshotEvents().filter(workflow).length, 1)
       assert.equal(answers.length, count)
-      const marker = '[Bond routine checks'
-      const evidence = latest.flatMap(m => m.content).findLast(part => part.text?.startsWith(marker))?.text
+      const routineMarker = '[Bond routine checks'
+      const evidence = latest.flatMap(m => m.content).findLast(part => part.text?.startsWith(routineMarker))?.text
       assert.match(evidence, /Feedback on export/)
       assert.match(evidence, /repo:fixture\/bond/)
       assert.match(evidence, /"runId":731.*"conclusion":"success"/)
@@ -615,7 +627,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       assert.equal(readFileSync(writes, 'utf8').trim().split('\n').length, 2)
       assert.equal(journal().rows[0].reads.length, 5)
       assert.equal(journal().rows[0].reads.find(r => r.app === 'feishu').empty, true)
-      assert.ok(!(await view()).messages.some(m => m.text.includes(marker)))
+      assert.ok(!(await view()).messages.some(m => m.text.includes(routineMarker)))
       assert.ok(!JSON.stringify(journal()).includes('Feedback on export'))
       await apps('feishu', false)
       assert.equal(journal().total, 0, 'Revoking one app hides mixed-source observations')
@@ -752,6 +764,17 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       assertReplayable(session, 'bond-memory-moved')
       return
     }
+    function checkToolPrefix() {
+      const [first, continuation] = bondSchemas
+      assert.ok(first && continuation, 'expected an initial request and a tool continuation')
+      const names = first.map(tool => tool.name)
+      assert.ok(names.includes('bond_task'))
+      assert.equal(names.includes('memory_read'), !ptc)
+      for (const name of ['bash', 'run_code', 'write', 'read_file', 'schedule_create'])
+        assert.ok(!names.includes(name), 'unexpected tool in the first Bond request: ' + name)
+      assert.deepEqual(continuation.map(tool => tool.name), names)
+      assert.ok(JSON.stringify(continuation) === JSON.stringify(first), 'tool schemas and order remain stable')
+    }
     if (ptc) {
       // Run this in a separate host so the delivery floor stays clear for
       // the project event tested below. The schedule itself is still active.
@@ -788,11 +811,20 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       await send('List workspaces')
       await until(() => answers.length === 1, 'Bond tool under PTC')
       await root.whenIdle()
+      checkToolPrefix()
       assert.equal(answers[0].workspaces.length, 2)
       const { rows } = usage.view({ days: 1 })
       assert.equal(rows.find(r => r.kind === 'followup')?.skipped, 1)
       assert.ok(rows.some(r => r.kind === 'chat' && r.calls > 0))
       assert.ok(!root.ctx.tools.getAll(root).some((t) => t.name === 'run_code'))
+      for (const enabled of [true, false]) {
+        const before = bondSchemas.length
+        await memory.update({ enabled })
+        await send('Check the current memory setting')
+        await root.whenIdle()
+        assert.ok(bondSchemas.length > before)
+        assert.equal(bondSchemas[before].some(t => t.name === 'memory_read'), enabled)
+      }
       return
     }
     const scope = memory.project(b.path).id
@@ -824,6 +856,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       ])
     await send('Private marker 1701')
     await until(() => answers.length >= 3, 'delegations')
+    checkToolPrefix()
     const goalAgent = ctx.agents.get(answers[1].sessionId)
     const singleAgent = ctx.agents.get(answers[2].sessionId)
     await until(() => ctx.goals.get(goalAgent)?.phase === 'blocked', 'goal round cap')

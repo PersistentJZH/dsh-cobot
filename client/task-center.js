@@ -52,9 +52,16 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
         : decide ? 'following' : 'ended'
       const spaces = [...new Set(projects.map(p => p.workspaceTitle || p.workspace).filter(Boolean))]
       const sources = evidence.length ? [...new Set(evidence.map(e => e.app))] : ['bond']
-      const title = task.title || projects.find(p => p.title && !spaces.includes(p.title))?.title ||
-        spaces[0] || evidence[0]?.label || t(task.source === 'user' ? 'userTask' : 'bondTask')
-      const item = { task, group, title, spaces, sources, reason, checking, decide, snoozed,
+      const assignment = projects.find(p => p.title && !spaces.includes(p.title))?.title
+      const title = projects.length > 1 && assignment && (!task.title || task.title === assignment)
+        ? label('assignmentGroup', { title: assignment, count: projects.length })
+        : task.title || assignment || spaces[0] || evidence[0]?.label || t(task.source === 'user' ? 'userTask' : 'bondTask')
+      // Keep branch checks pending. Lead with the completed reports only
+      // when there are no other decisions such as a review or local edits.
+      const branchCheck = group === 'attention' && reason === 'wrongBranch' &&
+        flags.every(flag => !flag || flag === 'wrongBranch') &&
+        projects.every(p => p.status === 'complete' && !p.worktree?.integration)
+      const item = { task, group, title, spaces, sources, reason, checking, decide, snoozed, branchCheck, running,
         updated: task.updated ?? task.created, canCancel: task.canCancel && !decide && task.status === 'active' && !task.archived,
         canClean: task.canCleanup && !cancelled && !checking && (group === 'ended' || group === 'attention' && reason === 'retained'),
         reviews: flags.filter(value => value === 'review').length }
@@ -67,11 +74,12 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
     return { groups, byId, count, badge, summary: count ? label(badge + 'Count', { count }) : '' }
   }
 
-  function outcome({ task, reason, group, reviews, checking, snoozed }) {
+  function outcome({ task, reason, group, reviews, checking, snoozed, branchCheck }) {
     const { projects = [] } = task
     if (group === 'archived') return label(['ignored', 'resolved'].includes(task.stage) ? task.stage : 'archived')
     if (task.status === 'stopping') return label('stopping')
     if (task.status === 'cancelled') return t('cancelled')
+    if (branchCheck) return label('completedCheck')
     if (reason === 'review') return label('review', { count: reviews })
     if (['retest', 'retained', 'proposed'].includes(reason)) return label(reason)
     if (reason === 'uncommitted' || reason === 'wrongBranch') return t('worktree.state.' + reason)
@@ -96,8 +104,9 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
       batches.get(key).push(p)
     }
     return Array.from(batches, ([key, projects]) => projects[0].worktree
-      ? h(Worktrees, { key, projects, actions })
+      ? h(Worktrees, { key, projects, actions, showWorkspace: batches.size > 1 })
       : h(Project, { key, ...projects[0], activity: true, stoppable: task.projects.length > 1,
+        result: actions.reports.get(projects[0].sessionId), showResult: task.projects.length === 1, render: actions.render,
         workspace: projects[0].workspaceTitle || projects[0].workspace, actions }))
   }
 
@@ -120,6 +129,7 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
   }
 
   const paths = {
+    add: 'M12 4v16M4 12h16',
     board: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM9 4v16m6-16v16',
     list: 'M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1',
     filter: 'M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm6 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',
@@ -145,7 +155,7 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
   const number = n => h('span', { className: 'mb-center-number' }, n)
   const badge = item => h('span', { className: 'mb-center-chip',
     'data-muted': item.task.status === 'cancelled' || item.task.stage === 'ignored' || undefined,
-    'data-alert': ['failed', 'retest', 'wrongBranch'].includes(item.reason) && item.group === 'attention' || undefined },
+    'data-alert': !item.branchCheck && ['failed', 'retest', 'wrongBranch'].includes(item.reason) && item.group === 'attention' || undefined },
   outcome(item))
 
   function brand(app) {
@@ -169,7 +179,20 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
       today ? { hour: '2-digit', minute: '2-digit' } : { month: 'short', day: 'numeric' }))
   }
 
-  function Card({ item, open, popup, menu, board }) {
+  function assignmentButtons(item, actions, assign, card = false) {
+    const { task, decide, group, running } = item
+    if ((task.origin == null && (running || !task.projects?.length)) ||
+      group === 'archived' || ['cancelled', 'stopping'].includes(task.status) ||
+      ['resolved', 'ignored'].includes(task.stage) || (card && !decide)) return
+    const first = decide || task.origin == null ? 'assignBond' : running ? 'supplement' : 'continueBond'
+    return h('div', { className: 'mb-center-assign' },
+      button('assign-bond', label(first), () => assign(item, 'bond'),
+        { disabled: actions.disabled, ...named(first) }),
+      !running && button('assign-workspace', label(card ? 'workspaceShort' : 'assignWorkspace'),
+        () => assign(item, 'workspace'), { disabled: actions.disabled, ...named('assignWorkspace') }))
+  }
+
+  function Card({ item, open, popup, menu, board, actions, assign }) {
     const { task, title, spaces, group } = item
     const { projects = [], evidence = [], id } = task
     const display = spaces.filter(s => s !== title).join(' · ')
@@ -197,6 +220,7 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
           board && group === 'attention' && h('span', null,
             label(item.reason === 'review' ? 'changes' : evidence.length ? 'seeSources' : 'see'), icon('arrow', 13))),
         !board && when(item)), () => open(item)),
+      board && assignmentButtons(item, actions, assign, true),
       button('more', glyph('more'), event => popup(event, id), { 'aria-expanded': expanded,
         'aria-haspopup': 'menu', title: label('more'), 'aria-label': label('moreFor', { title }) }))
   }
@@ -213,18 +237,25 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
         return fn()
       }, { key, disabled: !readonly && actions.disabled, role: inMenu ? 'menuitem' : undefined }))
     }
-    if (inMenu) add('details', label('details'), () => handlers.open(item), true)
-    if (!archived && task.origin != null) add('follow', label('follow'), () => handlers.follow(task))
-    if (task.origin != null) add('origin', label('origin'), () => handlers.origin(task), true)
+    const extra = inMenu && handlers.detail
+    if (inMenu && !extra) add('details', label('details'), () => handlers.open(item), true)
+    if (!extra && !archived && task.origin != null) add('follow', label('follow'), () => handlers.follow(task))
+    if (!extra && task.origin != null) add('origin', label('origin'), () => handlers.origin(task), true)
     if (archived) {
       add('restore', label(projects.length ? 'restored' : 'restoreItem'), () => actions.perform('restoreTask', { taskId }))
     } else {
-      if (decide) {
+      if (decide && !inMenu) {
+        buttons.push(button('more', glyph('more'), event => handlers.popup(event, taskId), {
+          key: 'more', ...named('more'), 'aria-haspopup': 'menu', 'aria-expanded': handlers.detail }))
+      } else if (decide) {
         const decideTask = decision => () => actions.perform('taskDecision', { taskId, decision })
         if (task.stage === 'proposed') add('track', label('track'), decideTask('follow'))
         add('later', label('later'), decideTask('later'))
         add('ignore', label(task.stage === 'following' ? 'stopFollowing' : 'ignore'), decideTask('ignore'))
         add('resolve', label('resolve'), decideTask('resolve'))
+      } else if (group === 'ended' && task.origin != null && task.status !== 'cancelled' &&
+          !['ignored', 'resolved'].includes(task.stage) && projects.length && projects.every(p => p.status === 'complete')) {
+        add('resolve', label('resolve'), () => actions.perform('taskDecision', { taskId, decision: 'resolve' }))
       }
       if (task.status === 'active') for (const p of projects) {
         if (!p.canPause && !p.canResume) continue
@@ -233,9 +264,75 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
         add(action, name, () => actions.perform(action + 'Project', { sessionId: p.sessionId }), false, p.sessionId)
       }
       if (canClean) add('cleanup', label('cleanup'), () => handlers.ask({ taskId, op: 'cleanup' }))
-      if (canCancel) add('cancel', t('cancelTask'), () => handlers.ask({ taskId, op: 'cancel' }))
+      if (canCancel && (group !== 'ended' || inMenu))
+        add('cancel', t('cancelTask'), () => handlers.ask({ taskId, op: 'cancel' }))
     }
     return buttons
+  }
+
+  function Assignment({ item, initial, actions, error, close, done, view, openDraft }) {
+    const dialog = useRef(null)
+    const [mode, choose] = useState(initial)
+    const direct = mode === 'workspace'
+    const picking = direct && item
+    const { task, decide } = item || {}
+    const spaces = view.data?.workspaces || []
+    const [selected, select] = useState()
+    const workspace = spaces.find(w => w.id === (selected ?? (spaces.length === 1 ? spaces[0].id : '')))
+    const name = w => spaces.some(other => other.title === w.title && other.id !== w.id) ? w.title + ' · ' + w.id : w.title
+    const [brief, write] = useState('')
+    const [attempted, attempt] = useState(false)
+    const request = useRef(null)
+    const title = label(!item ? 'new' : picking ? 'selectWorkspace' : decide || task.origin == null ? 'assignBond'
+      : item.running ? 'supplement' : 'continueBond')
+    const text = brief.trim() || (!direct && decide ? label('takeOver') : '')
+    const disabled = actions.disabled || !text || (direct && !workspace)
+    React.useLayoutEffect(() => {
+      const node = dialog.current
+      node.showModal()
+      node.querySelector('textarea, [data-memory="task-workspace"]:enabled')?.focus()
+      return () => node.close()
+    }, [])
+    async function submit(save) {
+      if (save ? actions.disabled || !brief.trim() : disabled) return
+      attempt(true)
+      if (direct && !save) return openDraft(workspace, text)
+      const op = save ? 'saveTask' : 'send'
+      const args = { text, requestId: request.current ??= crypto.randomUUID(),
+        ...(task && task.origin != null && { taskId: task.id }), ...(decide && { updated: task.updated }) }
+      if (await actions.perform(op, args)) done(op)
+    }
+    return h('dialog', { ref: dialog, className: 'mb-center-confirm mb-center-compose', 'aria-label': title,
+      onKeyDown: event => event.stopPropagation(), onCancel: event => {
+        if (actions.busy) event.preventDefault()
+        else close()
+      } },
+      h('h2', null, title),
+      item ? h('strong', { dir: 'auto' }, item.title) :
+        h('div', { className: 'mb-center-modes' }, ['bond', 'workspace'].map(key =>
+          button('mode-' + key, label(key === 'bond' ? 'assignBond' : 'assignWorkspace'), () => choose(key),
+            { key, disabled: actions.busy, 'aria-pressed': mode === key }))),
+      !picking && h('label', null, label(item ? 'instructions' : 'goal'),
+        h('textarea', { 'data-memory': 'task-brief', value: brief, rows: 4, dir: 'auto', disabled: actions.busy,
+          maxLength: 16000, placeholder: label(decide ? 'takeOver' : item ? 'nextStep' : 'goalHint'),
+          onChange: event => write(event.target.value) })),
+      direct && !picking && h('label', null, label('workspace'),
+        h('select', { 'data-memory': 'task-workspace', value: workspace?.id || '', disabled: !spaces.length || actions.busy,
+          onChange: event => select(event.target.value) },
+          h('option', { value: '', disabled: true }, !view.data ? t('loading') : label(spaces.length ? 'selectWorkspace' : 'noWorkspace')),
+          spaces.map(w => h('option', { key: w.id, value: w.id }, name(w))))),
+      direct && view.data && !spaces.length ? h('small', null, label('grantHint'),
+        item && button('mode-bond', label('assignBond'), () => choose('bond'))) :
+        h('small', null, label(direct ? 'workspaceHint' : task && task.origin == null ? 'newRequestHint' : 'bondHint')),
+      picking && !view.data && !view.error && h('small', { role: 'status' }, t('loading')),
+      picking && !!spaces.length && h('div', { className: 'mb-center-workspaces' },
+        spaces.map(w => button('workspace', h(React.Fragment, null, h('span', { dir: 'auto' }, name(w)), icon('arrow', 16)),
+          () => { attempt(true); return openDraft(w, undefined, item) }, { key: w.id, disabled: actions.disabled }))),
+      h(Problem, { error: direct && view.error || (attempted && error) }),
+      h('div', { className: 'mb-center-submit' },
+        !item && button('save', label('save'), () => submit(true), { disabled: actions.disabled || !brief.trim() }),
+        button('dismiss', t('cancel'), close, { disabled: actions.busy }),
+        !picking && button('submit', label(direct ? 'editInWorkspace' : 'assignBond'), () => submit(false), { className: 'mb-solid', disabled })))
   }
 
   function Confirm({ item, op, actions, close }) {
@@ -324,23 +421,27 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
             { ...named('nextItem'), disabled: index + 1 >= items.length })),
         h('div', { className: 'mb-center-info', key: task.id },
           h('div', null,
-            h('div', { className: 'mb-center-meta' }, source(item), badge(item)),
+            h('div', { className: 'mb-center-meta' }, source(item), item.branchCheck
+              ? h('span', { className: 'mb-center-chip', 'data-group': 'ended' },
+                projects.length > 1 ? progress(projects) : t('complete')) : badge(item)),
             h('h2', { dir: 'auto' }, title),
             h('div', { className: 'mb-center-meta' }, item.spaces.join(' · '), when(item)),
             task.summary && h('p', { className: 'mb-center-summary', dir: 'auto' }, task.summary),
             !!evidence.length && h(Evidence, { evidence }),
+            item.decide && assignmentButtons(item, actions, handlers.assign),
             task.status === 'cancelled' && !!projects.length && h('small', null, label('cancelledHint')),
-            !archived && !!projects.length && h(Assignments, { task, actions }),
-            !archived && !!projects.length && h('small', { className: 'mb-center-budget' },
+            !archived && !!projects.length && (!item.branchCheck || task.status === 'active') && h('small', { className: 'mb-center-budget' },
               [t(task.source === 'user' ? 'userTask' : 'bondTask'),
-                task.status === 'active' ? t('remaining', { count: task.remaining }) : t(task.status),
-                projects.length > 1 && progress(projects)].filter(Boolean).join(' · ')),
+                task.status === 'active' && t('remaining', { count: task.remaining }),
+                !item.branchCheck && projects.length > 1 && progress(projects)].filter(Boolean).join(' · ')),
+            !archived && !!projects.length && h(Assignments, { task, actions }),
+            !item.decide && assignmentButtons(item, actions, handlers.assign),
             archived && projects.map(p => h('small', { key: p.sessionId },
               [p.title || p.workspaceTitle || p.workspace, p.worktree?.branchRemoved && label('branchRemoved')]
                 .filter(Boolean).join(' · '))),
             archived && h('small', null, label(projects.length ? 'restoreHint' : 'restoreItemHint')),
             !archived && task.retained && item.reason !== 'retained' && h('small', null, label('retained')),
-            item.decide && h('small', null, label('decisionHint')))),
+            item.decide && !task.origin && h('small', null, label('decisionHint')))),
         h('div', { className: 'mb-center-actions' }, controls(item, actions, handlers))))
   }
 
@@ -364,7 +465,7 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
         button('next', label('next'), () => move(page + 1), { disabled: !data?.more }))))
   }
 
-  function TaskCenter({ data, events, actions, model, target, close, error, origin, follow }) {
+  function TaskCenter({ data, actions, model, target, close, error, origin, follow }) {
     const panel = useRef(null)
     const search = useRef(null)
     const trigger = useRef(null)
@@ -381,6 +482,8 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
     const [sort, order] = useState('recent')
     const [menu, show] = useState()
     const [confirm, ask] = useState()
+    const [compose, edit] = useState()
+    const workspaceView = useView('bond', { op: 'taskWorkspaces' })
     const [page, move] = useState(0)
     const compact = space > 0 && space < minChat + minPanel
     const maxPanel = Math.min(space - minChat, Math.floor(space * .65))
@@ -464,7 +567,26 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
         positions.current[el.dataset.scroll] = el.scrollTop
       select(item.task.id)
     }
-    const handlers = { open, origin, follow, ask, dismiss }
+    async function openDraft(workspace, text, item) {
+      if (actions.disabled) return
+      const task = item?.task
+      // Only a saved personal task contains a user-written brief. Connector
+      // summaries and project transcripts stay in Bond.
+      const prompt = item ? (!task.evidence?.length && task.summary || item.title) : text
+      if (await actions.draft({ workspace: workspace.id, text: prompt,
+        ...(item?.decide && task.origin != null && { taskId: task.id, updated: task.updated }) })) close()
+    }
+    function assign(item, mode = 'bond') {
+      dismiss(false)
+      const spaces = workspaceView.data?.workspaces
+      if (mode === 'workspace' && spaces?.length === 1) return openDraft(spaces[0], undefined, item)
+      edit({ id: item?.task.id, mode, decide: item?.decide, origin: item?.task.origin })
+    }
+    const editing = compose?.id && model.byId.get(compose.id)
+    const invalid = compose?.id && (!editing || editing.task.origin !== compose.origin ||
+      editing.decide !== compose.decide || ['cancelled', 'stopping'].includes(editing.task.status))
+    React.useEffect(() => { if (invalid && !actions.busy) edit() }, [invalid, actions.busy])
+    const handlers = { open, origin, follow, ask, dismiss, assign, popup, detail: !!selected && menu?.id === selected }
     function resetView() {
       select()
       switchLane()
@@ -488,6 +610,16 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
       filter('all')
       order('recent')
       searchFor('')
+    }
+    function done(op) {
+      edit()
+      if (op === 'send') {
+        actions.latest()
+        return close()
+      }
+      clear()
+      switchTab('current')
+      switchLane('attention')
     }
     function keyDown(event) {
       if (event.isComposing) return
@@ -550,7 +682,7 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
       const current = lanes.flatMap(k => groups[k])
       const items = tab === 'current' ? current : groups[tab]
       const selectedItem = projection.byId.get(selected)
-      const menuItem = menu?.id && items.find(item => item.task.id === menu.id)
+      const menuItem = menu?.id && (handlers.detail ? selectedItem : items.find(item => item.task.id === menu.id))
       const pending = confirm && projection.byId.get(confirm.taskId)
       const allowed = pending && (confirm.op === 'cancel' ? pending.canCancel : pending.canClean)
       const activeLane = lane || current[0]?.group || 'attention'
@@ -562,7 +694,7 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
         h('h3', null, glyph(key), label(key), number(groups[key].length)),
         h('div', { className: 'mb-center-deck', 'data-scroll': board ? key : undefined },
           groups[key].length ? groups[key].map(item =>
-            h(Card, { key: item.task.id, item, menu, popup, open, board })) :
+            h(Card, { key: item.task.id, item, menu, popup, open, board, actions, assign })) :
             h('div', { className: 'mb-center-blank' }, glyph('ended', 22), label('blank'))))
       const tabButton = (key, count) => button(key, h(React.Fragment, null, label(key), count != null && number(count)),
         () => switchTab(key), { 'aria-pressed': tab === key })
@@ -601,10 +733,6 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
                   key: [query, tab, sourceFilter, sort, page].join('/') },
                   tab === 'current' ? lanes.filter(k => board || groups[k].length).map(showGroup) : showGroup(tab))),
             pager,
-            !!events.length && h('details', { className: 'mb-center-events' },
-              h('summary', null, t('background', { count: events.length })),
-              events.slice().reverse().map((event, index) => h('small', { key: event.id || index },
-                date(event.at), ' · ', t(['scheduled', 'event'].includes(event.text) ? event.text : 'heartbeat')))),
             h('div', { className: 'mb-center-footer' },
               h('button', { type: 'button', 'data-memory': 'chat-journal', onClick: () => openHub('activity') },
                 icon('clock'), t('journal.shortcut'), icon('open', 14)),
@@ -624,6 +752,8 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
         splitter,
         h('div', { className: 'mb-activity-heading' },
           glyph('board', 23), h('h2', null, t('activity')),
+          button('new', h(React.Fragment, null, glyph('add', 16), h('span', null, label('new'))),
+            () => assign(), { ...named('new'), 'aria-haspopup': 'dialog', disabled: actions.disabled }),
           h('label', { className: 'mb-center-search' }, glyph('search', 15),
             h('input', { ref: search, type: 'search', 'data-memory': 'task-search', placeholder: label('search'),
               'aria-label': label('search'), maxLength: 160, value: query, onChange: event => searchFor(event.target.value) }),
@@ -635,11 +765,15 @@ export function createTaskCenter({ React, h, t, icon, date, Problem, Project, Wo
             { ...named(full ? 'shrink' : 'expand'), 'aria-pressed': full }),
           h('button', { type: 'button', ref: trigger, 'data-memory': 'chat-back', onClick: close,
             title: t('chat'), 'aria-label': t('chat') }, icon('remove', 19))),
-        h(Problem, { error }),
+        h(Problem, { error: !compose && error }),
+        compose && (!invalid || (actions.busy && editing)) &&
+          h(Assignment, { key: JSON.stringify([data.sessionId, data.cursor?.grants, data.cursor?.access]),
+            item: editing, initial: compose.mode, actions, error, view: workspaceView, openDraft, close: () => edit(), done }),
         tab === 'archived' && data.hasArchive ? h(Archive,
           { key: JSON.stringify([data.sessionId, data.cursor?.grants, data.cursor?.access]), query: term, page, move, render: content })
           : content(model)))
   }
   TaskCenter.summarize = summarize
+  TaskCenter.outcome = outcome
   return TaskCenter
 }

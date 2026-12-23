@@ -1718,15 +1718,14 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
   const boardSize = mode === 'web' && page.viewportSize()
   if (boardSize) await page.setViewportSize({ width: 1640, height: 900 })
   await chat.locator('header [data-memory="chat-activity"]').click()
-  await activity.locator('.mb-center-events summary').click()
-  await activity.getByText(t('heartbeat'), { exact: false }).first().waitFor()
+  await activity.locator('[data-memory="chat-journal"]').waitFor()
+  assert.equal(await activity.locator('.mb-center-events').count(), 0)
   const currentTask = activity.locator('[data-group=active] [data-memory=task-toggle]').filter({ hasText: delegation.title })
   const activeLane = activity.locator('[data-memory=task-lane-active]')
   if (await activeLane.isVisible()) await activeLane.click()
   await currentTask.waitFor()
   await chat.locator('header [data-badge=active]').waitFor()
   if (boardSize) {
-    await activity.locator('.mb-center-events summary').click()
     const split = activity.locator('[data-memory=task-resize]')
     await split.waitFor()
     const width = async () => (await activity.boundingBox()).width

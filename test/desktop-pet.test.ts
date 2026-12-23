@@ -27,6 +27,15 @@ test('Pet reactions require a fresh authorized report; restarting and leaving qu
     { type: 'status', mood: 'speaking', action: undefined })
 })
 
+test('the caption changes within one animation without replaying alerts or exposing tool input', () => {
+  const file = { ...idle, mood: 'working', activity: 'file', quiet: true } as const
+  const search = { ...file, activity: 'search', query: 'private' } as const
+  assert.deepEqual(petFrame(file, search, copy), { type: 'status', mood: 'working', activity: 'search', action: undefined })
+  assert.equal(petFrame(search, search, copy), undefined)
+  assert.deepEqual(petFrame(search, { ...idle, activity: 'idle' }, copy),
+    { type: 'status', mood: 'idle', activity: 'idle', action: undefined })
+})
+
 test('A new skill reminder gets one generic bubble outside quiet hours', () => {
   const card = { ...idle, latest: 5, reminder: { at: 5, kind: 'skill' as const } }
   const labels = { 'pet.skill': 'Review a skill in Bond' }

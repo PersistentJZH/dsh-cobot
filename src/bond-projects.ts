@@ -10,6 +10,7 @@ import { directory, readText, writeText } from './state.ts'
 import type { ProjectMemory } from './service.ts'
 import { check, field, isLive, type Dispatch, type Ledger, type Task, type Worktree } from './bond-ledger.ts'
 import { assigned } from './bond-archive.ts'
+import { draftMessage } from './bond-reports.ts'
 import type { Args } from './bond-schedule.ts'
 import { replyStyle } from './bond-voice.ts'
 import { redact } from './redact.ts'
@@ -37,11 +38,12 @@ function* projectEvidence(row: Dispatch, target: Agent, tree?: Worktree) {
     end = i
     const inputs = turn.filter(e => e.type === 'user/message' && (e.data.source?.principal !== undefined ||
       ['user', 'bond', 'goal', 'schedule'].includes(e.data.source?.kind ?? '')))
-    if (!inputs.length || !inputs.every(({ data }) => {
+    if (!inputs.length || !inputs.every(event => {
+      const { data } = event
       const source = data.source as { kind?: string; goalId?: string; principal?: unknown }
       return source.principal === undefined && (row.goalId
         ? source.kind === 'goal' && source.goalId === row.goalId
-        : source.kind === 'bond' && !!row.messageId && data.id === row.messageId)
+        : draftMessage(row, event) || source.kind === 'bond' && !!row.messageId && data.id === row.messageId)
     })) continue
     // Apply the same native and PTC provenance checks before any exact lookup.
     for (const item of evidenceEvents(turn).reverse()) {
@@ -129,7 +131,8 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     })
   }
   const allowed = (path: string) => workspaces().some((w) => w.path === path)
-  function permitted(row: Dispatch, available = workspaces()) {
+  type Target = Pick<Dispatch, 'sessionId' | 'workspace' | 'path'>
+  function permitted(row: Target, available = workspaces()) {
     return (
       available.some((w) => w.id === row.workspace && w.path === row.path) &&
       ctx.get('remoteAccess')?.allows({ kind: 'session', id: row.sessionId }) !== false &&
@@ -146,7 +149,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     const row = ledger.find(sessionId)
     return !!row && row.path === source && row.status === 'complete' && visibleSession(row)
   }
-  function current(row: Dispatch, agent: Agent) {
+  function current(row: Target, agent: Agent) {
     return (
       permitted(row) &&
       ctx.agents.get(row.sessionId) === agent &&
@@ -741,7 +744,9 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       text = created.data.goal?.objective
     } else {
       const message = events.find(e => e.type === 'user/message' && e.data.id === row.messageId)
-      if (!message || !visible(message) || message.data.source?.kind !== 'bond' || message.data.source.taskId !== row.taskId) return
+      if (!message || !visible(message)) return
+      if (draftMessage(row, message)) return redact(messageText(message.data))
+      if (message.data.source?.kind !== 'bond' || message.data.source.taskId !== row.taskId) return
       text = messageText(message.data)
     }
     if (typeof text !== 'string') return
@@ -817,14 +822,34 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     }
   }
 
+  function rememberTitle(target: Agent, brief: string, fallback: string) {
+    const title = Array.from(brief.trim().split(/[\n。！？]/u)[0].replace(/\s+/gu, ' ')).slice(0, 56).join('')
+      || fallback || 'Bond'
+    titles.set(target, title)
+    return title
+  }
+
+  // The owner chose a workspace and confirmed this brief. Only pass those
+  // fields on, so a panel request cannot enable goals, teams or worktrees.
+  async function dispatch(agent: Agent, task: Task,
+    { workspace, brief, key, language }: { workspace: string; brief: string; key: string; language: string },
+    valid: () => boolean, signal: AbortSignal) {
+    check(valid() && !signal.aborted && task.source === 'user' && task.status === 'active' &&
+      !ledger.stopPoint(task.id), 'task_unavailable')
+    // A panel action does not own a chat message. Leave every real user
+    // sequence available for a subsequent explicit continuation.
+    return delegate(agent, task, { workspace, brief, key }, valid, signal,
+      { language, owner: -1, userClick: true })
+  }
+
   async function delegate(agent: Agent, task: Task, args: Args, valid: () => boolean,
     signal = new AbortController().signal,
-    batch?: { inputs: { sessionId: string; head: string }[]; language: string; owner: number; userClick: boolean }) {
+    delivery?: { inputs?: { sessionId: string; head: string }[]; language: string; owner: number; userClick: boolean }) {
     const w = workspaces().find((w) => w.id === args.workspace)
     check(w, 'workspace_unavailable')
     let brief = redact(field(args.brief, 16000))
-    const direct = directUser(agent)
-    const receipt = batch ? { owner: batch.owner, language: batch.language }
+    const direct = delivery?.userClick ? undefined : directUser(agent)
+    const receipt = delivery ? { owner: delivery.owner, language: delivery.language }
       : !direct && args.dependsOn && task.source === 'user' ? { owner: task.seq, language: state.get('bondLanguage', 'en') }
       : direct && task.source === 'user' ? {
       owner: direct.seq,
@@ -840,7 +865,9 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     if (goal) check(task.source === 'user' && task.seq === direct?.seq, 'direct_request_required')
     const rounds = goal ? Number(args.rounds ?? Math.min(task.remaining, 4)) : 1
     const key = digest(field(args.key))
-    track(agent, w.path)
+    // Panel clicks have their own scoped receipts. The current chat turn
+    // may be unrelated to the selected workspace.
+    if (!delivery?.userClick) track(agent, w.path)
     check(args.worktree === undefined || typeof args.worktree === 'boolean', 'invalid_input')
     check(args.snapshot === undefined || typeof args.snapshot === 'boolean', 'invalid_input')
     if (args.worktree) checkBrief(brief)
@@ -859,7 +886,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     const base = args.worktree ? memory.projects.checkoutBase(w.path) : undefined
     if (args.worktree) check(base, 'worktree_requires_git_root')
     check(afterStop(agent, task), 'direct_request_required')
-    const autonomous = task.source === 'bond' || (!direct && !batch?.userClick)
+    const autonomous = task.source === 'bond' || (!direct && !delivery?.userClick)
     const { row, fresh } = ledger.reserve(
       task.id,
       w.id,
@@ -868,7 +895,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       rounds,
       autonomous ? memory.settings().dailyBudget : undefined,
       creator,
-      base && { ...base, ...(args.snapshot && { snapshot: true }), ...(batch && { integration: { inputs: batch.inputs } }) }
+      base && { ...base, ...(args.snapshot && { snapshot: true }), ...(delivery?.inputs && { integration: { inputs: delivery.inputs } }) }
     )
     if (!fresh) return { sessionId: row.sessionId, status: row.status, ...checkout(row.sessionId) }
     const { sessionId } = row
@@ -914,15 +941,13 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
           brief = 'Inspect only. This local snapshot includes eligible tracked text edits, not untracked files. ' +
             'Do not edit, commit or merge.\n' + brief
         }
-        if (batch) {
+        if (delivery?.inputs) {
           const result = await prepareIntegration(ctx, target, w.path, tree, signal, active)
-          brief = brief + '\n' + integrationBrief(result.remaining, batch.language)
+          brief = brief + '\n' + integrationBrief(result.remaining, delivery.language)
         }
       }
       const proposed = typeof args.title === 'string' && args.title.trim() ? redact(args.title) : brief
-      const title = Array.from(proposed.trim().split(/[\n。！？]/u)[0].replace(/\s+/gu, ' ')).slice(0, 56).join('')
-        || w.title || 'Bond'
-      titles.set(target, title)
+      const title = rememberTitle(target, proposed, w.title)
       try {
         await controller().rename?.({ sessionId, title })
       } catch {
@@ -1261,6 +1286,8 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     projectAction,
     reclaim,
     integrate,
+    rememberTitle,
+    dispatch,
     reconcile,
     onEvent,
     clearPlan,

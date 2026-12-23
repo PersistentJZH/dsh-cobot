@@ -25,10 +25,11 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
     const date = at => new Date(Number(at)).toLocaleString(t('language'), { dateStyle: 'medium', timeStyle: 'short' })
     function explain(error) {
       if (['access_changed', 'revoked'].includes(error?.code)) return t('error.conflict')
-      if (error?.code === 'task_unavailable') return t('error.project_unavailable')
-      const specific = ['invalid_input', 'model_unavailable', 'read_only', 'project_unavailable', 'file_unavailable',
+      if (error?.code === 'task_unavailable') return t('center.unavailable')
+      if (error?.code === 'workspace_unavailable') return t('error.project_unavailable')
+      const specific = ['invalid_input', 'model_unavailable', 'read_only', 'project_unavailable', 'file_unavailable', 'draft_unavailable',
         'review_changed', 'review_unavailable', 'clean_unavailable', 'worktree_branch_changed',
-        'conflict', 'summary_too_long', 'snapshot_unavailable', 'cleanup_pending',
+        'conflict', 'summary_too_long', 'snapshot_unavailable', 'cleanup_pending', 'not_sent', 'delivery_uncertain',
         'connector_unavailable', 'connector_write_failed', 'avatar_invalid', 'avatar_conflict', 'avatar_unavailable']
       return t('error.' + (specific.includes(error?.code) ? error.code : 'unavailable'))
     }
@@ -36,6 +37,8 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       if (method === 'bond') args = { ...args, language: t('language'), zone: Intl.DateTimeFormat().resolvedOptions().timeZone }
       const result = await ctx.connection.rpc.call('/api', 'memory-bond/' + method, args, signal)
       if (!result.ok) throw Object.assign(new Error(result.error.message), { code: result.error.code })
+      if (method === 'bond' && args.op === 'send' && result.value.accepted === false)
+        throw Object.assign(new Error('not_sent'), { code: 'not_sent' })
       return result.value
     }
 

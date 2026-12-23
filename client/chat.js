@@ -14,6 +14,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
     remove: 'M6 6l12 12M6 18 18 6',
     enter: 'M20 5v10H4m5-5-5 5 5 5',
     down: 'M6 9l6 6 6-6',
+    right: 'M9 6l6 6-6 6',
     latest: 'M12 4v16m-7-7 7 7 7-7',
     arrow: 'M4 12h16m-6-6 6 6-6 6',
     fill: 'M18 18 6 6m0 11V6h11',
@@ -224,10 +225,12 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       (integration.outcome === 'passed' && info?.retest && !worktree.decision ? 'unknown' : integration.outcome || 'unknown')
     const pending = !!actions?.load && !!worktree && settled(status) && !info && !worktree.cleaned
     const code = worktree?.cleaned ? 'cleaned' : settled(status) && (pending ? 'checking' : info?.state)
+    const secondary = activity && !integration && completed(status) && ['clean', 'wrongBranch'].includes(code)
     const state = worktree?.decision ? treeLabel(worktree.decision) + (worktree.cleaned ? ' · ' + treeLabel('state.cleaned') : '')
-      : code && completed(status) ? treeLabel('state.' + code) : known ? t(status) : status
+      : code && completed(status) && !secondary ? treeLabel('state.' + code) : known ? t(status) : status
     const name = title && workspace && title !== workspace ? workspace + ' · ' + title : title || workspace
-    const label = [t('openTask'), name, state].join(' · ')
+    const view = activity && settled(status) && treeLabel(status !== 'complete' ? 'viewSession' : integration ? 'report' : 'viewResult')
+    const label = [view, t('openTask'), name, state].filter(Boolean).join(' · ')
     async function open() {
       setFailed(false)
       try { await ctx.uiWorkspace.openSession(sessionId) }
@@ -241,22 +244,28 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
     const ready = completed(status) && outcome === 'passed' && code === 'changes' && !info.sourceDirty && worktree.baseBranch
     const review = ready ? treeLabel('reviewMerge', { branch: worktree.baseBranch }) : treeLabel('review')
     const mark = worktree?.decision === 'discarded' ? 'stopped' : outcome === 'failed' ? 'failed'
-      : outcome === 'unknown' || ['unavailable', 'uncommitted', 'wrongBranch'].includes(code) ? 'uncertain' : status
+      : outcome === 'unknown' || (!secondary && ['unavailable', 'uncommitted', 'wrongBranch'].includes(code)) ? 'uncertain' : status
     return h('div', { ref: node, className: 'mb-project', 'data-tree': !!worktree || undefined },
-      h('button', { type: 'button', 'data-memory': activity ? 'activity-project' : 'chat-project',
+      h('button', { type: 'button', 'data-memory': view && worktree ? 'tree-report' : activity ? 'activity-project' : 'chat-project',
         'data-status': mark, title: label, 'aria-label': label, onClick: open },
         icon(known ? statusIcons[mark] : 'clock', 16),
         h('span', { className: 'mb-project-title' }, activity && !worktree ? name : title || workspace),
         h('span', { className: 'mb-project-status' }, state),
+        view && h('span', { className: 'mb-center-view' }, view),
         icon('open', 13)),
       integration && h('small', { className: 'mb-tree-outcome' },
         treeLabel('integration', { count: integration.count }), outcome && ' · ' + treeLabel('outcome.' + outcome)),
       ready && !worktree.decision && h('small', { className: 'mb-tree-outcome' },
         treeLabel('reviewChecks', { branch: worktree.baseBranch })),
-      info?.state === 'wrongBranch' && h('small', { className: 'mb-tree-dirty' }, branchHint(worktree)),
+      status === 'complete' && !!(result?.summary || result?.text) && h('details', { className: 'mb-tree-result', key: result.id,
+        open: (integration ? outcome !== 'passed' : showResult) || undefined },
+        h('summary', { 'aria-label': treeLabel('result') + ' · ' + name }, treeLabel('result')),
+        h(Markdown, { text: result.summary ?? result.text, render }),
+        result.details && h(Markdown, { text: result.details, render })),
       worktree && h('div', { className: 'mb-branch-line' },
         activity ? h('details', { className: 'mb-center-branch' },
-          h('summary', null, treeLabel('branch')), h(Branch, { tree: worktree }))
+          h('summary', null, secondary && code === 'clean' ? treeLabel('title') + ' · ' + treeLabel('state.clean') : treeLabel('branch')),
+          h(Branch, { tree: worktree }))
           : h(Branch, { tree: worktree, hideBase }),
         actions && h('div', { className: 'mb-tree-actions' },
           selection && h('label', null, h('input', { type: 'checkbox', 'data-memory': 'tree-select',
@@ -264,19 +273,12 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
           canClean && h('button', { type: 'button', 'data-memory': 'tree-clean', disabled: actions.disabled,
             'aria-label': treeLabel('clean') + ' · ' + name, 'aria-expanded': clean === info, onClick: () => confirmClean(info) },
           treeLabel('clean')),
-          (report || outcome) && h('button', { type: 'button', 'data-memory': 'tree-report',
-            'aria-label': treeLabel('report') + ' · ' + name, onClick: open }, treeLabel('report')),
           !report && !worktree.decision &&
           h('button', { type: 'button', 'data-memory': 'tree-review', disabled: actions.disabled || pending, 'aria-haspopup': 'dialog',
             className: ready ? 'mb-solid' : undefined,
             'aria-label': review + ' · ' + name, onClick: () => actions.review(sessionId) }, review),
           stop)),
       !worktree && stop && h('div', { className: 'mb-tree-actions' }, stop),
-      result && h('details', { className: 'mb-tree-result', key: result.id,
-        open: (integration ? outcome !== 'passed' : showResult) || undefined },
-        h('summary', { 'aria-label': treeLabel('result') + ' · ' + name }, treeLabel('result')),
-        h(Markdown, { text: result.summary ?? result.text, render }),
-        result.details && h(Markdown, { text: result.details, render })),
       canClean && clean === info && h('div', { className: 'mb-tree-confirm' },
         h('small', null, treeLabel('cleanHint', { branch: worktree.branch })),
         h('button', { type: 'button', onClick: () => confirmClean(undefined) }, t('cancel')),
@@ -291,7 +293,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
     done: projects.filter(project => completed(project.status)).length, count: projects.length,
   })
 
-  function Worktrees({ projects, actions }) {
+  function Worktrees({ projects, actions, showWorkspace }) {
     const first = projects[0]
     const integrated = first.worktree.integration
     const merged = integrated && first.worktree.decision === 'merged' && first.worktree.baseBranch
@@ -306,6 +308,10 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       return info && info.checked !== false
     })
     const dirty = projects.some(p => !p.worktree.snapshot && actions?.states.get(p.sessionId)?.sourceDirty)
+    // A branch mismatch is checked before local edits. Keep review available
+    // even if the assignment has finished and its answer can be read.
+    const mismatches = projects.filter(p => actions?.states.get(p.sessionId)?.state === 'wrongBranch')
+    const results = !integrated && projects.every(p => completed(p.status))
     const canRefresh = actions && projects.some(p => settled(p.status) && !p.worktree.cleaned)
     const refresh = () => actions.refresh(projects.map(p => p.sessionId))
     const overLimit = selected.length > 12
@@ -317,7 +323,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
     return h('div', { className: 'mb-worktrees' },
       h('div', { className: 'mb-line' },
         h('strong', null, merged ? treeLabel('mergedInto', { branch: first.worktree.baseBranch }) :
-          treeLabel('title'), first.workspaceTitle && ' · ' + first.workspaceTitle),
+          treeLabel(results ? 'results' : 'title'), showWorkspace && ' · ' + (first.workspaceTitle || first.workspace)),
         canRefresh && h('button', { type: 'button', 'data-memory': 'tree-refresh', disabled: actions.disabled || checking,
           onClick: refresh }, t('refresh'))),
       dirty && h('small', { className: 'mb-tree-dirty' }, treeLabel('localEdits')),
@@ -329,6 +335,12 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
           onChange: event => actions.toggle(project.sessionId, event.target.checked),
         },
         workspace: project.workspaceTitle || project.workspace })),
+      !!mismatches.length && h('details', { className: 'mb-center-branch-warning' },
+        h('summary', null, treeLabel('checkBranches', { count: mismatches.length })),
+        h('small', null, treeLabel('checkBranchesHint')),
+        h('ul', null, mismatches.map(p => h('li', { key: p.sessionId },
+          p.title || p.workspaceTitle || p.workspace, h(Branch, { tree: p.worktree })))),
+        h('small', null, treeLabel('restoreBranches'))),
       eligible.length > 1 && h('div', { className: 'mb-tree-integrate' },
         h('small', null, treeLabel(checking ? 'checking' : overLimit ? 'integrateLimit' : 'integrateHint', { count: selected.length })),
         h('button', { type: 'button', 'data-memory': 'tree-integrate', className: 'mb-solid',
@@ -448,6 +460,39 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
           onClick: () => actions.suggestion(skill, 'review') }, t('skills.review')),
         h('button', { type: 'button', 'data-memory': 'skill-dismiss', disabled: actions.disabled,
           onClick: () => actions.suggestion(skill, 'dismiss') }, t('skills.dismiss'))))
+  }
+
+  async function openWorkspaceDraft({ text, ...target }) {
+    const input = ctx.get('conversation')?.input
+    const unavailable = () => Object.assign(new Error('draft_unavailable'), { code: 'draft_unavailable' })
+    if (!input?.requestDraftInitialization || !ctx.sessions.using) throw unavailable()
+    const navigation = ctx.get('layout')?.beginNavigation()
+    const { sessionId } = await call('bond', { op: 'prepareTaskDraft', ...target })
+    const discard = () => call('bond', { op: 'discardTaskDraft', sessionId }).catch(() => {})
+    try {
+      // A newly created host session can arrive before its catalog update.
+      if (!ctx.sessions.list.getSnapshot().byId[sessionId]) await ctx.sessions.refresh()
+      await ctx.sessions.using(sessionId, { source: 'draft', connection: false }, ({ binding }) => {
+        if (navigation?.aborted || input.requestDraftInitialization(binding,
+          { prompt: text, whenDraftExists: 'keep' }) !== 'applied') throw unavailable()
+        // Clearing an unsent draft frees this blank session for unrelated
+        // work. DSH also clears its editor after accepting a submission.
+        const { state } = input.for(binding.ctx)
+        let sending = false
+        const off = state.subscribe(() => {
+          const { phase, draft } = state.getSnapshot()
+          if (phase === 'plain' && !draft.trim()) {
+            off()
+            if (!sending) void discard()
+          }
+          sending = phase === 'sending'
+        })
+        ctx.uiWorkspace.openSession(sessionId)
+      })
+    } catch {
+      await discard()
+      throw unavailable()
+    }
   }
 
   const TaskCenter = createTaskCenter({ React, h, t, icon, date, Problem, Project, Worktrees, SkillSuggestion,
@@ -573,6 +618,52 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
           h('span', null, item.ms !== undefined && duration(item.ms))))))
   }
 
+  function LinkedTasks({ items, text, openTask }) {
+    const [expanded, expand] = useState(false)
+    const active = items.filter(item => item.task.stage !== 'ignored')
+      .sort((a, b) => Number(b.group === 'attention') - Number(a.group === 'attention'))
+    const stopped = items.filter(item => item.task.stage === 'ignored')
+    const more = [...active.slice(2), ...stopped]
+    const stoppedTracking = item => item.decision?.action === 'ignore' && item.decision.wasFollowing !== false
+    const allStopped = more.every(stoppedTracking)
+    const allIgnored = more.every(item => item.task.stage === 'ignored' && !stoppedTracking(item))
+    const summary = allStopped ? 'stoppedCount' : allIgnored ? 'ignoredCount' : active.length ? 'moreTasks' : 'closedTasks'
+    // Only a single verified GitHub reference can stand in for a title.
+    // Keep the repository when the notification spans multiple projects.
+    const refs = new Map()
+    for (const { task } of items) {
+      const [source] = task.evidence || []
+      if (task.evidence?.length !== 1 || source.app !== 'github') continue
+      const ref = /^([\w.-]+\/[\w.-]+) (#\d+)$/u.exec(source.label)
+      if (ref) refs.set(task.id, ref)
+    }
+    const mixed = new Set([...refs.values()].map(ref => ref[1].toLowerCase())).size > 1
+    function link(item, detail) {
+      const { task, title, decidedAt } = item
+      const ref = refs.get(task.id)
+      let subject = title
+      if (!detail && ref) subject = mixed ? ref[0] : ref[2]
+      else if (!detail && items.length === 1 && text?.includes(title)) subject = ''
+      const state = stoppedTracking(item) ? t('center.stoppedTracking') :
+        item.reason === 'proposed' ? t('center.pendingShort') : TaskCenter.outcome(item)
+      const stamp = decidedAt && date(decidedAt)
+      const label = [title, state, stamp].filter(Boolean).join(' · ')
+      return h('button', { key: task.id, type: 'button', 'data-memory': 'task-open',
+        'aria-haspopup': 'dialog', 'aria-label': label, title: label, onClick: () => openTask(task.id) },
+        subject && h('span', { className: 'mb-link-name', dir: 'auto' }, subject),
+        (!detail || !(allStopped || allIgnored)) && h('span', { className: 'mb-link-state' }, state),
+        detail && stamp && h('time', { title: stamp }, item.decisionTime), icon('right', 14))
+    }
+    return h('div', { className: 'mb-linked-tasks', role: 'group', 'aria-label': t('center.linked') },
+      h('div', { className: 'mb-linked-line', 'data-multiple': active.length > 1 || undefined },
+        h('span', { className: 'mb-linked-label' }, icon('activity', 16), h('span', null, t('center.linked'))),
+        active.slice(0, 2).map(item => link(item, false)),
+        more.length > 0 && h('button', { type: 'button', 'data-memory': 'task-stopped-toggle',
+          'aria-expanded': expanded, onClick: () => expand(!expanded) },
+          t('center.' + summary, { count: more.length }), icon('down', 14))),
+      expanded && more.length > 0 && h('div', { className: 'mb-linked-list' }, more.map(item => link(item, true))))
+  }
+
   const Message = React.memo(function Message({ message, name, render, sessionId, continued, title, workspace, status, idle,
     actions, follow, taskId, openTask, linked, inspect }) {
     const { role, text, at } = message
@@ -580,13 +671,12 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
     const stamp = date(at)
     if (message.taskAction) {
       const change = message.taskAction
-      const subject = title || linked?.[0]?.title
       return h('article', { className: 'mb-task-event', 'data-memory': 'task-event', 'data-message-id': message.id,
         'data-action': change.action, title: stamp },
         icon(change.status === 'stopping' ? 'clock' : 'done', 15),
         change.source === 'panel' && h('span', null, t('activity'), ' · '),
-        subject && h('button', { type: 'button', 'data-memory': 'task-open', 'aria-haspopup': 'dialog',
-          title: subject, onClick: () => openTask(change.taskId) }, h('span', { dir: 'auto' }, subject), icon('arrow', 13)),
+        title && h('button', { type: 'button', 'data-memory': 'task-open', 'aria-haspopup': 'dialog',
+          title, onClick: () => openTask(change.taskId) }, h('span', { dir: 'auto' }, title), icon('arrow', 13)),
         h('span', null, text))
     }
     return h('article', { className: 'mb-message', 'data-author': user ? 'user' : 'assistant',
@@ -605,9 +695,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
               timing: follow && message.reveal, follow })),
         message.project && (taskId || message.details || !message.project.worktree) && h(TaskResult, {
           project: message.project, title, workspace, status, details: message.details, render, taskId, openTask, inspect }),
-        linked?.length > 0 && h('div', { className: 'mb-task-line' },
-          linked.map(({ task, title }) => h('button', { key: task.id, type: 'button', 'data-memory': 'task-open',
-            'aria-haspopup': 'dialog', onClick: () => openTask(task.id) }, title, icon('arrow', 14)))),
+        linked?.length > 0 && h(LinkedTasks, { items: linked, text, openTask }),
         message.lookup && sessionId && h(Receipt, { sessionId, seq: Number(message.id) })))
   })
 
@@ -697,21 +785,11 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
     const projects = React.useMemo(() => new Map(
       data?.tasks?.flatMap(task => (task.projects || []).map(project => [project.sessionId, project]))
     ), [data?.tasks])
-    const { rows, events, reports } = React.useMemo(() => timeline(data?.messages),
-      [timeline, data?.messages, new Date().toDateString()])
     const trees = useTreeStatus(projects, data, !!activity)
     const model = React.useMemo(() => TaskCenter.summarize(data?.tasks || [], trees.states, data?.readOnly),
       [data?.tasks, trees.states, data?.readOnly])
-    // Flushing a notice can precede its task registration. Reconcile already
-    // rendered chat pages too, including after two suggestions are combined.
-    const notices = React.useMemo(() => {
-      const links = new Map()
-      for (const item of model.byId.values()) for (const seq of item.task.notices || []) {
-        const key = String(seq)
-        links.set(key, [...(links.get(key) || []), item])
-      }
-      return links
-    }, [model])
+    const { rows, reports } = React.useMemo(() => timeline(data?.messages, new Date(), model.byId),
+      [timeline, data?.messages, model, new Date().toDateString()])
     const reference = draft.taskId && model.byId.get(draft.taskId)
     const missing = !!draft.taskId && reference?.task.origin == null
     const selected = projects.get(review?.sessionId)
@@ -851,8 +929,9 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
         if (action === 'review') openHub('skills', result.destination)
       })
     }
-    const actions = { busy, disabled, perform, suggestion, reports, render: renderFactorySlot, review: sessionId => select({ sessionId, viaChat: false }), ...trees }
-    function row({ message, continued, separator, hideLink }) {
+    const actions = { busy, disabled, perform, suggestion, reports, latest, render: renderFactorySlot,
+      draft: args => run(openWorkspaceDraft, args), review: sessionId => select({ sessionId, viaChat: false }), ...trees }
+    function row({ message, continued, separator, hideLink, linked }) {
       const project = message.project && (projects.get(message.project.sessionId) || message.project)
       const taskId = !hideLink && project?.taskId
       const event = message.taskAction
@@ -864,9 +943,10 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
           inspect: taskId && message.kind === 'complete' && !data.readOnly && project?.worktree &&
             !project.worktree.cleaned && !project.worktree.decision && trees.states.get(project.sessionId)?.state === 'changes' &&
             (project.worktree.integration || model.byId.get(taskId)?.task.projects?.length === 1) ? reviewInChat : undefined,
-          linked: event ? [model.byId.get(event.taskId)] : notices.get(message.id) || message.taskIds?.map(id => model.byId.get(id)).filter(Boolean),
+          linked,
           follow: message === last && message.reveal ? follow : undefined,
-          title: assignment?.title || message.project?.title || project?.title, workspace: project?.workspaceTitle || project?.workspace,
+          title: assignment?.title || message.project?.title || project?.title || (event && model.byId.get(event.taskId)?.title),
+          workspace: project?.workspaceTitle || project?.workspace,
           actions: message.skill ? actions : undefined,
           status: project?.status, sessionId: data.running && message === last ? undefined : data.sessionId }))
     }
@@ -913,7 +993,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
             setting: 'bond', provider: choice?.provider, model: choice?.model,
           }),
           running: data.running, onSend: send, onStop: () => perform('cancel') }))),
-      data?.enabled && activity && h(TaskCenter, { key: activity.key, data, events, model, actions, error: failed,
+      data?.enabled && activity && h(TaskCenter, { key: activity.key, data, model, actions, error: failed,
         target: activity.id, close: () => show(false), origin, follow: followTask }),
       data?.enabled && !data.readOnly && selected?.worktree && !selected.worktree.decision && !selected.worktree.cleaned &&
         h(Review, { key: selected.sessionId + selected.status, project: selected, viaChat: review.viaChat, close: () => select(undefined) }))

@@ -8,10 +8,11 @@ import sys
 from threading import Thread
 from urllib.parse import unquote
 
-from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPoint, QPointF, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QFont, QFontDatabase, QIcon, QMovie, QPainter,
-                           QPalette, QPixmap, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument,
+                           QPalette, QPen, QPixmap, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument,
                            QTextFormat, QTextLayout, QTextListFormat, QTextOption)
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QLabel,
                                QMenu, QPlainTextEdit, QPushButton, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
@@ -90,6 +91,99 @@ def fit(point, size, area):
     x = max(area.left(), min(area.right() + 1 - size.width(), point.x()))
     y = max(area.top(), min(area.bottom() + 1 - size.height(), point.y()))
     return QPoint(x, y)
+
+
+# Only these local strings and icons can appear on the desktop. The host sends a key.
+ACTIVITIES = {
+    'thinking': ('正在思考', 'Thinking',
+                 '<path d="M10.2 3.4c.8 5 2.1 6.5 7.2 7.4-5.1.9-6.4 2.4-7.2 7.5-.9-5.1-2.3-6.6-7.4-7.5 5.1-.9 6.5-2.4 7.4-7.4Z"/>'
+                 '<path d="M18.5 1.6v5.2m-2.6-2.6h5.2M18 15.4v5.4m-2.7-2.7h5.4"/>'),
+    'check': ('正在检查任务', 'Checking tasks',
+              '<rect x="4.5" y="4.3" width="15" height="17" rx="3.1"/>'
+              '<rect x="8.5" y="2.2" width="7" height="4.3" rx="1.5" fill="{bg}"/><path d="m8.5 13.3 2.3 2.4 4.9-5.2"/>'),
+    'file': ('正在读取文件', 'Reading a file',
+             '<path d="M12.7 2.6H6.6a2 2 0 0 0-2 2v14.8a2 2 0 0 0 2 2h10.8a2 2 0 0 0 2-2V9.3Zm0 0v4.7a2 2 0 0 0 2 2h4.7M8.5 13h7M8.5 16.7h5.3"/>'),
+    'search': ('正在搜索网页', 'Searching the web', '<circle cx="10.5" cy="10.4" r="7.1"/><path d="m16 16 5 5"/>'),
+    'writing': ('正在回复你', 'Replying',
+                '<path d="M12.2 4H6.5A3.5 3.5 0 0 0 3 7.5v10A3.5 3.5 0 0 0 6.5 21h10a3.5 3.5 0 0 0 3.5-3.5v-5'
+                'M16.9 3.6a2.6 2.6 0 0 1 3.7 3.7l-8.2 8.1-4.7 1.1 1.1-4.7ZM15 5.5l3.7 3.7"/>'),
+    'waiting': ('等你确认', 'Waiting for approval', '<circle cx="12" cy="12" r="9.1"/><path d="M12 6.8v5.5l3.6 2.4"/>'),
+    'success': ('任务已完成', 'Task complete', '<circle cx="12" cy="12" r="9.1"/><path d="m7.8 12.2 2.7 2.9 5.8-6.2"/>'),
+    'working': ('正在执行任务', 'Working', '<circle cx="12" cy="12" r="9.1"/><path d="m10 8 6 4-6 4Z"/>'),
+    'memory': ('正在查找记忆', 'Searching memory', '<path d="M12 6Q7 2 2 5v15q5-3 10 1 5-4 10-1V5Q17 2 12 6v15"/>'),
+    'connector': ('正在查询消息', 'Checking messages',
+                  '<path d="M6 4h12q3 0 3 3v8q0 3-3 3H8l-5 3V7q0-3 3-3ZM7 9h10M7 13h6"/>'),
+}
+
+
+class ActivityLabel(QLabel):
+    def __init__(self, pet):
+        super().__init__(pet, FLOAT | Qt.WindowTransparentForInput | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setTextFormat(Qt.PlainText)
+        font = self.font()
+        font.setPixelSize(12)
+        font.setWeight(QFont.DemiBold)
+        font.setLetterSpacing(QFont.AbsoluteSpacing, 0.12)
+        self.setFont(font)
+        self.theme = self.key = None
+
+    def present(self, key):
+        pet = self.parentWidget()
+        if not pet.isVisible() or pet.sleeping or key not in ACTIVITIES:
+            self.hide()
+            return
+        text = pet.t(*ACTIVITIES[key][:2])
+        if self.text() != text:
+            self.key = key
+            self.setText(text)
+            # 26 px capsule plus transparent margins for the shadow.
+            self.setFixedSize(self.fontMetrics().horizontalAdvance(text) + 53, 32)
+        body = pet.geometry()
+        area = pet.area(body.center())
+        rect = self.rect()
+        rect.moveCenter(body.center())
+        rect.moveLeft(fit(rect.topLeft(), rect.size(), area).x())
+        for below in (True, False):
+            rect.moveTop(body.bottom() + 1 if below else body.top() - rect.height())
+            bubble = pet.bubble.frameGeometry()
+            if pet.bubble.isVisible() and rect.intersects(bubble):
+                rect.moveTop(bubble.bottom() + 1 if below else bubble.top() - rect.height())
+            if area.contains(rect):
+                self.move(rect.topLeft())
+                self.show()
+                return
+        self.hide()
+
+    def paintEvent(self, event):
+        dark = self.theme == 'dark' if self.theme else self.palette().window().color().lightness() < 128
+        # Colors use Qt's #AARRGGBB convention.
+        if self.key == 'waiting':
+            bg, edge, ink, icon = (('#ed292337', '#8affc583', '#ffeac3', '#ffcc71') if dark else
+                                   ('#f7fff7e8', '#ffecbf', '#754304', '#c0720d'))
+        else:
+            bg, edge, ink, icon = (('#d60f1a39', '#57d5efff', '#f5f9ff', '#93d3ff') if dark else
+                                   ('#eafdfeff', '#dfffffff', '#182f51', '#2460cd'))
+            if self.key == 'success':
+                icon = '#65efbf' if dark else '#078264'
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        box = QRectF(6.5, 1.5, self.width() - 13, 25)
+        painter.setPen(Qt.NoPen)
+        for inset, alpha in ((3, 5), (2, 7), (1, 12)):
+            painter.setBrush(QColor(25, 47, 89, alpha))
+            painter.drawRoundedRect(box.adjusted(-inset, 1, inset, 2 + inset), 13 + inset, 13 + inset)
+        painter.setPen(QPen(QColor(edge), 1))
+        painter.setBrush(QColor(bg))
+        painter.drawRoundedRect(box, 12.5, 12.5)
+        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{icon}" '
+               'stroke-linecap="round" stroke-linejoin="round" stroke-width="2.05">'
+               + ACTIVITIES[self.key][2].format(bg=QColor(bg).name()) + '</svg>')
+        QSvgRenderer(svg.encode()).render(painter, QRectF(16, 7, 14, 14))
+        painter.setPen(QColor(ink))
+        painter.drawText(box.adjusted(28.5, 0, -10, 0), Qt.AlignLeft | Qt.AlignVCenter, self.text())
 
 
 class FileDrop:
@@ -476,7 +570,9 @@ class Pet(FileDrop, QWidget):
         self.menu = None
         self.menu_style = ''
         self.chat_palette = QPalette()
-        self.mood = 'idle'
+        self.mood = self.activity = 'idle'
+        self.label = ActivityLabel(self)
+        self.success = timer(self, self.refresh_label)
         self.unread = self.sleeping = self.moving = self.dragged = False
         self.chat = self.movie = self.buffer = self.asset = self.action = self.press = None
         self.anchor = self.offset = QPoint()
@@ -511,6 +607,36 @@ class Pet(FileDrop, QWidget):
     def area(self, point):
         return (QApplication.screenAt(point) or QApplication.primaryScreen()).availableGeometry()
 
+    def refresh_label(self):
+        self.label.present('success' if self.success.isActive() else self.activity)
+
+    def update_activity(self, data):
+        action = data.get('action')
+        key = data.get('activity', data.get('mood'))
+        if key is not None:
+            if data.get('mood') == 'waiting':
+                key = 'waiting'
+            elif key == 'speaking':
+                key = 'writing'
+            self.activity = key if isinstance(key, str) and key in ACTIVITIES and key != 'success' else 'idle'
+        # Completion is transient and independent of motion or the avatar's available clips.
+        if action or (key and key != 'idle'):
+            if (action or key) == 'success' and self.activity != 'waiting' and self.mood != 'waiting':
+                self.success.start(3000)
+            else:
+                self.success.stop()
+                if self.action == 'success':
+                    self.resume()
+
+    def moveEvent(self, event):
+        self.refresh_label()
+
+    def showEvent(self, event):
+        self.refresh_label()
+
+    def hideEvent(self, event):
+        self.label.hide()
+
     def refit(self):
         area = self.area(self.anchor + self.rect().center())
         self.anchor = fit(self.anchor, self.size(), area)
@@ -519,6 +645,7 @@ class Pet(FileDrop, QWidget):
             self.place(self.chat)
         if self.bubble.isVisible():
             self.place(self.bubble)
+        self.refresh_label()
 
     def place(self, window):
         area = self.area(self.geometry().center())
@@ -547,6 +674,7 @@ class Pet(FileDrop, QWidget):
         self.bubble.hide()
         self.notice.clear()
         self.has_preview = False
+        self.refresh_label()
 
     def ack(self, op):
         self.close_bubble()
@@ -641,6 +769,7 @@ class Pet(FileDrop, QWidget):
     def sleep(self):
         self.sleeping = True
         self.stroll.stop()
+        self.refresh_label()
         self.play()
 
     def wake(self):
@@ -649,6 +778,7 @@ class Pet(FileDrop, QWidget):
         self.step.stop()
         self.sleeping = False
         self.move(self.anchor)
+        self.refresh_label()
         if self.moving and self.mood == 'idle':
             self.dream.start(600000)
             if self.options.get('wander') and not self.options.get('locked'):
@@ -711,6 +841,8 @@ class Pet(FileDrop, QWidget):
         hints = QApplication.styleHints()
         scheme = {'light': Qt.ColorScheme.Light, 'dark': Qt.ColorScheme.Dark}.get(theme, Qt.ColorScheme.Unknown)
         hints.setColorScheme(scheme)
+        self.label.theme = theme
+        self.label.update()
         self.menu_style = ''
         self.chat_palette = QPalette()
         if theme in ('light', 'dark'):
@@ -799,6 +931,7 @@ class Pet(FileDrop, QWidget):
                 self.setWindowIcon(QIcon(icon))
         self.setFixedSize(opts.get('size', 112), opts.get('size', 112))
         self.setWindowOpacity(opts.get('opacity', 100) / 100)
+        self.label.setWindowOpacity(self.windowOpacity())
         self.setWindowFlag(Qt.WindowTransparentForInput, bool(opts.get('clickThrough')))
         self.bubble.setWindowFlag(Qt.WindowTransparentForInput, bool(opts.get('clickThrough')))
         for action in (self.reply, self.later, self.dismiss):
@@ -841,12 +974,14 @@ class Pet(FileDrop, QWidget):
             if self.has_preview and data.get('clearBubble'):
                 self.close_bubble()
             self.mood = data.get('mood', self.mood)
+            self.update_activity(data)
             if 'activeCount' in data:
                 count = data['activeCount']
                 self.setToolTip(self.t(f'{count} 个进行中任务 · 点击对话', f'{count} active tasks · Click to chat'))
             if data.get('action') or 'mood' in data:
                 self.wake()
-                self.play(data.get('action'))
+                if data.get('action') != 'success' or self.success.isActive():
+                    self.play(data.get('action'))
             if data.get('bubble') and self.isVisible() and not self.options.get('quiet') and not (
                     self.chat and self.chat.isVisible()):
                 self.has_preview = bool(data.get('hasPreview'))
@@ -859,6 +994,7 @@ class Pet(FileDrop, QWidget):
                 self.expire.start(7000)
             if data.get('unread') is False:
                 self.close_bubble()
+            self.refresh_label()
             self.update()
 
 

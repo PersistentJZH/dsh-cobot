@@ -300,6 +300,12 @@ test('only complete, unchanged, silent heartbeat exchanges can leave the model s
   ]
   const nodes = [0, 1, 11, 12, 13, 14, 15, 17, 18]
   assert.deepEqual(service.retirementRanges(turn, nodes), [[13], [15, 17, 18]])
+  const edit = (seq: number, target: number) => ({
+    ...result, seq, sourceEventSeqs: [target], surfaceOp: { op: 'replace' as const, startSeq: target, endSeq: target },
+  })
+  const projected = (source: number) => [...turn.slice(0, -1), edit(19, source), edit(20, 19), { ...turn.at(-1)!, seq: 21 }]
+  assert.deepEqual(service.retirementRanges(projected(1), [0, 20, ...nodes.slice(2)]), [[13], [15, 17, 18]])
+  assert.equal(service.retirementRanges(projected(17), nodes), undefined)
   assert.equal(service.retirementRanges(turn, nodes.filter(seq => seq !== 17)), undefined)
   const changed = (event: HostEvent) => turn.map(e => e.seq === event.seq ? event : e)
   for (const event of [
@@ -489,6 +495,7 @@ test('idle filtering respects schedule IDs, merged reminders, briefings, project
   const { memory, state, root, scheduler, listeners, config, ledger, workspaces } = fixture(t)
   const bond = registerBond(memory.ctx, memory)
   t.after(() => bond.close())
+  const shorten = t.mock.method(bond.followUpHistory, 'shorten', () => {})
   const service = scheduler()
   await service.reconcile()
   for (const type of ['reminder', 'briefing'])
@@ -512,9 +519,12 @@ test('idle filtering respects schedule IDs, merged reminders, briefings, project
   ledger.update(row, 'complete', true)
   const event = { ...scheduled.data, content: [{ type: 'text', text:
     scheduled.data.content[0].text + '\nsource_input_json: ' + JSON.stringify('[Bond event] ' + task.id) }] }
+  assert.equal(shorten.mock.callCount(), 0)
   await entered(event)
+  assert.equal(shorten.mock.callCount(), 1)
   ledger.closeTask(task.id, 'ended')
   assert.equal((await run(event)).kind, 'reject')
+  assert.equal(shorten.mock.callCount(), 1)
   assert.equal(state.get('bondBudget', { count: 0 }).count, 4)
 })
 
@@ -1897,8 +1907,10 @@ test('a completed dispatch can notify without counting as work, and both owner v
   const { row } = ledger.reserve(task.id, workspace.id, workspace.path, 'check', 1)
   ledger.delivered(row, 'message', 'request', { owner: 1, language: 'en' })
   assert.equal(bond.status().activeCount, 1)
+  assert.equal(bond.status().activity, 'working')
   ledger.update(row, 'complete', true)
   assert.equal(bond.status().activeCount, 0)
+  assert.equal(bond.status().activity, 'idle')
   assert.equal(ledger.active(row), true)
   assert.equal(ledger.watching()[0].pending, 1)
   const [report] = ledger.reports()
@@ -1919,10 +1931,12 @@ test('Bond streams visible text before settlement, resumes from a snapshot, then
   const pending = await view()
   assert.equal(pending.draft.text, '')
   assert.equal(bond.status().mood, 'thinking')
+  assert.equal(bond.status().activity, 'thinking')
   const first = view({ cursor: pending.cursor, watch: true })
   await new Promise(resolve => setImmediate(resolve))
   delta('结果', 2)
   assert.equal(bond.status().mood, 'speaking')
+  assert.equal(bond.status().activity, 'writing')
   const prefix = await first
   assert.deepEqual(prefix.patch, { offset: 0, text: '结果' })
   delta('出来了', 2)
@@ -1982,7 +1996,7 @@ test('progress separates tool preparation from execution and bounds long histori
 })
 
 test('tool events wake a waiting chat and the reply retains only safe progress for parallel calls', async t => {
-  const { root, log, listeners, view } = streamingChat(t)
+  const { root, log, listeners, view, bond } = streamingChat(t)
   log.push({ ...start, seq: 0 }, { ...user, seq: 1, time: 100 })
   let page = await view()
   async function update(type: string, time: number, data: HostEvent['data']) {
@@ -2000,18 +2014,27 @@ test('tool events wake a waiting chat and the reply retains only safe progress f
     step: 1, callId: 'private-a', name: 'web_search', arguments: '{"query":"private input"}',
   })
   assert.equal(first.active, 1)
+  assert.equal(bond.status().mood, 'working')
+  assert.equal(bond.status().activity, 'search')
   assert.equal(first.calls[0].state, 'running')
   const both = await update('tool/call', 120, { step: 1, callId: 'private-b', name: 'private_tool' })
   assert.equal(both.active, 2)
+  const parallel = bond.status()
+  assert.equal(parallel.activity, 'working')
   const partial = await update('tool/result', 150, {
     message: { toolCallId: 'private-b', isError: true, content: [{ type: 'text', text: 'private error' }] },
   })
   assert.equal(partial.active, 1)
   assert.equal(partial.failed, 1)
+  assert.equal(bond.status().mood, 'working')
+  assert.equal(petFrame(parallel, bond.status(), {})?.activity, 'search')
+  assert.doesNotMatch(JSON.stringify(bond.status()), /private|web_search/)
   const done = await update('tool/result', 190, {
     callId: 'private-a', message: { content: [{ type: 'text', text: 'private output' }] },
   })
   assert.equal(done.active, 0)
+  assert.equal(bond.status().mood, 'thinking')
+  assert.equal(bond.status().activity, 'thinking')
   assert.equal(done.count, 2)
   assert.equal(done.start, 100)
   assert.deepEqual(done.calls, [
@@ -2028,8 +2051,30 @@ test('tool events wake a waiting chat and the reply retains only safe progress f
   assert.doesNotMatch(JSON.stringify(settled), /private/)
 })
 
+test('pet activity follows active tools and ignores historical result replacements', t => {
+  const { log, bond } = streamingChat(t)
+  log.push({ ...start, seq: 0 }, { ...user, seq: 1 })
+  for (const [name, action, expected] of [
+    ['bond_task', 'list', 'check'], ['bond_task', 'status', 'check'], ['bond_task', 'results', 'check'],
+    ['bond_task', 'history', 'check'], ['bond_task', 'delegate', 'working'], ['bond_task', 'private', 'working'],
+    ['memory_read', '', 'memory'], ['memory_search', '', 'memory'], ['conversation_search', '', 'memory'],
+    ['bond_connector', '', 'connector'], ['web_fetch', '', 'search'], ['bond_workspace', '', 'file'],
+  ]) {
+    const callId = 'private-' + log.length
+    log.push({ type: 'tool/call', seq: log.length, data: { name, callId, arguments: JSON.stringify({ action }) } })
+    const data = { message: { source: { callId } } }
+    log.push({ type: 'tool/result', seq: log.length, data, surfaceOp: { op: 'replace', startSeq: 0, endSeq: 0 } })
+    const status = bond.status()
+    assert.equal(status.mood, 'working')
+    assert.equal(status.activity, expected)
+    assert.doesNotMatch(JSON.stringify(status), /private|bond_|memory_|conversation_|web_/)
+    log.push({ type: 'tool/result', seq: log.length, data, surfaceOp: 'append' })
+    assert.equal(bond.status().activity, 'thinking')
+  }
+})
+
 test('progress excludes background work before a steer and disappears on workspace revocation', async t => {
-  const { root, log, view, ledger, workspaces, config } = streamingChat(t)
+  const { root, log, view, ledger, workspaces, config, bond } = streamingChat(t)
   log.push({ ...start, seq: 0 }, { ...scheduled, seq: 1 },
     { type: 'tool/call', seq: 2, data: { name: 'bond_connector', callId: 'background' } })
   assert.equal((await view()).progress, undefined)
@@ -2040,7 +2085,9 @@ test('progress excludes background work before a steer and disappears on workspa
   const live = await view()
   assert.equal(live.progress.start, 100)
   assert.deepEqual(live.progress.calls.map(call => call.name), ['bond_workspace'])
+  assert.equal(bond.status().activity, 'file')
   config.workspaces = ['B']
+  assert.equal(bond.status().activity, 'working')
   const reset = await view({ cursor: live.cursor })
   assert.equal(reset.reset, true)
   assert.equal(reset.progress, undefined)
@@ -2048,6 +2095,31 @@ test('progress excludes background work before a steer and disappears on workspa
     data: { message: { content: [{ type: 'text', text: 'Private answer' }] } } })
   root.status = 'idle'
   assert.doesNotMatch(JSON.stringify(await view()), /bond_connector|bond_workspace|Private answer/)
+})
+
+test('the pet shows a background check without a draft or bubble, then clears on cancellation', async t => {
+  const { bond, log, listeners, root, frame, delta, view, scheduler } = streamingChat(t)
+  await scheduler().reconcile()
+  const emit = (event: HostEvent) => {
+    log.push({ ...event, seq: log.length })
+    listeners.get('session/event')(root.session, log.at(-1))
+  }
+  emit(start)
+  const idle = bond.status()
+  assert.equal(idle.mood, 'idle')
+  assert.equal(idle.activity, 'idle')
+  emit(scheduled)
+  frame('start', 'check')
+  delta('private background text', 0, 'check')
+  const busy = bond.status()
+  assert.equal(busy.activeCount, 0)
+  assert.equal(busy.activity, 'check')
+  assert.deepEqual(petFrame(idle, busy, {}), { type: 'status', mood: 'working', activity: 'check', action: undefined })
+  assert.doesNotMatch(JSON.stringify(busy), /private/)
+  assert.equal((await view()).draft, undefined)
+  emit({ type: 'turn/end', data: { reason: { kind: 'cancelled' } }, seq: log.length })
+  assert.equal(bond.status().mood, 'idle')
+  assert.equal(bond.status().activity, 'idle')
 })
 
 test('a heartbeat stays private through a steer, retries and unrelated agent frames', async (t) => {
@@ -3413,6 +3485,7 @@ test('an idle tick skips only the same open approval after a durable report and 
   get('sessions').flush = async () => count('attention') === 0
   await bond.changed()
   assert.equal(count('attention'), 1)
+  assert.equal(bond.status().activity, 'waiting')
   assert.equal(ledger.reports().length, 1)
   assert.equal(await tick(), 1)
   get('sessions').flush = async () => true
@@ -4236,6 +4309,7 @@ test('panel follow-up, snooze and dismissal are passive, scoped and reflected in
       assert.equal(last.taskAction.action, action)
       assert.equal(last.taskAction.taskId, id)
       assert.equal(last.taskAction.status, tasks[0].stage)
+      if (action === 'ignore') assert.equal(last.taskAction.wasFollowing, true)
       assert.doesNotMatch(last.text, /movie|movies\/app|om_128/i)
       assert.equal(ledger.projects(id).length, 0)
       assert.deepEqual(ledger.activeTasks(), [])
@@ -4278,4 +4352,260 @@ test('owner pause and resume RPCs share the chat Goal without extra notification
   config.workspaces = []
   await assert.rejects(call('pauseProject'), /task_unavailable/)
   assert.equal((await view()).messages.some(m => m.taskAction), false)
+})
+
+function taskEntry(t: TestContext) {
+  const f = streamingChat(t)
+  const { state, memory, bond } = f
+  installSessionStore(state, memory)
+  memory.writable = () => true
+  const sdk = join(state.directory, 'node_modules', '@deepseek-ai', 'dsh-llm')
+  mkdirSync(sdk)
+  writeFileSync(join(sdk, 'index.js'), 'exports.createUserMessage = m => ({ id: require("node:crypto").randomUUID(), ...m })')
+  const call = (op, args = {}) => bond.call({ op, ...args }, new AbortController().signal) as Promise<any>
+  return { ...f, call }
+}
+
+test('dismissing a proposal differs from stopping a tracked task', async t => {
+  const { call, view } = taskEntry(t)
+  const { id } = await call('saveTask', { requestId: 'note', text: 'Check docs', language: 'zh' })
+  await call('taskDecision', { taskId: id, decision: 'ignore' })
+  const last = (await view()).messages.at(-1)
+  assert.equal(last.taskAction.wasFollowing, false)
+  assert.equal(last.text, '已忽略。')
+})
+
+test('a saved to-do dispatches once to the selected workspace without steering an active chat', async t => {
+  const { call, root, ledger, log, agents, workspaces, config, frame, delta, view } = taskEntry(t)
+  config.workspaces = ['B']
+  Object.assign(workspaces[1], { title: 'Docs' })
+  assert.deepEqual(await call('taskWorkspaces'), { workspaces: [{ id: 'B', title: 'Docs' }] })
+  log.push({ ...start, seq: 0 }, { ...user, seq: 1 })
+  frame('start', 'one')
+  delta('Unrelated reply')
+  const save = () => call('saveTask', { requestId: 'note', text: 'Check docs\nPrivate planning notes' })
+  const { id } = await save()
+  assert.equal((await save()).id, id)
+  const { tasks: [item], messages } = await view()
+  assert.equal(item.title, 'Check docs')
+  assert.equal(item.stage, 'proposed')
+  assert.equal(messages.length, 2)
+  assert.deepEqual(messages[1].taskIds, [id])
+  assert.deepEqual(ledger.activeTasks(), [])
+  const assign = (updated = item.updated) => call('dispatchTask', { taskId: id, updated, requestId: 'assign',
+    workspace: 'B', text: 'Verify the links', goal: true, team: true, worktree: true })
+  await assert.rejects(assign(item.updated - 1), /task_unavailable/)
+  config.workspaces = []
+  await assert.rejects(assign(), /workspace_unavailable/)
+  assert.equal(ledger.stage(id), 'proposed')
+  config.workspaces = ['B']
+  const { sessionId, taskId, mode } = await assign()
+  assert.equal(taskId, id)
+  assert.equal(mode, 'single')
+  assert.equal(ledger.stage(id), 'approved')
+  assert.equal(ledger.task(id).remaining, config.taskBudget - 1)
+  assert.deepEqual(workspaces[1].sessionIds, [sessionId])
+  const sent = JSON.stringify(agents.get(sessionId)!.inbox!.nextTurn)
+  assert.match(sent, /Verify the links/)
+  assert.doesNotMatch(sent, /Private planning|Unrelated reply|Fix all projects/)
+  assert.deepEqual(ledger.origins(root.id, 0, log.length), [])
+  const after = await view()
+  assert.equal(after.draft.text, 'Unrelated reply')
+  assert.equal(after.messages.at(-1).project.taskId, id)
+  assert.equal(after.messages.at(-1).fromPanel, true)
+  assert.equal(after.tasks.length, 1)
+  config.workspaces = []
+  assert.deepEqual((await view()).tasks, [])
+})
+
+test('chat alone can save, accept and delegate, then start a separate follow-up to the closed task', async t => {
+  const { root, tools, log, ledger, call, controls } = taskEntry(t)
+  const tool = tools.flatMap(p => p.getAll(root)).find(t => t.name === 'bond_task')
+  const task = async (action, fields = {}) => JSON.parse(await tool.execute({ action, ...fields }, { agent: root }))
+  const save = () => task('save', { key: 'later', text: 'Check the release notes' })
+  assert.equal((await save()).error, 'direct_request_required')
+  log.push({ ...start, seq: 0 }, { ...user, seq: 1 })
+  const { id } = await save()
+  assert.equal((await task('list')).tasks[0].title, 'Check the release notes')
+  assert.deepEqual(ledger.activeTasks(), [])
+  Object.assign(controls, { prompt({ content }) {
+    log.push({ ...start, seq: log.length }, { type: 'user/message', seq: log.length + 1, data: { ...user.data, content } })
+    return { accepted: true }
+  } })
+  const follow = text => call('send', { text, taskId: id, requestId: text })
+  await follow('Start now')
+  assert.equal((await task('start', { key: 'duplicate' })).error, 'accept_existing_task')
+  assert.equal((await task('accept', { taskId: id })).stage, 'approved')
+  const delegate = taskId => task('delegate', { taskId, key: 'docs', workspace: 'A', brief: 'Inspect notes' })
+  const { sessionId } = await delegate(id)
+  ledger.update(ledger.find(sessionId)!, 'complete')
+  assert.equal((await task('finish', { taskId: id })).status, 'ended')
+  await follow('Check the next release')
+  const next = await task('start', { key: 'next' })
+  assert.notEqual(next.id, id)
+  assert.ok((await delegate(next.id)).sessionId)
+  assert.equal(ledger.task(id).status, 'ended')
+  assert.deepEqual(ledger.projects(id).map(row => row.sessionId), [sessionId])
+})
+
+test('workspace dispatch retries a known non-delivery and never reissues an uncertain one', async t => {
+  const { call, view, ledger, memory, root, agents, workspaces } = taskEntry(t)
+  const { id } = await call('saveTask', { requestId: 'note', text: 'Read docs' })
+  const assign = (workspace, taskId?) => call('dispatchTask', { requestId: workspace, workspace, taskId, text: 'Read docs' })
+  workspaces[0].status = async () => 'offline'
+  await assert.rejects(assign('A'), /not_sent/)
+  await assert.rejects(assign('A', id), /not_sent/)
+  assert.deepEqual((await view()).tasks.map(t => [t.id, t.stage]), [[id, 'proposed']])
+  assert.deepEqual(ledger.projects(id), [])
+  workspaces[0].status = async () => 'ok'
+  assert.equal((await assign('A', id)).taskId, id)
+  memory.ctx.get('sessions').flush = async session => session === root.session
+  await assert.rejects(assign('B'), /delivery_uncertain/)
+  const { sessionId, status } = await assign('B')
+  assert.equal(status, 'uncertain')
+  assert.deepEqual(workspaces[1].sessionIds, [sessionId])
+  assert.equal(agents.get(sessionId)!.inbox!.nextTurn.length, 1)
+  await assert.rejects(call('dispatchTask', { requestId: 'B', workspace: 'C', text: 'Read docs' }), /task_unavailable/)
+  assert.deepEqual(workspaces[2].sessionIds, [])
+})
+
+test('a failed save has no receipt until a successful retry, and erasure hides the saved task', async t => {
+  const { call, memory, view, root } = taskEntry(t)
+  const store = memory.ctx.get('sessions')
+  store.flush = async () => false
+  const save = () => call('saveTask', { requestId: 'note', text: 'Check docs' })
+  await assert.rejects(save(), /publication_failed/)
+  assert.deepEqual((await view()).messages, [])
+  store.flush = async () => true
+  await save()
+  const { messages, tasks } = await view()
+  assert.equal(messages.length, 1)
+  assert.equal(tasks.length, 1)
+  memory.ranges = () => [{ sessionId: root.id, start: Number(tasks[0].origin), end: Number(tasks[0].origin) }]
+  assert.deepEqual((await view()).tasks, [])
+  assert.deepEqual((await view()).messages, [])
+})
+
+test('chat identifies direct assignments and an unsuccessful follow-up keeps the original result and budget', async t => {
+  const { root, tools, log, ledger, call, workspaces, view } = taskEntry(t)
+  const tool = tools.flatMap(p => p.getAll(root)).find(t => t.name === 'bond_task')
+  const task = async (action, fields = {}) => JSON.parse(await tool.execute({ action, ...fields }, { agent: root }))
+  const { taskId, sessionId } = await call('dispatchTask', { workspace: 'A', requestId: 'one', text: 'Check the docs' })
+  log.push({ ...start, seq: log.length }, { ...user, seq: log.length + 1 })
+  assert.equal((await task('list')).tasks[0].title, 'Check the docs')
+  const resolve = () => call('taskDecision', { taskId, decision: 'resolve' })
+  await assert.rejects(resolve(), /still_running/)
+  ledger.update(ledger.find(sessionId)!, 'complete')
+  assert.equal((await task('follow', { taskId })).stage, 'following')
+  const before = ledger.task(taskId)
+  const retry = async () => call('dispatchTask', { workspace: 'B', taskId, updated: (await view()).tasks[0].updated,
+    requestId: 'more', text: 'Check links' })
+  workspaces[1].status = async () => 'offline'
+  await assert.rejects(retry(), /not_sent/)
+  assert.deepEqual(ledger.task(taskId), before)
+  assert.equal(ledger.stage(taskId), 'following')
+  assert.equal(ledger.projects(taskId).length, 1)
+  workspaces[1].status = async () => 'ok'
+  const next = await retry()
+  ledger.update(ledger.find(next.sessionId)!, 'complete')
+  assert.equal((await resolve()).stage, 'resolved')
+  assert.equal(ledger.task(taskId).status, 'ended')
+})
+
+function nativeProject(f: ReturnType<typeof taskEntry>, sessionId: string) {
+  const agent = f.agents.get(sessionId)!
+  const { session } = agent
+  const events = session.snapshotEvents()
+  const emit = (type: string, data: HostEvent['data']) => {
+    const event = { seq: events.length, type, data }
+    events.push(event)
+    f.listeners.get('session/event')(session, event)
+  }
+  return {
+    agent,
+    send(id: string, text: string, principal?: string) {
+      agent.status = 'running'
+      emit('turn/start', {})
+      // DSH and Memory Bond can prepend context before the owner's prompt.
+      for (const kind of ['runtime-context', 'bond-memory-context'])
+        emit('user/message', { id: kind + id, source: { kind }, content: [{ type: 'text', text: 'Private context' }] })
+      const source = { kind: 'user', rpcId: 'request-' + id, principal }
+      emit('user/message', { id, source, content: [{ type: 'text', text }] })
+    },
+    finish(text: string) {
+      emit('assistant/message', { message: { content: [{ type: 'text', text }] } })
+      agent.status = 'idle'
+      emit('turn/end', { reason: { kind: 'completed' } })
+    },
+  }
+}
+
+test('a native workspace draft leaves the to-do pending until the owner sends the edited brief', async t => {
+  const f = taskEntry(t)
+  const { call, view, ledger, bond, workspaces } = f
+  const { id } = await call('saveTask', { requestId: 'note', text: 'Inspect docs' })
+  const [todo] = (await view()).tasks
+  const { sessionId } = await call('prepareTaskDraft', { workspace: 'A', taskId: id, updated: todo.updated })
+  const project = nativeProject(f, sessionId)
+  assert.deepEqual(workspaces[0].sessionIds, [sessionId])
+  assert.deepEqual(project.agent.inbox!.nextTurn, [])
+  assert.deepEqual(await call('assignment', { sessionId }), {})
+  assert.deepEqual((await view()).tasks, [todo])
+  assert.deepEqual(ledger.activeTasks(), [])
+  assert.equal(ledger.find(sessionId), undefined)
+  project.send('edited', 'Verify setup links')
+  await bond.changed()
+  assert.equal(ledger.stage(id), 'approved')
+  const [assignment] = ledger.projects(id)
+  assert.equal(assignment.sessionId, sessionId)
+  assert.equal(assignment.messageId, 'edited')
+  assert.equal(assignment.status, 'running')
+  assert.equal(ledger.task(id).remaining, f.config.taskBudget - 1)
+  assert.deepEqual(await call('assignment', { sessionId }), { brief: 'Verify setup links' })
+  assert.equal((await view()).tasks[0].projects[0].title, 'Verify setup links')
+  assert.deepEqual(project.agent.inbox!.nextTurn, [])
+  project.finish('All links work.')
+  await bond.changed()
+  assert.equal(ledger.find(sessionId)?.status, 'complete')
+  assert.equal((await view()).messages.find(m => m.kind === 'complete')?.summary, 'All links work.')
+})
+
+test('a new native workspace draft tracks only its first message and result', async t => {
+  const f = taskEntry(t)
+  const { call, view, ledger, bond } = f
+  const { sessionId } = await call('prepareTaskDraft', { workspace: 'B' })
+  const project = nativeProject(f, sessionId)
+  assert.deepEqual((await view()).tasks, [])
+  project.send('first', 'Check memory usage')
+  project.finish('No leaks found.')
+  project.send('second', 'Private follow-up')
+  project.finish('Private answer')
+  await bond.changed()
+  const { tasks, messages } = await view()
+  assert.deepEqual(tasks.map(item => item.title), ['Check memory usage'])
+  assert.equal(ledger.find(sessionId)?.messageId, 'first')
+  assert.equal(messages.find(m => m.kind === 'complete')?.summary, 'No leaks found.')
+  assert.doesNotMatch(JSON.stringify([tasks, messages]), /Private/)
+})
+
+test('only an authorized, current native workspace draft can consume a pending to-do', async t => {
+  for (const reason of ['discard', 'revoke', 'stale', 'remote']) await t.test(reason, async t => {
+    const f = taskEntry(t)
+    const { call, ledger, view, state, config, bond } = f
+    const { id } = await call('saveTask', { requestId: 'note', text: 'Check docs' })
+    const [{ updated }] = (await view()).tasks
+    const { sessionId } = await call('prepareTaskDraft', { workspace: 'A', taskId: id, updated })
+    if (reason === 'discard') await call('discardTaskDraft', { sessionId })
+    if (reason === 'revoke') config.workspaces = []
+    if (reason === 'stale')
+      state.db.prepare('UPDATE bond_items SET updated=? WHERE taskId=?').run(updated + 1, id)
+    const project = nativeProject(f, sessionId)
+    project.send('other', 'Private question', reason === 'remote' ? 'remote' : undefined)
+    project.finish('Private answer')
+    await bond.changed()
+    assert.equal(ledger.stage(id), 'proposed')
+    assert.deepEqual(ledger.activeTasks(), [])
+    assert.equal(ledger.find(sessionId), undefined)
+    assert.doesNotMatch(JSON.stringify(await view()), /Private/)
+  })
 })

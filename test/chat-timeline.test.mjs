@@ -19,8 +19,8 @@ test('Chat groups nearby replies, separates days and ignores background events f
     { role: 'notification', at: at(17, 0, 20), skill: {} },
     { role: 'assistant', at: at(17, 0, 20) },
   ]
-  const { rows, events } = timeline(messages, now)
-  assert.deepEqual(events, [messages[6]])
+  const { rows } = timeline(messages, now)
+  assert.ok(rows.every(row => row.message.role !== 'activity'))
   assert.deepEqual(rows.map(row => row.separator).filter(Boolean),
     ['chatYesterday 23:59', 'chatToday 00:01', '00:20'])
   assert.deepEqual(rows.filter(row => row.continued).map(row => row.message), [messages[2]])
@@ -75,7 +75,7 @@ test('Snapshot and integration caveats, unrelated tasks and user turns are never
   next.project.taskId = 'other'
   const messages = [receipt('a'), next, receipt('b', { snapshot: true }), reply,
     receipt('c', { integration: { count: 2 } }), reply, receipt('d'), { ...reply, role: 'user' },
-    receipt('e'), { ...reply, at: at(18, 8, 0) }]
+    { ...receipt('panel'), fromPanel: true }, reply, receipt('e'), { ...reply, at: at(18, 8, 0) }]
   assert.deepEqual(timeline(messages, now).rows.map(r => r.message), messages)
 })
 
@@ -86,4 +86,29 @@ test('Owner task actions stay separate from assistant replies even within one mi
   assert.equal(rows.length, 3)
   assert.equal(rows[1].message, marker)
   assert.ok(rows.every(row => !row.continued))
+})
+
+test('Tracking receipts attach to their visible notice without orphaned timestamps or mutating history', () => {
+  const notice = { id: '42', role: 'notification', at: at(17, 8, 0), taskIds: ['a', 'stale'] }
+  const action = (action, status, minute) => ({ role: 'notification', at: at(17, 8, minute),
+    taskAction: { source: 'panel', taskId: 'a', action, status } })
+  const follow = action('follow', 'following', 4)
+  const stop = action('ignore', 'ignored', 27)
+  const merge = action('merge', 'merged', 31)
+  const items = new Map([['a', { task: { id: 'a', notices: [42], stage: 'ignored' } }]])
+  const { rows } = timeline([notice, follow, stop, merge], now, items)
+  assert.deepEqual(rows.map(r => r.message), [notice, merge])
+  assert.equal(rows[0].linked[0].decisionTime, '08:27')
+  assert.equal(rows[0].linked[0].decidedAt, stop.at)
+  assert.equal(rows[1].separator, '08:31')
+  assert.equal(items.get('a').decision, undefined)
+  assert.equal(notice.linked, undefined)
+  assert.deepEqual(timeline([stop], now, items).rows.map(r => r.message), [stop])
+  items.get('a').task.notices = [43]
+  const partial = timeline([notice, stop], now, items).rows
+  assert.equal(partial[0].linked, undefined)
+  assert.equal(partial[1].message, stop)
+  items.get('a').task.notices = [42]
+  items.get('a').task.stage = 'following'
+  assert.equal(timeline([notice, stop], now, items).rows[1].message, stop)
 })

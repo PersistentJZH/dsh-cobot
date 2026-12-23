@@ -105,18 +105,30 @@ export function registerContext(ctx: Host, memory: ProjectMemory, sdk: Sdk, expe
       return allowed
     }
     const before = prepare(messages, step === 1)
+    const history = memory.bond?.isBond(agent.id) ? memory.bond.followUpHistory : undefined
+    history?.before(agent.session, step === 1, messages, modelSelection)
     refresh(agent, before, false)
     if (experiments.prune === true) pruneTools(memory, agent.session)
     const decision = await next()
     if (decision.kind !== 'enter' || signal?.aborted || (step === 1 && !decision.messages.length)) return decision
     const after = prepare(decision.messages)
+    if (history?.active(agent.session) && safety.bondAccess(agent)) history.after(agent.session, decision.messages)
     await trackSkillCatalog(memory, agent, decision.messages)
     projectTools(memory, agent.session, experiments)
     const message = refresh(agent, after, true)
     return message ? { ...decision, messages: [message, ...decision.messages] } : decision
   }, { prepend: true })
 
+  // Put the authorized original back while a turn is still open. A failed
+  // turn may skip turn-stopping, so the first pre-step also repairs its view.
+  function restoreHistory(agent?: Agent) {
+    if (!agent || !memory.bond?.isBond(agent.id) || !memory.bond.followUpHistory?.active(agent.session)) return
+    safety.prepare(agent, admission.has(agent), agent.model?.current()?.provider, foreignTurn.has(agent))
+    if (safety.bondAccess(agent)) memory.bond.followUpHistory.restore(agent.session)
+  }
+  ctx.on('agent/turn-stopping', ({ agent }) => restoreHistory(agent))
   ctx.on('agent/request-error', async ({ agent }, next) => {
+    restoreHistory(agent)
     const decision = await next()
     if (agent && decision?.kind === 'retry') {
       safety.prepare(agent, admission.has(agent))
@@ -129,7 +141,13 @@ export function registerContext(ctx: Host, memory: ProjectMemory, sdk: Sdk, expe
     if (!request.sessionId && !request.messages.some(m => m.source?.kind === contextKind)) return next()
     return (async function* () {
       const confirm = safety.check(request)
-      if (request.sessionId && memory.bond?.isBond(request.sessionId)) checkReferences(request.messages)
+      if (request.sessionId && memory.bond?.isBond(request.sessionId)) {
+        if (request.purpose === 'compaction') {
+          const agent = ctx.agents.get(request.sessionId)
+          if (agent) memory.bond.followUpHistory?.checkCompaction(agent.session, request.messages)
+        }
+        checkReferences(request.messages)
+      }
       yield* next()
       // Abort the summarizer before it can persist a stale checkpoint.
       if (request.purpose === 'compaction') {

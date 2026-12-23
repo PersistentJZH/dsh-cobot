@@ -7,7 +7,7 @@ const tools = new Set([
   'web_search', 'web_fetch', 'memory_search', 'conversation_search', 'memory_read', 'memory_note',
   'memory_skill', 'bond_workspace', 'bond_connector', 'bond_task', 'bond_schedule', 'bond_notify',
 ])
-export const taskActions = ['list', 'start', 'delegate', 'integrate', 'results', 'cleanup', 'review', 'accept', 'ignore', 'resolve', 'later', 'follow', 'combine', 'history', 'restore', 'status', 'stop', 'continue', 'pause', 'resume', 'finish', 'cancel', 'plan']
+export const taskActions = ['list', 'save', 'start', 'delegate', 'integrate', 'results', 'cleanup', 'review', 'accept', 'ignore', 'resolve', 'later', 'follow', 'combine', 'history', 'restore', 'status', 'stop', 'continue', 'pause', 'resume', 'finish', 'cancel', 'plan']
 
 function taskAction(args?: string) {
   if (!args) return
@@ -27,6 +27,24 @@ type Call = {
   ms?: number
 }
 
+// The newest running call takes precedence. Completing one parallel call
+// reveals the next, even if the overall mood is still working.
+export function toolActivity(calls: Call[]) {
+  const call = calls.findLast(item => item.state === 'running')
+  switch (call?.name) {
+    case 'web_search':
+    case 'web_fetch': return 'search'
+    case 'memory_search':
+    case 'memory_read':
+    case 'conversation_search': return 'memory'
+    case 'bond_workspace': return 'file'
+    case 'bond_connector': return 'connector'
+    case 'bond_task':
+      if (['list', 'status', 'results', 'history'].includes(call.action ?? '')) return 'check'
+  }
+  return 'working'
+}
+
 // Read only the interval preceding this visible reply, even across a page
 // boundary. A steer starts a new interval, including during a silent check.
 export function replyProgress(at: (seq: number) => HostEvent | undefined, end: number, finishedAt?: number) {
@@ -38,6 +56,9 @@ export function replyProgress(at: (seq: number) => HostEvent | undefined, end: n
     const event = at(i)
     if (!event || event.type === 'turn/start' || event.type === 'turn/end') return
     const { type, data, time } = event
+    // Follow-up shortening and restoration replace older results. Their
+    // call IDs can coincide with a real pending call in this turn.
+    if (type === 'tool/result' && typeof event.surfaceOp === 'object') continue
     if (human(event) || (type === 'assistant/message' && messageText(data.message))) {
       if (!count && finishedAt !== undefined) return
       // DSH records step/start before admitting the user's input. Only

@@ -153,12 +153,81 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
 }
 @end
 
+static void drawPetSymbol(NSString *name, NSPoint center, CGFloat side, NSColor *color) {
+    NSImage *symbol = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
+    if (!symbol) return;
+    NSImageSymbolConfiguration *style = [NSImageSymbolConfiguration configurationWithPaletteColors:@[color]];
+    symbol = [symbol imageWithSymbolConfiguration:style];
+    CGFloat ratio = side / MAX(symbol.size.width, symbol.size.height);
+    CGFloat w = symbol.size.width * ratio, h = symbol.size.height * ratio;
+    [symbol drawInRect:NSMakeRect(center.x - w / 2, center.y - h / 2, w, h)];
+}
+
+static NSColor *captionColor(unsigned rgb, CGFloat alpha) {
+    return [NSColor colorWithSRGBRed:(rgb >> 16) / 255.0 green:((rgb >> 8) & 255) / 255.0
+        blue:(rgb & 255) / 255.0 alpha:alpha];
+}
+
+// Only local labels and system symbols are rendered, even if a tool name,
+// a search term or a file path were to arrive on the status pipe.
+@interface PetCaption : NSView
+@property(nonatomic, copy) NSString *title, *symbol;
+@end
+
+@implementation PetCaption
+- (NSFont *)font { return [NSFont systemFontOfSize:12 weight:NSFontWeightMedium]; }
+
+- (void)configure:(NSString *)activity chinese:(BOOL)zh {
+    NSDictionary *labels = @{
+        @"thinking": @[@"正在思考", @"Thinking", @"sparkles"],
+        @"working": @[@"正在执行任务", @"Working", @"gearshape"],
+        @"check": @[@"正在检查任务", @"Checking tasks", @"checklist"],
+        @"file": @[@"正在读取文件", @"Reading a file", @"doc.text"],
+        @"search": @[@"正在搜索网页", @"Searching the web", @"magnifyingglass"],
+        @"memory": @[@"正在查找记忆", @"Searching memory", @"book.closed"],
+        @"connector": @[@"正在查询消息", @"Checking messages", @"text.bubble"],
+        @"writing": @[@"正在回复你", @"Replying", @"square.and.pencil"],
+        @"waiting": @[@"等你确认", @"Waiting for approval", @"clock"],
+        @"success": @[@"任务已完成", @"Task complete", @"checkmark.circle"],
+    };
+    NSArray *entry = labels[activity];
+    self.title = entry[zh ? 0 : 1];
+    self.symbol = entry[2];
+    if (!_title) return;
+    CGFloat width = ceil([_title sizeWithAttributes:@{NSFontAttributeName:self.font}].width) + 41;
+    [self.window setContentSize:NSMakeSize(width, 26)];
+    self.needsDisplay = YES;
+}
+
+- (void)drawRect:(NSRect)dirty {
+    if (!_title) return;
+    BOOL dark = [[self.effectiveAppearance bestMatchFromAppearancesWithNames:
+        @[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]] isEqual:NSAppearanceNameDarkAqua];
+    BOOL waiting = [_symbol isEqual:@"clock"];
+    NSColor *ink = captionColor(dark ? (waiting ? 0xFFEAC3 : 0xF5F9FF) : (waiting ? 0x754304 : 0x182F51), 1);
+    NSColor *accent = captionColor(dark ? 0x93D3FF : 0x2460CD, 1);
+    if (waiting) accent = captionColor(dark ? 0xFFCC71 : 0xC0720D, 1);
+    if ([_symbol isEqual:@"checkmark.circle"]) accent = captionColor(dark ? 0x65EFBF : 0x078264, 1);
+    NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, .5, .5)
+        xRadius:13 yRadius:13];
+    [captionColor(dark ? (waiting ? 0x292337 : 0x0F1A39) : (waiting ? 0xFFF7E8 : 0xFDFEFF), .93) setFill];
+    [pill fill];
+    [captionColor(waiting ? 0xFFC583 : 0xFFFFFF, dark ? .38 : .78) setStroke];
+    [pill stroke];
+    drawPetSymbol(_symbol, NSMakePoint(17, 13), 14, accent);
+    NSDictionary *style = @{NSFontAttributeName:self.font, NSForegroundColorAttributeName:ink};
+    CGFloat y = round((26 - [_title sizeWithAttributes:style].height) / 2);
+    [_title drawAtPoint:NSMakePoint(29, y) withAttributes:style];
+}
+@end
+
 @implementation Pet {
-    NSPanel *_bubble;
+    NSPanel *_bubble, *_caption;
     BondChat *_chat;
     NSDictionary *_pack, *_options;
     NSTrackingArea *_tracking;
-    NSString *_mood, *_action, *_asset;
+    NSString *_mood, *_action, *_asset, *_activity;
+    BOOL _completed;
     CGImageSourceRef _source;
     size_t _index, _frameIndex;
     NSImage *_image;
@@ -172,12 +241,47 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
 
 - (NSRect)area { return screenAt(_anchor, NSWidth(self.bounds)); }
 
+- (void)positionCaption {
+    if (!_caption) return;
+    if (_hiddenForSpace || _sleeping || ![(PetCaption *)_caption.contentView title]) {
+        [_caption orderOut:nil];
+        return;
+    }
+    NSRect area = self.area, pet = self.window.frame;
+    NSSize size = _caption.frame.size;
+    NSPoint p = NSMakePoint(NSMidX(pet) - size.width / 2, NSMinY(pet) - size.height - 2);
+    if (p.y < NSMinY(area)) p.y = NSMaxY(pet) + 2;
+    [_caption setFrameOrigin:fit(p, size, area)];
+    if (!_caption.visible) [_caption orderFrontRegardless];
+}
+
+- (void)updateCaption {
+    if (!_caption && !_completed && [_mood isEqual:@"idle"]) return;
+    if (!_caption) {
+        _caption = panel([[PetCaption alloc] initWithFrame:NSMakeRect(0, 0, 112, 26)]);
+        _caption.ignoresMouseEvents = YES;
+        _caption.hasShadow = YES;
+    }
+    [(PetCaption *)_caption.contentView configure:_completed ? @"success" : (_activity ?: _mood) chinese:_zh];
+    _caption.alphaValue = self.window.alphaValue;
+    [self positionCaption];
+    if (_bubble.visible) [self updateBubble];
+}
+
+- (void)endCompletion {
+    _completed = NO;
+    [self updateCaption];
+}
+
 - (void)updateBubble {
     NSRect area = self.area;
     NSSize size = _bubble.frame.size;
     CGFloat side = NSWidth(self.bounds);
     NSPoint p = NSMakePoint(_anchor.x + (side - size.width) / 2, _anchor.y + side);
-    if (p.y + size.height > NSMaxY(area)) p.y = _anchor.y - size.height;
+    // When docked at the bottom, both panels sit above the character.
+    if (_caption.visible && NSMinY(_caption.frame) >= p.y) p.y = NSMaxY(_caption.frame) + 4;
+    if (p.y + size.height > NSMaxY(area))
+        p.y = (_caption.visible ? NSMinY(_caption.frame) - 4 : _anchor.y) - size.height;
     [_bubble setFrameOrigin:fit(p, size, area)];
 }
 
@@ -238,11 +342,8 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
 
 - (void)hover {
     if (!_hovered || _pressed || _drop || self.window.ignoresMouseEvents) return;
-    NSDictionary *labels = _zh
-        ? @{@"thinking":@"正在思考", @"speaking":@"正在回复", @"working":@"正在执行任务", @"waiting":@"需要你确认"}
-        : @{@"thinking":@"Thinking", @"speaking":@"Replying", @"working":@"Working", @"waiting":@"Waiting for you"};
     NSInteger hour = [NSCalendar.currentCalendar component:NSCalendarUnitHour fromDate:NSDate.date];
-    NSString *text = labels[_mood];
+    NSString *text = [(PetCaption *)_caption.contentView title];
     if (!text) {
         if (_sleeping) text = _zh ? @"打个盹…" : @"Napping…";
         else if (hour < 6 || hour >= 22) text = _zh ? @"夜深了" : @"Good night";
@@ -253,7 +354,8 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
     NSString *summary = _zh ? @"点击聊天" : @"Click to chat";
     if (_activeCount)
         summary = [NSString stringWithFormat:(_zh ? @"%ld 个进行中" : @"%ld active"), (long)_activeCount];
-    [self showBubble:[NSString stringWithFormat:@"%@ · %@", text, summary] hover:YES hasPreview:NO];
+    [self showBubble:_caption.visible ? summary : [NSString stringWithFormat:@"%@ · %@", text, summary]
+        hover:YES hasPreview:NO];
 }
 
 - (void)endHover {
@@ -331,13 +433,7 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
 }
 
 - (void)drawSymbol:(NSString *)name at:(NSPoint)center size:(CGFloat)side color:(NSColor *)color {
-    NSImage *symbol = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
-    if (!symbol) return;
-    NSImageSymbolConfiguration *style = [NSImageSymbolConfiguration configurationWithPaletteColors:@[color]];
-    symbol = [symbol imageWithSymbolConfiguration:style];
-    CGFloat ratio = side / MAX(symbol.size.width, symbol.size.height);
-    CGFloat w = symbol.size.width * ratio, h = symbol.size.height * ratio;
-    [symbol drawInRect:NSMakeRect(center.x - w / 2, center.y - h / 2, w, h)];
+    drawPetSymbol(name, center, side, color);
 }
 
 - (void)drawRect:(NSRect)rect {
@@ -464,6 +560,7 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
     if (!_gesture) return;
     _gesture = nil;
     [self.window setFrameOrigin:_anchor];
+    if (_caption.visible) [self positionCaption];
     self.needsDisplay = YES;
 }
 
@@ -492,6 +589,7 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
             }
         } else p.y += 17 * exp(-5*t) * fabs(sin(17*t));
         [self.window setFrameOrigin:fit(p, self.bounds.size, area)];
+        if (_caption.visible) [self positionCaption];
     } else self.needsDisplay = YES;
     [self performSelector:_cmd withObject:nil afterDelay:1.0/24];
 }
@@ -521,6 +619,7 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
         return;
     }
     _sleeping = YES;
+    [self positionCaption];
     [self refresh];
 }
 
@@ -529,6 +628,7 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
     [self cancel:@selector(sleep)];
     [self endGesture];
     _sleeping = NO;
+    [self positionCaption];
     if (_moving && !_hiddenForSpace && [_mood isEqual:@"idle"]) {
         if ([_options[@"wander"] boolValue] && ![_options[@"locked"] boolValue])
             [self performSelector:@selector(wander) withObject:nil afterDelay:75];
@@ -549,6 +649,7 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
 - (void)position:(NSPoint)point save:(BOOL)save {
     _anchor = fit(point, self.bounds.size, screenAt(point, NSWidth(self.bounds)));
     [self.window setFrameOrigin:_anchor];
+    [self positionCaption];
     if (_bubble.visible) [self updateBubble];
     if (_chat.visible) [_chat moveTo:self.window.frame];
     if (save) emit(@{@"type":@"position", @"x":@(_anchor.x), @"y":@(_anchor.y)});
@@ -628,6 +729,7 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
 - (BOOL)isAccessibilityElement { return !_hiddenForSpace && !self.window.ignoresMouseEvents; }
 - (NSString *)accessibilityRole { return NSAccessibilityButtonRole; }
 - (NSString *)accessibilityLabel { return _zh ? @"唤醒小助手" : @"Wake Bond"; }
+- (NSString *)accessibilityValue { return _caption.visible ? [(PetCaption *)_caption.contentView title] : nil; }
 - (BOOL)accessibilityPerformPress {
     if (!self.isAccessibilityElement || !self.window.visible) return NO;
     [self mini:@"chat"];
@@ -722,6 +824,7 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
     [self cancel:@selector(toggleChat)];
     [_chat close];
     [self closeBubble];
+    [_caption orderOut:nil];
     emit(@{@"type":@"hide"});
 }
 
@@ -869,6 +972,7 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
         NSString *theme = message[@"theme"];
         if ([theme isEqual:@"dark"]) NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
         else if ([theme isEqual:@"light"]) NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+        _caption.contentView.needsDisplay = YES;
     }
     if ([type isEqual:@"setup"]) {
         BOOL first = !_pack;
@@ -896,6 +1000,7 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
         } else [self position:_anchor save:NO];
         _pack = message;
         _zh = [_pack[@"lang"] isEqual:@"zh"];
+        [self updateCaption];
         [_chat configure:message];
         [self updateVisibility];
         [self motionChanged:nil];
@@ -910,6 +1015,16 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
     } else if (_pack && [type isEqual:@"status"]) {
         BOOL changed = message[@"mood"] && ![_mood isEqual:message[@"mood"]];
         if (changed) _mood = message[@"mood"];
+        NSString *activity = message[@"activity"] ?: message[@"mood"];
+        if (activity) _activity = [activity isEqual:@"speaking"] ? @"writing" : activity;
+        // Completion is independent of the animation and of the unread
+        // bubble. A new operation or a pending decision takes precedence.
+        if (message[@"action"] || (activity && ![activity isEqual:@"idle"])) {
+            [self cancel:@selector(endCompletion)];
+            _completed = [message[@"action"] isEqual:@"success"] && ![_mood isEqual:@"waiting"];
+            if (_completed) [self performSelector:@selector(endCompletion) withObject:nil afterDelay:3];
+        }
+        if (activity || message[@"action"]) [self updateCaption];
         if (message[@"activeCount"]) _activeCount = [message[@"activeCount"] integerValue];
         if (_hasPreview && [message[@"clearBubble"] boolValue]) [self closeBubble];
         if (message[@"unread"]) {

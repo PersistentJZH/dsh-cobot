@@ -33,6 +33,7 @@ type TaskOrigin = {
 type StopPoint = { session?: string; created?: number; seq: number }
 export type Dispatch = {
   sessionId: string
+  request?: string
   taskId: string
   workspace: string
   path: string
@@ -357,6 +358,20 @@ export class Ledger {
   private spend(task: Task, rounds: number) {
     check(Number.isSafeInteger(rounds) && rounds >= 1 && rounds <= task.remaining, 'task_budget_exhausted')
     this.db.prepare('UPDATE bond_tasks SET remaining=remaining-? WHERE id=?').run(rounds, task.id)
+  }
+
+  // The workspace composer already submitted this message. Record its exact
+  // identity without reserving another session or queuing a second prompt.
+  attachDraft(taskId: string, sessionId: string, workspace: string, path: string, messageId: string, language: string) {
+    this.state.write(() => {
+      const task = this.task(taskId)
+      check(task.status === 'active' && task.source === 'user' && !this.stopPoint(taskId), 'task_unavailable')
+      this.spend(task, 1)
+      this.db.prepare(`INSERT INTO bond_dispatch(sessionId,taskId,workspace,path,request,messageId,status)
+        VALUES(?,?,?,?,?,?,'running')`).run(sessionId, taskId, workspace, path, 'draft/' + sessionId, messageId)
+      this.db.prepare('INSERT INTO bond_handoffs(sessionId,owner,language) VALUES(?,-1,?)').run(sessionId, language)
+      this.state.set('bondTaskUpdated:' + taskId, Date.now())
+    })
   }
 
   reserve(taskId: string, workspace: string, path: string, request: string, rounds: number,

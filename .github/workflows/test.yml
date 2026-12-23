@@ -86,6 +86,8 @@ jobs:
         run: npm run verify:bond -- --ptc
       - name: Verify connector follow-ups and revocation with offline CLI fixtures
         run: npm run verify:bond -- --connectors
+      - name: Check routine input size, tool stability and historical evidence recovery
+        run: npm run verify:bond -- --followup
       - name: Verify parallel worktrees, integration and cleanup
         run: npm run verify:bond -- --worktrees
       - name: Check erasure and tool references across real compaction

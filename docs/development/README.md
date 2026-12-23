@@ -32,6 +32,7 @@ npm run verify:dsh -- --skills
 npm run verify:bond
 npm run verify:bond -- --ptc
 npm run verify:bond -- --connectors
+npm run verify:bond -- --followup
 npm run verify:bond -- --context
 npm run verify:bond -- --compression
 npm run verify:bond -- --worktrees
@@ -41,6 +42,7 @@ npm run verify:desktop
 ```
 
 - The headless checks cover memory injection, cross-project isolation, private turns and erasure. The installation check also installs and removes the tarball.
+- `--followup` compares estimated input for routine checks with full history, previews and an explicit lookup. It checks tool declarations, compaction during a tool loop, foreground recovery, revocation and event replay in a temporary workspace.
 - `--skills` exercises approval, native loading, project isolation, manual invocation and disabling. It also reports estimated input tokens for each scenario.
 - `--worktrees` exercises the DSH Team task board in an assigned session, prevention of conflicting branch creation, concurrent DSH writes, local edit preservation, follow-up, reports, dependencies, integration, stale inputs, confirmed merge, snapshots, cleanup and revocation in a temporary repository. The Web check covers branch selection, failed tests blocking a merge and individual review.
 - The default Bond check exercises delegation, Goals, schedules and workspace revocation. The `--ptc` check enables PTC on the host and verifies that Bond can use its native task tool without access to `run_code`.

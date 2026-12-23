@@ -1,4 +1,5 @@
 import type { Dispatch, Handoff, Worktree } from './bond-ledger.ts'
+import { human } from './conversation-search.ts'
 import { integrationReport } from './bond-worktrees.ts'
 import { type Agent, type HostEvent, messageText } from './host.ts'
 import { redact } from './redact.ts'
@@ -18,14 +19,20 @@ export type Project = {
 export type Report = {
   project: Project
   kind: 'delegated' | 'complete' | 'failed' | 'attention' | 'progress'
+  fromPanel?: boolean
   resultSeq?: number
+}
+
+export function draftMessage(row: Dispatch, event: HostEvent) {
+  return row.request === 'draft/' + row.sessionId && !!row.messageId && event.data.id === row.messageId &&
+    human(event) && typeof event.surfaceOp !== 'object'
 }
 
 function belongs(row: Dispatch, event: HostEvent) {
   const source = event.data.source as { kind?: string; goalId?: string } | undefined
   return event.type === 'user/message' && (row.goalId
     ? source?.kind === 'goal' && source.goalId === row.goalId
-    : source?.kind === 'bond' && !!row.messageId && event.data.id === row.messageId)
+    : draftMessage(row, event) || source?.kind === 'bond' && !!row.messageId && event.data.id === row.messageId)
 }
 
 // A user can continue chatting in a delegated session before Bond catches up.
@@ -127,6 +134,9 @@ export function taskReport(row: Handoff, project: Project, delegated: boolean,
       : `I’ve assigned “${title}” to a separate worktree based on committed code. Local edits stay in the original checkout.`,
       'delegated')
   }
+  if (delegated && row.owner === -1) return message(zh
+    ? `已将「${title}」交给 ${name} 执行，结果会发到这里。`
+    : `Assigned “${title}” to ${name}. Results will appear here.`, 'delegated', { fromPanel: true })
   if (delegated) return message(zh
     ? `我已安排「${title}」，有结果会在这里告诉你。`
     : `I’ve assigned “${title}”. I’ll report back here.`,

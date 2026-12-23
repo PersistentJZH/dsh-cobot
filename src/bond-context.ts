@@ -4,7 +4,7 @@ import { messageText, type HostEvent, type Message, type Session } from './host.
 import { tokens } from './material.ts'
 import type { ProjectMemory } from './service.ts'
 
-export type Experiments = { compression?: unknown; references?: boolean; prune?: boolean }
+export type Experiments = { compression?: unknown; references?: boolean; prune?: boolean; followUpContext?: boolean }
 
 // A changed message already breaks the old prefix. Move it past a substantial
 // suffix once so later edits can reuse that history. Count visible text only,
