@@ -1,5 +1,5 @@
 export function createHub(ui) {
-  const { React, h, t, date, Problem, useView, useAction, openBond, avatars } = ui
+  const { React, h, t, date, Problem, useView, useAction, openCoBot, avatars } = ui
   const { useState } = React
 
   // The journal and live job status share the same vocabulary. Do not echo
@@ -49,10 +49,11 @@ export function createHub(ui) {
     general: 'm10 2-.6 2.4-2.1.9-2.2-1.1L2.6 8l1.9 1.8v4.4L2.6 16l2.5 3.8 2.2-1.1 2.1.9L10 22h4l.6-2.4 2.1-.9 2.2 1.1 2.5-3.8-1.9-1.8V9.8L21.4 8l-2.5-3.8-2.2 1.1-2.1-.9L14 2ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
     workspaces: 'M12 3 4 6v6c0 4 3 7 8 10 5-3 8-6 8-10V6L12 3ZM9 12l2 2 4-4',
     appearance: 'M12 3a9 9 0 0 0 0 18c3 0 1-3 1-4.5S14 14 16 14h2c4 0 4-5 1-8a10 10 0 0 0-7-3ZM7 12h.2M9 8h.2M13 6.5h.2M17 9h.2',
-    models: 'M2 5h10m5 0h5M2 12h5m5 0h10M2 19h10m5 0h5M12 5a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M7 12a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M12 19a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0',
+    models: 'M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1Zm0 0v14',
+    limits: 'M2 5h10m5 0h5M2 12h5m5 0h10M2 19h10m5 0h5M12 5a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M7 12a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M12 19a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0',
     folder: 'M2.5 6a2 2 0 0 1 2-2H9l2.5 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2Z',
-    moon: 'M20.9 13.35a9 9 0 1 1-10.25-10.25 9 9 0 0 0 10.25 10.25Z',
     apps: 'M8 7V3m8 4V3M5 7h14M7 7v5a5 5 0 0 0 10 0V7m-5 10v4',
+    mobile: 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM10 18h4',
     mcp: 'M4 3h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm0 11h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1Zm3-7.5h.5M7 17.5h.5',
     feishu: 'M3 10 21 3l-7 18-4-7-7-4Zm7 4L21 3',
     github: 'M7 8v8M4.5 5.5a2.5 2.5 0 1 0 5 0 2.5 2.5 0 0 0-5 0Zm0 13a2.5 2.5 0 1 0 5 0 2.5 2.5 0 0 0-5 0Zm10 0a2.5 2.5 0 1 0 5 0 2.5 2.5 0 0 0-5 0Zm2.5-2.5V9a3 3 0 0 0-3-3h-2m2-2-2 2 2 2',
@@ -109,7 +110,7 @@ export function createHub(ui) {
     const title = row.title || path
     const name = duplicate ? title + ' · ' + path : title
     const target = { workspaceId: id, path }
-    const available = state?.path === path && typeof state.enabled === 'boolean'
+    const available = !!path && state?.path === path && typeof state?.enabled === 'boolean'
     const check = (key, label, checked, locked, onChange) =>
       h('label', { 'data-workspace': id, className: 'mb-workspace-switch', title: t(label) + ' · ' + name },
         h('input', { type: 'checkbox', role: 'switch', 'data-memory': key, 'aria-label': t(label) + ' · ' + name,
@@ -117,14 +118,14 @@ export function createHub(ui) {
     return h('div', { className: 'mb-workspace' },
       h('div', { className: 'mb-workspace-row' },
         h('button', { type: 'button', className: 'mb-workspace-name', 'aria-expanded': open,
-          'aria-label': t('scopeDetails', { name }), title: path, onClick: () => expand(!open) },
+          disabled: !path, 'aria-label': t('scopeDetails', { name }), title: path, onClick: () => expand(!open) },
           h('span', null, icon('folder', 18), h('span', null, title, duplicate && h('small', null, path))),
           icon('next', 16)),
         available ? check('project', 'prefs.useMemory', state.enabled, !settings.enabled,
           enabled => run('project', { ...target, scope: state.scope, cwd: path, enabled })) :
           h('small', { className: 'mb-workspace-unavailable' },
             loading ? '…' : t(state?.ambiguous ? 'prefs.bind' : 'prefs.unavailable')),
-        check('workspace-grant', 'prefs.bondAccess', granted, !settings.bondEnabled,
+        check('workspace-grant', 'prefs.cobotAccess', granted, !path || !settings.cobotEnabled,
           value => save({ setting: 'workspace', ...target, value }))),
       open && h('div', { className: 'mb-project-details' }, h('small', { className: 'mb-path' }, path),
         settings.enabled && h(MemoryScope, { target, locked: disabled, details: true })))
@@ -136,7 +137,7 @@ export function createHub(ui) {
   }
 
   function Workspaces({ settings, sessionId, disabled, run, save, navigate }) {
-    const { workspaces, currentWorkspace, enabled, bondEnabled } = settings
+    const { workspaces, currentWorkspace, enabled, cobotEnabled } = settings
     const { data, error } = useView('scope', { op: 'projects' }, 15000)
     const current = sessionId && settings.sessionProject
     const status = new Map(data?.map(s => [s.id, s]))
@@ -147,19 +148,19 @@ export function createHub(ui) {
     }
     const rows = [...workspaces].sort((a, b) => Number(b.id === currentWorkspace) - Number(a.id === currentWorkspace))
     return h('section', { 'data-memory': 'project-scopes' },
-      (!enabled || !bondEnabled) && h(Notice, { navigate },
-        !enabled && t('prefs.memoryOff'), ' ', !bondEnabled && t('prefs.bondOff')),
+      (!enabled || !cobotEnabled) && h(Notice, { navigate },
+        !enabled && t('prefs.memoryOff'), ' ', !cobotEnabled && t('prefs.cobotOff')),
       current && enabled && h(MemoryScope, { target: { sessionId }, locked: disabled, key: sessionId }),
       h(Problem, { error }),
       rows.length ? h('div', { className: 'mb-workspaces' },
         h('div', { className: 'mb-workspace-head' },
-          h('span', null, t('prefs.workspace')), h('span', null, t('prefs.useMemory')), h('span', null, t('prefs.bondAccess'))),
+          h('span', null, t('prefs.workspace')), h('span', null, t('prefs.useMemory')), h('span', null, t('prefs.cobotAccess'))),
         rows.map(row => h(Workspace, { key: JSON.stringify([row.id, row.path]), row, disabled, settings, save, run,
           duplicate: duplicates.has(row.title), state: status.get(row.id), loading: !data && !error }))) :
         !current && h('small', null, t('noProjects')),
       !!rows.length && h('dl', { className: 'mb-pref-guide' },
         h('dt', null, t('prefs.useMemory')), h('dd', null, t('prefs.memoryHelp')),
-        h('dt', null, t('prefs.bondAccess')), h('dd', null, t('accessHint'))),
+        h('dt', null, t('prefs.cobotAccess')), h('dd', null, t('accessHint'))),
       h(MemoryScope, { target: { scope: 'global' }, locked: disabled }))
   }
 
@@ -187,25 +188,22 @@ export function createHub(ui) {
         } }, t('save')))
   }
 
-  function Limits({ settings, save, disabled, quiet = false }) {
-    const { quietStart, quietEnd, dailyBudget, taskBudget } = settings
-    const fields = quiet ? ['quietStart', 'quietEnd'] : ['dailyBudget', 'taskBudget']
-    const [values, set] = useState(() => Object.fromEntries(fields.map(key => [key, settings[key]])))
+  function Limits({ settings, save, disabled }) {
+    const { dailyBudget, taskBudget } = settings
+    const [values, set] = useState({ dailyBudget, taskBudget })
+    const fields = Object.keys(values)
     return h('form', { onSubmit: e => {
       e.preventDefault()
-      save({ setting: 'limits', quietStart, quietEnd, dailyBudget, taskBudget, ...values })
+      save({ setting: 'limits', ...values })
     } },
-      h('div', { className: 'mb-fields' }, fields.map(key =>
-        h('label', { key }, t(key), h('input', {
-          'data-memory': key, type: quiet ? 'time' : 'number', min: quiet ? undefined : 1,
-          max: quiet ? undefined : key === 'taskBudget' ? 256 : 1000, required: true, disabled,
-          value: values[key], onChange: e => set({ ...values,
-            [key]: quiet || !e.target.value ? e.target.value : e.target.valueAsNumber }),
+      h('div', { className: 'mb-budget-fields' }, fields.map(key =>
+        h('label', { key }, h('span', null, t(key),
+          h('small', null, t(key + 'Hint', { count: values[key] || settings[key] }))), h('input', {
+          'data-memory': key, type: 'number', min: 1, max: key === 'taskBudget' ? 256 : 1000, required: true, disabled,
+          value: values[key], onChange: e => set({ ...values, [key]: e.target.value ? e.target.valueAsNumber : '' }),
         })))),
-      h('small', null, t(quiet ? 'quietHint' : 'budgetHint')),
       fields.some(key => values[key] !== settings[key]) &&
-        h('button', { type: 'submit', className: 'mb-solid', disabled,
-          'data-memory': quiet ? 'save-quiet' : 'save-budget' }, t('save')))
+        h('button', { type: 'submit', className: 'mb-solid', disabled, 'data-memory': 'save-budget' }, t('save')))
   }
 
   function ActivitySetting({ disabled }) {
@@ -218,41 +216,48 @@ export function createHub(ui) {
         onChange: enabled => run('activity', { op: 'set', enabled }) }))
   }
 
+  function AutoOrganizeSetting({ disabled }) {
+    const { data, error } = useView('cobot', { op: 'automations', action: 'list', owner: 'memory' })
+    const { busy, error: failed, run } = useAction('cobot')
+    const row = data?.rows?.find(item => item.owner === 'memory' && item.id === 'organize')
+    const locked = disabled || busy || data?.readOnly
+    return h(React.Fragment, null,
+      h(Problem, { error: failed || error }),
+      typeof row?.paused === 'boolean' && h(Toggle, {
+        name: 'auto-organize', label: t('auto.memory'), ariaLabel: t('auto.memory'), hint: t('auto.memoryHint'),
+        checked: !row.paused, disabled: locked,
+        onChange: value => !locked && run('cobot', { op: 'automations', action: value ? 'resume' : 'pause',
+          owner: row.owner, id: row.id }),
+      }))
+  }
+
   function General({ settings, save, disabled, active, showChat }) {
-    const { enabled, bondEnabled, quietStart, quietEnd } = settings
+    const { enabled, cobotEnabled } = settings
     const [confirm, ask] = useState(false)
-    const [expanded, expand] = useState(false)
-    React.useEffect(() => { if (!active || !bondEnabled) ask(false) }, [active, bondEnabled])
+    React.useEffect(() => { if (!active || !cobotEnabled) ask(false) }, [active, cobotEnabled])
     async function enable(value) {
-      if (await save({ setting: 'bondEnabled', value, language: t('language') })) {
+      if (await save({ setting: 'cobotEnabled', value, language: t('language') })) {
         ask(false)
         void avatars.syncPet()
       }
     }
-    const time = quietStart === quietEnd ? t('quietOff') : quietStart + ' – ' + quietEnd
     return h('div', { className: 'mb-general' },
       h(Section, { title: t('prefs.basics') },
         h(Toggle, { name: 'enabled', hint: t('enabledHint'), checked: enabled, disabled,
           onChange: value => save({ setting: 'enabled', value }) }),
-        h(Toggle, { name: 'bondEnabled', label: t('bondTitle'), hint: t(bondEnabled ? 'assistantSummary' : 'bondOffHint'),
-          checked: bondEnabled, disabled, onChange: value => value ? enable(true) : ask(true) }),
-        confirm && bondEnabled && h('div', { className: 'mb-confirm-off' },
-          h('p', { role: 'alert' }, t('bondEnabledHint')),
-          h('button', { type: 'button', 'data-memory': 'cancel-disable-bond', disabled, onClick: () => ask(false) }, t('cancel')),
-          h('button', { type: 'button', 'data-memory': 'confirm-disable-bond', disabled,
-            onClick: () => enable(false) }, t('disableBond'))),
-        bondEnabled && showChat && h('button', { type: 'button', onClick: openBond, 'data-memory': 'open-chat' }, t('goChat')),
+        h(Toggle, { name: 'cobotEnabled', label: t('cobotTitle'), hint: t(cobotEnabled ? 'assistantSummary' : 'cobotOffHint'),
+          checked: cobotEnabled, disabled, onChange: value => value ? enable(true) : ask(true) }),
+        confirm && cobotEnabled && h('div', { className: 'mb-confirm-off' },
+          h('p', { role: 'alert' }, t('cobotEnabledHint')),
+          h('button', { type: 'button', 'data-memory': 'cancel-disable-cobot', disabled, onClick: () => ask(false) }, t('cancel')),
+          h('button', { type: 'button', 'data-memory': 'confirm-disable-cobot', disabled,
+            onClick: () => enable(false) }, t('disableCoBot'))),
+        cobotEnabled && showChat && h('button', { type: 'button', onClick: openCoBot, 'data-memory': 'open-chat' }, t('goChat')),
         active && h(ActivitySetting, { disabled })),
       h(Section, { title: t('skills.title') },
         h(Toggle, { name: 'skillsEnabled', checked: settings.skillsEnabled, disabled: disabled || !enabled,
           hint: t(enabled ? 'skills.enabledHint' : 'skills.memoryOff'),
-          onChange: value => save({ setting: 'skillsEnabled', value }) })),
-      bondEnabled && h(Section, { title: t('prefs.notifications') },
-        h('div', { className: 'mb-quiet-hours' },
-          h('button', { type: 'button', 'data-memory': 'quiet', 'aria-expanded': expanded, onClick: () => expand(!expanded) },
-            icon('moon', 20), h('span', null, t('quiet'), h('small', null, t('quietSummary'))),
-            h('span', { className: 'mb-quiet-time' }, time), icon('next', 15)),
-          h('div', { hidden: !expanded }, h(Limits, { settings, disabled, save, quiet: true, key: quietStart + quietEnd })))))
+          onChange: value => save({ setting: 'skillsEnabled', value }) })))
   }
 
   function connectionState({ connected, available, enabled, background }) {
@@ -264,7 +269,7 @@ export function createHub(ui) {
 
   function ConnectorList({ disabled, change }) {
     const capability = key => t('connectors.' + key)
-    const { data, error } = useView('bond', { op: 'connectors', action: 'list' })
+    const { data, error } = useView('cobot', { op: 'connectors', action: 'list' })
     if (!data) return error ? h(Problem, { error }) : h('small', { role: 'status' }, t('loading'))
     return h('div', { className: 'mb-workspaces' }, data.items.map(row => {
       const { id, enabled, connected, available, source } = row
@@ -297,7 +302,7 @@ export function createHub(ui) {
       h('small', null, t('connectors.hint')),
       h(Problem, { error }),
       h(ConnectorList, { key: version, disabled: disabled || busy,
-        change: (id, value, action = 'set') => run('bond', { op: 'connectors', action, id, value }) }),
+        change: (id, value, action = 'set') => run('cobot', { op: 'connectors', action, id, value }) }),
       h('small', { className: 'mb-connector-note' }, t('connectors.note')))
   }
 
@@ -357,16 +362,18 @@ export function createHub(ui) {
 
   const tabs = {
     general: ['prefs.general', 'prefs.generalHint'],
+    models: ['modelsAndLimits', 'prefs.modelsHint'],
+    limits: ['budget', 'budgetHint'],
     workspaces: ['prefs.workspaces', 'prefs.workspacesHint'],
     apps: ['prefs.apps', 'connectors.summary'],
     mcp: ['prefs.mcp', 'mcp.summary'],
-    models: ['modelsAndLimits', 'prefs.modelsHint'],
+    ...(ui.mobile && { mobile: ['mobile.title', 'mobile.summary'] }),
     appearance: ['appearance', 'prefs.appearanceHint'],
   }
   function Preferences({ settings, sessionId, assistant, active = true, request }) {
-    const { enabled, bondEnabled, dailyBudget, taskBudget } = settings
+    const { enabled, cobotEnabled, dailyBudget, taskBudget } = settings
     const { busy, error, run } = useAction()
-    const [startedOff] = useState(!bondEnabled)
+    const [startedOff] = useState(!cobotEnabled)
     const first = Object.hasOwn(tabs, request?.tab) ? request.tab : assistant ? 'general' : 'workspaces'
     const [tab, select] = useState(first)
     // Keep form drafts mounted. Reload scope diagnostics and app permissions
@@ -399,16 +406,19 @@ export function createHub(ui) {
         visited.general && h('div', { hidden: tab !== 'general' },
           h(General, { ...controls, active: active && tab === 'general', showChat: startedOff && !assistant })),
         tab === 'workspaces' && active && h(Workspaces, { ...controls, run, sessionId, navigate }),
-        tab === 'apps' && active && (bondEnabled ? !settings.readOnly && h(Connectors, { disabled }) :
+        tab === 'apps' && active && (cobotEnabled ? !settings.readOnly && h(Connectors, { disabled }) :
           h(Notice, { navigate }, t('prefs.enableApps'))),
         tab === 'mcp' && active && h(Mcp, { ...controls, navigate }),
+        tab === 'mobile' && active && h(ui.mobile.Settings),
         visited.models && h('div', { hidden: tab !== 'models', className: 'mb-model-settings' },
-          !enabled && !bondEnabled && h(Notice, { navigate }, t('enableForModels')),
-          enabled && h(Section, { title: t('models') },
-            h(MemoryModel, { ...controls, key: route(settings.memory) + settings.allowCrossProvider })),
-          bondEnabled && h(Section, { title: t('budget') }, h(Limits, { ...controls, key: dailyBudget + '/' + taskBudget }))),
+          !enabled && h(Notice, { navigate }, t('enableForModels')),
+          active && tab === 'models' && h(AutoOrganizeSetting, { disabled: disabled || !enabled }),
+          enabled && h(MemoryModel, { ...controls, key: route(settings.memory) + settings.allowCrossProvider })),
+        visited.limits && h('div', { hidden: tab !== 'limits' },
+          cobotEnabled ? h(Limits, { ...controls, key: dailyBudget + '/' + taskBudget }) :
+            h(Notice, { navigate }, t('prefs.enableLimits'))),
         visited.appearance && h('div', { hidden: tab !== 'appearance' },
-          bondEnabled ? h(avatars.Settings, { Toggle, locked: disabled, active: active && tab === 'appearance' }) :
+          cobotEnabled ? h(avatars.Settings, { Toggle, locked: disabled, active: active && tab === 'appearance' }) :
             h(Notice, { navigate }, t('enableForAppearance')))))
   }
 

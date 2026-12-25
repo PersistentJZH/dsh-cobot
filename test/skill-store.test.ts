@@ -8,7 +8,7 @@ import { ProjectMemory } from '../src/service.ts'
 import { SkillStore } from '../src/skill-store.ts'
 import { tempDirectory } from './temp-directory.ts'
 
-const name = 'bond-learned-release-check'
+const name = 'cobot-learned-release-check'
 const skill = { name, description: 'Before a release: check the package', body: '1. Run tests.\n2. Check the tarball.' }
 const source = (sessionId: string, taskId?: string): Source => ({
   sessionId, taskId, origin: 'user', start: 2, end: 7, time: 101, provider: 'local',
@@ -36,13 +36,59 @@ async function setup(t: TestContext) {
   return { memory, skills, project, change, view, active, draft, history, denied, services }
 }
 
+test('owner-created skills are active in the chosen scope and keep their identity across edits only', async t => {
+  const { memory, skills, project, active, view, change } = await setup(t)
+  change('create', { ...skill, name: 'release-check' })
+  const { id } = view()
+  assert.ok(id)
+  assert.equal(view().mode, 'auto')
+  assert.equal(view().name, name)
+  assert.deepEqual(view().active?.sources, [])
+  assert.equal(view().draft, undefined)
+  assert.equal(skills.list(project, true)[0].active?.body, skill.body)
+  assert.ok(existsSync(active))
+  assert.throws(() => change('create', { ...skill, body: 'Replace' }), /conflict/)
+  change('create', { ...skill, mode: 'manual' }, 'global')
+  assert.equal(view('global').mode, 'manual')
+  assert.notEqual(view('global').id, id)
+  change('approve', { body: 'Update' })
+  change('mode', { mode: 'off' })
+  assert.equal(view().id, id)
+  change('restore', { index: 0 })
+  assert.equal(new SkillStore(memory).list(project)[0].id, id)
+  assert.equal(view().active?.body, skill.body)
+  change('remove')
+  change('create', skill)
+  assert.notEqual(view().id, id)
+})
+
+test('manual creation respects write access, validation and existing drafts or files', async t => {
+  const { memory, skills, project, services, change, active } = await setup(t)
+  const create = (fields = {}) => change('create', { ...skill, ...fields })
+  for (const fields of [{ name: '../test' }, { mode: 'foo' }, { body: ' ' }, { description: 'a\nb' }])
+    assert.throws(() => create(fields), /invalid_input/)
+  await memory.update({ skillsEnabled: false })
+  assert.throws(() => create(), /unavailable/)
+  await memory.update({ skillsEnabled: true })
+  services.sandboxPolicy = { resolve: () => ({ mode: 'read-only' }) }
+  assert.throws(() => create(), /read_only/)
+  delete services.sandboxPolicy
+  skills.propose(project, skill, source('writer'), false)
+  assert.throws(() => create(), /conflict/)
+  change('dismiss')
+  mkdirSync(dirname(active), { recursive: true })
+  writeFileSync(active, 'Unreviewed local file')
+  assert.throws(() => create(), /conflict/)
+  assert.equal(readFileSync(active, 'utf8'), 'Unreviewed local file')
+})
+
 test('automatic suggestions use independent tasks, a single provider and an explicit approval', async t => {
   const { memory, skills, project, active, draft, view, change, denied } = await setup(t)
   const tasks: Record<string, string> = { a: 'one', b: 'one', c: 'two', d: 'three', e: 'four' }
-  memory.bond = {
-    isBond: () => false, workspace: () => undefined, taskId: (id: string) => tasks[id], close: async () => {},
+  memory.cobot = {
+    isCoBot: () => false, workspace: () => undefined, taskId: (id: string) => tasks[id], close: async () => {},
     changed: async () => {},
-  } as unknown as ProjectMemory['bond']
+  } as unknown as ProjectMemory['cobot']
   skills.propose(project, skill, source('a', 'one'), true)
   skills.propose(project, skill, source('b', 'one'), true)
   assert.deepEqual(skills.names(project, 'other'), [])
@@ -332,7 +378,7 @@ test('a personal mask removes a matching proposal and seed without deleting othe
 test('invalid or cross-project content cannot become a skill and credentials are redacted before persistence', async t => {
   const { skills, project, draft, view, change } = await setup(t)
   const propose = (overrides: object) => skills.propose(project, { ...skill, ...overrides }, source('writer'), false)
-  for (const bad of ['bond-learned-../a', 'unprefixed', 'bond-learned--test', 'bond-learned-Foo', name.repeat(4)])
+  for (const bad of ['cobot-learned-../a', 'unprefixed', 'cobot-learned--test', 'cobot-learned-Foo', name.repeat(4)])
     assert.throws(() => propose({ name: bad }), /invalid_input/)
   assert.throws(() => propose({ description: 'Injected\nother: value' }), /invalid_input/)
   assert.throws(() => propose({ body: 'x'.repeat(8001) }), /invalid_input/)

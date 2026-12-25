@@ -78,7 +78,7 @@
   border-radius: 7px; gap: 8px; min-height: 37px; font-size: 14px; white-space: nowrap; text-align: start
 }
 .mb-folders button:focus-visible { outline-offset: -2px }
-.mb-folders :is([data-memory=expand], [data-memory=projects], [data-memory=folder])[aria-expanded=true] > svg:first-child,
+.mb-folders :is([data-memory=expand], [data-memory=projects], [data-memory=crew-folder], [data-memory=folder])[aria-expanded=true] > svg:first-child,
 .mb-learning button[aria-expanded=true] > svg, .mb-context details[open] summary > svg:last-child { transform: rotate(90deg) }
 .mb-folders button small { font-size: 12px; margin: 0; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto }
 .mb-folders > button small, .mb-file-branch small { font-family: ui-monospace, monospace }
@@ -101,7 +101,8 @@
 .mb-files .mb-tools button { width: auto; padding: 4px; font-size: 12px }
 .mb-files .mb-tools small { font-size: 11px; margin: 0 }
 .mb-folders [data-preview] svg { color: var(--mb-blue) }
-.mb-explorer :is([data-memory=summary], [data-memory=file])[aria-current] {
+.mb-folders [data-memory=crew-memory] small { flex: none; margin-left: auto }
+.mb-explorer :is([data-memory=summary], [data-memory=file], [data-memory=crew-memory])[aria-current] {
   color: var(--mb-blue); background: var(--mb-selection); font-weight: 600
 }
 .mb-explorer [aria-current] small { color: inherit }
@@ -226,7 +227,7 @@
 .mb-context p { margin-top: 12px }
 .mb-context h4 { margin: .8em 0 .4em }
 .mb-context ul { margin: 0; padding-inline-start: 20px; list-style: disc }
-.mb-bond-origin {
+.mb-cobot-origin {
   display: inline-block; flex: none; padding: 1px 7px; border-radius: 6px; font-size: 11.5px; font-weight: 500;
   color: color-mix(in srgb, var(--mb-accent) 70%, var(--mb-text));
   background: color-mix(in srgb, var(--mb-accent) 9%, transparent)

@@ -16,8 +16,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMenu, QPushButton
 
 root = Path(__file__).resolve().parents[1]
-helper = root / 'native/BondPet.py'
-spec = importlib.util.spec_from_file_location('BondPet', helper)
+helper = root / 'native/CoBotPet.py'
+spec = importlib.util.spec_from_file_location('CoBotPet', helper)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 folder = root / 'avatars/whale-girl'
@@ -51,8 +51,56 @@ assert pet.movie.frameCount() > 1 and not pet.movie.currentPixmap().isNull()
 assert app.primaryScreen().availableGeometry().contains(pet.geometry())
 pet.receive(dict(type='reset'))
 assert events[-1] == dict(type='position', x=pet.x(), y=pet.y())
+
+label = pet.label
+assert label.isHidden() and label.textFormat() == Qt.PlainText
+assert label.windowFlags() & Qt.WindowTransparentForInput and label.windowFlags() & Qt.WindowDoesNotAcceptFocus
+assert label.testAttribute(Qt.WA_TransparentForMouseEvents) and label.testAttribute(Qt.WA_ShowWithoutActivating)
+for key, expected in [('thinking', '正在思考'), ('check', '正在检查任务'), ('file', '正在读取文件'),
+                      ('search', '正在搜索网页'), ('memory', '正在查找记忆'), ('connector', '正在查询消息')]:
+    pet.receive(dict(type='status', mood='working', activity=key))
+    assert label.isVisible() and label.text() == expected and not label.grab().isNull()
+    assert label.y() > pet.geometry().bottom()
+pet.receive(dict(type='status', activity='<b>private file</b>'))
+assert label.isHidden()
+pet.receive(dict(type='status', mood='speaking'))
+assert label.text() == '正在回复你'
+for theme in ('light', 'dark'):
+    pet.receive(dict(type='theme', theme=theme))
+    image = label.grab().toImage()
+    scale = image.devicePixelRatio()
+    assert (image.pixelColor(round(12 * scale), round(14 * scale)).lightness() < 128) == (theme == 'dark')
+
+area = app.primaryScreen().availableGeometry()
+for point in (area.bottomLeft(), area.bottomRight() - pet.rect().bottomRight()):
+    pet.anchor = point
+    pet.refit()
+    assert label.isVisible() and area.contains(label.geometry()) and label.geometry().bottom() < pet.y()
+pet.hide()
+assert label.isHidden()
+pet.restore()
+assert label.isVisible()
+pet.sleep()
+assert label.isHidden()
+pet.reset(False)
+pet.receive(dict(type='status', mood='idle', action='success'))
+assert label.text() == '任务已完成' and pet.success.interval() == 3000
+pet.receive(dict(type='status', unread=False))
+assert label.isVisible() and label.text() == '任务已完成'
+pet.success.start(1)
+QTest.qWait(40)
+assert label.isHidden()
+pet.receive(dict(type='status', mood='waiting', activity='success', action='success'))
+assert label.text() == '等你确认' and not pet.success.isActive()
+pet.receive(dict(type='status', mood='idle', action='success'))
+pet.receive(dict(type='status', mood='working', activity='check'))
+assert label.text() == '正在检查任务' and not pet.success.isActive() and pet.action != 'success'
 pet.receive(dict(type='status', mood='working', action='delegated', bubble='新任务', unread=True))
 assert pet.bubble.isVisible() and pet.unread and pet.action == 'delegated'
+assert label.text() == '正在执行任务'
+pet.receive(dict(type='status', activity='file'))
+assert pet.bubble.isVisible() and pet.notice.text() == '新任务' and label.text() == '正在读取文件'
+assert label.isVisible() and not pet.bubble.frameGeometry().intersects(label.geometry())
 clear = dict(type='status', clearBubble=True)
 preview = dict(type='status', hasPreview=True, unread=True, activeCount=2, bubble='有 2 个新 PR 等你评审，建议先看 #1451。')
 for text in (preview['bubble'], '<b>会议</b> & 2<5', 'Review ArtifactsAccelerationBuilder.RetryInterruptedJobs before release.'):
@@ -64,6 +112,7 @@ for text in (preview['bubble'], '<b>会议</b> & 2<5', 'Review ArtifactsAccelera
     assert all(layout.lineAt(i).naturalTextWidth() <= pet.notice.width() for i in range(layout.lineCount()))
     pet.receive(clear)
     assert not pet.bubble.isVisible() and pet.unread and not pet.notice.text()
+    assert label.isVisible() and label.text() == '正在读取文件'
     assert pet.toolTip().startswith('2 ')
 pet.receive(preview)
 pet.receive(dict(type='status', bubble='新任务'))
@@ -72,6 +121,7 @@ assert pet.bubble.isVisible() and pet.notice.text() == '新任务'
 pet.later.click()
 assert events[-1] == dict(type='snooze') and not pet.unread and not pet.bubble.isVisible()
 pet.receive(dict(type='status', mood='idle'))
+assert label.isHidden()
 pet.sleep()
 assert pet.asset == setup['states']['sleeping'] or pet.action
 pet.wake()
@@ -91,7 +141,7 @@ assert drop.isAccepted() and events[-2:] == [dict(type='panel', visible=True), d
 chat = pet.chat
 assert [chat.tabs.tabText(i) for i in range(chat.tabs.count())] == ['对话', '任务']
 assert chat.tabs.widget(1).findChildren(QPushButton) == [chat.task_cancel]
-files = [dict(token='@repo/native/BondPet.py', workspace='repo', path='native/BondPet.py')]
+files = [dict(token='@repo/native/CoBotPet.py', workspace='repo', path='native/CoBotPet.py')]
 pet.receive(dict(type='result', op='drop', ok=True, files=files))
 assert chat.entry.toPlainText().strip() == files[0]['token'] and not chat.send.isEnabled()
 view = dict(type='view', enabled=True, running=True, draft='思考中',
@@ -130,7 +180,7 @@ bar.setValue(0)
 pet.receive(dict(rich, draft='**完成**\n' + rich['draft']))
 app.processEvents()
 assert history.textCursor().selectedText() == 'memory.search' and bar.value() == 0
-assert 'Bond\n完成\nmore' in history.toPlainText()
+assert 'CoBot\n完成\nmore' in history.toPlainText()
 pet.receive(dict(rich, draft='结果 &#x202e; 已就绪'))
 assert '\u202e' not in history.toPlainText()
 # Model replies and notifications need an explicit opt-in from the host.
@@ -158,8 +208,8 @@ with patch.object(module, 'QDesktopServices') as services:
         color = doc.find('复测结果').charFormat().foreground().color()
         assert (color.lightness() > 128) == (theme == 'dark')
         assert history.textCursor().selectedText() == '复测结果'
-    for label in ('用户', '提醒', '本地', '操作', '相对', '带凭据', '外部图片', '草稿'):
-        span = doc.find(label)
+    for link_text in ('用户', '提醒', '本地', '操作', '相对', '带凭据', '外部图片', '草稿'):
+        span = doc.find(link_text)
         assert not span.isNull() and not span.charFormat().isAnchor() and not span.charFormat().isImageFormat()
     for bad in ('file:///tmp/example', 'dsh:open', 'https://name:pass@docs.example.invalid/',
                 'https://docs.example.invalid/%5BREDACTED%5D', 'https://docs.example.invalid/%0d'):
@@ -218,7 +268,7 @@ def choose(select):
 def progress(menu):
     actions = [a for a in menu.actions() if not a.isSeparator()]
     assert [a.text() for a in actions] == [
-        '快速对话', '任务进度', '打开 Bond', '记忆库', '小助手设置', '切换角色', '外观与互动', '位置', '隐藏 30 分钟', '关闭桌宠']
+        '快速对话', '任务进度', '打开 CoBot', '记忆库', '小助手设置', '切换角色', '外观与互动', '位置', '隐藏 30 分钟', '关闭桌宠']
     menus = [menu] + [a.menu() for a in actions if a.menu()]
     assert len(menus) == 4
     assert [a.text() for a in menus[-1].actions()] == ['固定位置', '重置位置']
@@ -250,9 +300,18 @@ assert chat.tabs.currentIndex() == 0 and chat.entry.toPlainText() == '检查文�
 pet.toggle()
 pet.receive(view)
 assert events[-1] == dict(type='panel', visible=False) and not chat.entry.toPlainText() and not chat.history.toPlainText()
+pet.receive(dict(type='status', mood='working', activity='search'))
 pet.receive(dict(setup, lang='en', motion=False, options=dict(size=96, locked=True, clickThrough=True)))
 assert pet.windowFlags() & Qt.WindowTransparentForInput and not pet.movie and pet.width() == 96
 assert pet.bubble.windowFlags() & Qt.WindowTransparentForInput and pet.reply.isHidden()
+assert label.isVisible() and label.text() == 'Searching the web' and area.contains(label.geometry())
+pet.receive(preview)
+assert label.isVisible() and pet.bubble.isVisible() and not pet.bubble.frameGeometry().intersects(label.geometry())
+pet.receive(clear)
+pet.receive(dict(type='status', mood='idle', action='success'))
+assert label.isVisible() and label.text() == 'Task complete'
+pet.receive(dict(type='status', action='error'))
+assert label.isHidden()
 pet.receive(preview)
 assert pet.bubble.isVisible()
 pet.receive(clear)
@@ -265,6 +324,9 @@ pet.receive(dict(view, tasks=[]))
 assert pet.chat.task_details.toPlainText() == 'No recent tasks'
 pet.open_main('library')
 assert events[-1] == dict(type='open', target='library')
+pet.receive(dict(type='status', mood='waiting'))
+assert label.isVisible() and label.text() == 'Waiting for approval'
 pet.close()
 QTest.qWait(50)
+assert label.isHidden()
 print('Qt desktop pet smoke passed')

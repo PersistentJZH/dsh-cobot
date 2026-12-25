@@ -88,8 +88,8 @@ test('copyable MCP configuration is opt-in and bound to a live scope across rest
   await grant(true)
   const [personal, target] = (await view()).targets
   assert.ok(!personal.granted && !personal.config)
-  assert.equal(redact('bond_mcp_' + '1a'.repeat(32)), '[REDACTED]')
-  assert.doesNotMatch(JSON.stringify(await ui('settings')), /bond_mcp_/)
+  assert.equal(redact('cobot_mcp_' + '1a'.repeat(32)), '[REDACTED]')
+  assert.doesNotMatch(JSON.stringify(await ui('settings')), /cobot_mcp_/)
   const { child, request, invoke, read } = client(t, target.config)
   const init = await request('initialize', { protocolVersion: '2025-06-18', capabilities: {} })
   assert.equal(init.result.protocolVersion, '2025-06-18')

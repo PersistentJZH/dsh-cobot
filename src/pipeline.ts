@@ -1,8 +1,8 @@
-import { quietCheck } from './bond-schedule.ts'
+import { quietCheck } from './cobot-schedule.ts'
 import { human, type Segment } from './conversation-search.ts'
 import { digest } from './domain.ts'
 import { erasureInput } from './erasure-input.ts'
-import { messageText, type HostEvent } from './host.ts'
+import { workspaceRegistry, messageText, type HostEvent } from './host.ts'
 import { overlaps, type Archive, type Decision, type Entry, type Range, type Source, type View } from './files.ts'
 import { markdown, type Model, type ModelRoute } from './model.ts'
 import {
@@ -113,7 +113,7 @@ export class Pipeline {
   }
 
   schedule(scope: string, session = '', delay = session ? delays.idle : delays.batch, recover = false) {
-    if (this.m.stop.signal.aborted) return
+    if (this.m.stop.signal.aborted || this.jobs.autoOrganizePaused) return
     const job: Job = { scope, kind: session ? 'extract' : 'organize', session }
     const key = JSON.stringify(job)
     // Sessions wait for quiet. A scope batches from its first write so a
@@ -140,6 +140,19 @@ export class Pipeline {
       void task.catch(() => {}) // execute records the error and the next attempt
     }, delay)
     this.timers.set(key, timer.unref())
+  }
+
+  private clearTimers() {
+    for (const timer of this.timers.values()) clearTimeout(timer)
+    this.timers.clear()
+  }
+
+  setAutoOrganize(enabled: boolean) {
+    this.jobs.autoOrganizePaused = !enabled
+    // Pending segments and unpublished changes are durable. Resume via the
+    // normal scan, without resetting failures or the last activity time.
+    if (enabled) void this.check()
+    else this.clearTimers()
   }
 
   retry(scope?: string) {
@@ -175,6 +188,8 @@ export class Pipeline {
     return this.run('recover', async () => {
       this.m.activity.maintain()
       if (!this.m.active('global') || !this.m.writable()) return
+      if (!this.jobs.autoOrganizePaused && this.m.cobot?.organizeRooms)
+        void this.run('crew', this.m.cobot.organizeRooms).catch(error => this.m.warn(error, 'crew', 'organize'))
       this.m.skills.purge()
       await this.m.history.recover().catch((error) => this.m.warn(error, 'global', 'history'))
       if (startup) await this.retireEmptyExtractions()
@@ -183,6 +198,11 @@ export class Pipeline {
         try {
           if (this.m.files.pending(scope)) {
             await this.cleanup(scope, true).catch(() => {})
+            continue
+          }
+          if (this.jobs.autoOrganizePaused) {
+            // Preserve inherited erasures even while publication is paused.
+            if (this.m.files.inherited(scope).length) await this.organize(scope, true)
             continue
           }
           const queued = new Map<string, number>()
@@ -210,7 +230,7 @@ export class Pipeline {
 
   async close() {
     clearInterval(this.sweep)
-    for (const timer of this.timers.values()) clearTimeout(timer)
+    this.clearTimers()
     await Promise.allSettled(this.runs.values())
   }
 
@@ -296,7 +316,7 @@ export class Pipeline {
       const ranges = this.m.ranges(scope)
       const exclusions = JSON.stringify(ranges)
       const sameWorkspace = (segment: Segment, start: number, end: number) =>
-        !segment.source.bond || !!this.m.bond?.origins(id, start, end).every((root) => root === segment.workspace)
+        !segment.source.cobot || !!this.m.cobot?.origins(id, start, end).every((root) => root === segment.workspace)
       const canJoin = (prior: Segment, next: Segment) => {
         const a = prior.source,
           b = next.source
@@ -305,7 +325,7 @@ export class Pipeline {
           a.origin !== b.origin ||
           a.project !== b.project ||
           a.taskId !== b.taskId ||
-          a.bond !== b.bond ||
+          a.cobot !== b.cobot ||
           a.provider !== b.provider ||
           prior.workspace !== next.workspace ||
           JSON.stringify(prior.route) !== JSON.stringify(next.route)
@@ -327,7 +347,7 @@ export class Pipeline {
         let size = 0
         for (const segment of remaining) {
           const turn = prepare(segment)
-          if (!turn.messages.length && segment.source.bond && segment.source.origin === 'schedule') {
+          if (!turn.messages.length && segment.source.cobot && segment.source.origin === 'schedule') {
             history.done([segment])
             continue
           }
@@ -345,6 +365,7 @@ export class Pipeline {
       }
       const noteCalls = events.filter((e) => e.data.name === 'memory_note')
       for (const batch of groups()) {
+        if (automatic && this.jobs.autoOrganizePaused) return
         if (!localOnly && files.pending('global')) return
         const group = batch.map((turn) => turn.segment)
         const source = { ...group[0].source, end: group.at(-1)!.source.end, time: group.at(-1)!.source.time }
@@ -391,7 +412,7 @@ export class Pipeline {
             !notes.some(n => n.path === e.path && n.hash === e.hash))) throw Error('access_changed')
         }
         const { previews, turns, tools } = extractionInput(input, check)
-        const learn = !localOnly && scope !== 'global' && !source.bond && source.origin !== 'schedule' &&
+        const learn = !localOnly && scope !== 'global' && !source.cobot && source.origin !== 'schedule' &&
           this.m.settings().skillsEnabled && group.every(s => events[s.source.end - events[0].seq]?.data.reason?.kind === 'completed') &&
           !events.some(e => e.seq >= source.start && e.seq <= source.end && blocksSkillHint(e))
         const skillNames = learn ? this.m.skills.names(scope, source.provider ?? base.route.provider) : []
@@ -484,7 +505,7 @@ export class Pipeline {
   private canRetire(scope: string) {
     if (!this.m.active(scope) || !this.m.writable()) return false
     const remote = this.m.ctx.get('remoteAccess')
-    const registry = this.m.ctx.get('workspaceRegistry')
+    const registry = workspaceRegistry(this.m.ctx)
     if (!remote || !registry?.list) return true
     // A remote match alone cannot grant access to a disconnected project.
     return registry.list().some((w: { id: string; path: string }) =>
@@ -494,13 +515,13 @@ export class Pipeline {
   // Only migrate previously published, unmodified summaries. A title or
   // matching phrase is never enough to classify a user's conversation.
   private oldChecks(view: View) {
-    const bond = this.m.bond
-    if (!bond?.heartbeatOnly || !this.m.settings().bondEnabled) return []
+    const cobot = this.m.cobot
+    if (!cobot?.heartbeatOnly || !this.m.settings().cobotEnabled) return []
     const changed = new Set(view.changed)
     return view.entries.filter(({ kind, source, path, hash, archived }) =>
       kind === 'session' && source.origin === 'schedule' && !archived &&
       !this.checkedSchedules.has(hash) && !changed.has(path) && view.publishedSources?.[path] &&
-      bond.isBond(source.sessionId) && this.m.sourceAllowed(source))
+      cobot.isCoBot(source.sessionId) && this.m.sourceAllowed(source))
   }
 
   private async quietChecks(view: View) {
@@ -518,7 +539,7 @@ export class Pipeline {
       if (source.sessionId !== session.id || !this.m.sourceAllowed(source)) continue
       const turn = events.slice(source.start - offset, source.end - offset + 1)
       if (turn[0]?.seq === source.start && turn.at(-1)?.seq === source.end &&
-        turn.at(-1)?.time === source.time && this.m.bond?.heartbeatOnly(turn, true) && quietCheck(turn)) archive.add(path)
+        turn.at(-1)?.time === source.time && this.m.cobot?.heartbeatOnly(turn, true) && quietCheck(turn)) archive.add(path)
       else this.checkedSchedules.add(hash)
     }
     return archive
@@ -613,7 +634,8 @@ export class Pipeline {
       for (const { path } of retiring) if (summary.includes(path)) deleted.push(path)
       const changed = entries.filter((e) => reset || changedPaths.has(e.path))
       if (!changed.length && !deleted.length && !edited && !retiring.length) continue
-      if (independent && automatic && !this.jobs.ready({ scope, kind: 'organize', session: provider })) continue
+      const job: Job = { scope, kind: 'organize', session: independent ? provider : '' }
+      if (independent && automatic && !this.jobs.ready(job)) continue
       attempt.route = undefined
       try {
         const route = this.route(scope, provider)
@@ -667,9 +689,19 @@ export class Pipeline {
         const publicChanges = direct ? [] : [...updates, ...approved].sort(byTime).flatMap(changePages)
         const work = publicChanges.length || deleted.length || edited || (retiring.length && summary)
           ? batches([...publicChanges, ...deleted], item => tokens(JSON.stringify(item))) : []
+        // On the next attempt only, split each original batch at most once.
+        // Keep single records intact and never retry a failed call in place.
+        const last = this.jobs.failure(job)
+        const limited = last?.code === 'model_output_limit' && (!last.route ||
+          (last.route.provider === route.provider && last.route.model === route.model))
+        const groupsToMerge = limited ? work.flatMap(group => {
+          if (group.length < 2) return [group]
+          const middle = Math.ceil(group.length / 2)
+          return [group.slice(0, middle), group.slice(middle)]
+        }) : work
         regular.push(...approved)
         const history = new Set<string>()
-        for (const group of work) {
+        for (const group of groupsToMerge) {
           // Only a full session shown to this call can be archived. Catalog
           // entries, search excerpts, notes and other providers stay untouched.
           const reviewed = new Set<string>()
@@ -684,6 +716,7 @@ export class Pipeline {
             kind: 'organize' as const,
             tools: fileTools(regular, allowed, seen, { reviewed }),
             system: (scope === 'global' ? prompts.personal : prompts.organize) +
+              (limited ? '\nThe previous output hit its limit. Merge related facts into a concise complete summary. Avoid listing each change.' : '') +
               (retiring.length ? '\nRemove old automatic heartbeat instructions and no-change entries. Preserve manual facts, corrections and user-defined reminders.' : ''),
             input: {
               scope: scope === 'global' ? 'personal' : 'project',
@@ -788,8 +821,9 @@ export class Pipeline {
         if (route) this.m.rememberRoute(target, route)
       }
     })
+    this.m.mobile?.reconcile()
     this.m.skills.purge()
-    if (requests.length || selected || blocked.some((r) => this.m.bond?.isBond(r.sessionId))) this.m.bond?.clearPlan()
+    if (requests.length || selected || blocked.some((r) => this.m.cobot?.isCoBot(r.sessionId))) this.m.cobot?.clearPlan()
     return this.cleanTargets(scopes, requests[0] && { range: requests[0], description })
   }
 

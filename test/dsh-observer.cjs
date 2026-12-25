@@ -7,8 +7,8 @@ const { join } = require('node:path')
 exports.name = 'project-memory-verification'
 exports.inject = ['llm', 'tools', 'workingDirectory', 'systemPrompt']
 exports.apply = function verify(ctx) {
-  const spec = JSON.parse(fs.readFileSync(process.env.DSH_MEMORY_TRIAL, 'utf8'))
-  delete process.env.DSH_MEMORY_TRIAL
+  const spec = JSON.parse(fs.readFileSync(process.env.DSH_COBOT_TRIAL, 'utf8'))
+  delete process.env.DSH_COBOT_TRIAL
   const load = createRequire(join(spec.installDir, 'package.json'))
   const { LlmAdapter, isAgentLoopRequest } = load('@deepseek-ai/dsh-llm')
   const note = (data) => fs.appendFileSync(spec.trace, JSON.stringify(data) + '\n', { mode: 0o600 })
@@ -25,7 +25,7 @@ exports.apply = function verify(ctx) {
       exec.agent.session.header.origin !== 'subagent' &&
       ctx.workingDirectory.get(exec.agent.session) === spec.repo &&
       (read.includes(exec.name) || (spec.write && edit.includes(exec.name)) ||
-        (exec.name === 'skill' && exec.arguments?.name === 'bond-learned-release-check'))
+        (exec.name === 'skill' && exec.arguments?.name === 'cobot-learned-release-check'))
     )
       return
     return 'This tool is outside the memory verification fixture.'
@@ -49,7 +49,7 @@ exports.apply = function verify(ctx) {
         .filter(role)
         .flatMap((m) => m.content.map((b) => b.text))
         .join('\n')
-    const background = text((m) => m.source?.kind === 'bond-memory-context')
+    const background = text((m) => m.source?.kind === 'cobot-memory-context')
     const system = text((m) => m.role === 'system')
     const complete = system.includes(marker)
     const memoryGuide = system.includes(spec.instructions)
@@ -79,7 +79,7 @@ exports.apply = function verify(ctx) {
       let text = 'Fixture complete.'
       const kind = first?.source?.kind
       let action
-      if (kind === 'bond-clean') {
+      if (kind === 'cobot-clean') {
         let eraseTurns = []
         if (req.messages.length === 1 && req.tools?.some((tool) => tool.name === 'search_turns'))
           action = { name: 'search_turns', args: { query: '青竹计划' } }
@@ -90,8 +90,8 @@ exports.apply = function verify(ctx) {
         const data = JSON.parse(first.content[0].text)
         const edits = Object.fromEntries(data.files.filter((f) => f.body.includes('青竹计划')).map((f) => [f.path, '']))
         text = JSON.stringify({ summary: '', edits, eraseTurns, complete: true })
-      } else if (kind === 'bond-extract') text = '{"summary":"","private":[],"forget":[]}'
-      else if (kind === 'bond-organize') text = '{"summary":""}'
+      } else if (kind === 'cobot-extract') text = '{"summary":"","private":[],"forget":[]}'
+      else if (kind === 'cobot-organize') text = '{"summary":""}'
       else action = spec.calls.shift()
       if (action) {
         yield { type: 'block-start', index: 0, blockType: 'tool-call' }

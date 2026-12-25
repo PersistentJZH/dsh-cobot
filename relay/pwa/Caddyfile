@@ -1,0 +1,33 @@
+{
+	admin off
+	default_sni {$COBOT_DOMAIN}
+	# Compose publishes TCP only. Do not advertise HTTP/3 on an unreachable UDP port.
+	servers {
+		protocols h1 h2
+	}
+	log default {
+		level ERROR
+	}
+}
+
+https://{$COBOT_DOMAIN} {
+	import tls/{$COBOT_TLS_MODE:domain}.caddy
+	@mobile path / /icon.png /app.css /app.js /manifest.webmanifest
+	handle @mobile {
+		root * /srv/cobot
+		header {
+			Cache-Control "no-store"
+			Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src wss://{$COBOT_RELAY_HOST}; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+			X-Content-Type-Options nosniff
+			X-Frame-Options DENY
+			Cross-Origin-Resource-Policy same-origin
+			Referrer-Policy no-referrer
+			Permissions-Policy "camera=(self), microphone=(), geolocation=()"
+		}
+		encode gzip
+		file_server
+	}
+	handle {
+		respond 404
+	}
+}

@@ -1,16 +1,18 @@
-# 记忆与 Bond 的评测
+# 记忆与 CoBot 的评测
+
+下列命令使用当前项目名称。历史评测记录保留当时的构建、数据和结论，未据此重新评估改名后的版本。
 
 ## 离线回归
 
-运行 `npm test`，再使用本机 DSH 运行 `npm run verify:dsh`、`npm run verify:bond`、`npm run verify:bond -- --ptc` 和 `npm run verify:install`。它们使用合成对话、脚本模型和临时目录。Web 和桌面检查见[开发指引](./development/README.zh-CN.md)。
+运行 `npm test`，再使用本机 DSH 运行 `npm run verify:dsh`、`npm run verify:cobot`、`npm run verify:cobot -- --ptc` 和 `npm run verify:install`。它们使用合成对话、脚本模型和临时目录。Web 和桌面检查见[开发指引](./development/README.zh-CN.md)。
 
 | 检查 | 观察点 |
 | --- | --- |
 | 意图与脱敏 | 删除代码、禁止保存日志、密码字段名、长时间戳原样进入模型。密钥值、完整 JWT、私钥和认证头被替换 |
 | 会话连续性 | 超长消息保留首尾，搜索长日志直接定位命中处，较早的普通便签可补读。工具结果进入摘要，后续只提取新增内容。近期入口从原始会话引用切到文件路径，发布后撤下 |
-| 自动整理 | 模拟每 20 秒一轮的 40 轮短对话，静默后提取一次并直接发布单篇短摘要。下一份会话摘要到达后再调用整理模型合并。关闭 Bond 时延后受限文件，其他便签继续整理。超长摘要可以重写一次，连续失败后自动降低重试频率，单家服务商的增量整理失败不阻塞其他服务商 |
+| 自动整理 | 模拟每 20 秒一轮的 40 轮短对话，静默后提取一次并直接发布单篇短摘要。下一份会话摘要到达后再调用整理模型合并。关闭 CoBot 时延后受限文件，其他便签继续整理。超长摘要可以重写一次，连续失败后自动降低重试频率，单家服务商的增量整理失败不阻塞其他服务商 |
 | 隐私 | 遗忘后查询任务状态，再次搜索仍无原文。撤销跨服务商授权后，各服务商只用自己的剩余材料重建摘要，离线后可重试。覆盖同路径换仓、撤权后隐藏摘要、仅重建仍然可用的轮次 |
-| Bond | 多项目委托、Goal 触顶后按用户授权在原会话续行并核对剩余预算、撤权、取消、合并提醒的工作区隔离与逐条补发、运行中插话、后台静默 |
+| CoBot | 多项目委托、Goal 触顶后按用户授权在原会话续行并核对剩余预算、撤权、取消、合并提醒的工作区隔离与逐条补发、运行中插话、后台静默 |
 
 `verify:dsh` 另有一项按需查阅测试。中文对话中的演练批次没有写入便签，英文提问的首轮背景不含批次号。脚本模型用近期列表中的 `sessionRef` 查回原话，在另一个项目使用同一引用则返回空。此项验证读取路径和权限。真实模型能否主动选择工具、跨语言找到线索，仍需另行评测。
 
@@ -85,7 +87,7 @@
 
 内部周报、读书会长期更正两题在整组测试中各遇到一次 `unknown_entry`，分别等约 122 秒、117 秒后自动重试成功。修改读取工具的错误返回后，两题各补测一次，均答对，写入轮结束到发布分别约 2.8 秒、2.6 秒，未触发退避。模型路径会变化，这次补测不证明每次都能避免重试。
 
-本机另用相同短总摘要、不同普通会话来源和注册了 Bond 的宿主桩，热缓存后计时 21 次。3,000 篇来源时，一次 `context()` 的 SQLite 语句准备次数从 6,007 次降至 10 次，中位耗时从约 22 毫秒降至约 0.7 毫秒。仍逐条核对会话权限。这项测量只覆盖插件内的上下文组装。
+本机另用相同短总摘要、不同普通会话来源和注册了当时版本助手的宿主桩，热缓存后计时 21 次。3,000 篇来源时，一次 `context()` 的 SQLite 语句准备次数从 6,007 次降至 10 次，中位耗时从约 22 毫秒降至约 0.7 毫秒。仍逐条核对会话权限。这项测量只覆盖插件内的上下文组装。
 
 ## 2026-12-16 可靠性改动复测
 
@@ -150,13 +152,13 @@ python3 scripts/score-project-memory.py test/results/project-trial
 
 ## 复现 8 题对照实验
 
-[8 道中文合成题](./benchmarks/bond-memory/public-input.json)覆盖隐式偏好、条件与例外、长期更正、单次调整、无关记忆和跨主题关联。答案单独存放。历史 PrefEval 报告使用更早的版本，不能代表当前准确率。
+[8 道中文合成题](./benchmarks/cobot-memory/public-input.json)覆盖隐式偏好、条件与例外、长期更正、单次调整、无关记忆和跨主题关联。答案单独存放。历史 PrefEval 报告使用更早的版本，不能代表当前准确率。
 
 需要 Python 3、Git、已构建的插件和本地 DSH。设置 `DSH_INSTALL_DIR` 或 `DSH_APP`。运行器优先使用 `DEEPSEEK_API_KEY`，也可通过 Ruby 和已登录的 DSH 账号运行。以下第一条命令会发送合成对话并消耗模型额度，第二条命令仅在本地评分。
 
 ```sh
-python3 scripts/run-prefeval.py docs/benchmarks/bond-memory test/results/summary-run --jobs 1 --limit 8
-python3 scripts/score-prefeval.py docs/benchmarks/bond-memory test/results/summary-run test/results/summary.json --limit 8
+python3 scripts/run-prefeval.py docs/benchmarks/cobot-memory test/results/summary-run --jobs 1 --limit 8
+python3 scripts/score-prefeval.py docs/benchmarks/cobot-memory test/results/summary-run test/results/summary.json --limit 8
 ```
 
 每题分别使用开启和关闭插件的独立配置。如果题目有初始条件，先写入初始条件，另开会话更新，等待摘要发布，再新开会话提问。相同代码与题集可以沿用运行目录续跑。比较旧版时在独立的旧版检出目录使用同样的选题、宿主和模型参数，分别记录输出。

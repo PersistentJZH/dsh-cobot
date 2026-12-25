@@ -15,9 +15,9 @@ export function createUsage({ React, h, t, Problem, useView, icon }) {
   const btn = (key, props, ...children) => h('button', {
     type: 'button', 'data-memory': 'usage-' + key, ...props,
   }, ...children)
-  const colors = { memory: 'var(--use-purple)', bond: 'var(--use-green)' }
+  const colors = { memory: 'var(--use-purple)', cobot: 'var(--use-green)' }
   const purposeColors = {
-    project: colors.memory, maintenance: '#9286df', followup: '#41b3af', chat: colors.bond, compaction: '#e4a24b',
+    project: colors.memory, maintenance: '#9286df', followup: '#41b3af', chat: colors.cobot, compaction: '#e4a24b',
   }
   const assistant = ['followup', 'chat', 'compaction']
   const maintenance = ['extract', 'organize', 'clean']
@@ -44,13 +44,13 @@ export function createUsage({ React, h, t, Problem, useView, icon }) {
   function summarize(rows) {
     const project = sum(rows, ['project'])
     const upkeep = sum(rows, maintenance)
-    const bond = sum(rows, assistant)
+    const cobot = sum(rows, assistant)
     const estimated = !!project.calls
     const memory = estimated ? estimate(project) + (tokens(upkeep) ?? 0) : tokens(upkeep)
-    const partial = missing(upkeep) || missing(bond) || !estimated
-    const unreported = !estimated && !upkeep.reports && !bond.reports && (upkeep.calls || bond.calls)
-    const combined = unreported ? null : (memory ?? 0) + (tokens(bond) ?? 0)
-    return { project, upkeep, bond, memory, assistant: tokens(bond), estimated, partial, combined }
+    const partial = missing(upkeep) || missing(cobot) || !estimated
+    const unreported = !estimated && !upkeep.reports && !cobot.reports && (upkeep.calls || cobot.calls)
+    const combined = unreported ? null : (memory ?? 0) + (tokens(cobot) ?? 0)
+    return { project, upkeep, cobot, memory, assistant: tokens(cobot), estimated, partial, combined }
   }
   function scopesOf(data) {
     const names = new Map()
@@ -80,22 +80,22 @@ export function createUsage({ React, h, t, Problem, useView, icon }) {
   const cacheNote = r => cache(r) ? l('cacheNote', { ratio: cache(r), known: number(r.cacheReports) }) : l('cacheMissing')
 
   const seriesValue = (totals, key) => key === 'sum' ? totals.combined : key === 'memory' ? totals.memory : totals.assistant
-  const seriesAmount = (totals, key) => amount(seriesValue(totals, key), key !== 'bond' && totals.estimated)
+  const seriesAmount = (totals, key) => amount(seriesValue(totals, key), key !== 'cobot' && totals.estimated)
   const incomplete = (totals, key) => key === 'sum' ? totals.partial : key === 'memory'
-    ? !totals.estimated || missing(totals.upkeep) : missing(totals.bond)
+    ? !totals.estimated || missing(totals.upkeep) : missing(totals.cobot)
 
   function Overview({ days, totals, series, choose }) {
-    const { project, upkeep, bond, partial, estimated } = totals
+    const { project, upkeep, cobot, partial, estimated } = totals
     const ratio = share(project)
-    const hitRate = cache(bond)
+    const hitRate = cache(cobot)
     const memory = !estimated ? l('maintenanceOnly') : ratio ? l('share', { ratio }) : average(project)
     const info = {
       sum: l('unit'),
       memory: missing(upkeep) ? l('partial') + ' · ' + reported(upkeep) : memory,
-      bond: missing(bond) ? l('partial') + ' · ' + reported(bond)
-        : [count('calls', bond.calls), hitRate && l('cacheRate', { ratio: hitRate })].filter(Boolean).join(' · '),
+      cobot: missing(cobot) ? l('partial') + ' · ' + reported(cobot)
+        : [count('calls', cobot.calls), hitRate && l('cacheRate', { ratio: hitRate })].filter(Boolean).join(' · '),
     }
-    return h('div', { className: 'mb-use-board' }, ['sum', 'memory', 'bond'].map(key =>
+    return h('div', { className: 'mb-use-board' }, ['sum', 'memory', 'cobot'].map(key =>
       btn(key, { key, className: 'mb-use-card', 'aria-pressed': key === series, onClick: () => choose(key),
         style: { '--hue': colors[key] || colors.memory } },
         h('h3', null, key !== 'sum' && dot(colors[key]), heading(key === 'sum' && partial ? 'partialSum' : key, days)),
@@ -114,7 +114,7 @@ export function createUsage({ React, h, t, Problem, useView, icon }) {
         const r = sum(data.rows, [id])
         const rounds = (data.rounds ?? []).filter(row => row.kind === id)
         const known = id !== 'compaction' && r.calls > 0 && sum(rounds).calls === r.calls
-        return { id, group: 'bond', value: tokens(r), method: l(missing(r) ? 'partial' : 'reported'),
+        return { id, group: 'cobot', value: tokens(r), method: l(missing(r) ? 'partial' : 'reported'),
           meta: known ? count('turns', rounds.length) : count('calls', r.calls) }
       }),
     ].filter(item => series === 'sum' || item.group === series)
@@ -132,7 +132,7 @@ export function createUsage({ React, h, t, Problem, useView, icon }) {
     (data.dates.length < days ? ' · ' + count('available', data.dates.length) : '')
 
   function Trend({ daily, data, series, day, selectDay, days }) {
-    const selected = ['memory', 'bond'].filter(id => series === 'sum' || id === series)
+    const selected = ['memory', 'cobot'].filter(id => series === 'sum' || id === series)
     const labels = record => selected.map(id => {
       const note = id === 'memory' && !record.estimated ? 'maintenanceOnly' : incomplete(record, id) ? 'partial' : ''
       return [id, seriesAmount(record, id) + (note ? ' · ' + l(note) : '')]
@@ -215,7 +215,7 @@ export function createUsage({ React, h, t, Problem, useView, icon }) {
     const partial = !byDay && incomplete(totals, series)
     const chart = items.some(item => item.ratio > 0)
     const active = items.find(item => item.id === highlighted && item.ratio > 0)
-    const head = byDay ? [meter('date'), l('memory'), l('bond'), meter('combined')]
+    const head = byDay ? [meter('date'), l('memory'), l('cobot'), meter('combined')]
       : [l('purpose'), meter('method'), meter(partial && chart ? 'subtotalShare' : 'share'), 'Token']
     return h('section', { ref, className: 'mb-use-details' },
       h('div', { className: 'mb-use-bar' },
@@ -232,7 +232,7 @@ export function createUsage({ React, h, t, Problem, useView, icon }) {
             btn('date-' + record.date, { key: record.date, className: 'mb-use-row', onClick: () => selectDay(record.date) },
               h('span', null, record.date.slice(5).replace('-', '/')),
               h('span', null, seriesAmount(record, 'memory')),
-              h('span', null, seriesAmount(record, 'bond')),
+              h('span', null, seriesAmount(record, 'cobot')),
               h('span', null, seriesAmount(record, 'sum'), record.partial && h('small', null, l('partialSum')), icon('next', 15))))
             : items.map(({ id, color, label, method, ratio, meta }) =>
               btn(id, { key: id, className: 'mb-use-row', onClick: () => open(id), 'aria-haspopup': 'dialog',
@@ -352,7 +352,7 @@ export function createUsage({ React, h, t, Problem, useView, icon }) {
   }
 
   // This is a view into already submitted prompts, including replays and
-  // delegated work. It is separate from the additive memory + Bond chart.
+  // delegated work. It is separate from the additive memory + CoBot chart.
   function SkillInput({ data, open }) {
     const input = r => skillFields.reduce((n, key) => n + (r[key] ?? 0), 0)
     const rows = data.rows.filter(r => input(r) > 0)
@@ -383,15 +383,15 @@ export function createUsage({ React, h, t, Problem, useView, icon }) {
   }
 
   function Help({ totals }) {
-    const { memory, bond, estimated, partial, combined } = totals
+    const { memory, cobot, estimated, partial, combined } = totals
     return h(React.Fragment, null,
       h('div', { className: 'mb-use-summary' }, h('b', null, l('formula')),
         line(l(estimated ? 'memory' : 'maintenanceOnly'), amount(memory, estimated)),
-        line(l('bond'), number(tokens(bond))),
+        line(l('cobot'), number(tokens(cobot))),
         line(l(partial ? 'partialSum' : 'sum'), amount(combined, estimated)),
         h('p', null, l('rules2'))),
       card(l('memory'), note(l('rules1')), { expanded: true }),
-      card(l('bond'), note(l('assistantNote')), { expanded: true, glyph: 'context' }),
+      card(l('cobot'), note(l('assistantNote')), { expanded: true, glyph: 'context' }),
       card(l('skillInput'), note(l('skillNote')), { glyph: 'context' }),
       card(l('connectors'), note(l('connectedNote')), { glyph: 'connector' }))
   }
@@ -415,7 +415,7 @@ export function createUsage({ React, h, t, Problem, useView, icon }) {
         btn('close', { 'aria-label': l('close'), onClick: close }, '×')),
       h('small', null, dateRange(data) + ' · ' + l('unit'))),
     round ? h(RoundDetail, { data, kind, source, setKind: changeKind, setSource }) :
-      kind === 'tokens' ? h(AssistantDetail, { total: totals.bond }) :
+      kind === 'tokens' ? h(AssistantDetail, { total: totals.cobot }) :
       kind === 'help' ? h(Help, { totals }) :
       kind === 'skillInput' ? h(SkillInput, { data }) :
       kind === 'other' ? h(Other, { data }) : h(ScopeDetail, { data, kind, filter, setFilter }))

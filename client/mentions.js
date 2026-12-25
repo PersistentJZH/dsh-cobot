@@ -1,7 +1,8 @@
 // Selected chips own their workspace bindings. An @path typed into the
 // draft alone never grants access to a file.
 export function createMentions({ React, h, t, icon, call, useView, hasFileMention }) {
-  function match({ value, selectionStart: end, selectionEnd }, files) {
+  const starts = (member, query) => member.name.toLowerCase().startsWith(query.toLowerCase())
+  function match({ value, selectionStart: end, selectionEnd }, files, members) {
     if (end !== selectionEnd || !end) return
     // Moving into the middle of a word must not replace just its prefix.
     if (end < value.length && /[\p{L}\p{N}_./+\-]/u.test(value[end])) return
@@ -10,7 +11,8 @@ export function createMentions({ React, h, t, icon, call, useView, hasFileMentio
     const raw = value.slice(start + 1, end)
     const quoted = raw.startsWith('"')
     const query = quoted ? raw.slice(1) : raw
-    if (query.length > 256 || /["\x00-\x1f\x7f]/u.test(query) || (!quoted && /\s/u.test(query))) return
+    if (query.length > 256 || /["\x00-\x1f\x7f]/u.test(query)) return
+    if (!quoted && /\s/u.test(query) && !members?.some(m => starts(m, query))) return
     if (files.some(({ token }) => value.startsWith(token, start) && hasFileMention(value, token))) return
     return { start, end, query }
   }
@@ -49,13 +51,13 @@ export function createMentions({ React, h, t, icon, call, useView, hasFileMentio
     return { text: (body + text.slice(offset)).trim(), files: refs }
   }
 
-  async function search({ query }, signal) {
+  async function search({ query, room }, signal) {
     if (query) await new Promise(resolve => setTimeout(resolve, 120))
     signal.throwIfAborted()
-    return call('bond', { op: 'files', query }, signal)
+    return call('cobot', room ? { op: 'crew', action: 'files', room, query } : { op: 'files', query }, signal)
   }
 
-  function usePicker(field, draft, write, readOnly, grants) {
+  function usePicker(field, draft, write, readOnly, grants, crew) {
     const id = React.useId()
     const [target, setTarget] = React.useState()
     const [index, select] = React.useState(0)
@@ -64,9 +66,14 @@ export function createMentions({ React, h, t, icon, call, useView, hasFileMentio
     const open = !readOnly && !!target
     const full = draft.files.length >= 20
     const lookup = open && !full
-    const { data, error } = useView(lookup ? search : null, lookup ? { query: target.query, grants } : {})
-    const options = (data?.files || []).filter(file =>
-      !draft.files.some(selected => selected.token === file.token))
+    const { data, error } = useView(lookup ? search : null, lookup ? { query: target.query, grants, room: crew?.room } : {})
+    // One list and one keyboard cursor. Members stay selectable while the
+    // workspace search loads, even when the file limit is reached.
+    const members = crew?.members
+    const options = open && members ? members.filter(m => starts(m, target.query)) : []
+    if (lookup) for (const file of data?.files || []) {
+      if (!draft.files.some(selected => selected.token === file.token)) options.push(file)
+    }
     const active = options[index] ? index : 0
     const list = React.useRef(null)
     React.useLayoutEffect(() => {
@@ -88,13 +95,13 @@ export function createMentions({ React, h, t, icon, call, useView, hasFileMentio
       node.focus()
       if (open) return close()
       const start = node.selectionEnd
-      setTarget(match(node, draft.files) ||
+      setTarget(match(node, draft.files, members) ||
         { start, end: start, query: '', suffix: node.value.slice(start) })
       select(0)
     }
     function track(node) {
       if (composing.current || readOnly) return close()
-      let next = match(node, draft.files)
+      let next = match(node, draft.files, members)
       // The toolbar opens the same search without inserting a literal @.
       const end = node.selectionEnd
       if (!next && target?.suffix !== undefined && end === node.selectionStart &&
@@ -109,9 +116,17 @@ export function createMentions({ React, h, t, icon, call, useView, hasFileMentio
       }
     }
     function choose(item) {
-      const result = insert(draft, target, item)
-      caret.current = result.caret
-      write(result.text, result.files)
+      if (item.token) {
+        const result = insert(draft, target, item)
+        caret.current = result.caret
+        write(result.text, result.files)
+      } else {
+        const before = draft.text.slice(0, target.start)
+        const prefix = before + (before && !/\s$/u.test(before) ? ' ' : '') + '@' + item.name + ' '
+        const text = prefix + draft.text.slice(target.end)
+        caret.current = prefix.length
+        write(text, edit(draft, text, prefix.length))
+      }
       close()
     }
     function keyDown(event) {
@@ -145,24 +160,26 @@ export function createMentions({ React, h, t, icon, call, useView, hasFileMentio
       onCompositionStart() { composing.current = true; close() },
       onCompositionEnd(event) { composing.current = false; track(event.currentTarget) },
     }
-    const title = t('mentionTitle')
+    const title = t(members ? 'crew.mentionAll' : 'mentionTitle')
     const popup = open && h('div', { className: 'mb-mentions', onMouseDown: e => e.preventDefault() },
       h('div', { className: 'mb-mentions-heading' },
         h('span', null, title),
         !!options.length && h('span', { 'aria-hidden': true }, t('mentionKeys'))),
       options.length ? h('div', { id, ref: list, role: 'listbox', 'aria-label': title },
         options.map((item, i) => {
+          const props = { role: 'option', key: item.token || item.id, id: id + '-' + i,
+            'aria-selected': i === active, onMouseMove: () => select(i), onClick: () => choose(item) }
+          if (!item.token) return h('div', props, crew.face(item), h('b', { dir: 'auto' }, '@' + item.name),
+            h('small', null, item.role))
           const slash = item.path.lastIndexOf('/')
           const folder = item.title + (slash < 0 ? '' : '/' + item.path.slice(0, slash))
-          return h('div', { role: 'option', key: item.token, id: id + '-' + i,
-            title: item.title + '/' + item.path,
-            'aria-selected': i === active, onMouseMove: () => select(i), onClick: () => choose(item) },
+          return h('div', { ...props, title: item.title + '/' + item.path },
             h('span', null, icon('file', 17)),
             h('b', null, item.path.slice(slash + 1)),
             folder && h('small', null, folder), icon('enter', 16))
         })) :
         h('div', { role: 'status' }, t(full ? 'mentionLimit' : error ? 'mentionError' : !data ? 'loading'
-          : data.hasWorkspaces ? 'mentionEmpty' : 'mentionAccess')))
+          : data.hasWorkspaces ? 'mentionEmpty' : crew ? 'crew.mentionAccess' : 'mentionAccess')))
     return { popup, input, keyDown, close, toggle, open }
   }
   return { usePicker, match, insert, edit, serialize }

@@ -6,7 +6,7 @@ import { createHub } from '../client/settings.js'
 // Exercise the actual settings navigation and grants without signed-in apps.
 function panel(language, items) {
   const dict = JSON.parse(readFileSync(new URL('../locale/' + language + '.json', import.meta.url))).ui
-  const settings = { bondEnabled: true, workspaces: [], quietStart: '22:00', quietEnd: '08:00' }
+  const settings = { cobotEnabled: true, workspaces: [] }
   const state = []
   let index
   const ui = { data: { items, readOnly: false }, requests: [] }
@@ -59,17 +59,17 @@ test('Connector readiness stays separate from grants, and stale access can be re
     { id: 'github', source: 'cli', connected: false, available: false, enabled: true },
   ])
   const text = ui.render()
-  assert.deepEqual(ui.source, ['bond', { op: 'connectors', action: 'list' }])
+  assert.deepEqual(ui.source, ['cobot', { op: 'connectors', action: 'list' }])
   assert.match(text, /记忆和近期工作.*仅限读取.*模型.*会话/)
-  assert.match(text, /飞书.*消息上下文和关联文档.*尚未授权 Bond.*GitHub.*CI 日志.*未连接.*gh auth login/)
-  assert.match(text, /每小时.*免打扰.*每日唤醒/)
+  assert.match(text, /飞书.*消息上下文和关联文档.*尚未授权 CoBot.*GitHub.*CI 日志.*未连接.*gh auth login/)
+  assert.match(text, /每小时.*每日唤醒次数限制/)
   assert.doesNotMatch(text, /已授权 ·|默认关注|09:00/)
   assert.deepEqual(ui.toggles.map(t => [t.checked, t.disabled]), [[false, false], [true, false]])
   ui.toggles[0].onChange({ target: { checked: true } })
   ui.toggles[1].onChange({ target: { checked: false } })
   assert.deepEqual(ui.requests, [
-    ['bond', { op: 'connectors', action: 'set', id: 'feishu', value: true }],
-    ['bond', { op: 'connectors', action: 'set', id: 'github', value: false }],
+    ['cobot', { op: 'connectors', action: 'set', id: 'feishu', value: true }],
+    ['cobot', { op: 'connectors', action: 'set', id: 'github', value: false }],
   ])
   const [feishu, github] = ui.data.items
   feishu.enabled = true
@@ -78,7 +78,7 @@ test('Connector readiness stays separate from grants, and stale access can be re
   assert.equal(ui.toggles[1].disabled, false)
   feishu.background = false
   Object.assign(github, { connected: false, enabled: false })
-  assert.match(ui.render(), /仅对话中可用/)
+  assert.match(ui.render(), /已授权 · 未启用例行检查/)
   assert.equal(ui.toggles[1].disabled, true)
   ui.data.readOnly = true
   ui.render()
@@ -97,7 +97,7 @@ test('Allowing a connector only changes its grant and keeps its scope visible', 
   assert.match(ui.render(), scope)
   ui.controls['refresh-connectors'].onClick()
   ui.render()
-  assert.deepEqual(ui.requests, [['bond', { op: 'connectors', action: 'set', id: 'github', value: true }]])
+  assert.deepEqual(ui.requests, [['cobot', { op: 'connectors', action: 'set', id: 'github', value: true }]])
   ui.navigate('general')
   ui.render()
   assert.equal(ui.controls['refresh-connectors'], undefined)
@@ -119,5 +119,5 @@ test('Write access is separate, scoped to the selected account and revocable off
   assert.equal(ui.controls['connector-write'].disabled, false)
   ui.controls['connector-write'].onChange({ target: { checked: false } })
   assert.deepEqual(ui.requests, [true, false].map(value =>
-    ['bond', { op: 'connectors', action: 'write', id: 'feishu', value }]))
+    ['cobot', { op: 'connectors', action: 'write', id: 'feishu', value }]))
 })

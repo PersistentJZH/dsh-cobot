@@ -33,7 +33,7 @@ test('MCP projects public Markdown only, excluding source coordinates, candidate
   const tick = files.append('global', 'session', { ...source, origin: 'schedule' }, 'Heartbeat needle')
   const session = files.append('global', 'session', source, 'Earlier Needle password=private-value')
   files.append('project', 'session', writer, 'Separate project needle')
-  files.publish(files.view('global'), '<!-- bond-provider:0123456789abcdef -->\nSummary needle', {
+  files.publish(files.view('global'), '<!-- cobot-provider:0123456789abcdef -->\nSummary needle', {
     decisions: [[approved.path, 'Approved needle']],
     archive: new Map([[tick.path, 'heartbeat'], [session.path, 'history']]),
   })
@@ -49,7 +49,7 @@ test('MCP projects public Markdown only, excluding source coordinates, candidate
   const hits = query('memory_search', { query: ' NEEdle ' })
   assert.deepEqual(new Set(hits.records.map((r: any) => r.path)), new Set(['SUMMARY.md', approved.path, session.path]))
   assert.doesNotMatch(JSON.stringify(hits), /private-|quotation|Pending|provider|Heartbeat|Separate|sessionId|sourceRef/)
-  for (const value of ['private-value', 'quotation', 'bond-provider', 'private-source-id'])
+  for (const value of ['private-value', 'quotation', 'cobot-provider', 'private-source-id'])
     assert.deepEqual(query('memory_search', { query: value }), { records: [] })
   for (const path of [draft.path, tick.path, '../state.sqlite', 'notes/', 'snapshots/1.json', 'skills/x/SKILL.md',
     session.path.toUpperCase(), session.path + ' ', 'sessions/../' + session.path])

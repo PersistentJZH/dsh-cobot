@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { BondSchedules, heartbeat } from '../src/bond-schedule.ts'
-import { Ledger } from '../src/bond-ledger.ts'
+import { CoBotSchedules, heartbeat } from '../src/cobot-schedule.ts'
+import { Ledger } from '../src/cobot-ledger.ts'
 import type { Agent, Host, HostEvent } from '../src/host.ts'
 import { invoke } from '../src/memory-tools.ts'
 import type { Model } from '../src/model.ts'
@@ -135,14 +135,14 @@ test('one organizer call can archive reviewed history without losing search or a
 
 async function heartbeatArchive(t: TestContext) {
   const { m, call, agent, fixture, denied } = setup(t)
-  await m.update({ bondEnabled: true })
-  m.state.set('bondSession', agent.id)
-  m.state.set('bondSchedules', { tick: { type: 'heartbeat', workspaces: [] } })
-  const schedules = new BondSchedules(m, new Ledger(m.state), () => true, () => true, async () => {})
-  m.bond = {
-    isBond: id => id === agent.id, workspace: () => undefined, origins: () => [], close: async () => {},
+  await m.update({ cobotEnabled: true })
+  m.state.set('cobotSession', agent.id)
+  m.state.set('cobotSchedules', { tick: { type: 'heartbeat', workspaces: [] } })
+  const schedules = new CoBotSchedules(m, new Ledger(m.state), () => true, () => true, async () => {})
+  m.cobot = {
+    isCoBot: id => id === agent.id, workspace: () => undefined, origins: () => [], close: async () => {},
     heartbeatOnly: (events, archive) => schedules.heartbeatOnly(events, archive),
-  } as ProjectMemory['bond']
+  } as ProjectMemory['cobot']
   const events: HostEvent[] = []
   agent.session.snapshotEvents = () => events
   function oldCheck(prompt: string, extra: Pick<HostEvent, 'type' | 'data'>[] = [], provider?: string) {
@@ -164,8 +164,8 @@ test('archiving verified quiet checks cleans only the summary, keeps provenance 
   const { m, call, agent, fixture, denied, oldCheck } = await heartbeatArchive(t)
   const quiet = oldCheck(heartbeat.zh.prompt)
   oldCheck('Custom instructions')
-  oldCheck(heartbeat.en.prompt, [{ type: 'plugin:memory-bond/notification', data: {} }])
-  oldCheck(heartbeat.en.prompt, [{ type: 'tool/call', data: { name: 'bond_task', arguments: '{"action":"plan"}' } }])
+  oldCheck(heartbeat.en.prompt, [{ type: 'plugin:cobot/notification', data: {} }])
+  oldCheck(heartbeat.en.prompt, [{ type: 'tool/call', data: { name: 'cobot_task', arguments: '{"action":"plan"}' } }])
   oldCheck(heartbeat.en.prompt, [{ type: 'user/message', data: { source: { kind: 'user' } } }])
   const summary = 'Manually saved fact\nNo changes ' + quiet.path
   m.files.publish(m.files.view('global'), summary)
@@ -347,14 +347,14 @@ test('summary edits and restores require a current version, workspace and writab
 test('context preview shares foreground logic, evidence stays local and candidate discard is not erasure', async (t) => {
   const { m, workspace, project, call, denied, agent } = setup(t)
   const origin = { ...source, project }
-  m.files.publish(m.files.view('global'), '<!-- bond-provider:0011223344556677 -->\nDefault')
+  m.files.publish(m.files.view('global'), '<!-- cobot-provider:0011223344556677 -->\nDefault')
   const note = m.files.append('global', 'candidate', origin, 'Draft\n\n> Human quote', true)
   m.files.publish(m.files.view('global'), m.files.view('global').summary, { decisions: [[note.path, 'Old']] })
   const pending = m.files.append('global', 'candidate', origin, 'Observation\n\n> Original', false)
   m.files.append(project, 'session', origin, '# Progress')
   const data = await call('overview', personal)
   assert.equal(data.summaryReadOnly, true)
-  assert.doesNotMatch(data.summary, /bond-provider/)
+  assert.doesNotMatch(data.summary, /cobot-provider/)
   const item = { ...personal, entry: note.path }
   const detail = await call('entry', item)
   assert.equal(detail.body, 'Old')
@@ -368,7 +368,7 @@ test('context preview shares foreground logic, evidence stays local and candidat
   assert.equal(preview.workspaceId, workspace.workspaceId)
   assert.deepEqual(preview.sections[0].pendingNotes, ['Updated'])
   assert.equal(preview.sections[1].recent[0].title, '# Progress')
-  assert.doesNotMatch(JSON.stringify(preview), /quote|Observation|Original|bond-provider/)
+  assert.doesNotMatch(JSON.stringify(preview), /quote|Observation|Original|cobot-provider/)
   const candidate = { ...personal, entry: pending.path }
   denied.add(workspace.workspaceId)
   assert.equal((await call('context', session)).workspaceId, undefined)
@@ -454,47 +454,47 @@ test('an offline session erasure stays blocked for retry and the model sees the 
   assert.deepEqual(m.files.view(project).entries, [])
 })
 
-test('the page distinguishes Bond sources and suppresses them when Bond is disabled', async (t) => {
+test('the page distinguishes CoBot sources and suppresses them when CoBot is disabled', async (t) => {
   const { m, call, denied } = setup(t)
-  await m.update({ bondEnabled: true })
-  m.bond = {
+  await m.update({ cobotEnabled: true })
+  m.cobot = {
     workspace: () => undefined,
-    isBond: (id: string) => id === source.sessionId,
+    isCoBot: (id: string) => id === source.sessionId,
     origins: () => [],
     close() {},
     changed() {},
   } as never
-  const entry = m.files.append('global', 'session', source, 'Bond context')
+  const entry = m.files.append('global', 'session', source, 'CoBot context')
   const item = { ...personal, entry: entry.path }
-  assert.equal((await call('entry', item)).isBond, true)
-  const bond = { ...personal, origin: 'bond' }
+  assert.equal((await call('entry', item)).isCoBot, true)
+  const cobot = { ...personal, origin: 'cobot' }
   const chat = { ...personal, origin: 'chat' }
   const ordinary = { ...source, sessionId: 'regular' }
-  m.files.append('global', 'note', ordinary, 'Bond context')
+  m.files.append('global', 'note', ordinary, 'CoBot context')
   m.files.append('global', 'note', source, 'Context update')
   for (let i = 1; i <= 30; i++) {
     const time = source.time + i
     m.files.append('global', 'note', { ...source, time }, 'Report ' + i)
     m.files.append('global', 'note', { ...ordinary, time }, 'Report ' + i)
   }
-  const page = await call('records', bond)
+  const page = await call('records', cobot)
   assert.equal(page.total, 32)
   assert.equal(page.entries.length, 30)
-  assert.ok(page.entries.every((e: { isBond: boolean }) => e.isBond))
-  assert.equal((await call('records', { ...bond, offset: 30 })).entries.length, 2)
-  assert.equal((await call('records', { ...bond, kind: 'note', query: 'CONTEXT' })).total, 1)
+  assert.ok(page.entries.every((e: { isCoBot: boolean }) => e.isCoBot))
+  assert.equal((await call('records', { ...cobot, offset: 30 })).entries.length, 2)
+  assert.equal((await call('records', { ...cobot, kind: 'note', query: 'CONTEXT' })).total, 1)
   assert.equal((await call('records', { ...chat, kind: 'session' })).total, 0)
   assert.equal((await call('records', chat)).total, 31)
   assert.equal((await call('records', { ...personal, origin: 'all' })).total, 63)
   await assert.rejects(call('records', { ...personal, origin: 'unrecognized' }), /invalid_input/)
-  await assert.rejects(call('list', { ...bond, kind: 'session' }), /invalid_input/)
+  await assert.rejects(call('list', { ...cobot, kind: 'session' }), /invalid_input/)
   denied.add(source.sessionId)
-  assert.equal((await call('records', bond)).total, 0)
+  assert.equal((await call('records', cobot)).total, 0)
   denied.clear()
-  await m.update({ bondEnabled: false })
+  await m.update({ cobotEnabled: false })
   await assert.rejects(call('entry', item), /unavailable/)
   assert.equal((await call('overview', personal)).counts.session, 0)
-  assert.equal((await call('records', bond)).total, 0)
+  assert.equal((await call('records', cobot)).total, 0)
   assert.equal((await call('records', personal)).total, 31)
 })
 

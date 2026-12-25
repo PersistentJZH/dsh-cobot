@@ -17,7 +17,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 // All memory paths consist of a canonical profile root and validated, single
-// path components. Reject links at every directory, including memory-bond.
+// path components. Reject links at every directory, including cobot.
 export function directory(root: string, ...parts: string[]) {
   if (!lstatSync(root).isDirectory()) throw new Error('unsafe_directory')
   for (const part of parts) {
@@ -55,7 +55,7 @@ export function readText(path: string): string | undefined {
 
 export function writeText(path: string, text: string) {
   checkFile(path)
-  const tmp = join(dirname(path), '.bond-' + randomUUID() + '.tmp')
+  const tmp = join(dirname(path), '.cobot-' + randomUUID() + '.tmp')
   try {
     writeFileSync(tmp, text, { flag: 'wx', mode: 0o600, flush: true })
     renameSync(tmp, path)
@@ -71,7 +71,7 @@ export class State {
 
   constructor(profile: string) {
     if (!isAbsolute(profile)) throw new Error('profile_required')
-    this.directory = directory(realpathSync(profile), 'memory-bond')
+    this.directory = directory(realpathSync(profile), 'cobot')
     chmodSync(this.directory, 0o700)
     const file = join(this.directory, 'state.sqlite')
     for (const suffix of ['', '-journal', '-shm', '-wal']) checkFile(file + suffix)

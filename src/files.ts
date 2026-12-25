@@ -10,9 +10,9 @@ export type Range = { sessionId: string; start: number; end: number; openAt?: nu
 export type Source = Range & {
   project?: string
   time: number
-  origin: 'user' | 'bond' | 'schedule'
+  origin: 'user' | 'cobot' | 'schedule'
   taskId?: string
-  bond?: true
+  cobot?: true
   provider?: string
 }
 export type Decision = [path: string, statement: string | null]
@@ -112,9 +112,9 @@ function sourceFields(source: Source): Source {
   const { project, time, origin, taskId, provider } = source
   if (
     !Number.isFinite(time) ||
-    !['user', 'bond', 'schedule'].includes(origin) ||
+    !['user', 'cobot', 'schedule'].includes(origin) ||
     (project !== undefined && typeof project !== 'string') ||
-    (source.bond !== undefined && source.bond !== true) ||
+    (source.cobot !== undefined && source.cobot !== true) ||
     (taskId !== undefined && typeof taskId !== 'string') ||
     (provider !== undefined && typeof provider !== 'string')
   )
@@ -125,7 +125,7 @@ function sourceFields(source: Source): Source {
     origin,
     ...(project && { project }),
     ...(taskId && { taskId }),
-    ...(source.bond && { bond: true as const }),
+    ...(source.cobot && { cobot: true as const }),
     ...(provider && { provider }),
   }
 }
@@ -458,6 +458,15 @@ export class Files {
     }
   }
 
+  // Creating the first local binding for an authorized checkout does not
+  // add any sources when its library still contains only project metadata.
+  observedEmptyProject(scope: string) {
+    const dir = this.observedDir(scope)
+    return !!dir && readdirSync(dir).every(name => name === 'project.json' ||
+      ((name === 'sessions' || name === 'notes') && signature(join(dir, name), true) &&
+        !readdirSync(join(dir, name)).length))
+  }
+
   // Unlike a normal view, this projection never creates a directory,
   // recovers a publication or advances read counts. Iterate under readMemory
   // so the source permissions and the two ledgers belong to one read.
@@ -746,7 +755,7 @@ export class Files {
       if (typeof body !== 'string') throw new Error('invalid_input')
       const text = redact(body)
       if (path === summaryFile) {
-        if (text.includes('<!-- bond-provider:') || view.summary.includes('<!-- bond-provider:'))
+        if (text.includes('<!-- cobot-provider:') || view.summary.includes('<!-- cobot-provider:'))
           throw new Error('invalid_input')
         if (bounded(text, 2500) !== text) throw new Error('summary_too_long')
         if (text === view.summary) return
@@ -1186,7 +1195,7 @@ export class Files {
     // A process killed between write and rename may have left temporary copies.
     for (const folder of [snapshots, dir, join(dir, 'sessions'), join(dir, 'notes')]) {
       for (const file of readdirSync(folder)) {
-        if ((folder === snapshots && snapshotFile.test(file)) || /^\.bond-[0-9a-f-]{36}\.tmp$/.test(file))
+        if ((folder === snapshots && snapshotFile.test(file)) || /^\.cobot-[0-9a-f-]{36}\.tmp$/.test(file))
           unlinkSync(join(folder, file))
       }
     }

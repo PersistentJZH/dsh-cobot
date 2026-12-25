@@ -89,9 +89,21 @@ export class Jobs {
     return !row || (row.busy <= Date.now() && row.retry !== null && row.retry <= Date.now())
   }
 
+  get autoOrganizePaused() {
+    return this.state.get<boolean>('autoOrganizePaused', false)
+  }
+
+  set autoOrganizePaused(paused: boolean) {
+    this.state.set('autoOrganizePaused', paused)
+  }
+
   failure(job: Job) {
     const row = this.row(job)
-    return row?.failures ? info(row) : undefined
+    return row?.code ? info(row) : undefined
+  }
+
+  forget({ scope, kind, session }: Job) {
+    this.state.db.prepare('DELETE FROM memory_jobs WHERE scope=? AND kind=? AND session=?').run(scope, kind, session)
   }
 
   // Before per-attempt routes were recorded, even unanswered turns could
@@ -117,10 +129,10 @@ export class Jobs {
       .run(Date.now(), JSON.stringify(selected), selected.provider)
   }
 
-  working(scope: string) {
+  working(scope?: string) {
     const rows = this.state.db
-      .prepare('SELECT DISTINCT kind FROM memory_jobs WHERE scope=? AND busy>?')
-      .all(scope, Date.now())
+      .prepare('SELECT DISTINCT kind FROM memory_jobs WHERE (? IS NULL OR scope=?) AND busy>?')
+      .all(scope ?? null, scope ?? null, Date.now())
     return rows.map((row) => String(row.kind))
   }
 
@@ -132,9 +144,14 @@ export class Jobs {
   }
 
   reset(scope?: string) {
-    this.state.db
-      .prepare('DELETE FROM memory_jobs WHERE busy<=? AND (? IS NULL OR scope=?)')
-      .run(Date.now(), scope ?? null, scope ?? null)
+    // A manual retry clears the delay and visible error count. Retain the
+    // output-limit hint so the organizer can shrink the next batch.
+    this.state.write(() => {
+      const ready = 'busy<=? AND (? IS NULL OR scope=?)'
+      const args = [Date.now(), scope ?? null, scope ?? null]
+      this.state.db.prepare(`DELETE FROM memory_jobs WHERE ${ready} AND NOT (kind='organize' AND code='model_output_limit')`).run(...args)
+      this.state.db.prepare(`UPDATE memory_jobs SET failures=0,retry=0 WHERE ${ready}`).run(...args)
+    })
   }
 
   // One writer still owns the whole scope. A failed provider only delays its
@@ -143,10 +160,7 @@ export class Jobs {
     const job: Job = { scope, kind: 'organize', session: provider }
     const previous = this.row(job)
     if (!error) {
-      if (previous)
-        this.state.db
-          .prepare("DELETE FROM memory_jobs WHERE scope=? AND kind='organize' AND session=?")
-          .run(scope, provider)
+      if (previous) this.forget(job)
       return
     }
     const failures = (previous?.failures ?? 0) + 1
@@ -164,6 +178,8 @@ export class Jobs {
     const { scope, kind, session } = job
     const keys = [scope, kind, session]
     let claim = this.state.write(() => {
+      // A timer in another DSH process may predate the profile-wide pause.
+      if (automatic && kind !== 'clean' && this.autoOrganizePaused) return
       const row = this.row(job)
       if (row && (row.busy > Date.now() || (automatic && !this.ready(job)))) return
       const until = Date.now() + 300_000

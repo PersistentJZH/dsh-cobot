@@ -75,7 +75,7 @@ test('partial output, tool work and explicit privacy actions survive an error, a
   turn('Closed block', () => attempt({ type: 'block-end', block: { type: 'text', text: 'Draft' } }))
   turn('Ran a check', () => emit('tool/call', { name: 'check' }))
   turn('Erase', () => emit('tool/call', { name: 'memory_note', arguments: '{"action":"forget"}' }))
-  turn('Notice', () => emit('plugin:memory-bond/notification'))
+  turn('Notice', () => emit('plugin:cobot/notification'))
   turn('Interrupted', undefined, 'interrupted')
   turn('Complete', undefined, 'completed')
   assert.equal(queue.mock.callCount(), 8)

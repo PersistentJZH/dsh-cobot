@@ -1,0 +1,1138 @@
+export function createCrew({ ctx, React, h, t, date, Markdown, createReplyText, Problem, useView, useAction, call, avatars, createComposerMenus,
+  openCrew, openCoBot, openHub, createCrewForms, crewTargets, createMentions, hasFileMention, explain, comicPortraits = {} }) {
+  const { useState, useRef, useLayoutEffect } = React
+  const { reveal, ReplyText } = createReplyText({ React, h, Markdown })
+  const Body = React.memo(Markdown)
+  const label = (key, args) => t('crew.' + key, args)
+  const normalize = value => value.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase()
+  const tagKey = value => normalize(value).replace(/^[#\s]+/u, '')
+  // Keep unsent text and attachments local to this connection. A room switch, opening the
+  // task center or a temporary panel unmount must not overwrite the draft.
+  const drafts = new Map()
+  const folded = new Set()
+  const generation = ctx?.connection?.generation
+  if (generation) ctx.effect(() => generation.subscribe(() => { drafts.clear(); folded.clear() }))
+  async function request(action, params) {
+    const result = await call('cobot', { op: 'crew', action, ...params })
+    if (action === 'remove') { drafts.delete(params.room); folded.delete(params.room) }
+    return result
+  }
+  const enter = id => id === 'cobot' ? openCoBot() : openCrew('chat', id)
+  const find = (bots, id) => bots.find(b => b.id === id)
+  const AccessState = React.createContext(null)
+  const shapes = {
+    tree: 'M9 3h6v5H9Zm3 5v5M5 16v-3h14v3M2 16h6v5H2zm14 0h6v5h-6z',
+    settings: 'M10 2h4l.6 2.7 2.3 1.4 2.7-.8 2 3.4-2.1 2v2.6l2.1 2-2 3.4-2.7-.8-2.3 1.4L14 22h-4l-.6-2.7-2.3-1.4-2.7.8-2-3.4 2.1-2v-2.6l-2.1-2 2-3.4 2.7.8 2.3-1.4ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
+    controls: 'M3 7h3m4 0h11M3 17h11m4 0h3M10 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+    pause: 'M8 5v14M16 5v14', play: 'M6 4l13 8-13 8z',
+    done: 'M4 12l5 5L20 6', down: 'M6 9l6 6 6-6',
+    back: 'M15 5l-7 7 7 7', right: 'M9 6l6 6-6 6', close: 'M6 6l12 12M6 18 18 6',
+    plus: 'M5 12h14M12 5v14', up: 'M12 20V4m-7 7 7-7 7 7', stop: 'M6 6h12v12H6z',
+    running: 'M21 12a9 9 0 1 1-9-9',
+    search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6',
+    pin: 'M12 17v5M6 17h12v-1c0-2-3-3-3-5V5l2-2H7l2 2v6c0 2-3 3-3 5z',
+    at: 'M16 8v5a2.5 2.5 0 0 0 5 0v-1a9 9 0 1 0-4.5 7.8M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
+    file: 'M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4',
+    enter: 'M20 5v10H4m5-5-5 5 5 5',
+    image: 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 17l4-4 4 4 6-7 4 5M11 8a2 2 0 1 0-4 0 2 2 0 0 0 4 0Z',
+    reply: 'M9 5 3 11l6 6v-4c6 0 9 1 12 6 0-7-3-10-12-10Z',
+    tasks: 'M9 5H5a2 2 0 00-2 2v12a2 2 0 002 2h14a2 2 0 002-2V7a2 2 0 00-2-2h-4M9 3h6v5H9zM8 14l3 3 5-6',
+    clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
+    apps: 'M8 7V3m8 4V3M5 7h14M7 7v5a5 5 0 0 0 10 0V7m-5 10v4',
+    skills: 'M10 4q0 8 8 8-8 0-8 8 0-8-8-8 8 0 8-8ZM19 2v6m-3-3h6',
+    folder: 'M3 6q0-2 2-2h5l3 3h6q2 0 2 2v9q0 2-2 2H5q-2 0-2-2z',
+    memory: 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
+    pane: 'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2M15 4v16',
+    branch: 'M6 3v12m0 0a3 3 0 1 0 0 6 3 3 0 1 0 0-6Zm12-6a3 3 0 1 0 0-6 3 3 0 1 0 0 6ZM6 15c8 0 12-1 12-6',
+    edit: 'M4 20l4-1L21 6l-3-3L5 16zM15 6l3 3', forward: 'M3 19q1-13 10-11V3l8 8-8 8v-5q-7-1-10 5Z',
+    trash: 'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7',
+    bot: 'M12 3v4M5 7h14q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V9q0-2 2-2M8 12v3M16 12v3',
+    group: 'M9 12a4 4 0 100-8 4 4 0 000 8M2 21v-2q0-4 7-4t7 4v2M16 4q6 3 0 7M18 15q4 0 4 5',
+  }
+  function icon(name, size = 17) {
+    const svg = { width: size, height: size, viewBox: '0 0 24 24', 'aria-hidden': true }
+    if (name === 'feishu') return h('svg', svg,
+      h('path', { fill: '#16c69e', d: 'M3 4c3.2 8 9 10 16 7-7 7-17 2-16-7Z' }),
+      h('path', { fill: '#3077f0', d: 'M1 8c4.4 7.4 11.8 9.1 18 3.4l-6 7Q11 21 8 20L1 17Z' }),
+      h('path', { fill: '#12b7ea', d: 'M9 12 17 3q1-1.4 3 .2l3 3-2 .3Q18 7 17 9l-3 4Z' }))
+    if (name === 'github') return h('svg', { ...svg, fill: 'currentColor' }, h('path', { d: 'M12 .5a11.8 11.8 0 0 0-3.74 23c.6.1.81-.26.81-.57v-2.2c-3.3.74-4-1.39-4-1.39-.54-1.36-1.31-1.72-1.31-1.72-1.08-.74.08-.72.08-.72 1.19.08 1.82 1.22 1.82 1.22 1.06 1.8 2.78 1.28 3.46.98.11-.76.42-1.29.76-1.59-2.64-.3-5.41-1.31-5.41-5.86 0-1.29.46-2.35 1.22-3.18-.12-.3-.53-1.51.12-3.15 0 0 1-.32 3.26 1.21a11.5 11.5 0 0 1 5.94 0c2.26-1.53 3.26-1.21 3.26-1.21.65 1.64.24 2.85.12 3.15.76.83 1.22 1.89 1.22 3.18 0 4.56-2.78 5.56-5.42 5.86.42.36.8 1.1.8 2.21v3.21c0 .31.22.67.82.56A11.8 11.8 0 0 0 12 .5Z' }))
+    return h('svg', { ...svg, fill: 'none', stroke: 'currentColor',
+      strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round' },
+      h('path', { d: shapes[name] }))
+  }
+  function tool(action, glyph, title, onClick, props) {
+    return h('button', { type: 'button', 'data-memory': 'crew-' + action, className: 'mb-crew-tool',
+      title, 'aria-label': title, onClick, ...props }, icon(glyph))
+  }
+
+  // Static, local portraits. Only the primary assistant uses the selected CoBot artwork.
+  function portrait(id) {
+    const path = (fill, d) => h('path', { d, fill })
+    const dot = (cx, cy, rx, ry, fill) => h('ellipse', { cx, cy, rx, ry, fill })
+    const white = '#fffdf5', ink = '#303045'
+    const eyes = (gap, top, wide = 2) => [-1, 1].map(sign => {
+      const x = 24 + sign * gap
+      return h('g', { key: sign }, dot(x, top, wide, wide + .6, ink), dot(x - .5, top - .9, wide * .31, wide * .31, white))
+    })
+    const mouth = (y, pink = '#ffaf9a') => h('g', { transform: 'translate(0 ' + y + ')' },
+      dot(12, 0, 2.55, 1.4, pink), dot(36, 0, 2.55, 1.4, pink),
+      path(ink, 'M21.4 0Q21.4-1 24-1T26.6 0Q26.6 1.1 24 2.5Q21.4 1.1 21.4 0'),
+      h('path', { d: 'M20 3.5q2 2.7 4 0q2 2.7 4 0M24 2v1.5', fill: 'none', stroke: ink, strokeWidth: 1.75, strokeLinecap: 'round' }))
+    switch (id) {
+      case 2: return h('g', null,
+        path('#50cbb5', 'M6 21Q5 5 9 6Q12 6 18 12Q24 11 30 12Q36 6 39 6Q43 5 42 21C51 36 39 42 24 42C9 42-3 36 6 21'),
+        path('#ffd2b9', 'M9 17L10 10L15 14ZM39 17L38 10L33 14Z'),
+        path('#2ca693', 'M17 12L21 12Q21 24 17 12M22 12H26Q24 28 22 12M27 12H31Q27 24 27 12'),
+        path(white, 'M10 39Q14 36 17 31C20 25 28 25 31 31Q34 36 38 39Q25 45 10 39'),
+        h('path', { d: 'M7 28L2 27M7 31L2 32M41 28L46 27M41 31L46 32', stroke: '#2ca693', strokeWidth: 1.65 }),
+        eyes(8, 25.5), mouth(29.3))
+      case 3: return h('g', null,
+        path('#9e80e5', 'M5 19Q5 13 4 8Q5 4 15 10Q24 6 33 10Q43 4 44 8Q43 13 43 19C49 35 38 43 24 43C10 43-1 35 5 19'),
+        path('#7455bd', 'M4 25Q8 25 12 31L16 42Q3 39 4 25M44 25Q40 25 36 31L32 42Q45 39 44 25'),
+        path(white, 'M24 19C19 10 7 13 7 23C7 29 12 32 15 33L14 41Q24 45 34 41L33 33C36 32 41 29 41 23C41 13 29 10 24 19'),
+        dot(16, 24, 5.3, 5.7, '#7455bd'), dot(32, 24, 5.3, 5.7, '#7455bd'), eyes(8, 24, 3.5),
+        path('#ffb234', 'M20.6 28Q24 24.8 27.4 28L24 33Z'),
+        h('path', { d: 'M18 35l2 1.8 2-1.8M26 35l2 1.8 2-1.8M22 39l2 1.6 2-1.6', fill: 'none', stroke: '#9e80e5', strokeWidth: 1.55 }))
+      case 4: return h('g', null,
+        path('#ffce64', 'M12 12C14 10 19 8 24 8C29 8 34 10 36 12Q41 18 42 28C45 38 35 42 24 42C13 42 3 38 6 28Q7 18 12 12'),
+        path('#c58743', 'M14 10C8 7 0 18 1.5 26Q3 32 8 29Q12 26 14 10M34 10C40 7 48 18 46.5 26Q45 32 40 29Q36 26 34 10'),
+        path(white, 'M13 39C10 31 18 27 24 27C30 27 38 31 35 39Q24 45 13 39'),
+        eyes(8, 25), path('#ff9886', 'M21 34Q24 33 27 34Q27 44 21 34'), mouth(29.5), dot(24, 29.5, 3.4, 2.45, ink))
+      case 5: return h('g', null,
+        path('#ff86ad', 'M10 21C5 6 10 2 13.5 2Q20 2 21 17Q24 16 27 17Q30 1 37 3C43 5 41 14 38 21Q44 25 43 33C42 41 33 44 24 44C15 44 6 41 5 33Q4 25 10 21'),
+        path('#ffd9df', 'M13 19Q8 5 14 6Q17 7 17.4 18ZM31 18Q33 6 37 7Q40 8 35 20Z'),
+        path(white, 'M13 42C14 37 18 35 20 32Q24 28 28 32C30 35 34 37 35 42Q24 46 13 42'),
+        eyes(7.5, 28.7), mouth(31.4, '#e95489'))
+      default: return h('g', null,
+        path('#ff924b', 'M6 22Q3 10 6 5Q8 3 19 12Q24 11 29 12Q40 3 42 5Q45 10 42 22L45 29Q46 31 43 32Q40 39 26 43Q24 44 22 43Q8 39 5 32Q2 31 3 29Z'),
+        path('#e86b37', 'M9 18Q7 13 8 9Q12 10 15 14ZM39 18Q41 13 40 9Q36 10 33 14Z'),
+        path(white, 'M3 31C6 26 14 26 19 30Q24 35 29 30C34 26 42 26 45 31Q43 34 38 37Q31 42 24 43Q17 42 10 37Q5 34 3 31'),
+        path(white, 'M11.5 20Q13 16.5 16.5 18Q17 20.5 11.5 20M36.5 20Q35 16.5 31.5 18Q31 20.5 36.5 20'),
+        eyes(8.6, 24.7), mouth(29.8))
+    }
+  }
+
+  function Face({ bot, group, bots, size = 32 }) {
+    if (bot?.id === 'cobot') return h(avatars.Still, { size })
+    const props = { 'aria-hidden': true, style: { width: size, height: size } }
+    if (group) return h('span', { ...props, className: 'mb-crew-cluster' },
+      group.members.slice(0, 4).map(id => h(Face, { key: id, size: Math.floor(size * .45), bot: find(bots, id) })))
+    const face = { ...props, className: 'mb-crew-face', 'data-avatar': bot?.avatar }
+    const src = comicPortraits[bot?.avatar]
+    if (src) return h('img', { ...face, src, alt: '', draggable: false })
+    return h('svg', { ...face, viewBox: '0 0 48 48' }, portrait(bot?.avatar))
+  }
+
+  const { Dialog, Access, Editor, BotNote } = createCrewForms({ RoomMemory, React, h, t, label, Face, Problem, useView, useAction, request, enter,
+    openHub, openCoBot, openCrew, crewTargets, tool, icon,
+    portraitIds: [1, 2, 3, 4, 5, ...Object.keys(comicPortraits).map(Number)] })
+  function CreateMenu({ choose }) {
+    const id = React.useId()
+    const trigger = useRef(null)
+    const menu = useRef(null)
+    const title = label('newbot') + ' / ' + label('newgroup')
+    function move(event) {
+      const node = menu.current
+      const open = node.matches(':popover-open')
+      const key = event.key
+      if (!['ArrowUp', 'ArrowDown'].includes(key) && !(open && ['Home', 'End'].includes(key))) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!open) trigger.current.click()
+      const last = open ? event.target === node.firstElementChild : key === 'ArrowUp'
+      const target = key === 'End' || (key !== 'Home' && last) ? node.lastElementChild : node.firstElementChild
+      target.focus()
+    }
+    return h(React.Fragment, null,
+      h('button', { type: 'button', ref: trigger, 'data-memory': 'crew-start', title, 'aria-label': title,
+        'aria-haspopup': 'menu', popoverTarget: id, onKeyDown: move }, icon('plus', 18)),
+      h('div', { id, ref: menu, role: 'menu', popover: 'auto', className: 'mb-crew-create-menu',
+        'aria-label': label('start'), onKeyDown: move,
+        onToggle: e => {
+          const node = e.currentTarget
+          if (node.matches(':popover-open') && !node.contains(document.activeElement)) node.firstElementChild.focus()
+        },
+        onBlur: e => {
+          if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && e.relatedTarget !== trigger.current)
+            e.currentTarget.hidePopover()
+        } },
+        ['newbot', 'newgroup'].map(key => h('button', { key, type: 'button', role: 'menuitem', tabIndex: -1,
+          'data-memory': 'crew-' + key, 'aria-haspopup': 'dialog', onClick: () => {
+            menu.current.hidePopover()
+            trigger.current.focus({ preventScroll: true })
+            choose(key)
+          } }, icon(key === 'newbot' ? 'bot' : 'group', 17), label(key)))))
+  }
+  // Only the sidebar lacks the full member list and workspace choices.
+  function CreateDialog({ kind, close, created }) {
+    const { data, error } = useView('cobot', { op: 'crew', action: 'list' }, 5000)
+    return h(Dialog, { modal: { kind }, data, error, close, created })
+  }
+  function Top({ title, back = () => openCrew('list'), children }) {
+    return h('header', { className: 'mb-crew-head' }, tool('back', 'back', t('back'), back),
+      h('h2', { dir: 'auto' }, title), children)
+  }
+  function Directory({ data, focusSearch }) {
+    const [creating, create] = useState()
+    const [query, search] = useState('')
+    const { bots, groups, readOnly } = data
+    const recent = new Map(data.recent?.map(m => [m.room, m]))
+    const keyword = normalize(query)
+    const tag = tagKey(query)
+    function section(group, rooms, title, page) {
+      const list = rooms.filter(row => !keyword || row.tags?.some(value => tagKey(value).includes(tag)) ||
+        (!keyword.startsWith('#') && normalize(row.name + ' ' + (row.role || row.goal || '')).includes(keyword)))
+      if (!list.length && keyword) return null
+      return h('section', null,
+        h('div', { className: 'mb-crew-line' }, h('h3', null, label(title)),
+          !readOnly && tool(page, 'plus', label(page), () => create(page), { 'aria-haspopup': 'dialog' })),
+        list.map(room => {
+          const latest = recent.get(room.id)
+          const tags = room.tags?.map(value => '#' + value).join('  ')
+          return h('button', { key: room.id, type: 'button', 'data-memory': 'crew-room', 'data-room': room.id,
+            className: 'mb-crew-item', onClick: () => enter(room.id) },
+            h(Face, { group: group && room, bot: group ? null : room, bots, size: 40 }),
+            h('span', { className: 'mb-crew-grow' },
+              h('span', { className: 'mb-crew-room-name' }, h('span', { dir: 'auto' }, room.name),
+                tags && h('small', { title: tags, dir: 'auto' }, tags)),
+              h('small', { dir: 'auto', 'data-attention': !!latest?.attentionCount || undefined },
+                latest?.attentionCount ? t('center.attentionCount', { count: latest.attentionCount }) :
+                latest?.text || (latest?.imageCount ? '[' + label('image') + ']' : group ? room.goal || label('count', { count: room.members.length })
+                : room.id === 'cobot' ? label('primary') : room.role || room.instructions))),
+            !!latest?.at && h('time', { title: date(latest.at) }, shortDate(latest.at)), icon('right', 15))
+        }),
+        !list.length && h('small', null, label('emptyGroup')))
+    }
+    const rooms = [section(false, bots, 'bots', 'newbot'), section(true, groups, 'groups', 'newgroup')]
+    return h(React.Fragment, null,
+      h(Top, { title: label('list'), back: () => openCoBot() },
+        tool('library', 'memory', label('library'), () => openHub('manage'))),
+      h('div', { className: 'mb-crew-body' },
+        h('input', { type: 'search', autoFocus: focusSearch, 'aria-label': label('search'), placeholder: label('search'),
+          value: query, onChange: e => search(e.target.value) }),
+        rooms[0], rooms[1], !rooms.some(Boolean) && h('small', null, label('empty')),
+        readOnly && h('small', null, t('error.read_only'))),
+      creating && h(Dialog, { modal: { kind: creating }, data, close: () => create() }))
+  }
+  function shortDate(at) {
+    const date = new Date(at)
+    return date.toDateString() === new Date().toDateString()
+      ? date.toLocaleTimeString(t('language'), { hour: '2-digit', minute: '2-digit' })
+      : date.toLocaleDateString(t('language'), { month: 'short', day: 'numeric' })
+  }
+
+  function ProfileText({ text, kind }) {
+    const ref = useRef(null)
+    const [expanded, expand] = useState(false)
+    const [clipped, clip] = useState(false)
+    useLayoutEffect(() => {
+      const node = ref.current
+      if (!node || expanded) return
+      function measure() { clip(node.scrollHeight > node.clientHeight + 1) }
+      measure()
+      const observer = new ResizeObserver(measure)
+      observer.observe(node)
+      return () => observer.disconnect()
+    }, [text, expanded])
+    if (!text) return null
+    return h(React.Fragment, null,
+      h('p', { className: 'mb-profile-text', ref, dir: 'auto', 'data-collapsed': !expanded || undefined }, text),
+      (clipped || expanded) && h('button', { type: 'button', className: 'mb-profile-more',
+        'data-memory': 'crew-more-' + kind, 'aria-expanded': expanded, onClick: () => expand(!expanded) },
+        label(expanded ? 'showLess' : 'showMore'), icon('right', 13)))
+  }
+
+  function ProfileList({ items, kind, render }) {
+    const [expanded, expand] = useState(false)
+    return h(React.Fragment, null,
+      h('ul', null, (expanded ? items : items.slice(0, 3)).map(item => h('li', { key: item.id }, render(item)))),
+      items.length > 3 && h('button', { type: 'button', className: 'mb-profile-more',
+        'data-memory': 'crew-more-' + kind, 'aria-expanded': expanded, onClick: () => expand(!expanded) },
+        expanded ? label('showLess') : label('moreItems', { count: items.length - 3 }), icon('right', 13)))
+  }
+
+  function RoomMemory({ room, value, readOnly }) {
+    const { run, busy, error } = useAction('cobot')
+    const title = label('autoMemory')
+    const issue = error || (value.error && { code: value.error })
+    return h(React.Fragment, null,
+      h('label', { className: 'mb-switch-row', title: label('autoMemoryHint') },
+        h('span', null, title),
+        h('input', { type: 'checkbox', role: 'switch', 'aria-label': title, 'data-memory': 'crew-autoMemory',
+          name: 'autoMemory', checked: value.enabled, disabled: busy || readOnly,
+          onChange: e => run('cobot', { op: 'crew', action: 'autoMemory', room, enabled: e.target.checked }) })),
+      value.enabled && value.paused ? h('small', null, label('autoMemoryPaused')) :
+        value.running ? h('small', { role: 'status' }, label('autoMemoryBusy')) :
+          issue && h('small', { role: 'alert' }, explain(issue)))
+  }
+
+  // Keep the editors mounted while folded so drafts survive navigation within this bot.
+  function Section({ id, icon: glyph, title, summary, children, onExpand }) {
+    const { open, toggle, visible } = React.useContext(AccessState)
+    const expanded = !!open[id]
+    const region = React.useId()
+    const item = useRef(null)
+    const reveal = useRef(false)
+    useLayoutEffect(() => { onExpand?.(visible && expanded) }, [visible, expanded, onExpand])
+    useLayoutEffect(() => {
+      if (expanded && reveal.current) item.current?.scrollIntoView({ block: 'nearest' })
+      reveal.current = false
+    }, [expanded])
+    return h('div', { className: 'mb-crew-capability', 'data-id': id, ref: item },
+      h('button', { type: 'button', className: 'mb-capability-toggle', 'data-memory': 'crew-' + id,
+        'aria-expanded': expanded, 'aria-controls': region, onClick: () => { reveal.current = !expanded; toggle(id) } },
+        icon(glyph), h('span', null, title),
+        h('small', { dir: 'auto' }, typeof summary === 'function' ? summary(expanded) : summary), icon('down', 15)),
+      h('div', { className: 'mb-capability-body', hidden: !expanded, id: region }, children))
+  }
+
+  function Overview({ room, data, settings, close, overview, Automations, open, toggle, hidden }) {
+    const region = React.useId()
+    return h('aside', { className: 'mb-crew-info mb-crew-overview', hidden, 'aria-label': label('overview') },
+      h('div', { className: 'mb-crew-line mb-profile-bar' },
+        h('button', { type: 'button', 'data-memory': 'crew-identity', className: 'mb-crew-identity',
+          'aria-label': label('botInfo') + ' · ' + room.name, title: label('botInfo'), onClick: settings },
+          h(Face, { bot: room, size: 36 }),
+          h('span', null, h('strong', { dir: 'auto' }, room.name),
+            room.role && h('small', { dir: 'auto', title: room.role }, room.role))),
+        tool('settings', 'settings', label('botInfo'), settings),
+        tool('close', 'close', t('log.close'), close)),
+      h('div', { className: 'mb-overview-body' }, overview?.all,
+        h('section', { className: 'mb-capabilities' },
+          h('button', { type: 'button', className: 'mb-overview-label', 'data-memory': 'crew-capabilities', 'aria-expanded': !open.folded,
+            'aria-controls': region, onClick: () => toggle('folded') },
+            icon('controls'), label('capabilities'), icon('down', 15)),
+          h('div', { id: region, hidden: !!open.folded },
+            h(AccessState.Provider, { value: { open, toggle, visible: !hidden && !open.folded } },
+              h(Access, { room, data, Section }),
+              h(Automations.Inline, { owner: room.id, name: room.name, readOnly: data.readOnly, Section })))),
+        overview?.tree))
+  }
+
+  function SettingsTabs({ id, memory, select, changed }) {
+    const tab = (isNote, key, name) => h('button', {
+      type: 'button', role: 'tab', id: id + key, 'aria-controls': id + key + '-panel',
+      'data-memory': 'crew-' + key, 'aria-selected': memory === isNote, tabIndex: memory === isNote ? 0 : -1,
+      onClick: () => select(isNote),
+    }, label(name), isNote && changed && h('small', null, label('unsaved')))
+    function navigate(e) {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
+      e.preventDefault()
+      const showMemory = e.key === 'Home' ? false : e.key === 'End' || !memory
+      select(showMemory)
+      e.currentTarget.children[Number(showMemory)].focus()
+    }
+    return h('div', { className: 'mb-settings-tabs', role: 'tablist', 'aria-label': label('botInfo'), onKeyDown: navigate },
+      tab(false, 'profile-tab', 'profileTab'), tab(true, 'note', 'botNote'))
+  }
+
+  function Details({ room, data, members, edit, close, back, inProgress, noteDraft, setNoteDraft }) {
+    const group = !!room.members
+    const { readOnly, running, groups, note } = data
+    const related = group ? [] : groups.filter(g => g.members.includes(room.id))
+    const busy = readOnly || running
+    // Opening during a reply still allows independent tag changes. A reply
+    // starting later must not replace an editor that already contains a draft.
+    const [editor] = useState(!group && !busy)
+    const title = label(group ? 'groupInfo' : 'botInfo')
+    const tabs = !group && !!note
+    const [memory, select] = useState(false)
+    const id = React.useId()
+    const pane = (key, hidden) => tabs ? { id: id + key + '-panel', role: 'tabpanel', 'aria-labelledby': id + key, hidden } : {}
+    const byline = group ? label('mode.' + room.mode) : room.role
+    const tags = room.tags || []
+    const shortcut = (kind, glyph, text) => h('button', { type: 'button', 'data-memory': 'crew-' + kind,
+      'aria-haspopup': 'dialog', onClick: () => edit({ kind }) }, icon(glyph), text)
+    function heading(text, count, action) {
+      return h('div', { className: 'mb-crew-line' },
+        h('h3', null, text, count > 0 && h('span', { className: 'mb-profile-count' }, count)), action)
+    }
+    return h('aside', { className: 'mb-crew-info', 'aria-label': title, 'data-settings': !group || undefined },
+      h('div', { className: 'mb-crew-line mb-profile-bar' },
+        back && tool('overview-back', 'back', label('overview'), back),
+        h('h2', null, title), tool('close', 'close', t('log.close'), close)),
+      tabs && h(SettingsTabs, { id, memory, select, changed: noteDraft && noteDraft.text !== note.text }),
+      h('div', { className: 'mb-profile-body', ...pane('profile-tab', memory) },
+        editor ? h(Editor, { data, room, kind: 'bot', close: back }) :
+        h('section', { className: 'mb-profile-identity' },
+          h('div', { className: 'mb-crew-line' },
+            h(Face, { bot: group ? null : room, group: group && room, bots: data.bots, size: 44 }),
+            h('div', { className: 'mb-crew-grow' }, h('h3', { dir: 'auto', title: room.name }, room.name),
+              byline && h('small', { dir: 'auto', title: byline }, byline)),
+            !readOnly && tool('edit', 'edit', label(group ? 'editGroup' : 'editBot'),
+              () => edit({ kind: group ? 'group' : 'bot' }), { disabled: busy, 'aria-haspopup': 'dialog' })),
+          h(ProfileText, { text: group ? room.goal : room.instructions, kind: 'intro' }),
+          (!readOnly || !!tags.length) && h('div', { className: 'mb-crew-room-tags', 'aria-label': label('tags') },
+            tags.slice(0, readOnly ? tags.length : 3).map(tag =>
+              h('span', { key: tag, title: tag, dir: 'auto' }, tag)),
+            !readOnly && h('button', { type: 'button', 'data-memory': 'crew-edit-tags', 'aria-haspopup': 'dialog',
+              'aria-label': label('editTags'), title: label('editTags'), onClick: () => edit({ kind: 'tags' }) },
+              tags.length > 3 && '+' + (tags.length - 3), icon(tags.length ? 'edit' : 'plus', 13),
+              !tags.length && label('addTags'))),
+          group && h('div', { className: 'mb-profile-actions' },
+            shortcut('automations', 'clock', t('auto.title')),
+            shortcut('connectors', 'apps', t('connectors.title')))),
+        group && h('section', null,
+          heading(label('members'), members.length),
+          h(ProfileList, { items: members, kind: 'members', render: bot =>
+            h('button', { type: 'button', className: 'mb-crew-item', onClick: () => enter(bot.id) },
+              h(Face, { bot, size: 26 }), h('span', { dir: 'auto', title: bot.name }, bot.name),
+              h('small', { dir: 'auto' }, bot.id === room.lead ? label('lead') : bot.role)) })),
+        group && h('section', null,
+          heading(label('groupNote'), null, tool('note', 'memory', label('manage'),
+            () => edit({ kind: 'note' }), { 'aria-haspopup': 'dialog' })),
+          note?.text ? h(ProfileText, { text: note.text, kind: 'note' }) : h('small', null, label('noNote')),
+          data.autoMemory && h(RoomMemory, { room: room.id, value: data.autoMemory, readOnly })),
+        !group && (!readOnly || !!related.length) && h('section', null,
+          heading(label('groups'), related.length, !readOnly &&
+            tool('newgroup', 'plus', label('newgroup'), () => edit({ kind: 'newgroup', include: room.id }),
+              { 'aria-haspopup': 'dialog' })),
+          related.length ? h(ProfileList, { items: related, kind: 'groups', render: g =>
+            h('button', { type: 'button', className: 'mb-crew-item', onClick: () => enter(g.id) },
+              h(Face, { group: g, bots: data.bots, size: 26 }),
+              h('span', { dir: 'auto', title: g.name }, g.name), icon('right', 14)) }) :
+            h('small', null, label('emptyGroup'))),
+        !readOnly && h('section', { className: 'mb-profile-remove' },
+          h('button', { type: 'button', 'data-memory': 'crew-remove', className: 'mb-crew-link mb-crew-danger',
+            disabled: busy || !!related.length || inProgress, onClick: () => edit({ kind: 'remove' }) },
+            icon('trash', 15), label(group ? 'removeGroup' : 'removeBot')),
+          inProgress && h('small', null, t('error.task_in_progress')),
+          !!related.length && h('small', null, label('inGroup')))),
+      tabs && h('div', { className: 'mb-profile-body mb-bot-memory', ...pane('note', !memory) },
+        h(BotNote, { data, room, draft: noteDraft, setDraft: setNoteDraft })))
+  }
+
+  function Images({ sources, remove, disabled }) {
+    const dialog = useRef(null)
+    return h('div', { className: 'mb-crew-images' },
+      sources.map((src, i) => h('div', { key: i },
+        h('button', { type: 'button', 'data-memory': 'crew-image', 'aria-haspopup': 'dialog',
+          onClick: () => {
+            dialog.current.querySelector('img').src = src
+            dialog.current.showModal()
+          } }, h('img', { alt: label('image') + ' ' + (i + 1), src })),
+        remove && tool('removeImage', 'close', label('removeImage'), () => remove(i), { disabled }))),
+      h('dialog', { className: 'mb-crew-zoom', ref: dialog, 'aria-label': label('image'),
+        onClick: () => dialog.current.close(), onKeyDown: e => e.stopPropagation() },
+        h('img', { alt: label('image') }), tool('closeImage', 'close', t('log.close'))))
+  }
+
+  // Page responses carry only the count. Load image data just for messages
+  // near the viewport, and release it again when they scroll out of view.
+  function MessageImages({ message }) {
+    const ref = useRef(null)
+    const [visible, show] = useState(false)
+    React.useEffect(() => {
+      const observer = new IntersectionObserver(entries => show(entries.at(-1).isIntersecting), { rootMargin: '200px' })
+      observer.observe(ref.current)
+      return () => observer.disconnect()
+    }, [])
+    const { data, error } = useView(visible ? 'cobot' : null,
+      { op: 'crew', action: 'images', room: message.room, id: message.id })
+    return h('div', { className: 'mb-crew-photos', ref },
+      data?.images ? h(Images, { sources: data.images }) :
+        h('small', null, icon('image'), error ? t('error.image_unavailable') : label('image') + ' × ' + message.imageCount))
+  }
+
+  const needsReply = phase => ['waiting', 'awaiting_user', 'report_failed'].includes(phase)
+  const active = task => needsReply(task?.phase) ||
+    ['dispatching', 'executing', 'integrating', 'summarizing', 'stopping'].includes(task?.phase)
+  const projectName = p => p.title || (p.worktree?.integration ? label('integration') : p.workspaceTitle)
+  const toolName = step => step.kind ? label('activity.' + step.kind) :
+    t('chatProgress.' + (step.action ? 'task.' + step.action : 'tool.' + step.name))
+
+  function taskProgress({ projects, phase }) {
+    if (['cancelled', 'stopping'].includes(phase)) return t(phase)
+    if (needsReply(phase) || ['summarizing', 'integrating', 'dispatching'].includes(phase)) return label('phase.' + phase)
+    const count = projects.length
+    const done = projects.filter(p => p.status === 'complete').length
+    if (projects.some(p => p.status === 'failed')) return t('failed')
+    if (projects.some(p => p.status === 'ended')) return t('center.unverified')
+    if (phase === 'failed') return t('failed')
+    if (count === 1) return t(projects[0].status)
+    const issue = projects.find(p => !['complete', 'queued', 'running', 'creating'].includes(p.status))
+    if (issue) return t(issue.status)
+    return done ? t('worktree.progress', { done, count }) : label('sessionsRunning', { count })
+  }
+
+  function TaskLink({ room, task, showTasks, reference, data, children, answering }) {
+    const { busy, error, run } = useAction('cobot')
+    if (!task) return h('button', { type: 'button', className: 'mb-crew-task', disabled: true }, t('center.unavailable'))
+    const retry = !data.readOnly && task.canRetryReport
+    const canReference = !data.readOnly && reference && task.canReference
+    const question = task.phase === 'awaiting_user' && task.question
+    const referenceLabel = task.phase === 'awaiting_user' ? label(question ? 'answer' : 'reference') :
+      active(task) ? t('center.supplement') : label('continueTask')
+    return h(React.Fragment, null,
+      h('div', { className: 'mb-crew-task-actions' },
+        h('button', { type: 'button', className: 'mb-crew-task', onClick: () => showTasks(task.id, active(task)) },
+          icon('tasks', 15), label('viewTask'), icon('right', 13),
+          (!reference || !active(task) || task.phase === 'executing') &&
+            h('small', null, taskProgress(task))),
+        retry && h('button', { type: 'button', 'data-memory': 'crew-retry-report', className: 'mb-crew-link',
+          disabled: busy || data.running, title: label('retryReportHint'),
+          onClick: () => run(() => request('retryReport', { room, taskId: task.id })) }, label('retryReport')),
+        canReference && h('button', { type: 'button', 'data-memory': 'crew-reference', className: 'mb-crew-link',
+          disabled: answering, onClick: () => reference(task, question ? { locate: true } : undefined) },
+          question && icon('reply', 14), answering ? label('answering') : referenceLabel),
+        children),
+      error && h(Problem, { error }))
+  }
+
+  function Progress({ progress, linked }) {
+    const { name, action, preparing } = progress || {}
+    const status = name ? t('chatProgress.using', { tool: toolName({ name, action }) })
+      : t(preparing ? 'chatProgress.preparing' : linked ? 'chatProgress.next' : 'chatProgress.thinking')
+    return h('div', { className: 'mb-progress', 'data-live': true },
+      h('div', { className: 'mb-progress-head' }, icon('running', 14), h('span', { role: 'status' }, status)))
+  }
+
+  function TaskStatus({ model, showTask }) {
+    const { current, summary, badge } = model
+    if (!current.length) return null
+    const [first] = current
+    const waiting = badge === 'attention'
+    let status
+    if (waiting) {
+      status = summary
+    } else if (current.length === 1 && active(first.task) && first.task.phase !== 'executing') {
+      status = label('phase.' + first.task.phase)
+    } else {
+      status = label(current.length === 1 ? 'taskRunning' : 'tasksRunning', { count: current.length })
+    }
+    return h('button', { type: 'button', className: 'mb-crew-progress', 'data-memory': 'crew-progress',
+      'data-waiting': !!waiting || undefined, onClick: () => showTask(first.task.id, true) },
+      icon(waiting ? 'clock' : 'running', 15), h('span', { role: 'status' }, status),
+      h('span', null, label('viewProgress'), icon('right', 13)))
+  }
+
+  function Steps({ steps, task }) {
+    const sources = [{ steps: steps || task?.steps }, ...(task?.projects || [])].filter(p => p.steps?.length)
+    if (!sources.length) return null
+    return h('details', { className: 'mb-crew-steps' },
+      h('summary', null, icon('right', 13), label('steps')),
+      sources.map((p, i) => h('div', { key: p.sessionId || i },
+        task && h('strong', { dir: 'auto' }, projectName(p) || label('coordinator')),
+        p.steps.map((step, index) => h('div', { key: index, className: 'mb-crew-operation' },
+          h('span', null, toolName(step)), h('small', { 'data-state': step.state },
+            t(step.state === 'done' ? 'complete' : step.state)))))))
+  }
+
+  function Execution({ room, task, data, showTasks, steps, reference, answering, prompt }) {
+    const [confirm, ask] = useState(false)
+    const { busy, error, run } = useAction('cobot')
+    const { id, phase, projects } = task
+    const cancellable = task.canCancel && !data.readOnly
+    const waiting = needsReply(phase)
+    const cancel = async () => {
+      if (await run('cobot', { op: 'cancelTask', room, taskId: id })) ask(false)
+    }
+    // Keep the chat concise. The task link opens the full tree and workspaces.
+    const visible = prompt ? [] : projects.length <= 4 ? projects : [...projects].sort((a, b) =>
+      Number(a.status === 'complete') - Number(b.status === 'complete')).slice(0, 4)
+    return h('section', { className: 'mb-crew-execution', 'data-task-id': id, 'data-phase': phase,
+      'data-prompt': prompt || undefined, 'data-waiting': waiting || undefined },
+      !prompt && h('div', { className: 'mb-crew-phase', role: 'status' },
+        icon(waiting ? 'clock' : 'running', 15), label('phase.' + phase)),
+      visible.map(p => h('div', { className: 'mb-crew-operation', key: p.sessionId },
+        h('span', { dir: 'auto', title: projectName(p) }, projectName(p)),
+        h('small', { 'data-state': p.status }, p.status === 'complete' && icon('done', 13),
+          p.status === 'ended' ? t('center.unverified') : p.activity ? label('activity.' + p.activity) : t(p.status)))),
+      !prompt && projects.length > visible.length && h('small', null, label('moreProjects', { count: projects.length - visible.length })),
+      h(Steps, { steps, task }),
+      h(TaskLink, { room, task, showTasks, data, reference, answering },
+        cancellable && !confirm && tool('cancel-task', 'stop', t('cancelTask'), () => ask(true))),
+      cancellable && confirm && h('div', { className: 'mb-crew-cancel' },
+        h('strong', null, t('center.confirmCancel')), h('p', null, t('center.cancelHint')),
+        h('button', { type: 'button', disabled: busy, 'data-memory': 'crew-keep-task',
+          onClick: () => ask(false) }, t('center.keepTask')),
+        h('button', { type: 'button', disabled: busy, 'data-memory': 'crew-confirm-task',
+          onClick: cancel }, t('cancelTask'))),
+      error && h(Problem, { error }))
+  }
+
+  function Message({ message, data, task, link, edit, render, showTasks, follow, pending, continuation, steps,
+    room, protectedRequest, reference, quote, answering }) {
+    const { id, sender, at, text } = message
+    const mine = sender === 'user'
+    const bot = !mine && find(data.bots, sender)
+    const group = !id && !bot && find(data.groups, sender)
+    const name = mine ? label('you') : sender === 'reminder' ? label('reminder') : bot?.name || group?.name || label('former')
+    const user = mine ? 'user' : 'assistant'
+    const working = reference && active(task)
+    return h('article', { className: 'mb-crew-row', 'data-who': user, 'data-message-id': id,
+      'data-question': answering || undefined,
+      'data-continuation': continuation || undefined },
+      h('div', { className: 'mb-message', 'data-author': user },
+        sender === 'reminder' && tool('reminders', 'clock', t('auto.title'),
+          () => edit({ kind: 'automations' }), { 'aria-haspopup': reference ? undefined : 'dialog' }),
+        (bot || group) && h('button', { type: 'button', className: 'mb-crew-tool', title: name, 'aria-label': name,
+          onClick: () => enter(sender) }, h(Face, { bot, group, bots: data.bots, size: 31 })),
+        h('div', { className: 'mb-message-content' },
+          !mine && h('div', { className: 'mb-crew-author' }, h('strong', { dir: 'auto' }, name),
+            !id && text && data.progress?.preparing && h('span', { role: 'status',
+              'aria-label': t('chatProgress.preparing') }, icon('running', 12)),
+            !!at && h('time', { title: date(at) }, shortDate(at))),
+          mine && quote(message),
+          mine && !!message.imageCount && h(MessageImages, { message }),
+          text && (mine || sender === 'reminder' ? h('div', { className: 'mb-plain', dir: 'auto' }, text) :
+            message.reveal ? h(ReplyText, { text, render, running: !id, timing: message.reveal, follow }) :
+            h(Body, { text, render, running: !id })),
+          (pending || !id && (!text || data.progress?.name)) && (!working || data.progress?.name) &&
+            h(Progress, { progress: data.progress, linked: link }))),
+      working ? h(Execution, { key: task.id, room, task, data, showTasks, steps, reference, answering,
+        prompt: task.phase === 'awaiting_user' && !!task.question && questionRow(message, task, room) }) :
+        h(React.Fragment, null, link && h(TaskLink, { room, task, data, showTasks, reference }), h(Steps, { steps, task })),
+      !!id && !working && !data.readOnly && h('div', { className: 'mb-crew-controls' },
+        text && tool('relay', 'forward', label('relay'), () => edit({ kind: 'relay', message, name })),
+        text && tool('remember', 'memory', label('remember'), () => edit({ kind: 'note', message })),
+        tool('removeMessage', 'trash', label('removeMessage'), () => edit({ kind: 'removeMessage', message }),
+          { disabled: data.running || protectedRequest, ...(protectedRequest && { title: t('error.task_in_progress') }) })))
+  }
+
+  // Older pages are fetched only on request. useView discards these as well
+  // as the live page when the connection changes or the room is removed.
+  function Queued({ entry, room, readOnly, quote }) {
+    const { busy, error, run } = useAction('cobot')
+    return h('article', { className: 'mb-crew-row', 'data-who': 'user', 'data-queued': true,
+      'data-message-id': 'queued-' + entry.id },
+      h('div', { className: 'mb-message', 'data-author': 'user' },
+        h('div', { className: 'mb-message-content' },
+          quote(entry),
+          !!entry.imageCount && h('small', null, label('queuedImages', { count: entry.imageCount })),
+          entry.text && h('div', { className: 'mb-plain', dir: 'auto' }, entry.text))),
+      h('div', { className: 'mb-crew-queue-status' },
+        h('span', { role: 'status' }, label(entry.failed ? 'queueFailed' : 'queued')),
+        !readOnly && h('button', { type: 'button', className: 'mb-crew-link', disabled: busy,
+          'data-memory': 'crew-withdraw', onClick: () => run(() => request('withdraw', { room, id: entry.id })) },
+        label('withdraw'))),
+      error && h(Problem, { error }))
+  }
+
+  // A question is a particular bot reply to a particular user request.
+  // Recheck both links when loading an older page or refreshing the task.
+  function sameQuestion(task, target, room) {
+    return !!task && !!task.id && task.id === target.id && (!task.room || task.room === room) && task.canReference &&
+      Number.isSafeInteger(task.requestId) && task.requestId > 0 && Number.isSafeInteger(task.replyId) && task.replyId > task.requestId &&
+      task.phase === 'awaiting_user' && !!task.question && task.requestId === target.requestId &&
+      task.replyId === target.replyId
+  }
+  const questionRow = (message, task, room) => message.room === room && message.sender === room &&
+    message.id === task.replyId && message.replyTo === task.requestId
+
+  function History({ room, page, data, edit, render, showTasks, jump, locate, follow, live, reference, quote, question }) {
+    const [expand, show] = useState(false)
+    const first = page.messages[0]
+    const earlier = jump && !jump.failed && first && Number(jump.origin) < Number(first.id)
+    const previous = useView(expand && page.more && first ? 'cobot' : null,
+      { op: 'crew', action: 'chat', room, before: first?.id, limit: 100 })
+    useLayoutEffect(() => {
+      if (!jump || jump.failed) return
+      if (earlier && page.more && !previous.error) return show(true)
+      const message = jump.replyId
+        ? page.tasks?.some(task => sameQuestion(task, jump, room)) && page.messages.find(m => questionRow(m, jump, room))
+        : page.messages.find(m => m.room === room && String(m.id) === jump.origin && m.taskId === jump.id)
+      locate(message)
+    }, [jump, page, previous.error])
+    // A worker can report after unrelated turns. Only the original request and
+    // its own replies may host the execution, including across history pages.
+    const messages = page.messages.filter(m => m.room === room)
+    const last = messages.at(-1)
+    const tasks = (page.tasks || []).filter(t => !t.room || t.room === room)
+    const reporting = live && data.reportingTaskId && tasks.find(t => t.id === data.reportingTaskId)
+    const requestId = reporting?.requestId ?? data.progress?.requestId
+    const pending = live && !live.text && last?.id > requestId && last.sender === live.sender &&
+      (last.replyTo ? last.replyTo === requestId : !reporting) && last
+    const replies = new Map(messages.filter(m => m.sender === room && m.replyTo).map(m => [m.replyTo, m]))
+    const links = new Map()
+    const steps = new Map()
+    const detached = []
+    const owners = new Map(messages.filter(m => m.taskId).map(m => [m.taskId, m]))
+    for (const task of tasks) {
+      if (task.requestId && !owners.has(task.id)) owners.set(task.id, undefined)
+    }
+    for (const [id, message] of owners) {
+      const task = tasks.find(t => t.id === id)
+      if (id === question?.id) {
+        const target = messages.find(m => questionRow(m, question, room))
+        if (target) {
+          links.set(target, data.tasks?.find(t => t.id === id) || task)
+          if (message?.steps) steps.set(target, message.steps)
+        }
+        continue
+      }
+      if (page !== data && task?.requestId && data.tasks?.some(t => t.id === id)) continue
+      const reply = task?.replyId && messages.find(m => m.id === task.replyId)
+      const drafting = live && task && (task === reporting ? live.text :
+        !task.replyId && message?.sender === 'user' && message.id === requestId)
+      const anchor = drafting ? pending || live : reply || replies.get(task?.requestId) || message
+      if (anchor) {
+        links.set(anchor, task)
+        if (message?.steps) steps.set(anchor, message.steps)
+      } else if (reference && active(task) && page === data) detached.push(task)
+    }
+    for (const message of messages) {
+      if (message.taskId || !message.steps?.length) continue
+      const anchor = live && message.id === requestId ? pending || live : replies.get(message.id)
+      if (anchor) steps.set(anchor, message.steps)
+    }
+    function row(message, prev) {
+      const origin = message === live ? requestId : message.replyTo
+      return h(Message, { key: message.id || 'live', room, message, data, render, edit, follow, showTasks, reference, quote,
+        answering: !!question && questionRow(message, question, room),
+        continuation: !!origin && message.sender === room && prev?.sender === room && prev.replyTo === origin,
+        pending: message === pending, steps: steps.get(message), link: links.has(message), task: links.get(message),
+        protectedRequest: !!message.taskId && tasks.some(t => t.id === message.taskId && active(t)) })
+    }
+    return h(React.Fragment, null,
+      page.more && first && (!expand ?
+        h('button', { type: 'button', className: 'mb-crew-link', onClick: () => show(true) }, label('older')) :
+        previous.error ? h(Problem, { error: previous.error }) : !previous.data ? t('loading') :
+          h(History, { room, page: previous.data, data, edit, render, showTasks, reference, quote, question,
+            jump: earlier && jump, locate })),
+      detached.map(task => h(Execution, { key: task.id, room, task, data, showTasks, reference })),
+      messages.map((message, i) => row(message, messages[i - 1])),
+      live && !pending && (!active(reporting) || live.text) && row(live, last))
+  }
+
+  const { AddMenu, ModelMenu } = createComposerMenus({ React, h, t, icon, useView })
+  function BotModel({ room, data, disabled, field, run }) {
+    return h(ModelMenu, { field, model: room.model, inherited: data.defaultModel, bot: true, disabled: disabled || data.running,
+      onModel: choice => run(() => request('saveBot', { bot: { id: room.id, model: choice || null } })) })
+  }
+
+  const { usePicker, serialize } = createMentions({ React, h, t, icon, call, useView, hasFileMention })
+  const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+  function readImage(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onerror = reader.onabort = () => reject('image_invalid')
+      reader.onload = () => {
+        const image = new Image()
+        image.onerror = () => reject('image_invalid')
+        image.onload = () => image.naturalWidth * image.naturalHeight > 64000000
+          ? reject('image_limit') : resolve({ src: reader.result, size: file.size })
+        image.src = reader.result
+      }
+      reader.readAsDataURL(file)
+    })
+  }
+
+  function Composer({ room, members, data, field, draft, write, sent, model, locating, answering }) {
+    const { busy, error, run } = useAction()
+    const upload = useRef(null)
+    const [reading, read] = useState(false)
+    const [imageError, warn] = useState()
+    const disabled = busy || data.readOnly || reading
+    const group = !!room.members
+    const target = !group && draft.reference
+    const selected = target && model.byId.get(target.id)
+    const current = target && (selected?.task || data.tasks?.find(task => task.id === target.id))
+    const unavailable = target?.replyId ? !answering : current && !current.canReference
+    const pending = target && ['dispatching', 'executing', 'integrating', 'waiting'].includes((current || target).phase)
+    const linked = data.reportingTaskId || data.messages.at(-1)?.taskId ||
+      data.messages.some(m => m.taskId && m.id === data.progress?.requestId)
+    const { text, files } = serialize(draft)
+    const targets = group && crewTargets(text, room, data.bots, files)
+    const audience = !group ? '' : targets.length === 1 ? label('recipient', { name: find(members, targets[0])?.name })
+      : targets.length ? label('recipients', { count: targets.length }) : label('noRecipient')
+    const picker = usePicker(field, draft, write, disabled, members.map(m => m.workspaceIds), {
+      room: room.id, members: group ? [...members, { id: 'all', name: label('all') }] : undefined,
+      face: bot => bot.id === 'all' ? h('span', null, icon('group')) : h(Face, { bot, size: 27 }),
+    })
+    const canSend = !disabled && !locating && !unavailable && (!group || !data.running) && (text || draft.images.length) && text.length <= 24000 &&
+      (!group || targets.length)
+    async function addImages(items) {
+      if (disabled || !items.length) return
+      picker.close()
+      if (items.some(file => !imageTypes.includes(file.type))) return warn('image_invalid')
+      const all = [...draft.images, ...items]
+      if (all.length > 4 || all.reduce((n, file) => n + file.size, 0) > 8 * 1024 * 1024) return warn('image_limit')
+      warn()
+      read(true)
+      try {
+        const images = await Promise.all(items.map(readImage))
+        if (field.current) write(draft.text, draft.files, [...draft.images, ...images])
+      } catch (reason) {
+        warn(reason === 'image_limit' ? reason : 'image_invalid')
+      } finally {
+        read(false)
+        field.current?.focus()
+      }
+    }
+    function paste(event) {
+      const images = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/'))
+      if (!images.length) return
+      event.preventDefault()
+      return addImages(images)
+    }
+    async function send(e) {
+      e.preventDefault()
+      if (!canSend) return
+      picker.close()
+      const images = draft.images.map(img => img.src)
+      if (await run(() => request('send', { room: room.id, text, ...(target && { taskId: target.id }),
+        ...(files.length && { files }), ...(images.length && { images }) }))) {
+        if (drafts.get(room.id) === draft) write('', [], [], null)
+        warn()
+        sent()
+        field.current?.focus()
+      }
+    }
+    async function retry() {
+      if (await run(() => request('retry', { room: room.id, id: data.retryId }))) sent()
+    }
+    function chip(file) {
+      const title = t('mentionRemove', { file: file.title + '/' + file.path })
+      return h('button', { key: file.token, type: 'button', disabled, 'data-memory': 'chat-reference',
+        title, 'aria-label': title, onClick: () => {
+          write(draft.text, draft.files.filter(f => f !== file))
+          field.current?.focus()
+        } }, icon('file', 14), h('span', null, file.title + '/' + file.path), icon('close', 13))
+    }
+    const issue = imageError ? t('error.' + imageError) : text.length > 24000 ? t('memoryFailure.model_input_limit') :
+      error || data.error ? explain(error || { code: data.error }) : null
+    return h(React.Fragment, null,
+      issue && h('p', { role: 'alert' }, issue, !!data.retryId && !imageError && !data.readOnly &&
+        h('button', { type: 'button', className: 'mb-crew-link', disabled: disabled || data.running, onClick: retry,
+          'data-memory': 'crew-retry' }, label(group ? 'retryGroup' : 'retry'))),
+      data.readOnly ? h('small', null, t('error.read_only')) :
+      h('form', { className: 'mb-composer', onSubmit: send },
+        picker.popup,
+        target && h('div', { className: 'mb-crew-reference', 'data-reply': answering || undefined,
+          'data-task-id': !unavailable ? target.id : undefined },
+          h('div', null, icon(answering ? 'reply' : 'tasks', 15),
+            h('strong', null, label(answering ? 'replyTask' : 'reference')),
+            !unavailable && h('span', { dir: 'auto', title: selected?.title || target.title }, selected?.shortTitle || target.title),
+            tool('unreference', 'close', label('unreference'), () => {
+              write(draft.text, draft.files, draft.images, null)
+              field.current?.focus()
+            }, { disabled })),
+          (unavailable || pending) && h('small', { role: 'status', dir: 'auto' },
+            unavailable ? label('referenceUnavailable') : label('referenceHint')),
+          !unavailable && !!(draft.files.length || draft.images.length) && h('small', null, label('referenceFilesHint'))),
+        !!draft.images.length && h(Images, { sources: draft.images.map(img => img.src), disabled, remove: index => {
+          warn()
+          write(draft.text, draft.files, draft.images.filter((_, i) => i !== index))
+          field.current?.focus()
+        } }),
+        !!draft.files.length && h('div', { className: 'mb-references' }, draft.files.map(chip)),
+        h('textarea', { ref: field, rows: 1, value: draft.text, maxLength: 24000, readOnly: disabled, dir: 'auto',
+          placeholder: group ? label('groupWrite') : t('write', { name: room.name }),
+          'aria-label': t('write', { name: room.name }),
+          ...picker.input, onPaste: paste,
+          onKeyDown: e => { if (!picker.keyDown(e) && e.key === 'Enter' && !e.shiftKey) void send(e) } }),
+        h('div', { className: 'mb-compose-bar' },
+          h('input', { hidden: true, name: 'images', type: 'file', ref: upload, accept: imageTypes.join(','), multiple: true,
+            onChange: e => {
+              const items = Array.from(e.target.files)
+              e.target.value = ''
+              return addImages(items)
+            } }),
+          h(AddMenu, { disabled, group, onFiles: picker.toggle, onImage: () => upload.current.click() }),
+          !group && h('span', { className: 'mb-compose-hint', 'aria-hidden': true }, t('composerNewline')),
+          !group && h(BotModel, { room, data, disabled, field, run }),
+          group && h('small', { title: audience, 'aria-live': 'polite', 'data-multiple': targets.length > 1 || undefined }, audience),
+          h('div', { className: 'mb-compose-actions' }, data.running &&
+            tool('stop', 'stop', linked ? label('stopReply') : t('stop'),
+              () => run(() => request('cancel', { room: room.id })), { disabled: busy }),
+            (!group || !data.running) && h('button', { type: 'submit', disabled: !canSend, 'data-memory': 'crew-send', title: t('send'),
+              'aria-label': t('send') }, icon('up', 20))))))
+  }
+
+  function Connectors({ room, name, group, readOnly, close }) {
+    const dialog = useRef()
+    const { data, error } = useView('cobot', { op: 'crew', action: 'connectors', room })
+    const { busy, error: failed, run } = useAction('cobot')
+    const title = t('connectors.title')
+    const locked = readOnly || data?.readOnly
+    useLayoutEffect(() => {
+      const node = dialog.current
+      node.showModal()
+      return () => node.close()
+    }, [])
+    function item({ id, name, enabled, allowed }) {
+      const known = id === 'github' || id === 'feishu'
+      const app = known ? t('connectors.' + id) : name
+      const scope = enabled ? known && t('connectors.' + id + 'Scope') : t('connectors.enableFirst')
+      const disabled = !!(locked || busy || !enabled)
+      return h('label', { key: id, className: 'mb-switch-row' },
+        h('span', null, app, scope && h('small', null, scope)),
+        h('input', { type: 'checkbox', role: 'switch', 'data-memory': 'room-connector', 'data-app': id,
+          'aria-label': t('connectors.read', { name: app }), disabled, checked: !!(enabled && allowed),
+          onChange: e => !disabled && run('cobot', {
+            op: 'crew', action: 'setConnector', room, app: id, enabled: e.target.checked,
+          }) }))
+    }
+    return h('dialog', { className: 'mb-connector-panel', ref: dialog, 'data-owner': room,
+      'aria-label': title + ' · ' + name, onKeyDown: e => e.stopPropagation(),
+      onCancel: e => { e.preventDefault(); close() },
+      onClick: e => { if (e.target === dialog.current) close() } },
+      h('div', { className: 'mb-room-access', 'aria-busy': busy },
+        h('div', { className: 'mb-room-bar' },
+          h('h2', null, title, h('span', { dir: 'auto', title: name }, name)),
+          h('button', { type: 'button', 'data-memory': 'connector-close', 'aria-label': t('log.close'),
+            onClick: close }, icon('close', 18))),
+        h('div', { className: 'mb-room-access-body' },
+          h('p', null, t('connectors.' + (group ? 'groupHint' : room === 'cobot' ? 'mainHint' : 'botHint'))),
+          h(Problem, { error: failed || error }),
+          locked && h('small', null, t('error.read_only')),
+          !error && !data && h('small', { role: 'status' }, t('loading')),
+          data?.items.map(item),
+          !locked && h('button', { type: 'button', 'data-memory': 'connector-settings', disabled: busy,
+            onClick: () => { close(); openHub('assistant', { tab: 'apps', room }) } },
+          t('connectors.manage'), icon('right', 15)))))
+  }
+
+  function Chat({ room, data, render, Automations, useRoomTasks }) {
+    const field = useRef(null)
+    const [draft, setDraft] = useState(drafts.get(room.id) || { text: '', files: [], images: [] })
+    function write(text, files = draft.files, images = draft.images, reference = draft.reference) {
+      const next = { text, files, images, reference }
+      if (text || files.length || images.length || reference) drafts.set(room.id, next)
+      else drafts.delete(room.id)
+      setDraft(next)
+    }
+    const [modal, setModal] = useState()
+    const [tasks, showTasks] = useState()
+    const [jump, seek] = useState()
+    const [sidebar, toggle] = useState()
+    const [wide, resize] = useState(false)
+    const [hidden, hide] = useState(folded.has(room.id))
+    const [settings, configure] = useState(false)
+    // Chat is keyed by room. Keep an unsaved note here while the user visits the overview.
+    const [noteDraft, setNoteDraft] = useState()
+    const [locateTask, jumpToTask] = useState()
+    const selectTask = id => jumpToTask(id && { id })
+    const [away, setAway] = useState(false)
+    const thread = useRef(null)
+    const shell = useRef(null)
+    const sticky = useRef(true)
+    const group = !!room.members
+    const members = group ? room.members.map(id => find(data.bots, id)).filter(Boolean) : [room]
+    const details = !tasks && (group ? sidebar ?? wide : wide ? !hidden : !!sidebar)
+    const focusPanel = useRef(false)
+    const [open, setOpen] = useState({})
+    const toggleRow = key => setOpen(current => ({ ...current, [key]: !current[key] }))
+    function edit(target) {
+      if (target?.kind !== 'automations' || group) return setModal(target)
+      backToOverview()
+      setOpen(current => ({ ...current, folded: false, automations: true }))
+      focusPanel.current = 'automations'
+    }
+    function backToOverview() {
+      showTasks()
+      setDetails(true)
+      if (settings) focusPanel.current = 'settings'
+    }
+    function closePanel() {
+      showTasks()
+      setDetails(false)
+    }
+    function setDetails(open) {
+      focusPanel.current = true
+      configure(false)
+      if (group || !wide) toggle(open)
+      else {
+        if (open) folded.delete(room.id)
+        else folded.add(room.id)
+        hide(!open)
+      }
+    }
+    function showTask(id, working) {
+      if (group || !working) return showTasks(id)
+      showTasks()
+      selectTask(id)
+      setDetails(true)
+    }
+    function returnToChat() {
+      showTasks()
+      if (!wide) toggle(false)
+    }
+    function currentQuestion(target) {
+      if (!target?.replyId || data.readOnly) return
+      const task = model.byId.get(target.id)?.task
+      const live = data.tasks?.find(item => item.id === target.id)
+      if (live && !sameQuestion(live, target, room.id) || task && !sameQuestion(task, target, room.id)) return
+      if (!data.messages.length || (data.messages[0].id <= target.replyId &&
+        !data.messages.some(message => questionRow(message, target, room.id)))) return
+      return live || task
+    }
+    function compose(task, options) {
+      returnToChat()
+      if (!options?.locate) return applyReference(task)
+      const valid = sameQuestion(task, task, room.id) && currentQuestion(task)
+      seek(valid ? { id: task.id, requestId: task.requestId, replyId: task.replyId, origin: String(task.replyId) }
+        : { failed: true })
+    }
+    function applyReference(task, answer = false) {
+      seek()
+      const title = task && (model.byId.get(task.id)?.shortTitle || task.title ||
+        data.messages.find(m => m.taskId === task.id)?.text?.slice(0, 48) ||
+        task.projects?.[0] && projectName(task.projects[0]) || t('userTask'))
+      write(draft.text, draft.files, draft.images, task ? { id: task.id, title, phase: task.phase,
+        ...(answer && { requestId: task.requestId, replyId: task.replyId }) } : null)
+      requestAnimationFrame(() => field.current?.focus({ preventScroll: true }))
+    }
+    const reference = !group && compose
+    useLayoutEffect(() => {
+      if (!focusPanel.current) return
+      const target = !details ? 'info' : settings ? 'overview-back' :
+        typeof focusPanel.current === 'string' ? focusPanel.current : 'close'
+      focusPanel.current = false
+      const node = shell.current.querySelector('.mb-crew-info:not([hidden]) [data-memory=crew-' + target + '], .mb-crew-head [data-memory=crew-' + target + ']')
+      node?.focus({ preventScroll: true })
+      if (target === 'automations') node?.parentElement.scrollIntoView({ block: 'nearest' })
+    })
+    const { model, panel, overview, loading } = useRoomTasks({ room: room.id, name: room.name, target: tasks, render,
+      privateRoom: !group, visible: details && !group && !settings, selectTask, locateTask, showTasks, reference,
+      readOnly: data.readOnly, back: !group && backToOverview, close: group ? () => showTasks() : closePanel,
+      running: data.running, dispatch: () => compose(),
+      origin: task => {
+        returnToChat()
+        seek(data.messages.length ? { id: task.id, origin: String(task.origin) } : { failed: true })
+      } })
+    const question = currentQuestion(draft.reference)
+    const taskLabel = [group ? t('activity') : label('overview'), model.summary].filter(Boolean).join(' · ')
+    const badge = !!model.count && h('b', { 'data-badge': model.badge }, model.count)
+    function quote({ referenceTaskId, replyTo }) {
+      if (loading || group || (!referenceTaskId && !replyTo)) return
+      const item = model.byId.get(referenceTaskId)
+      if (!item) return h('small', null, t('center.unavailable'))
+      return h('button', { type: 'button', className: 'mb-task-quote', 'data-memory': 'crew-linked-task',
+        title: item.title, 'aria-label': label('viewTask') + ' · ' + item.title,
+        onClick: () => showTask(item.task.id, item.running) },
+        icon('tasks', 14), h('span', { dir: 'auto' }, item.shortTitle), icon('right', 12))
+    }
+    function locate(message) {
+      const node = message && thread.current?.querySelector('[data-message-id="' + Number(message.id) + '"]')
+      if (!node) return seek({ failed: true })
+      if (jump.replyId) {
+        const task = currentQuestion(jump)
+        if (!task) return seek({ failed: true })
+        sticky.current = false
+        node.scrollIntoView({ block: 'center' })
+        return applyReference(task, true)
+      }
+      sticky.current = false
+      node.tabIndex = -1
+      node.addEventListener('blur', () => node.removeAttribute('tabindex'), { once: true })
+      node.scrollIntoView({ block: 'center' })
+      node.focus({ preventScroll: true })
+      seek()
+    }
+    function latest() {
+      sticky.current = true
+      setAway(false)
+      if (thread.current) thread.current.scrollTop = thread.current.scrollHeight
+    }
+    function follow() {
+      if (sticky.current) latest()
+    }
+    useLayoutEffect(() => {
+      const observer = new ResizeObserver(() => {
+        const desktop = shell.current.clientWidth >= 744
+        resize(desktop)
+        if (!group && desktop) toggle(false)
+        follow()
+      })
+      observer.observe(shell.current)
+      observer.observe(thread.current)
+      return () => observer.disconnect()
+    }, [])
+    useLayoutEffect(follow, [data.messages.at(-1)?.id, data.tasks, data.queued?.length, data.running, data.draft?.text, data.progress?.name])
+    return h('div', { className: 'mb-crew-chat', ref: shell, 'data-narrow-detail': !wide && details || undefined,
+      'data-overview': wide && !!overview && !!model.current.length || undefined,
+      onKeyDown: e => {
+        if (e.key === 'Escape' && details && !modal && !panel && !e.defaultPrevented && !e.nativeEvent.isComposing &&
+          !e.target.closest('dialog,[role=dialog],[role=menu]')) settings ? backToOverview() : setDetails(false)
+      } },
+      h('div', { className: 'mb-crew-main' },
+        h(Top, { title: room.name },
+          group && h('button', { type: 'button', className: 'mb-crew-faces', disabled: data.running || data.readOnly,
+            title: label('editGroup'), 'aria-label': label('editGroup'), onClick: () => edit({ kind: 'group' }) },
+            members.slice(0, 4).map(bot => h(Face, { key: bot.id, bot, size: 24 })),
+            h('small', null, label('count', { count: members.length }))),
+          group && h('button', { type: 'button', className: 'mb-crew-tool', 'data-memory': 'crew-tasks',
+            title: taskLabel, 'aria-label': taskLabel, 'aria-haspopup': 'dialog', 'aria-expanded': !!tasks,
+            onClick: () => showTasks(!tasks) }, icon('tasks'), badge),
+          group && tool('note', 'memory', label('groupNote'), () => edit({ kind: 'note' })),
+          h('button', { type: 'button', className: 'mb-crew-tool', 'data-memory': 'crew-info',
+            'aria-expanded': details || (!group && !!tasks), title: group ? label('groupInfo') : taskLabel,
+            'aria-label': group ? label('groupInfo') : taskLabel,
+            onClick: () => { showTasks(); setDetails(!details && (group || !tasks)) } },
+            icon('pane'), !group && !details && !tasks && badge)),
+        h('div', { className: 'mb-thread', tabIndex: 0, ref: thread, 'data-away': away || undefined,
+          onScroll: e => {
+            const node = e.currentTarget
+            sticky.current = node.scrollHeight - node.clientHeight - node.scrollTop < 70
+            setAway(!sticky.current)
+          } },
+          data.messages.length || data.running || data.queued?.length || jump && !jump.failed ? h('div', { className: 'mb-log', role: 'log' },
+            h(History, { room: room.id, page: data, data, edit, render, showTasks: showTask, jump, locate, follow, reference, quote, question,
+              live: data.running && (data.draft || data.progress || { sender: room.id }) }),
+            data.queued?.map(entry => h(Queued, { key: entry.id, entry, room: room.id, readOnly: data.readOnly, quote }))) :
+          h('div', { className: 'mb-welcome' },
+            h(Face, { bot: group ? null : room, group: group && room, bots: data.bots, size: 64 }),
+            h('h2', { dir: 'auto' }, room.name),
+            h('p', { dir: 'auto' }, (group ? room.goal : room.instructions || room.role) || label(group ? 'groupWrite' : 'botHello')),
+            group && h('small', null, label('mode.' + room.mode)))),
+        h('footer', null, away && h('button', { type: 'button', className: 'mb-crew-latest', onClick: latest }, t('chatLatest')),
+          jump && h('div', { className: 'mb-center-jump', role: 'status' },
+            t(jump.failed ? 'center.unavailable' : 'center.locating'),
+            h('button', { type: 'button', onClick: () => seek() }, t(jump.failed ? 'log.close' : 'cancel'))),
+          !group && h(TaskStatus, { model, showTask }),
+          h(Composer, { room, members, data, field, draft, write, sent: latest, model,
+            locating: !!jump?.replyId, answering: !!question }))),
+      panel,
+      !group && (details || tasks) && h(Overview, { room, data, overview, Automations, open, toggle: toggleRow,
+        hidden: !details || settings, close: closePanel, settings: () => { focusPanel.current = true; configure(true) } }),
+      details && (group || settings) && h(Details, { room, data, members, edit, close: closePanel, noteDraft, setNoteDraft,
+        inProgress: !!model.current.length || !!data.tasks?.some(active), back: !group && backToOverview }),
+      modal?.kind === 'connectors' ? h(Connectors, { room: room.id, name: room.name, group, readOnly: data.readOnly,
+        close: () => edit(undefined) }) :
+      modal?.kind === 'automations' ? h(Automations, { owner: room.id, name: room.name, group, close: () => edit(undefined) }) :
+      modal && h(Dialog, { modal, room, data, members, close: () => edit(undefined) }))
+  }
+
+  function merge(previous, page) {
+    if (!previous?.cursor || !page.cursor) return page
+    const prior = previous.draft
+    function animate(message, running) {
+      const same = prior?.sender === message.sender && message.text.startsWith(prior.text)
+      return { ...message, reveal: reveal(message.text, same && prior, running) }
+    }
+    // The server may revise a redacted prefix. Replace only the draft and
+    // reuse the rest of the page until a task, speaker or message changes.
+    if (page.patch) return { ...previous, cursor: page.cursor, readOnly: page.readOnly, enabled: page.enabled,
+      draft: animate(page.patch, true) }
+    const last = previous.messages.at(-1)
+    const messages = page.messages.map(m => {
+      if (m.id === last?.id && last.reveal) return { ...m, reveal: last.reveal }
+      if (m.id <= (last?.id ?? 0) || m.sender === 'user' || m.sender === 'reminder') return m
+      return animate(m, false)
+    })
+    return { ...page, messages, draft: page.draft && animate(page.draft, true) }
+  }
+
+  function Panel({ page = 'list', room, focusSearch, renderFactorySlot, Automations, useRoomTasks }) {
+    const chat = page === 'chat'
+    const { data, error } = useView('cobot', { op: 'crew', action: chat ? 'chat' : 'list',
+      ...(chat && { room, limit: 40 }) }, chat ? 2200 : 5000, chat ? merge : undefined)
+    function fallback(contents) {
+      return h(React.Fragment, null, h(Top, { title: label('list'), back: () => chat ? openCrew('list') : openCoBot() }),
+        h('div', { className: 'mb-crew-body' }, contents))
+    }
+    function content() {
+      if (!data) return fallback(error ? h(Problem, { error }) : t('loading'))
+      if (!data.enabled) return fallback(h('button', { type: 'button', onClick: () => openHub('assistant') }, t('cobotStart')))
+      if (chat) {
+        const item = find(data.groups, room) || find(data.bots, room)
+        return item ? h(Chat, { key: room, room: item, data, Automations, useRoomTasks, render: renderFactorySlot }) : fallback(t('error.conflict'))
+      }
+      return h(Directory, { data, focusSearch })
+    }
+    return h('section', { className: 'mb mb-crew', lang: t('language'), 'aria-label': label('list') }, content())
+  }
+  return { Panel, Face, icon, Connectors, CreateMenu, CreateDialog, tagKey }
+}

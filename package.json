@@ -1,21 +1,23 @@
 {
-  "name": "dsh-memory-bond",
+  "name": "dsh-cobot",
   "version": "2.0.1",
-  "description": "File-based memory and a proactive personal assistant for DeepSeek Harness",
+  "description": "A personal AI assistant for DeepSeek Harness with long-term memory, proactive follow-ups and cross-workspace task coordination",
   "license": "MIT",
   "author": "PersistentJZH",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/PersistentJZH/dsh-memory-bond.git"
+    "url": "git+https://github.com/PersistentJZH/dsh-cobot.git"
   },
-  "homepage": "https://github.com/PersistentJZH/dsh-memory-bond#readme",
+  "homepage": "https://github.com/PersistentJZH/dsh-cobot#readme",
   "keywords": [
     "deepseek-harness",
     "dsh-plugin",
     "memory",
     "markdown",
     "personal-assistant",
-    "sqlite"
+    "sqlite",
+    "multi-agent",
+    "task-orchestration"
   ],
   "type": "module",
   "main": "./dist/index.js",
@@ -29,10 +31,10 @@
   "files": [
     "dist/",
     "avatars/",
-    "native/BondPet.m",
-    "native/BondChat.h",
-    "native/BondPet.py",
-    "skills/bond-avatar-creator/",
+    "native/CoBotPet.m",
+    "native/CoBotChat.h",
+    "native/CoBotPet.py",
+    "skills/cobot-avatar-creator/",
     "client/memory-icon.svg",
     "cordis.patch.yml",
     "README.md",
@@ -43,15 +45,18 @@
     "src/",
     "docs/media/readme/",
     "docs/architecture.zh-CN.md",
-    "docs/bond-context-optimization.zh-CN.md",
+    "docs/mobile-architecture.zh-CN.md",
+    "relay/README.md",
+    "mobile/README.md",
+    "docs/cobot-context-optimization.zh-CN.md",
     "docs/benchmark.zh-CN.md",
-    "docs/benchmarks/bond-memory/public-input.json",
+    "docs/benchmarks/cobot-memory/public-input.json",
     "docs/benchmarks/project-memory/public-input.json",
     "docs/development/README*.md",
     "locale/"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.4",
+    "dsh": "^0.3.0-rc.4 || 0.4.0-alpha.1",
     "node": ">=22.18"
   },
   "dsh": {
@@ -71,19 +76,21 @@
   },
   "scripts": {
     "prebuild": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\"",
-    "build": "tsc -p tsconfig.json && node scripts/build-client.mjs",
+    "build": "tsc -p tsconfig.json && node scripts/build-client.mjs && node scripts/build-mobile.mjs",
     "avatars:check": "node scripts/check-avatars.mjs",
     "test": "npm run build && node --disable-warning=ExperimentalWarning --test test/*.test.*",
+    "pack:relay": "npm run build && node scripts/pack-relay.mjs",
+    "verify:relay": "node scripts/verify-mobile-relay.ts",
     "verify:dsh": "node scripts/verify-dsh.mjs",
-    "verify:bond": "node scripts/verify-bond.mjs",
+    "verify:cobot": "node scripts/verify-cobot.mjs",
     "prepack": "npm run build && node scripts/build-pet.mjs",
     "verify:web": "node scripts/ui-verification/verify.mjs web",
     "verify:desktop": "node scripts/ui-verification/verify.mjs desktop",
     "verify:install": "node scripts/verify-dsh.mjs --install-smoke"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": "^0.3.0-rc.4",
-    "@deepseek-ai/dsh-session-store": "^0.3.0-rc.4"
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.4 || 0.4.0-alpha.1",
+    "@deepseek-ai/dsh-session-store": "^0.3.0-rc.4 || 0.4.0-alpha.1"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-session-store": {
@@ -95,12 +102,29 @@
   },
   "devDependencies": {
     "@types/node": "24.10.1",
+    "@types/node-forge": "1.3.14",
+    "@types/ws": "8.18.2",
+    "esbuild": "0.28.2",
+    "jsqr": "1.4.0",
+    "node-forge": "1.4.5",
     "playwright-core": "1.56.1",
-    "typescript": "5.9.3"
+    "qrcode-generator": "2.0.4",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-native-web": "0.21.4",
+    "tweetnacl": "1.0.3",
+    "typescript": "5.9.3",
+    "ws": "8.23.4"
   },
   "icon": "./client/memory-icon.svg",
   "publishConfig": {
     "registry": "https://registry.npmjs.org/",
     "access": "public"
+  },
+  "imports": {
+    "#cobot-forge": "./dist/mobile/forge/index.js",
+    "#cobot-box": "./dist/mobile/nacl/nacl-fast.cjs",
+    "#cobot-ws": "./dist/mobile/ws/wrapper.mjs",
+    "#cobot-qr": "./dist/mobile/qrcode.mjs"
   }
 }

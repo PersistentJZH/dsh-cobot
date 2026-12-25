@@ -1,0 +1,23 @@
+{
+  "expo": {
+    "name": "CoBot",
+    "slug": "cobot-mobile",
+    "version": "0.1.0",
+    "userInterfaceStyle": "automatic",
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "扫描电脑上的 CoBot 二维码以申请连接。",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ]
+    ],
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    }
+  }
+}

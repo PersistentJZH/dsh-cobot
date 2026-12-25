@@ -1,3 +1,5 @@
+import { stat } from 'node:fs/promises'
+
 // The small public DSH surface used by this plugin. Session payloads are a
 // merge-extensible union owned by the individual DSH event providers.
 export interface Message {
@@ -5,6 +7,7 @@ export interface Message {
   role?: string
   source?: {
     kind?: string
+    rpcId?: string
     name?: string
     entries?: readonly { name: string; description: string }[]
     taskId?: string
@@ -25,6 +28,7 @@ export interface HostEvent {
   surfaceOp?: 'append' | { op: 'replace'; startSeq: number; endSeq: number }
   sourceEventSeqs?: number[]
   data: Message & {
+    header?: { config: { provider: string; model: string; reasoningEffort?: string } }
     operation?: string
     goal?: { id: string; objective: string }
     turn?: number
@@ -36,15 +40,17 @@ export interface HostEvent {
     error?: unknown
     cwd?: string
     mode?: string
-    reason?: { kind: string }
+    reason?: { kind: string; failure?: unknown; error?: unknown }
   }
 }
-export const retiredHeartbeatKind = 'bond-heartbeat-retired'
-export const movedContextKind = 'bond-memory-moved'
+export const retiredHeartbeatKind = 'cobot-heartbeat-retired'
+export const movedContextKind = 'cobot-memory-moved'
 type ProjectionKind = typeof retiredHeartbeatKind | typeof movedContextKind
 type Replacement = { surfaceOp: { op: 'replace'; startSeq: number; endSeq: number }; sourceEventSeqs: number[] }
 type Projection = ['developer/message', { turn: number; step: number; message: Message }, Replacement]
 export type SurfaceEdit = Projection | ['user/message', Message, { surfaceOp: 'append' }]
+  | ['compaction/prune', { shadowedRange: { start: number; end: number }; shadowedSeqs: number[]; shadowedTokenCount: number }]
+  | ['tool/result', HostEvent['data'], Replacement]
 
 // DSH keeps the cited nodes in the audit log, but derives no model message
 // for an empty developer record. A user message would still reach the model.
@@ -80,7 +86,7 @@ export function afterStepStart(ctx: Host, session: Session, event: HostEvent, ed
       const start = session.eventAt(event.seq)
       if (start?.type === 'step/start' && start.data.turn === turn && start.data.step === step) edit(turn, step)
     } catch {
-      ctx.logger.warn('Memory Bond kept the existing context layout.')
+      ctx.logger.warn('CoBot kept the existing context layout.')
     }
   })
 }
@@ -88,6 +94,7 @@ export function afterStepStart(ctx: Host, session: Session, event: HostEvent, ed
 export interface Session {
   readonly seq?: number
   surface?: { nodes: readonly number[] }
+  requestHeader?(): { config: { provider: string; model: string } } | undefined
   eventAt?(seq: number): HostEvent | undefined
   append?(type: 'user/message', message: unknown, intent: Replacement): unknown
   append?(batch: SurfaceEdit[]): unknown
@@ -136,6 +143,28 @@ export interface Host {
   logger: { warn(message: string): void }
 }
 
+// DSH 0.4 resolves a workspace's local directory through its default
+// environment. Keep the original 0.3 registry when it provides paths directly.
+export function workspaceRegistry(ctx: Host) {
+  const registry = ctx.get('workspaceRegistry')
+  if (!registry?.environments?.mainDirectory) return registry
+  function resolve(row: { id: string; title: string; sessionIds: string[]; path?: string; defaultEnvironmentId: string }) {
+    if (!row || row.path) return row
+    try {
+      const path = registry.environments.mainDirectory(row.defaultEnvironmentId)
+      if (path) return { id: row.id, title: row.title, sessionIds: row.sessionIds, path,
+        status: async () => (await stat(path)).isDirectory() && registry.environments.mainDirectory(row.defaultEnvironmentId) === path
+          ? 'ok' : 'unavailable' }
+    } catch { /* A removed environment cannot grant project access. */ }
+  }
+  return {
+    list: () => registry.list().map(resolve).filter(Boolean),
+    get: (id: string) => resolve(registry.get(id)),
+    archivedSessionIds: registry.archivedSessionIds,
+    pinnedSessionIds: registry.pinnedSessionIds,
+  }
+}
+
 export function registerConditionalTool<T extends { name: string }>(
   ctx: Host,
   tool: T,
@@ -148,14 +177,38 @@ export function registerConditionalTool<T extends { name: string }>(
     getAll: (scope) => (available(scope) ? [tool] : []),
   })
 }
-export const fileReferenceHeader = '\n[Bond file references]\n'
+export const fileReferenceHeader = '\n[CoBot file references]\n'
+export const taskReferenceHeader = '\n[CoBot task reference]\ntaskId='
+export const mobileReferenceHeader = '\n[CoBot mobile topic]\n'
+
+// Only the separate routing block on a phone-originated owner input is
+// metadata. A user pasting the same characters in their message is just text.
+export function mobileReference(message?: Message) {
+  const source = message?.source, parts = message?.content
+  if (source?.kind !== 'user' || source.principal !== undefined ||
+    typeof source.rpcId !== 'string' || !source.rpcId.startsWith('cobot/mobile/') || parts?.length !== 2 ||
+    parts[0]?.type !== 'text' || parts[1]?.type !== 'text' || typeof parts[1].text !== 'string' ||
+    !parts[1].text.startsWith(mobileReferenceHeader)) return
+  return parts[1].text.slice(mobileReferenceHeader.length)
+}
+
+export function taskReference(message?: Message) {
+  const parts = message?.content
+  if (message?.source?.kind !== 'user' || !parts || parts[0]?.type !== 'text' ||
+    !(parts.length === 2 || (parts.length === 3 && parts[1].type === 'text' &&
+      parts[1].text?.startsWith(fileReferenceHeader)))) return
+  const last = parts.at(-1)!
+  if (last.type === 'text' && last.text?.startsWith(taskReferenceHeader))
+    return last.text.slice(taskReferenceHeader.length)
+}
 
 export function messageText(message: Message | undefined) {
-  // Bond adds a separate routing block for the model. Keep it out of
+  // CoBot adds separate routing blocks for the model. Keep them out of
   // conversation history, user quotations and memory extraction.
   const parts = message?.content
-  if (message?.source?.kind === 'user' && parts?.length === 2 && parts[0].type === 'text' &&
-    parts[1].type === 'text' && parts[1].text?.startsWith(fileReferenceHeader)) return parts[0].text ?? ''
+  if (message?.source?.kind === 'user' && parts?.[0]?.type === 'text' &&
+    (taskReference(message) || mobileReference(message) !== undefined || parts.length === 2 && parts[1].type === 'text' &&
+      parts[1].text?.startsWith(fileReferenceHeader))) return parts[0].text ?? ''
   return (message?.content ?? [])
     .filter((block) => block.type === 'text')
     .map((block) => block.text ?? '')

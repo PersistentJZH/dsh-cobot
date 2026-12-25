@@ -16,7 +16,7 @@ const installed = mode === '--install-smoke'
 const skillsOnly = mode === '--skills'
 if ((mode && !installed && !skillsOnly) || (archive && !installed) || process.argv.length > 4)
   throw Error('Expected --skills or --install-smoke [path/to/archive.tgz]')
-const packageName = 'dsh-memory-bond'
+const packageName = 'dsh-cobot'
 const project = fileURLToPath(new URL('../', import.meta.url))
 const resources = join(process.env.DSH_APP ?? '/Applications/DeepSeek Harness.app', 'Contents/Resources')
 const currentHost = {
@@ -27,7 +27,7 @@ const currentHost = {
 if ((!installed || !archive) && !existsSync(join(project, 'dist/index.js')))
   throw Error('Build the plugin with npm run build before verifying.')
 const trial = realpathSync(
-  mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'dsh-memory-verify-'))
+  mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'dsh-cobot-verify-'))
 )
 const bundle = join(trial, 'plugin')
 const home = join(trial, 'home')
@@ -110,7 +110,7 @@ function run(
   ]
   const result = spawnSync(currentHost.cli, args, {
     cwd: repo,
-    env: { ...env, DSH_MEMORY_TRIAL: base + '.json' },
+    env: { ...env, DSH_COBOT_TRIAL: base + '.json' },
     input: '',
     encoding: 'utf8',
     timeout: 25000,
@@ -168,7 +168,7 @@ async function verifySkills() {
   // but only the test acting as the owner can approve and change the mode.
   const memory = new ProjectMemory({ get() {}, agents: new Map() }, profile, () => { throw Error('unexpected call') })
   try {
-    const name = 'bond-learned-release-check'
+    const name = 'cobot-learned-release-check'
     const body = 'Verify synthetic release target RC-SKILL-487.'
     // Compare only identifiable input fragments. The scripted adapter does
     // not measure a provider cache, invoice, or the model's choice of skill.
@@ -176,7 +176,7 @@ async function verifySkills() {
     function sample(label, calls = []) {
       const turn = run(repoA, 'Check the release.', { calls })
       const stats = memory.state.db.prepare(
-        'SELECT SUM(skillBody) AS body, SUM(skillCatalog) AS catalog, SUM(skillTools) AS tools FROM bond_usage WHERE session=?'
+        'SELECT SUM(skillBody) AS body, SUM(skillCatalog) AS catalog, SUM(skillTools) AS tools FROM cobot_usage WHERE session=?'
       ).get(digest(turn.session))
       samples.push({ label, requests: turn.requests.length, ...stats })
       return turn
@@ -194,7 +194,7 @@ async function verifySkills() {
     memory.skills.change(scope, { op: 'approve', name, version: draft.version })
     if (skillsOnly) {
       for (let i = 1; i <= 9; i++) {
-        const other = 'bond-learned-check-' + i
+        const other = 'cobot-learned-check-' + i
         memory.skills.propose(scope, { name: other, description: 'Check another fixture ' + i, body }, draft.draft.sources[0], false)
         const row = memory.skills.list(scope).find(s => s.name === other)
         memory.skills.change(scope, { op: 'approve', name: other, version: row.version })

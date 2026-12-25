@@ -1,0 +1,1117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CoBot · 任务中心交互原型</title>
+<style>
+:root{
+ --ink:#222334;--soft:#666979;--muted:#7a7e90;--line:#e7e8ef;--tint:#f6f7fb;--indigo:#5453c2;--light:#eeefff;
+ --amber:#a85a0e;--mint:#158063;--red:#b64149;--paper:#fff;--rail:228px;--panel:clamp(340px,27vw,424px);
+ font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:var(--ink);
+ font-synthesis:none;-webkit-font-smoothing:antialiased
+}
+*{box-sizing:border-box}
+body,h1,h2,h3,p,ul{margin:0}
+body{background:white;overflow:hidden}
+button,input,textarea{font:inherit;color:inherit}
+button{display:inline-flex;gap:7px;align-items:center;justify-content:center;border:0;border-radius:9px;padding:7px 10px;background:transparent;cursor:pointer;transition:background .15s,color .15s}
+button:hover{background:#f0f1f7}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--indigo);outline-offset:2px}
+button svg,svg{width:18px;height:18px;flex:none;vertical-align:middle}
+button svg.sm,.sm{width:15px;height:15px}
+h1,h2{font-size:17px;letter-spacing:-.3px}h3{font-size:14px}
+b,strong,h1,h2,h3{font-weight:620}
+small,.small{font-size:12px;color:var(--muted)}
+[hidden]{display:none!important}
+.flex,.row{display:flex;align-items:center;gap:9px}
+.row{justify-content:space-between}
+.stack{display:flex;flex-direction:column;min-height:0;min-width:0}
+.grow{flex:1;min-width:0}
+.wrap{flex-wrap:wrap}
+.muted{color:var(--soft)}
+.icon{padding:7px;color:var(--soft);border-radius:9px}
+.primary{background:var(--indigo);color:white;font-weight:550}
+.primary:hover{background:#4342ae}
+.secondary{background:#fff;border:1px solid var(--line)}
+.subtle{color:var(--indigo);background:var(--light)}
+.subtle:hover{background:#e3e5ff}
+.danger{color:var(--red)}
+.danger:hover{background:#fff1f2}
+.hazard{background:var(--red);color:white}
+.hazard:hover{background:#9d3640}
+.link{padding:3px 0;color:var(--indigo);font-size:13px;font-weight:510;gap:4px}
+.link:hover{background:transparent;text-decoration:underline;text-underline-offset:3px}
+.scroll{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#dbdce6 transparent}
+#app{display:flex;height:100vh;height:100dvh}
+#rail{width:var(--rail);background:#f5f6fb;border-right:1px solid var(--line);flex:none;padding:0 13px 14px}
+.brand{height:73px;flex:none;gap:10px;padding:0 9px}
+.brand strong{font-size:21px;letter-spacing:-.6px}
+.brand .mark{width:34px;height:34px;display:grid;place-items:center;background:var(--indigo);border-radius:11px;color:white;box-shadow:0 3px 8px #5140b422}
+.mark svg{width:27px;height:27px}
+.tag{font-size:11px;font-weight:510;background:#e8e9f2;color:#65677f;padding:2px 7px;border-radius:6px;white-space:nowrap}
+#scenes{padding:0 1px 8px}
+#scenes h3{color:#85899b;font-size:12px;margin:18px 12px 7px;font-weight:500}
+#scenes h3:first-child{margin-top:9px}
+.scene{justify-content:start;width:100%;gap:11px;min-height:40px;line-height:1.3;text-align:left;padding:9px 12px;color:#4d5063;margin-bottom:2px}
+.scene svg{color:#777c91}
+.scene:hover{background:#eaeaf5}
+.scene[aria-current=true]{color:#4a48b8;background:#e6e7ff;font-weight:570}
+.scene[aria-current=true] svg{color:inherit}
+.scene[aria-current=true]:after{content:"";width:6px;height:6px;background:#615ed1;border-radius:50%;margin-left:auto}
+.guide{border:1px solid #e0e2f0;background:#ffffffbf;border-radius:13px;padding:13px 14px;margin:10px 3px;color:#5d6072;font-size:13px}
+.guide b{color:#5856bb;display:flex;align-items:center;gap:6px;font-size:12px}
+.guide p{line-height:1.66;margin:6px 0 8px}
+.railfoot{padding:2px 3px;color:#64677c;font-size:12.5px}
+.railfoot button{padding:6px}
+#chatOnly{justify-content:space-between;flex:none;font-size:13px;color:#55596f;padding:8px 10px;margin:0 2px 5px}
+#chatOnly:after{content:"";background:white;border-radius:20px;width:13px;height:13px;box-shadow:0 1px 3px #1413381a,0 0 0 3px #c0c3d3,11px 0 0 3px #c0c3d3;margin-right:14px}
+#chatOnly[aria-checked=true]{color:var(--indigo);background:#e9eaff}
+#chatOnly[aria-checked=true]:after{box-shadow:0 1px 3px #1413381a,0 0 0 3px var(--indigo),-11px 0 0 3px var(--indigo);margin-right:3px}
+#chat{flex:1;position:relative;min-width:0;container-type:inline-size;background:white}
+.header{height:68px;flex:none;display:flex;align-items:center;padding:0 25px;border-bottom:1px solid var(--line);gap:11px}
+#chat .header img{width:41px;height:41px;object-fit:contain}
+#chat .header h1{font-size:16px;white-space:nowrap}
+#centerToggle{font-weight:520;font-size:13px;white-space:nowrap;border:1px solid var(--line);padding:7px 11px;border-radius:11px}
+#centerToggle.active{color:var(--indigo);border-color:#e4e3fb;background:#f4f4ff}
+.count{display:inline-block;border-radius:6px;min-width:19px;text-align:center;padding:0 5px;background:#eeeef4;color:var(--soft);font-size:11.5px;line-height:19px;font-weight:600}
+#centerToggle .count{background:var(--indigo);color:white;border-radius:10px}
+#thread{display:flex;flex-direction:column;flex:1;scroll-padding:30px}
+.frame{width:min(100% - clamp(44px,8cqw,100px),758px);margin:0 auto}
+#messages{padding:28px 0 16px;display:flex;flex-direction:column;gap:25px}
+.stamp{font-size:12px;color:#898d9f;text-align:center;font-variant-numeric:tabular-nums}
+.msg{display:flex;gap:12px;align-items:start;font-size:15px;line-height:1.84;scroll-margin:35px;border-radius:14px}
+.msg .portrait{width:35px;height:35px;object-fit:contain;flex:none;margin-top:1px}
+.speech{padding-top:5px;overflow-wrap:anywhere;white-space:pre-wrap}
+.msg.me{align-self:flex-end;max-width:86%;background:#f0f0fa;border-radius:18px 18px 5px 18px;padding:11px 17px}
+.me .speech{padding:0}
+.msg .link{margin-top:7px}
+.msgLinks{display:flex;gap:0 16px;align-items:center;flex-wrap:wrap}
+.sourceQuote{margin:7px 0 3px;border-left:2px solid #d6d7ef;padding-left:10px;color:#565973;line-height:1.7}
+.sourceTitle{color:var(--indigo)}
+.quoted{margin-bottom:6px;font-size:12px;color:#686997;padding-left:9px;border-left:2px solid #abaabf}
+.msg.highlight{animation:highlight 2.3s ease}
+@keyframes highlight{0%,40%{box-shadow:0 0 0 4px #bfc2ff;background:#f2f2ff}100%{box-shadow:none}}
+#bottom{padding:12px 0 13px;background:linear-gradient(transparent,#fff 12px);position:relative}
+.composer{border:1px solid #dcdde7;border-radius:20px;padding:14px 15px 12px;box-shadow:0 3px 16px #1e1b5b0a,0 1px 3px #2b235608;position:relative;background:white}
+.composer:focus-within{border-color:#adaee9;box-shadow:0 0 0 3px #6461d00e,0 4px 16px #1e1b5b08}
+textarea{border:none;outline:none!important;background:transparent;resize:none;padding:1px 3px;width:100%;min-height:50px;max-height:116px;display:block;font-size:15px;line-height:1.65}
+::placeholder{color:#8c8fa1}
+#ref:not(:empty){margin-bottom:10px}
+#ref button{max-width:100%;font-size:12.5px;padding:4px 9px}
+#ref span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#send{width:36px;height:36px;border-radius:50%}
+#send svg{width:21px;height:21px}
+#variants{font-size:12.5px;color:#686b83;padding:6px 5px}
+#variants svg:first-child{color:var(--indigo)}
+#menu{position:absolute;bottom:53px;left:12px;width:min(390px,calc(100% - 24px));padding:8px;z-index:4;border-radius:14px;background:#fff;border:1px solid var(--line);box-shadow:0 8px 32px #2827581c}
+#menu button{width:100%;justify-content:start;text-align:left;font-size:13px}
+.disclaimer{text-align:center;color:#828699;font-size:11.5px;margin:11px auto 0}
+#center{width:var(--panel);flex:none;border-left:1px solid var(--line);background:#fcfcfe}
+#center .header{background:#fff;padding:0 17px 0 21px;gap:6px}
+#center h2{font-size:16px}
+#centerBody{padding:18px 19px 23px;flex:1}
+#panelTools{padding:18px 19px 0}
+.search{border:1px solid #e2e3eb;padding:8px 11px;background:#fff;display:flex;gap:8px;border-radius:10px;align-items:center;color:var(--muted)}
+.search input{font-size:13px;min-width:0;flex:1;border:0;background:none;outline:none;color:var(--ink);padding:0}
+.search:focus-within{border-color:#aaa9e4}
+.tabs{margin-top:14px;padding:3px;background:#eff0f6;border-radius:10px;display:flex;gap:3px}
+.tabs button{font-size:12.5px;flex:1;padding:5px;gap:5px;white-space:nowrap;color:var(--soft);border-radius:8px}
+.tabs button[aria-pressed=true]{color:var(--ink);background:white;box-shadow:0 1px 5px #25225b16;font-weight:570}
+.tabs button span{font-size:11px;color:var(--muted)}
+.group+.group{margin-top:23px}
+.group h3{font-size:13px;display:flex;gap:7px;align-items:center;margin:2px 0 11px 1px}
+.dot{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block;flex:none}
+.wait{color:var(--amber)}.work{color:var(--indigo)}.good{color:var(--mint)}.bad{color:var(--red)}
+.task{width:100%;border:1px solid #e5e6ee;border-radius:13px;background:white;padding:14px 15px;display:block;text-align:left;margin:9px 0;box-shadow:0 1px 2px #2a285803}
+.task:hover{background:#fff;border-color:#bbbce6;box-shadow:0 3px 8px #34347708}
+.task .title,.task .meta{display:flex;align-items:center;justify-content:space-between;gap:9px}
+.task .title{font-size:14px;font-weight:570}
+.task .title svg{color:#86899a}
+.task .meta{margin:5px 0 11px;font-size:12px;color:var(--muted)}
+.task .meta span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.status{font-size:12.5px;display:flex;align-items:center;gap:6px;font-weight:510}
+.bar{height:4px;border-radius:5px;background:#e9ebf5;margin-top:11px;overflow:hidden}
+.bar i{height:100%;display:block;background:#7d7adc;border-radius:5px}
+#panelFoot{border-top:1px solid var(--line);background:#fff;padding:10px 12px;gap:6px}
+#panelFoot button{font-size:13px;color:var(--soft);padding:8px}
+#panelFoot button:hover{color:var(--indigo)}
+.pill{display:inline-flex;align-items:center;gap:5px;border-radius:7px;padding:3px 8px;font-size:12px;background:var(--tint)}
+.pill.wait{background:#fff3e1}.pill.good{background:#e6f6ef}.pill.work{background:var(--light)}.pill.bad{background:#fff0f0}
+.info{font-size:13px;color:#626579;line-height:1.72;margin:9px 0 13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.detailTitle{font-size:19px;line-height:1.42;margin:12px 0 5px}
+.section{margin:20px 0 12px}
+.panelBox{border:1px solid var(--line);border-radius:12px;background:white;padding:2px 13px;margin:11px 0}
+.item{padding:13px 0;overflow-wrap:anywhere;font-size:13px}
+.item+.item{border-top:1px solid var(--line)}
+.item small{display:block;margin-top:3px;line-height:1.6}
+.note{padding:11px 13px;background:#f1f2fa;font-size:12.5px;line-height:1.75;border-radius:10px;margin:13px 0;color:#565a77}
+.note.amber{background:#fff5e7;color:#975312}
+.note.green{background:#e7f6ef;color:#207354}
+.note.error{background:#fff0f0;color:#a7353a}
+input[type=checkbox]{accent-color:var(--indigo);width:16px;height:16px;cursor:pointer;flex:none;margin:3px 0}
+label.flex{align-items:start;cursor:pointer}
+label.flex:has(input:disabled){cursor:auto}
+#centerBody .primary,#centerBody .secondary,#centerBody .subtle,.inlineBtn{font-size:13px;min-height:35px}
+.wide{width:100%}
+hr{border:0;border-top:1px solid var(--line);margin:18px 0}
+.empty{text-align:center;color:var(--muted);margin:55px 0 20px;font-size:13px;line-height:1.7}
+.empty svg{width:32px;height:32px;color:#9c9ecb;margin-bottom:8px}
+.empty h3{color:var(--ink);margin:5px 0}
+summary{color:var(--soft);font-size:12px;cursor:pointer}
+details{margin-top:10px}
+code,pre{font:12px/1.65 ui-monospace,"SFMono-Regular",Menlo,monospace}
+code{color:#63667a;overflow-wrap:anywhere}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+dialog{padding:0;border:1px solid var(--line);color:var(--ink);border-radius:19px;box-shadow:0 20px 75px #14103225;width:min(490px,94vw);max-height:90dvh;overflow:auto}
+dialog::backdrop{background:#1a1c3442;backdrop-filter:blur(3px)}
+.dialogTop{padding:16px 19px 14px 23px;border-bottom:1px solid var(--line)}
+.dialogBody{padding:19px 23px;line-height:1.75}
+.dialogBottom{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:9px;padding:15px 23px;border-top:1px solid var(--line)}
+#modal.big{width:min(710px,95vw)}
+.patch{border:1px solid var(--line);border-radius:10px;overflow:hidden;margin:12px 0}
+.patch b,.patch pre{display:block;padding:6px 12px;overflow-wrap:anywhere}
+.patch b{background:var(--tint);font-size:12.5px}
+.patch .minus{background:#fff1f3;color:#a53143}
+.patch .plus{background:#e7f8ed;color:#206547}
+#toast{position:fixed;pointer-events:none;left:50%;top:76px;transform:translateX(-50%);background:#2b2d46;color:white;box-shadow:0 3px 18px #22234024;border-radius:12px;padding:11px 18px;z-index:45;font-size:13px;max-width:90vw;width:max-content}
+#veil{position:fixed;inset:0;background:#20233940;display:none}
+#sceneBtn{display:none}
+@media(max-width:1180px){
+ :root{--rail:201px;--panel:337px}
+ #rail{padding-inline:9px}
+ .scene{gap:9px}
+ .brand{gap:6px;padding-inline:5px}.brand strong{font-size:19px}.brand .mark{width:31px;height:31px}
+ .header{padding-inline:17px}
+ #centerBody{padding-inline:16px}
+}
+@media(max-height:995px){
+ .brand{height:58px}.scene{min-height:35px;padding-block:6px}#scenes h3{margin-block:11px 5px}
+ .guide{padding:9px 11px;margin-top:5px}.guide p{font-size:12px;line-height:1.55;margin:3px 0}
+}
+@media(min-height:910px) and (max-height:995px){
+ .brand{height:65px}.scene{min-height:38px}
+}
+@media(max-height:820px){
+ .header{height:58px}#messages{padding-top:20px;gap:19px}.disclaimer{margin-top:7px}#bottom{padding-bottom:8px}
+}
+@media(max-height:865px){
+ .scene{min-height:32px;padding-block:5px;margin-bottom:1px}
+ #scenes h3{margin-block:9px 4px}
+ .guide{padding:9px 10px}.guide p{margin-bottom:1px}
+}
+@media(max-height:803px){
+ .scene{min-height:30px;margin-bottom:0}
+ .guide b{display:none}
+}
+@media(max-height:742px){.guide{display:none}}
+@media(min-width:1061px){
+ body.focus #rail{display:none}
+ body.focus #sceneBtn{display:inline-flex;color:var(--indigo);background:var(--light);font-size:12px}
+ #collapse{display:flex}
+}
+@media(max-width:1060px){#collapse{display:none}}
+@media(max-width:1060px){
+ :root{--rail:240px}
+ #rail{position:fixed;inset:0 auto 0 0;z-index:20;display:none}
+ body.nav #rail{display:flex}
+ body.nav #veil{display:block;z-index:17}
+ #sceneBtn{display:inline-flex;color:var(--indigo);background:#f1f1fd;font-size:12px;white-space:nowrap}
+}
+@media(max-width:830px){
+ #center{position:fixed;right:0;inset-block:0;z-index:12;width:min(410px,100vw);box-shadow:-8px 0 30px #1719310c}
+ body.open #veil{display:block;z-index:10}body.nav #veil{z-index:17}
+ .header{height:61px;padding-inline:14px}
+ .frame{width:calc(100% - 34px)}
+ #messages{gap:21px}
+}
+@media(max-width:510px){
+ .header{gap:7px;padding-inline:11px}
+ #chat .header h1{font-size:15px}
+ #chat .header img{width:31px;height:31px}
+ #centerToggle{font-size:12px;padding:6px 8px;gap:5px}
+ .msg{font-size:14.5px;gap:8px}
+ .msg .portrait{width:30px;height:30px}
+ .msg.me{padding:10px 14px;max-width:91%}
+ #sceneBtn{padding:6px;gap:4px}
+ .shortcut{display:none}
+ .composer{padding:10px 12px}
+ textarea{font-size:16px}
+ .frame{width:calc(100% - 29px)}
+ .dialogBody,.dialogBottom{padding:15px}
+}
+@media(max-width:365px){#sceneBtn span,#chat .header img{display:none}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="app">
+ <div id="veil" data-act="dismiss"></div>
+ <aside class="stack" id="rail" aria-label="演示场景">
+  <div class="brand flex"><div class="mark"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="name">
+  <title id="name">CoBot</title>
+
+  <defs>
+    <mask id="crossing" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <rect width="128" height="128" fill="white"/>
+      <path d="M58 68.67 70 51.33" fill="none" stroke="black" stroke-width="16"/>
+    </mask>
+  </defs>
+  <g mask="url(#crossing)">
+    <path fill="currentColor" d="M21.7 81.4v14.1q0 .8.7.3l17.4-12.3z M106.3 81.4v14.1q0 .8-.7.3L88.2 83.5z"/>
+    <path d="M64 60 54 45.6Q49.5 39 41.2 39H28.5C18.5 39 12 46 12 56v8c0 10 6.7 17 17 17h12.2c6.2 0 9.7-2.5 13.8-8l18-26c4.1-5.5 7.6-8 13.8-8H99c10.3 0 17 7 17 17v8c0 10-6.5 17-16.5 17H86.8q-8.3 0-12.8-6.6L64 60Z"
+          fill="none" stroke="currentColor" stroke-width="11.5" stroke-linejoin="round"/>
+  </g>
+  <path d="M55 73 73 47" fill="none" stroke="currentColor" stroke-width="11.5"/>
+</svg>
+</div><strong>CoBot</strong><span class="tag">交互原型</span><button class="icon" id="collapse" data-act="collapse" title="收起演示导航" aria-label="收起演示导航" style="padding:3px;margin-left:auto"></button></div>
+  <nav id="scenes" class="grow scroll" aria-label="切换演示"></nav>
+  <button id="chatOnly" data-act="chatOnly" role="switch" aria-checked="false" title="隐藏任务中心和入口，所有场景都只用对话办理">只用对话</button>
+  <div class="guide"><b id="guideLabel"></b><p id="guideText"></p><button class="link" data-act="next" id="next"></button></div>
+  <div class="railfoot row"><button data-act="reset" id="reset"></button><button data-act="about" id="about"></button></div>
+ </aside>
+ <main class="stack" id="chat">
+  <header class="header">
+   <button id="sceneBtn" data-act="scenes" aria-label="切换演示场景"></button>
+   <img alt="" id="avatar"/><h1 class="grow">CoBot 小助手</h1>
+   <button data-act="toggle" id="centerToggle" aria-controls="center"></button>
+  </header>
+  <div class="scroll" id="thread"><div id="messages" class="frame" role="log" aria-label="与 CoBot 的对话"></div></div>
+  <div id="bottom" class="frame">
+   <form class="composer" id="composer">
+    <div id="ref"></div>
+    <textarea id="draft" aria-label="给 CoBot 发消息" placeholder="给 CoBot 发消息…" rows="2"></textarea>
+    <div class="row">
+     <button type="button" data-act="variants" id="variants" aria-expanded="false"></button>
+     <div class="flex"><small class="shortcut">Enter 发送</small><button class="primary" id="send" aria-label="发送消息"></button></div>
+    </div>
+    <div id="menu" hidden></div>
+   </form>
+   <div class="disclaimer">本地交互原型 · 模拟数据，所有操作仅在本页生效</div>
+  </div>
+ </main>
+ <aside class="stack" id="center" aria-label="任务中心" hidden>
+  <div id="panelHead" class="header"></div>
+  <div id="panelTools"></div>
+  <div id="centerBody" class="scroll"></div>
+  <div id="panelFoot" class="row"></div>
+ </aside>
+</div>
+<dialog id="modal" aria-labelledby="dialogTitle"></dialog>
+<div role="status" id="toast" hidden></div>
+<script>
+'use strict'
+const portrait='data:image/webp;base64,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'
+const $=id=>document.getElementById(id)
+const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const paths={
+ list:'M3 5l2 2 4-4M12 5h9M3 12l2 2 4-4m3 2h9M3 19l2 2 4-4m3 2h9',
+ chat:'M21 12a9 9 0 0 1-9 9H3l1.4-4.2A9 9 0 1 1 21 12Z M8 12h.1m4 0h.1m4 0h.1',
+ fork:'M6 3v12m0 0a3 3 0 1 0 .001 0M18 9a3 3 0 1 0-.001 0 M18 9q0 7-9 9',
+ repeat:'M4 11a8 8 0 1 1 2 6M4 4v7h7',
+ clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
+ alert:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 8v5m0 3h.01',
+ help:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9.5 9a2.5 2.5 0 1 1 3.8 2.2Q12 12 12 13m0 3h.01',
+ trash:'M3 6h18M6 6l1 15h10l1-15M9 6V3h6v3M10 10v7m4-7v7',
+ archive:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',
+ box:'m3 7 9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5m-9 5v10M7 5l9 5',
+ doc:'M6 3h8l5 5v13H5V3zM14 3v6h5M9 13h6m-6 4h5',
+ mail:'M3 5h18v14H3zM3 6l9 7 9-7',
+ warn:'M12 3 2 21h20zM12 10v4m0 3h.01',
+ pause:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M10 9v6m4-6v6',
+ search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM16 16l5 5',
+ right:'m9 6 6 6-6 6',left:'m15 6-6 6 6 6',down:'m6 9 6 6 6-6',
+ arrow:'M4 12h16m-6-6 6 6-6 6',up:'M12 20V4m-7 7 7-7 7 7',open:'M5 19 19 5M6 5h13v13',
+ x:'M6 6l12 12M6 18 18 6',tick:'m5 12 5 5L20 6',check:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-5',
+ menu:'M3 6h18M3 12h18M3 18h18',link:'m10 13 4-4m-6 2-2 2a4 4 0 0 0 6 6l3-3m1-3 2-2a4 4 0 0 0-6-6l-3 3',
+ tip:'M9 17c0-3-4-4-4-8a7 7 0 1 1 14 0c0 4-4 5-4 8zM10 21h4',
+ spark:'M9 4q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9ZM18 2q0 4 4 5-4 0-4 5-1-5-5-5 5-1 5-5Z',
+ compare:'M8 4H4v16h4M16 4h4v16h-4M9 12h6m-3-3v6',
+ folder:'M3 6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v10H3z',
+ clean:'m4 15 7-7 5 5-7 7H4zM13 10l7-7M4 20h17M8 12l5 5',
+}
+const icon=(name,sm=false)=>'<svg aria-hidden="true" class="'+(sm?'sm':'')+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[name]+'"/></svg>'
+function button(act,label,cls='',id='',attr=''){
+ return '<button type="button" class="'+cls+'" data-act="'+act+'" data-id="'+esc(id)+'" '+attr+'>'+label+'</button>'
+}
+function iconBtn(act,name,title,id=''){
+ return button(act,icon(name),'icon',id,'title="'+title+'" aria-label="'+title+'"')
+}
+const link=(act,txt,id='')=>button(act,esc(txt)+icon('open',true),'link',id)
+const note=(txt,kind='')=>'<div class="note '+kind+'">'+esc(txt)+'</div>'
+const small=txt=>'<small>'+esc(txt)+'</small>'
+const box=txt=>'<div class="panelBox">'+txt+'</div>'
+const item=(body)=>'<div class="item">'+body+'</div>'
+const heading=(title,suffix='')=>'<div class="row section"><h3>'+esc(title)+'</h3>'+suffix+'</div>'
+const menu=(label,body)=>'<details><summary>'+esc(label)+'</summary>'+body+'</details>'
+const disabled=yes=>yes?'disabled':''
+
+
+const scenes=[
+ ['parallel','fork','并行委派与跟进','直接发送输入框里的话，看看 CoBot 能否只测试两项，并保留排序。',['排序先不要了，另外两个合在一起测试。','只测试评分排序和搜索。','这三项分别做了什么？','全部一起测试。']],
+ ['external','link','外部来源与跟进','看看两条消息为何合成一件事。先调查，或试试接手、延后和忽略。',['只调查原因，先不要改代码。','接手修复，先别合并。','延后到明天上午十点。','忽略这件事。']],
+ ['qa','chat','日常问答','试着追问一个概念。普通对话不会创建任务，任务中心可以保持为空。',['那它和普通分支有什么区别？','为什么需要任务中心？','帮我检查一下导出文件的空行问题。']],
+ ['progress','clock','后台执行','可以先聊别的，再问进度。也可以明确要求暂停或继续。',['现在查到哪一步了？','CSV 是什么？','暂停一下排查。','继续排查并验证。']],
+ ['ask','help','等待补充信息','直接告诉 CoBot 统计口径。它会接着完成原来的工作。',['退款按实际到账日计入。','按下单日算，保留退款记录。','先取消这份周报。']],
+ ['ambiguous','link','同名任务澄清','说“继续那个导出任务”，再从回复中选择平台，带着任务引用说“继续”。',['继续那个导出任务。','只继续移动端的那个。','两个任务各自卡在哪？']],
+ ['fail','warn','测试失败与重试','先看失败原因，再发消息让 CoBot 修复并复测。失败的版本不能合并。',['保留搜索和未看筛选，修复后重新测试。','哪个用例没通过？','先别重试，保留现场。']],
+ ['review','compare','审阅与合并','打开变更，核对通过的测试和文件差异。试试直接在对话里说“合并”。',['帮我合并到 main。','这次测试覆盖了哪些情况？','先不合并。']],
+ ['mail','mail','邮件草稿与发送','用对话修改草稿，点击回复下方的链接，核对收件人和正文后再发送。',['语气轻松一点，把时间改成周五下午三点。','发给林然。','不要发了。']],
+ ['cancel','pause','取消与保留','取消进行中的任务，看看还没合并的改动和已产生的结果去了哪里。',['先取消这次迁移，保留已经做好的部分。','目前做完了哪些？','暂停迁移。']],
+ ['cleanup','clean','工作区自动整理','查看整理范围，试试「模拟 7 天后」。哪些会话被收起？哪些改动会保留？',['帮我清理已完成的任务。','哪些任务不能清理？']],
+ ['archive','archive','查找与恢复归档','让 CoBot 找回上周的周报。看看原对话，或把会话移回工作区。',['帮我找一下上周的周报。','把上周周报的会话移回工作区。']]
+]
+const data={}
+const groupNames={parallel:'对话与委派',fail:'结果与决策',cleanup:'任务生命周期'}
+const statuses={
+ ready:['待审阅','wait','alert'], running:['进行中','work','clock'], ask:['等待回复','wait','help'],paused:['已暂停','wait','pause'],
+ testing:['集成测试中','work','clock'],fail:['测试未通过','bad','warn'],review:['待确认合并','wait','alert'],
+ mail:['待确认发送','wait','mail'],done:['已结束','good','check'],cancel:['已取消','muted','pause'],archive:['已归档','muted','archive'],
+ protect:['已保留','wait','alert'],inbox:['待确认','wait','alert'],watch:['跟进中','work','clock'],
+ later:['已延后','muted','clock'],ignored:['已忽略','muted','pause']
+}
+const kind=s=>['done','cancel','ignored'].includes(s)?'past':s==='archive'?'archive':['watch','later'].includes(s)?'watch':['running','testing'].includes(s)?'running':'attention'
+const features=[
+ {title:'按评分降序排列',name:'评分排序',desc:'评分相同时，新片排在前面。',branch:'dsh-933d435e',file:'src/movies/order.ts',minus:'return movies',plus:'return [...movies].sort((a, b) =>\n    b.rating - a.rating || b.year - a.year)'},
+ {title:'增加「未看」筛选',name:'未看筛选',desc:'开启后隐藏已看过的电影。',branch:'dsh-eb95bcec',file:'src/movies/filter.ts',minus:'return movies',plus:'return unseen ? movies.filter(m => !m.watched) : movies'},
+ {title:'按片名和类型搜索',name:'搜索',desc:'输入“科幻”也能找到对应类型的电影。',branch:'dsh-4e9f2097',file:'src/movies/search.ts',minus:'return m.title.includes(q)',plus:'return [m.title, ...m.genres].some(s =>\n    s.toLowerCase().includes(q.trim().toLowerCase()))'},
+ {title:'筛选时保留搜索条件',name:'搜索条件修复',file:'src/movies/filter.ts',minus:'return unseen ? movies.filter(m => !m.watched) : movies',plus:'const results = searchMovies(movies, query)\nreturn unseen ? results.filter(m => !m.watched) : results'}
+]
+function task(id,title,space,status,request,summary,extra={}){
+ return {id,title,space,status,request,summary,when:'今天 10:32',age:0,units:1,trees:0,...extra}
+}
+const movie=(mode='ready')=>task('movie','优化电影列表体验','cobot-worktree-lab',mode,
+ '帮我把电影列表的评分排序、未看筛选和搜索分开做，分别验证，先别合并。',
+ '三个功能已独立验证，原分支没有变更。',{units:3,trees:3,selected:[0,1,2],parts:[0,1,2],when:'今天 10:42'})
+const incident=()=>task('incident','修复筛选后搜索条件丢失','飞书 · GitHub #128','inbox',
+ '林然在飞书请你修复电影搜索问题，并附上了 GitHub #128。','两条消息指向同一个问题。等你决定是否接手，尚未开始执行。',
+ {when:'今天 10:12',units:0,sources:[
+  {channel:'飞书',place:'电影项目组',who:'林然 · 今天 10:12',text:'@你 搜完“科幻”再勾选“未看”，搜索条件就没了。能帮忙修复一下吗？复现步骤在 GitHub #128。'},
+  {channel:'GitHub',place:'movie-web #128',who:'陈默 · 今天 09:56',text:'预期只显示没看过的科幻电影。实际显示了所有没看过的电影，清空筛选后也没有恢复搜索结果。'}
+ ]})
+const report=()=>task('report','汇总本周销售数据','销售周报','ask','按上周的口径整理这周的销售数据。','这周有 3 笔跨周退款。应按下单日，还是按实际到账日计入？',{when:'今天 10:26'})
+const csv=()=>task('csv','排查导出文件的空行','data-tools','running','帮我查一下导出 CSV 时偶尔多一行空白的问题。','已复现问题，正在检查空记录的写入逻辑。',{when:'今天 10:35',progress:2})
+const weekly=()=>task('weekly','整理上周产品周报','产品协作','archive','整理上周的产品周报，重点看搜索改版的反馈。','收到 16 条反馈，其中 11 人希望支持类型搜索，已放进下周计划。',{when:'12 月 11 日',age:11})
+const migrated=()=>task('migrate','迁移电影收藏数据','movie-api','running','把旧收藏夹迁到新版数据格式，先在副本上验证。','字段映射已经完成，正在验证重复收藏记录。',{progress:1,units:2,trees:1,reason:'有 1 项未合并的字段映射改动。',branch:'dsh-a143cc88'})
+const done=()=>task('docs','补充快速入门文档','docs-site','done','帮我更新快速入门文档，并检查所有链接。','文档改动已合入 main，24 个链接均可访问。',{when:'昨天 16:50',age:1,trees:1,units:2})
+const other=()=>task('query','核对搜索请求耗时','movie-api','done','只读检查搜索耗时。','只读检查完成，未产生新提交。',{age:3,trees:1,when:'12 月 19 日'})
+const human=()=>task('owner','调整个人主页配色','profile-web','protect','看看深色模式下的配色。','你在委派会话里继续编辑了样式，目录里还有未提交改动。',{age:12,trees:1,reason:'你已接手，且有未提交改动。',when:'12 月 10 日'})
+const U=(text,task='',quote='')=>({me:true,text,task,quote})
+const A=(text,task='',action='',label='')=>({text,task,action,label})
+const T=text=>({stamp:text})
+const taskTalk=t=>[U(t.request,t.id),A(t.summary,t.id)]
+function initial(key){
+ const scene=scenes.find(s=>s[0]===key)
+ const d={key,tasks:[],messages:[],events:[],draft:scene[4][0],ref:'',view:'list',tab:'current',filter:'',selected:'',back:'list',open:!['qa','external'].includes(key),elapsed:0}
+ const m=movie(),r=report(),c=csv(),w=weekly(),a=done(),b=other(),h=human(),x=migrated()
+ switch(key){
+ case 'parallel':
+  d.tasks=[m,r,c,a,b,w]
+  d.messages=[T('今天 10:18'),U(m.request,m.id),A('好，三项改动已经分开安排了。我会在各自的工作区里验证，原分支先保持不动。',m.id),
+   T('10:42'),A('三项都做好了，各自的测试也都通过了。\n\n现在可以按评分从高到低排列，同分时新片优先。打开「未看」就能隐藏已看的电影，搜索也支持片名和类型了。\n\n要一起测试这三项，还是先挑几项试试？','movie')]
+  break
+ case 'external':{
+  const issue=incident()
+  d.tasks=[issue]
+  d.messages=[T('今天 10:12'),A('林然在飞书「电影项目组」里 @你，请你修复电影列表的搜索问题。搜完“科幻”再勾选“未看”，其他类型的电影也会出现。\n\n这条消息引用了 GitHub #128，我把它们合成了一件待办。要我接手修复，还是先查一下原因？',issue.id,'sources','查看 2 条来源')]
+  break}
+ case 'qa':
+  d.messages=[T('今天 09:20'),U('工作树是什么？能拿电影列表举个例子吗？'),A('可以把工作树理解成同一个项目的另一份工作目录。\n\n比如你正在改电影列表的样式，我可以在另一个目录里做搜索。我们共用同一份 Git 历史，但各自编辑文件、运行测试，都不用先收起手里的改动。')]
+  break
+ case 'progress':
+  d.tasks=[c];d.messages=[T('今天 10:27'),U(c.request,c.id),A('我先用几份不同格式的数据复现一下，找到原因会在这里告诉你。',c.id),U('顺便问一下，CSV 能保留表格里的颜色吗？'),A('不能。CSV 只存文本和分隔符。如果颜色也有含义，可以加一列「状态」，或者直接导出成 Excel 文件。')]
+  break
+ case 'ask':
+  d.tasks=[r];d.messages=[T('今天 10:20'),U(r.request,r.id),A('订单和退款都对过了。现在只差一个口径，确认后我就能给出净销售额。\n\n'+r.summary,r.id)]
+  break
+ case 'ambiguous':
+  d.tasks=['桌面端','移动端'].map((v,i)=>task('export'+i,'修复导出空行',v,'paused','帮我继续处理'+v+'导出时的空行。',i?'已复现，等待在移动端样本上验证。':'已找到桌面端换行符被重复写入的问题。',{progress:i?1:2,when:i?'今天 10:37':'昨天 17:45'}))
+  d.messages=[T('今天 10:38'),U('两个平台的导出问题都先暂停。'),A('桌面端和移动端的排查都暂停了。我保留了两边的进度，需要时可以单独继续。')]
+  break
+ case 'fail':case 'review':{
+  const fail=key==='fail'
+  m.request='把电影搜索和「未看」筛选一起测试，先别合并。'
+  Object.assign(m,{status:key,selected:[1,2],parts:[1,2],trees:3,units:3,summary:fail?'切换「未看」会清空搜索条件，12 个用例中有 1 个失败。':'搜索和筛选的 12 个联合用例全部通过，原分支未变。'})
+  d.tasks=[m,a];d.selected=m.id;d.view='detail'
+  d.messages=[T('今天 10:38'),U(m.request,m.id),A('我会在单独的工作区里验证这两个功能。重点检查切换筛选时，搜索条件会不会丢失。',m.id),T('10:46'),
+   A(fail?'发现一个问题。搜索「科幻」后点「未看」，结果会变成所有未看的电影，刚才的搜索条件丢了。\n\n其余 11 个用例都通过了。我保留了出错现场，原分支没有变化。':'搜索「科幻」再点「未看」，现在只会显示没看过的科幻电影。12 个联合用例都通过了。\n\n我把这两项改动放在一起了，等你审阅确认后再合入 main。',m.id,fail?'':'diff',fail?'':'审阅 2 个文件')]
+  break}
+ case 'mail':{
+  const t=task('mail','通知评审时间变更','邮箱','mail','帮我给林然写封邮件，说产品评审改到周五上午十点。','草稿已备好，尚未发送。',{body:'林然，你好！\n\n本周的产品评审调整到周五上午十点，会议室不变。请确认时间是否方便，谢谢。',to:'林然 <lin.ran@example.com>'})
+  d.tasks=[t];d.messages=[T('今天 10:16'),U(t.request,t.id),A('我拟好了这封邮件，还没有发送。\n\n'+t.body,t.id)]
+  break}
+ case 'cancel':
+  d.tasks=[x];d.messages=[T('今天 10:30'),...taskTalk(x)]
+  break
+ case 'cleanup':case 'archive':
+  x.status='cancel';x.summary='迁移已取消。'+x.reason
+  a.status=key==='archive'?'archive':'done'
+  if(a.status==='archive'){a.treesRemoved=1;a.trees=0;a.age=10;a.when='12 月 12 日'}
+  d.tasks=[a,b,h,x,c,w];d.tab=key==='archive'?'archive':'current';d.view=key==='cleanup'?'clean':'list'
+  d.messages=key==='cleanup'?[T('今天 10:50'),U('工作区里有好多小助手开的会话，能自动收拾一下吗？'),A('可以。任务完成满 7 天后，我会收起没人接手的委派会话。临时工作树和分支只有在没有改动，或改动已确认合入时才会回收。\n\n正在排查的导出问题、你接手的主页配色，还有取消后留下的迁移改动，都会保留。','', 'clean','查看整理范围')]:[T('12 月 11 日'),...taskTalk(w),T('今天 09:18'),U('之前的委派会话怎么找不到了？'),A('上周的周报和入门文档已经归档了。你可以搜标题看结论，也可以把会话移回工作区。','','archive','查看归档')]
+  break
+ }
+ for(const t of d.tasks){
+  t.initialSummary=t.summary
+  const start=d.messages.find(m=>m.me&&m.task===t.id)
+  if(start)start.origin=true
+ }
+ d.events=d.tasks.map(t=>({text:t.title+' · '+statuses[t.status][0],when:t.when,id:t.id}))
+ return d
+}
+let S,toastTimer,chatOnly=false,centerClosed=false
+const get=id=>S.tasks.find(t=>t.id===id)
+const currentScene=()=>scenes.find(s=>s[0]===S.key)
+const compact=()=>matchMedia('(max-width:830px)').matches
+function setScene(key,reset=false){
+ if(!scenes.some(s=>s[0]===key)) key='parallel'
+ if(S){S.draft=$('draft').value;S.filter=''}
+ if(reset||!data[key])data[key]=initial(key)
+ S=data[key]
+ $('modal').close();$('menu').hidden=true;$('toast').hidden=true
+ document.body.classList.remove('nav')
+ if(chatOnly||centerClosed||compact())S.open=false
+ $('scenes').innerHTML=scenes.map(([id,ic,title])=>(groupNames[id]?'<h3>'+groupNames[id]+'</h3>':'')+button('scene',icon(ic)+title,'scene',id,'aria-current="'+(id===key)+'"')).join('')
+ $('scenes').querySelector('[aria-current=true]').scrollIntoView({block:'nearest'})
+ $('guideText').textContent=currentScene()[3]
+ $('draft').value=S.draft
+ paintChat();paintPanel();updateComposer()
+ try{history.replaceState(null,'','#'+key)}catch{}
+}
+function toast(msg){
+ clearTimeout(toastTimer);$('toast').textContent=msg;$('toast').hidden=false
+ toastTimer=setTimeout(()=>$('toast').hidden=true,2200)
+}
+function chatActions(m,t,latest){
+ if(m.me)return ''
+ if(m.action==='sources')return link('sources',m.label,t.id)+(latest&&t.status==='review'?link('diff','审阅变更',t.id):'')
+ if(m.action==='list')return S.tasks.map(t=>link('follow',t.space,t.id)).join('')
+ if(m.action==='archive')return link('archivesChat',m.label)
+ if(m.action==='clean')return link('cleanChat',m.label)
+ if(!t)return ''
+ if(!latest)return ''
+ if(m.action==='cleanOne'&&canClean(t))return link('cleanOne',m.label,t.id)
+ if(m.action==='cancel'&&['running','paused','ask','mail'].includes(t.status))return link('cancel',m.label,t.id)
+ if(m.action==='discard'&&['review','fail'].includes(t.status))return link('discard',m.label,t.id)
+ if(t.status==='review')return link('diff',m.action==='diff'?m.label:'审阅变更',t.id)
+ if(t.status==='mail')return link('sendmail','核对并发送',t.id)
+ if(t.status==='archive')return link('origin','查看原对话',t.id)+link('restore','移回工作区',t.id)
+ if(t.status==='later')return link('remind','模拟明天上午十点',t.id)
+ if(t.status==='fail')return link('retry','修复并复测',t.id)
+ if(t.status==='ignored')return link('reopen','恢复跟进',t.id)
+ if(t.status==='testing')return link('stoptest','停止本轮测试',t.id)
+ if(t.status==='done'||t.status==='cancel'||t.status==='protect')return ''
+ return link('follow','继续跟进',t.id)
+}
+function paintChat(){
+ const latest=new Map()
+ S.messages.forEach((m,i)=>{if(!m.me&&m.task)latest.set(m.task,i)})
+ $('messages').innerHTML=S.messages.map((m,i)=>{
+  if(m.stamp)return '<div class="stamp">'+esc(m.stamp)+'</div>'
+  const t=get(m.task)
+  const actions=chatActions(m,t,latest.get(m.task)===i)
+  return '<article id="m'+i+'" class="msg '+(m.me?'me':'')+'">'+(!m.me?'<img alt="CoBot" class="portrait" src="'+portrait+'">':'')+
+    '<div class="grow">'+(m.quote?'<div class="quoted">'+esc(m.quote)+'</div>':'')+'<div class="speech">'+esc(m.text)+'</div>'+
+    (actions?'<div class="msgLinks">'+actions+'</div>':'')+'</div></article>'
+ }).join('')
+ $('thread').scrollTop=$('thread').scrollHeight
+}
+function updateComposer(){
+ const task=get(S.ref)
+ $('ref').innerHTML=task?button('unref',icon('link',true)+'<span>'+esc(task.space+' · '+task.title)+'</span>'+icon('x',true),'subtle','','aria-label="移除任务引用"'):''
+ const draft=$('draft')
+ $('send').disabled=!draft.value.trim()
+ draft.style.height='auto';draft.style.height=Math.min(116,draft.scrollHeight+2)+'px'
+ $('variants').setAttribute('aria-expanded',String(!$('menu').hidden))
+}
+function fill(value){$('draft').value=value;updateComposer();$('draft').focus()}
+function append(...messages){S.messages.push(...messages);paintChat()}
+function record(t,text){
+ S.events.unshift({id:t?.id||'',when:S.elapsed?'模拟第 '+S.elapsed+' 天':'刚刚',text:(t?t.title+' · ':'')+text})
+ if(t)t.when='刚刚'
+}
+function reply(text,t,action,label){append(A(text,t?.id,action,label));paintPanel(true)}
+function tabOf(t){const k=kind(t.status);return ['attention','running','watch'].includes(k)?'current':k}
+function openView(view='list',id='',back='list'){
+ if(chatOnly)return
+ centerClosed=false
+ S.open=true;S.view=view;S.selected=id;S.back=back
+ if(view==='detail'&&get(id))S.tab=tabOf(get(id))
+ if(view!=='list')S.filter=''
+ paintPanel()
+}
+function closeView(explicit=false){if(explicit)centerClosed=true;S.open=false;paintPanel()}
+function status(t,pill=false){
+ let [label,cls,ic]=statuses[t.status]
+ if(t.status==='ready')label=t.parts.length+' 项变更待审阅'
+ if(t.status==='running'&&t.progress)label='正在验证'
+ if(t.status==='running'&&t.sources)label=t.mode==='repair'?'正在修复':'正在调查'
+ if(t.status==='cancel'&&t.reason)label='已取消 · 改动已保留'
+ return '<span class="'+(pill?'pill ':'status ')+cls+'">'+icon(ic,true)+label+'</span>'
+}
+const more=items=>items.map(i=>features[i].name).join('、')
+function taskRow(t){
+ const progress=t.status==='running'&&t.progress
+ const sub=t.sources?t.sources.length+' 条来源':t.status==='ready'?(t.applied?.length?'已合入 '+t.applied.length+' 项':t.parts.length+' / '+t.parts.length+' 完成'):progress?t.progress+' / 3':t.status==='testing'?'验证中':''
+ return button('detail','<span class="title">'+esc(t.title)+icon('right',true)+'</span><span class="meta"><span>'+esc(t.space)+'</span><span>'+esc(t.when)+'</span></span><span class="row">'+status(t)+small(sub)+'</span>'+
+ (progress||t.status==='testing'?'<div class="bar"><i style="width:'+(progress?progress*33:58)+'%"></i></div>':''),'task',t.id)
+}
+function listTasks(){
+ const q=S.filter.trim().toLowerCase()
+ const show=S.tasks.filter(t=>tabOf(t)===S.tab&&[t.title,t.space,t.summary,t.request,...(t.sources||[]).map(s=>s.place+' '+s.who+' '+s.text)].join(' ').toLowerCase().includes(q))
+ let out=''
+ for(const [group,title,cls] of [['attention','待我处理','wait'],['running','进行中','work'],['watch','跟进中','work'],['past','已结束','muted'],['archive','已归档','muted']]){
+  const tasks=show.filter(t=>kind(t.status)===group)
+  if(tasks.length)out+='<section class="group"><h3><i class="dot '+cls+'"></i>'+title+' <span class="count">'+tasks.length+'</span></h3>'+tasks.map(taskRow).join('')+'</section>'
+ }
+ return out||'<div class="empty">'+icon(q?'search':'list')+'<h3>'+(q?'没有匹配的任务':S.tab==='current'?'当前没有待办':'暂无记录')+'</h3>'+(q?'试试其他关键词，或切换分组。':'有需要处理的工作，直接告诉 CoBot 就好。')+'</div>'
+}
+function paintPanel(keep=false){
+ const counts={current:0,past:0,archive:0}
+ S.tasks.forEach(t=>counts[tabOf(t)]++)
+ const pending=S.tasks.filter(t=>kind(t.status)==='attention').length
+ $('centerToggle').hidden=chatOnly
+ $('centerToggle').innerHTML=icon('list')+'任务中心'+(pending?'<span class="count">'+pending+'</span>':'')
+ $('centerToggle').classList.toggle('active',S.open)
+ $('centerToggle').setAttribute('aria-label','任务中心，'+pending+' 项待处理')
+ $('centerToggle').setAttribute('aria-expanded',String(S.open))
+ $('center').hidden=!S.open
+ document.body.classList.toggle('open',S.open)
+ if(!S.open)return
+ const scroll=$('centerBody').scrollTop
+ const view=S.view
+ const titles={list:'任务中心',detail:'任务详情',clean:'工作区整理',events:'活动日志'}
+ $('panelHead').innerHTML=(view==='list'?'':iconBtn('back','left','返回'))+'<h2 class="grow">'+titles[view]+'</h2>'+iconBtn('close','x','关闭任务中心')
+ $('panelTools').hidden=view!=='list'
+ if(view==='list'){
+  $('panelTools').innerHTML='<label class="search">'+icon('search',true)+'<input type="search" id="search" aria-label="搜索此分组" placeholder="搜索任务或工作区" value="'+esc(S.filter)+'"></label><div class="tabs">'+
+   Object.entries({current:'当前',past:'已结束',archive:'归档'}).map(([k,v])=>button('tab',v+'<span>'+counts[k]+'</span>','',k,'aria-pressed="'+(S.tab===k)+'"')).join('')+'</div>'
+ }
+ $('centerBody').innerHTML=view==='list'?listTasks():view==='clean'?cleanView():view==='events'?eventView():detailView(get(S.selected))
+ $('centerBody').scrollTop=keep?scroll:0
+ $('panelFoot').innerHTML=button(view==='clean'?'list':'clean',icon(view==='clean'?'list':'clean')+(view==='clean'?'全部任务':'工作区整理'))+
+  button(view==='events'?'list':'events',icon(view==='events'?'list':'clock')+(view==='events'?'全部任务':'活动日志'))
+}
+
+
+function detailView(t){
+ let out=status(t,true)+'<div class="detailTitle"><strong>'+esc(t.title)+'</strong></div>'+small(t.space+' · '+t.when)+
+ '<p class="info">'+esc(t.summary)+'</p><div class="flex wrap">'+button('follow',icon('chat',true)+'继续跟进','subtle',t.id)+(t.sources?button('sources',icon('link',true)+'查看来源','secondary',t.id):button('origin',icon('open',true)+'查看原对话','secondary',t.id))+'</div>'
+ if(t.sources){
+  out+=heading('关联来源',small(t.sources.length+' 条'))+showSources(t)
+  if(['inbox','watch','later'].includes(t.status)){
+   out+=button('take','接手修复','primary wide',t.id)
+   out+='<div class="flex wrap">'+(t.investigated?'':button('investigate','仅调查','link',t.id))+
+    (t.status==='later'?button('remind','模拟明天上午十点','link',t.id):button('later','延后到明天','link',t.id))+button('ignore','忽略','link',t.id)+'</div>'
+  }
+  if(t.status==='review')out+=button('diff','审阅变更','primary wide',t.id)
+  if(t.status==='ignored')out+=button('reopen','恢复跟进','secondary wide',t.id)
+ }
+ if(t.id==='movie'&&t.parts.length){
+  const choose=t.status==='ready'
+  if(t.status==='fail')out+=note('未通过的用例会阻止合并。复测前，当前工作树和测试记录都会保留。','error')
+  if(t.status==='review')out+=note(tests(t)+' 个联合用例通过。待审阅版本为 9df721c，目标分支为 main。','green')
+  if(t.status==='testing')out+='<div class="bar"><i style="width:55%"></i></div>'
+  out+=heading(choose?'选择一起测试的改动':'本次涉及的改动',small(choose?'独立验证已通过':'已选 '+t.selected.length+' 项'))
+  out+=box(t.parts.map(i=>{
+   const f=features[i],select=t.selected.includes(i)
+   const label='<div class="grow"><b>'+f.title+'</b>'+small(!choose&&!select?'未参与本次集成，改动已保留。':f.desc)+'</div>'
+   return item((choose&&t.parts.length>1?'<label class="flex"><input type="checkbox" value="'+i+'" '+(select?'checked':'')+'>'+label+'</label>':
+     '<div class="flex">'+icon(select?'check':'pause',true)+label+'</div>')+
+     menu('分支与变更','<code>'+f.branch+' ← main</code><br>'+link('part','查看文件差异',i)))
+  }).join(''))
+  if(choose){
+   out+=button('test',icon('fork')+'集成并测试所选 '+t.selected.length+' 项','primary wide',t.id,disabled(t.selected.length<2))
+   out+=small('至少选择两项。测试在临时工作树里运行，合并前会请你确认。')
+   if(t.parts.length===1)out+=button('single','验证剩余改动','primary wide',t.id)
+  }
+  if(['fail','review'].includes(t.status)){
+   out+=menu('测试报告','<div class="note"><code>npm test -- movies</code><br>'+(t.status==='fail'?'11 / 12 通过<br>✕ 切换未看时保留类型搜索':tests(t)+' / '+tests(t)+' 通过<br>✓ '+more(t.selected)+'的组合行为')+'</div>')
+   out+='<hr>'+button(t.status==='fail'?'retry':'diff',t.status==='fail'?'交给 CoBot 修复并复测':'审阅变更','primary wide',t.id)
+   out+=button('discard','放弃本次集成','danger wide inlineBtn',t.id)
+  }
+  if(t.status==='testing')out+=button('stoptest','停止本轮测试','secondary wide',t.id)
+  if(t.applied?.length)out+=note('已合入 main 的改动有'+more(t.applied)+'。','green')
+ }
+ if(t.status==='mail'){
+  out+=heading('待发送邮件')+box(item('<b>收件人</b><br>'+esc(t.to))+item('<b>主题</b><br>产品评审时间调整')+item('<div style="white-space:pre-wrap">'+esc(t.body)+'</div>'))
+  out+=button('sendmail','核对并发送','primary wide',t.id)+button('follow','回到聊天修改','link',t.id)
+ }
+ if(t.status==='ask')out+=note('请在对话里补充统计口径。我会在原任务上继续。')+button('follow','去回复','primary wide',t.id)
+ if(['running','paused'].includes(t.status)){
+  const steps=t.sources?['复现问题','定位筛选逻辑',t.mode==='repair'?'修复并回归验证':'整理调查结论']:t.id==='migrate'?['检查旧字段','验证重复记录','试迁移到数据副本']:['复现问题','定位空行来源','运行回归测试']
+  out+=heading('执行进度',small((t.progress||1)+' / 3'))+box(steps.map((s,i)=>item('<div class="flex '+(i<t.progress?'good':'muted')+'">'+icon(i<t.progress?'check':'clock',true)+s+'</div>')).join(''))
+  out+='<div class="flex">'+button(t.status==='running'?'pause':'resume',t.status==='running'?'暂停执行':'继续执行','secondary grow',t.id)+button('cancel','取消任务','danger inlineBtn',t.id)+'</div>'
+ }
+ if(t.status==='ask')out+=button('cancel','取消任务','danger wide inlineBtn',t.id)
+ if(['done','archive','cancel','protect'].includes(t.status)){
+  const archived=t.status==='archive'
+  out+=heading('工作区资源')+box(item('<div class="row"><b>委派会话</b>'+small(t.units+' 个 · '+(archived?'已收起':'仍可见'))+'</div>')+
+    item('<div class="row"><b>临时工作树</b>'+small(t.treesRemoved?'已回收 '+t.treesRemoved+' 个':t.trees+' 个')+'</div>')+
+    (t.branch?item('<code>'+esc(t.branch)+'</code>'):''))
+  if(t.reason)out+=note(t.reason+' 不会自动清理。','amber')
+  if(t.status==='done'&&!t.reason)out+=note(t.restored?'你已手动移回此会话，不再自动收起。':'完成满 7 天后自动检查。任务记录和对话会保留。')+button('cleanOne','现在整理','secondary wide',t.id)
+  if(archived)out+=note('移回后可以在工作区查看会话，不会重新创建已回收的工作树和分支。')+button('restore','移回工作区','primary wide',t.id)
+ }
+ return out
+}
+function eventView(){
+ return heading('本场景的活动',small(S.events.length+' 条'))+(S.events.length?box(S.events.map(e=>item(small(e.when)+'<div>'+esc(e.text)+'</div>'+(get(e.id)?link('detail','查看任务详情',e.id):''))).join('')):'<div class="empty">'+icon('clock')+'<p>这段对话还没有委派记录。</p></div>')
+}
+const sum=(arr,k)=>arr.reduce((n,t)=>n+(t[k]||0),0)
+const canClean=t=>t.status==='done'&&!t.reason
+const autoClean=t=>canClean(t)&&!t.restored&&t.age>=7
+function cleanView(){
+ const live=S.tasks.filter(t=>t.status!=='archive'),archived=S.tasks.filter(t=>t.status==='archive')
+ const eligible=live.filter(canClean),protectedTasks=live.filter(t=>!canClean(t))
+ const next=eligible.filter(t=>!t.restored)
+ let out='<div class="row"><h3>工作区里可见的委派</h3><span class="tag">'+(S.elapsed?'已过 '+S.elapsed+' 天':'今天')+'</span></div>'
+ out+=box(item('<div class="row"><b>'+sum(live,'units')+' 个会话</b>'+small(sum(live,'trees')+' 个临时工作树')+'</div>'))
+ if(S.lastSweep)out+=note(S.lastSweep,'green')
+ out+=note('完成满 7 天后检查。收起未被接手的会话，只回收无改动或已确认合入的临时工作树和分支。原始对话和任务记录会保留。')
+ if(next.length)out+=button('advance',icon('clock',true)+'模拟 7 天后','primary wide')
+ if(eligible.length)out+=heading('可以整理',small(eligible.length+' 项'))+box(eligible.map(t=>item('<div class="row"><b>'+esc(t.title)+'</b>'+link('cleanOne','现在整理',t.id)+'</div>'+small(t.restored?'已移回，不再自动收起':t.units+' 个会话 · '+t.trees+' 个工作树 · '+Math.max(0,7-t.age)+' 天后检查'))).join(''))
+ if(protectedTasks.length)out+=heading('保留在工作区',small(protectedTasks.length+' 项'))+box(protectedTasks.map(t=>item('<div class="row"><b>'+esc(t.title)+'</b>'+iconBtn('detail','right','查看任务详情',t.id)+'</div>'+small(t.reason||({ready:'有改动尚未审阅。',fail:'测试未通过，保留现场。',review:'等待你确认合并。',ask:'等你补充信息。',mail:'草稿尚未确认。',cancel:'已取消，保留已有结果。'})[t.status]||'任务还在进行中。'))).join(''))
+ out+=heading('已收起',small(archived.length+' 项'))+(archived.length?link('archive','查找与恢复归档'):'<p class="info">还没有归档记录。</p>')
+ return out
+}
+function dialog(title,body,actions='',big=false){
+ const el=$('modal');el.className=big?'big':''
+ el.innerHTML='<div class="row dialogTop"><h2 id="dialogTitle">'+esc(title)+'</h2>'+iconBtn('dismissModal','x','关闭')+'</div><div class="dialogBody">'+body+'</div>'+(actions?'<div class="dialogBottom">'+actions+'</div>':'')
+ if(!el.open)el.showModal()
+ el.scrollTop=0
+}
+const cancelBtn=()=>button('dismissModal','返回','secondary')
+function confirmBox(title,body,act,label,id='',danger=false){
+ dialog(title,'<p>'+esc(body)+'</p>'+note('仅模拟本次操作，不会更改真实数据。'),cancelBtn()+button(act,label,danger?'hazard':'primary',id))
+}
+function patch(i){
+ const f=features[i]
+ return '<div class="patch"><b>'+f.file+'</b><pre class="minus">− '+esc(f.minus)+'</pre><pre class="plus">+ '+esc(f.plus)+'</pre></div>'
+}
+function tests(t){return t.selected.length===3?18:t.selected.length===1?6:12}
+function showDiff(t){
+ if(!t||t.status!=='review')return toast('这个版本已不需要确认')
+ dialog('审阅变更','<div class="row wrap"><b>'+esc(more(t.selected))+'</b><span class="pill good">'+icon('check',true)+tests(t)+' 项测试通过</span></div>'+
+  '<p class="info">仅合并下列 '+t.selected.length+' 个文件的改动。目标分支为 main。</p><code>dsh-integration · 9df721c → main · a81cf63</code>'+
+  t.selected.map(patch).join('')+note('测试已覆盖'+more(t.selected)+'。合并后只更新本地分支，不会推送到远端。'),
+  (t.sources?'':button('discard','放弃本次集成','danger',t.id))+button('dismissModal','稍后再看','secondary')+button('merge','合并到 main','primary',t.id),true)
+}
+function cleanChat(){
+ const live=S.tasks.filter(t=>t.status!=='archive'),eligible=live.filter(canClean),skip=live.filter(t=>!canClean(t))
+ const summary=eligible.length?'收起 '+sum(eligible,'units')+' 个会话，回收 '+sum(eligible,'trees')+' 个临时工作树和对应的分支。':'目前没有可整理的任务。'
+ dialog('核对整理范围','<p>'+esc(summary)+'</p>'+
+  (eligible.length?box(eligible.map(t=>item('<b>'+esc(t.title)+'</b>'+small(t.units+' 个会话 · '+t.trees+' 个工作树'))).join('')):'')+
+  (skip.length?heading('保留在工作区')+box(skip.map(t=>item(esc(t.title)+small(t.reason||statuses[t.status][0]))).join('')):'')+
+  note('原对话和任务记录会保留。可以移回会话，已经回收的工作树和分支不会重建。'),
+  cancelBtn()+(eligible.some(t=>!t.restored)?button('advance','模拟 7 天后','secondary'):'')+(eligible.length?button('cleanAll','确认整理','primary',eligible.map(t=>t.id).join(',')):''))
+}
+function archivesChat(){
+ const archived=S.tasks.filter(t=>t.status==='archive')
+ dialog('已归档的任务',archived.length?box(archived.map(t=>item('<b>'+esc(t.title)+'</b>'+small(t.when)+'<p class="info">'+esc(t.summary)+'</p><div class="flex wrap">'+link('origin','查看原对话',t.id)+button('restore','移回工作区','subtle',t.id)+'</div>')).join('')):'没有其他归档记录。',cancelBtn())
+}
+function cleanTasks(tasks,auto=false){
+ const affected=tasks.filter(auto?autoClean:canClean)
+ const count=sum(affected,'units'),trees=sum(affected,'trees')
+ affected.forEach(t=>{t.status='archive';t.treesRemoved=(t.treesRemoved||0)+t.trees;t.trees=0;t.restored=false;record(t,'已收起委派会话并保留历史')})
+ S.lastSweep='已收起 '+count+' 个会话，回收 '+trees+' 个临时工作树和 '+trees+' 个分支。其余工作保持原样。'
+ reply(S.lastSweep,undefined,'archive','查看归档')
+ if(S.open&&S.view==='detail'&&!auto)toast('整理完成，可在归档中查找')
+}
+function origin(t){
+ $('modal').close()
+ if(t.sources)return clickAction('sources',t.id)
+ closeView()
+ let idx=S.messages.findIndex(m=>m.origin&&m.task===t.id)
+ if(idx<0){
+  S.messages.unshift(T('原始委派 · '+t.space),{...U(t.request,t.id),origin:true},A(t.initialSummary||t.summary,t.id));idx=1;paintChat()
+ }
+ const el=$('m'+idx)
+ el.classList.remove('highlight');void el.offsetHeight;el.classList.add('highlight')
+ el.scrollIntoView({block:'center',behavior:'smooth'})
+}
+function follow(t){
+ if(S.open)closeView()
+ S.ref=t.id
+ if(currentScene()[4].includes($('draft').value))$('draft').value=''
+ updateComposer();$('draft').focus()
+}
+function showSources(t){
+ return box(t.sources.map(s=>item('<div class="flex sourceTitle">'+icon(s.channel==='飞书'?'chat':'fork',true)+'<b>'+esc(s.channel+' · '+s.place)+'</b></div>'+small(s.who)+'<p class="sourceQuote">'+esc(s.text)+'</p>')).join(''))
+}
+function updateIncident(t,status,summary){
+ t.status=status;t.summary=summary
+ S.tab=tabOf(t);S.focus=t.id
+ record(t,statuses[status][0]);reply(summary,t)
+}
+function startIncident(t,mode){
+ const repair=mode==='repair'
+ t.mode=mode;t.progress=1;t.units=1;t.trees=repair?1:0
+ updateIncident(t,'running',repair?'我会在单独的工作区修复筛选逻辑并跑回归测试。合并前会请你确认。':'我会复现问题，只查原因，不改代码，也不向外回复。')
+ const scope=S,cycle=t.cycle=(t.cycle||0)+1
+ setTimeout(()=>{
+  if(data[scope.key]!==scope||t.cycle!==cycle||t.status!=='running')return
+  t.progress=3;t.investigated=true
+  if(repair){
+   t.selected=[3];t.parts=[3];t.status='review'
+   t.summary='修好了。现在会在搜索结果里筛选「未看」，6 个回归用例全部通过。\n\n只改了一个文件，还没有合并，也没有回复飞书或关闭 GitHub #128。'
+  }else{
+   t.status='watch'
+   t.summary='找到原因了。勾选「未看」后，页面会从全部电影里筛选，覆盖了原来的搜索结果。\n\n我没改代码。两条来源仍在同一个任务里，你可以让我接着修复。'
+  }
+  t.when='刚刚'
+  scope.events.unshift({id:t.id,when:t.when,text:t.title+' · '+(repair?'修复完成，待确认合并':'调查完成，继续跟进')})
+  scope.messages.push(A(t.summary,t.id,repair?'diff':'',repair?'审阅 1 个文件':''))
+  if(scope===S){paintChat();paintPanel(true)}
+ },1800)
+}
+function incidentReply(t,text){
+ if(/来源|原文|哪两条|为什么.*(合|一起)/.test(text))
+  return reply('林然的飞书消息直接引用了 GitHub #128，复现步骤也一致，所以我只跟进一个任务。',t,'sources','查看 2 条来源')
+ if(t.status==='review'){
+  const result=/覆盖|测了什么|情况/.test(text)?'片名、类型和空白搜索词分别验证了开启和关闭「未看」的结果，6 个用例都通过。':'修复已通过 6 个回归用例。请核对文件差异，确认后再合入本地 main。'
+  return reply(/不合|别合|暂缓/.test(text)?'好，保留这份改动，main 不变。':result,t,'diff','审阅变更')
+ }
+ if(t.status==='running')return reply(t.mode==='repair'?'正在修复并验证，还没有合并。':'正在复现问题，我只会调查原因。',t)
+ if(t.status==='paused')return /继续|恢复/.test(text)?resume(t):reply('排查已暂停，回复“继续”可以恢复。',t)
+ if(/重新|恢复|再跟进/.test(text))return updateIncident(t,'inbox','已恢复这项请求。你想先调查原因，还是直接接手修复？')
+ if(t.status==='ignored')return reply('这项请求已忽略，没有启动修复。需要时可以恢复跟进。',t)
+ if(/忽略|不处理|不用管/.test(text))return updateIncident(t,'ignored','已忽略这项请求。没有发出消息，GitHub #128 仍然打开。')
+ if(/延后|明天|稍后/.test(text))return updateIncident(t,'later','已延后到明天上午十点。到时我会再问你，暂时不启动修复。')
+ if(/只跟进|仅跟进|先记下/.test(text))return updateIncident(t,'watch','我会把两条来源放在一起跟进，暂时不执行修复。')
+ if(/仅调查|只调查|排查|查一下|查原因/.test(text)&&!/不调查|别调查/.test(text))
+  return t.investigated?reply('「未看」筛选会覆盖原搜索结果。调查已完成，代码没有改动。',t):startIncident(t,'investigate')
+ if(/不(用|要|想)?(修|改|接手|调查)|别(修|改|接手|调查)/.test(text))return updateIncident(t,'watch','好，我先保留这条记录，暂时不启动修复。')
+ if(/调查/.test(text))return startIncident(t,'investigate')
+ if(/接手|修复|修好|继续做|开始处理/.test(text))return startIncident(t,'repair')
+ return reply(t.summary+' 你可以让我接手修复、只调查，或把请求延后。',t)
+}
+function finish(t,scope=S){
+ t.status='done';t.age=0;t.progress=3
+ t.summary=t.id==='migrate'?'副本验证完成，已输出迁移检查结果。原始数据保持不变。':'已定位到末行重复写入换行符。用含空字段、中文和空文件的 3 份样本回归验证，都没有多余空行了。'
+ scope.events.unshift({id:t.id,when:'刚刚',text:t.title+' · 已完成验证'})
+ t.when='刚刚'
+ scope.messages.push(A(t.summary,t.id))
+ if(scope===S){paintChat();paintPanel(true)}
+}
+function runTest(t,ids,fix=false){
+ if(t.status==='testing')return reply('测试还在跑，我会在结果出来后告诉你。',t)
+ if(!ids.length||ids.some(i=>!t.parts.includes(i)))return reply('我没法确定这次要测试哪几项。请告诉我具体功能名。',t)
+ t.selected=[...ids];t.status='testing'
+ const other=t.parts.filter(i=>!ids.includes(i))
+ const subject=more(ids)
+ t.summary=(fix?'我会先修好切换筛选时丢失搜索条件的问题，再复测':'好，这次测试')+subject+'。'+(other.length?more(other)+'会单独保留。':'')+'原分支保持不动。'
+ const stamp=t.run=(t.run||0)+1
+ if(ids.length>1&&!t.joint){if(t.units===t.parts.length){t.units++;t.trees++}t.joint=true}
+ record(t,'开始测试'+subject);reply(t.summary,t)
+ const scope=S
+ setTimeout(()=>{
+  if(t.run!==stamp||t.status!=='testing'||data[scope.key]!==scope)return
+  t.status='review';t.summary=subject+'的 '+tests(t)+' 个用例全部通过，等待确认合并。'
+  const result=A((fix?'已经修好了。':'')+subject+'的 '+tests(t)+' 个用例全部通过。'+(ids.includes(1)&&ids.includes(2)?'搜索「科幻」后打开「未看」，现在只会显示没看过的科幻电影。':'')+'\n\n改动还在临时工作树里。你审阅确认后，我再合入 main。',t.id,'diff','审阅 '+ids.length+' 个文件')
+  scope.events.unshift({id:t.id,text:t.title+' · '+t.summary,when:'刚刚'})
+  scope.messages.push(result)
+  if(S===scope){paintChat();paintPanel(true)}
+ },2100)
+}
+function cancelTask(t){
+ if(!t||!['running','paused','ask','mail'].includes(t.status))return
+ t.status='cancel'
+ t.summary='已停止后续工作。'+(t.reason||'之前的对话和结果仍可查看。')
+ record(t,'已取消');reply(t.summary,t)
+ if(S.view==='list'){S.tab='past';paintPanel()}
+}
+function chooseParts(text,t){
+ const all=t.parts
+ const items=[[0,/评分|排序|第一项/],[1,/未看|筛选|过滤|第二项/],[2,/搜索|查询|片名|第三项/]]
+ const find=text=>items.filter(([i,re])=>all.includes(i)&&re.test(text)).map(x=>x[0])
+ const excluded=new Set(),included=new Set()
+ for (const phrase of text.split(/[，,。；;！\n]/)){
+  const neg=/不要|不做|不用|不测|排除|去掉|不参与|先放|先不|暂缓|留到|不加|不包含|不含|除[了去]/.test(phrase)
+  for(const i of find(phrase))(neg?excluded:included).add(i)
+ }
+ if(/都不|全不|全部不要|都先别/.test(text))return []
+ const ids=included.size?[...included]:excluded.size||/都|全|三项|一起|全部|剩下/.test(text)?all:[]
+ return ids.filter(i=>!excluded.has(i))
+}
+function suggested(t){
+ if(t?.status==='ignored')return ['恢复跟进。','这项请求的来源是什么？']
+ if(t?.status==='later')return ['现在就接手修复吧。','仅调查原因。','忽略这件事。']
+ if(t?.status==='watch')return ['接着修复，先不要合并。','看一下原文。','延后到明天上午十点。','忽略这件事。']
+ if(t?.sources&&t.status==='running')return ['现在进度怎么样？','暂停一下。','取消任务。']
+ if(t?.status==='running')return ['当前进度怎么样？','暂停一下。','继续验证。']
+ if(t?.status==='testing')return ['目前进度怎么样？','停止本轮测试。']
+ if(t?.status==='ask')return ['退款按实际到账日计入。','按下单日算。','先取消这份周报。']
+ if(t?.status==='ready'&&t.parts.length===1)return ['验证剩下的改动。','目前结果怎么样？']
+ if(t?.status==='ready'&&t.parts.length===2)return ['两项一起测试。','目前结果怎么样？']
+ if(t?.status==='review')return ['帮我合并到 main。','先不合并，保留改动。','这次测试覆盖了哪些情况？']
+ if(t?.status==='paused')return ['继续执行。','取消这个任务。']
+ if(t?.status==='done')return ['结果怎么样？','整理这个任务的工作区。']
+ if(t?.status==='archive')return ['移回工作区。','查看之前的结果。']
+ return currentScene()[4]
+}
+
+
+function submit(){
+ const text=$('draft').value.trim()
+ if(!text)return
+ const ref=get(S.ref)
+ let t=ref||get(S.focus)||S.tasks[0]
+ if(!ref&&S.key==='ambiguous'){
+  if(/桌面|移动/.test(text))t=get(/移动/.test(text)?'export1':'export0')
+  else if(!S.focus||/那个|哪个|两个/.test(text))t=undefined
+ }
+ if(!ref&&/上周.*周报|上周周报/.test(text)&&get('weekly'))t=get('weekly')
+ if(!ref&&/导出|空行/.test(text)&&get('csv'))t=get('csv')
+ if(!ref&&/退款|销售周报/.test(text)&&get('report'))t=get('report')
+ if(!ref&&/电影|评分|排序|筛选/.test(text)&&get('movie'))t=get('movie')
+ if(t)S.focus=t.id
+ S.ref='';$('menu').hidden=true
+ append(U(text,t?.id,ref?ref.space+' · '+ref.title:''))
+ $('draft').value='';updateComposer()
+ if(/为什么.*任务中心|任务中心.*(什么|关系|用处)/.test(text))
+  return reply('交代工作、追问进度、核对邮件和确认合并，都可以在这里完成。任务中心方便你同时查看多件事，或翻找以前的结果。普通问答不会占用任务列表。')
+ if(/CSV 是什么|什么是 CSV|csv.*(意思|什么)/i.test(text))
+  return reply('CSV 是逗号分隔的纯文本表格。每行通常代表一条记录，字段用逗号分隔。它适合交换数据，但不保存颜色和字体。')
+ if(/工作树.*(区别|是|什么)|普通分支/.test(text))
+  return reply('分支记录你在沿着哪条代码历史工作，工作树是磁盘上那份可以直接编辑和运行的文件。\n\n如果两个分支各自有一个工作树，就可以一边跑搜索测试，一边改排序，不用来回切换。')
+ if(/(哪些|什么).*(不能|保留|不会).*(清理|删|整理)/.test(text))
+  return reply('仍在执行、测试失败、你已接手或带有未合并改动的任务都会保留。分支用途或所有权不明确时，我也会跳过。',undefined,'clean','查看保留原因')
+ if(/清理|整理.*(工作区|已完成|任务)|回收/.test(text)){
+  const choices=S.tasks.filter(canClean)
+  if(!choices.length)return reply('目前没有可以安全整理的任务。正在执行或仍有改动的工作会保留。',undefined,'clean','查看工作区')
+  if(ref&&!canClean(ref))return reply('这项任务还不能安全整理，先保留它。',ref)
+  const batch=ref||(/这[个项]/.test(text)&&t&&canClean(t)?t:null)
+  return reply(batch?'这项任务可以整理。我会保留对话和结果，确认后收起会话。':'有 '+choices.length+' 项已完成的任务可以整理。其他委派暂时保留，请先核对整理范围。',batch,batch?'cleanOne':'clean',batch?'核对整理范围':'查看整理范围')
+ }
+ if(!t&&S.key==='ambiguous'){
+  if(/各自|两个|分别/.test(text))return reply('桌面端已定位重复换行，移动端还需要用实际样本验证。两边目前都暂停了，你想继续哪一个？',undefined,'list','查看两个任务')
+  return reply('我找到了两个叫「修复导出空行」的任务。你指的是昨天的桌面端，还是今天的移动端？',undefined,'list','查看两个任务')
+ }
+ if(!t&&/导出|空行/.test(text)){
+  t=csv();S.tasks.push(t);S.focus=t.id;Object.assign(S.messages.at(-1),{task:t.id,origin:true})
+  record(t,'已委派');return reply('我开始排查了，先复现问题，再检查写入逻辑。你可以继续聊别的。',t)
+ }
+ if(!t)return reply('这里演示的是普通问答，暂时没有新建任务。可以试着问我工作树和普通分支的区别，或者让我检查导出空行。')
+ if(t.status==='archive'){
+  if(/移回|恢复|还原/.test(text)){restore(t);return}
+  return reply('找到了「'+t.title+'」。'+t.summary,t)
+ }
+ if(t.status==='done')return reply(t.summary,t)
+ if(t.status==='cancel'||t.status==='protect')return reply(t.summary+' 当前没有继续执行，也没有清理资源。',t)
+ if(/(暂停|先停一下)/.test(text)&&t.status==='running')return pause(t)
+ if(/取消|停止|别做了|不要发|不发了/.test(text)&&['running','paused','ask','mail'].includes(t.status))
+  return reply(t.status==='mail'?'要停止准备这封邮件吗？确认后我会保留草稿内容，不会发出邮件。':'取消「'+t.title+'」后，已有结果和未合并的改动仍会保留。请确认是否停止。',t,'cancel',t.status==='mail'?'核对并停止':'核对取消范围')
+ if(t.sources)return incidentReply(t,text)
+ if(t.id==='movie'){
+  if(t.status==='testing'&&/停止|暂停|取消/.test(text))return clickAction('stoptest',t.id)
+  if(t.status==='testing')return reply('正在测试'+more(t.selected)+'。完成后会在这里告诉你，原分支还没有变。',t)
+  if(/不合并|先别合|不用合|不重试|别重试|不复测|保留现场/.test(text)&&!/一起测试|一起验证/.test(text))return reply('好，改动和验证记录都保留，原分支保持不动。',t)
+  if(/放弃|丢弃|删除/.test(text)&&['review','fail'].includes(t.status))return reply('放弃后会保留原来的功能改动和报告，main 不变。请确认是否放弃本次集成。',t,'discard','核对放弃范围')
+  if(/原因|哪里|哪个|为什么|失败了|没通过/.test(text)&&t.status==='fail')
+   return reply('失败的是「切换未看时保留类型搜索」。筛选逻辑使用了完整片库，覆盖了刚才的搜索结果。需要先保留搜索条件，再应用筛选。',t)
+  if(/覆盖|测了什么|情况|分别|做了什么|进度|怎么样|结果如何/.test(text))
+   return reply(t.summary+'\n\n'+(t.status==='ready'?t.parts:t.selected).map(i=>features[i].name+'，'+features[i].desc).join('\n'),t)
+  if(/推送/.test(text))return reply('这个演示只模拟合并到本地 main，不会推送到远端。',t)
+  if(/合并到|合入|合回|直接合并/.test(text)||(t.status==='review'&&/合并/.test(text)&&!/测试|验证/.test(text))){
+   if(t.status!=='review')return reply('当前没有通过联合验证的版本。我会保留结果，先核对改动和测试范围。',t)
+   return reply('合并会更新 main。请先核对这 '+t.selected.length+' 个文件的差异，再由你确认。',t,'diff','审阅变更')
+  }
+  if(t.status==='fail'&&/重试|复测|重测|修|再试|重新|重跑/.test(text))return runTest(t,t.selected,true)
+  if(/测试|一起|验证|合在|集成|跑|合并|另外|只要|不要/.test(text)){
+   if(t.status==='fail')return reply('上一次测试失败了。要我先修复筛选再复测吗？',t)
+   const ids=chooseParts(text,t)
+   if(!ids.length)return reply('你想一起验证哪些功能？目前可以选择'+more(t.parts)+'。',t)
+   return runTest(t,ids)
+  }
+  return reply(t.summary+' 你可以告诉我想一起验证哪些功能。',t)
+ }
+ if(t.id==='mail'){
+  if(/轻松|周五|时间|改成|语气/.test(text)){
+   const time=text.match(/周[一二三四五六日](?:上|中|下|晚)?午?[一二三四五六七八九十\d]+点(?:半)?/)?.[0]
+   if(!time&&!/轻松/.test(text))return reply('评审具体改到周几、几点？我会先更新草稿。',t)
+   t.body='林然，嗨！\n\n这周的产品评审挪到'+(time||'周五上午十点')+'啦，还是原来的会议室。你看这个时间方便吗？'
+   record(t,'修改了邮件草稿')
+   return reply('改好了，还没有发送。\n\n'+t.body,t)
+  }
+  if(/发送|发给|发出|确认发/.test(text))return reply('收件人是林然。请核对最终版本，确认后才会发出。',t,'sendmail','核对并发送')
+  return reply('草稿还在。可以告诉我想调整的时间和语气。',t)
+ }
+ if(t.id==='report'){
+  if(/到账|下单/.test(text)&&!(/到账/.test(text)&&/下单/.test(text))){
+   const actual=/到账/.test(text)
+   t.status='done';t.summary='已按'+(actual?'实际到账日':'下单日')+'统计退款。本周净销售额为 '+(actual?'86,240':'87,630')+' 元，'+(actual?'包含':'不包含')+'这 3 笔跨周退款。明细和计算口径都已写入周报。'
+   record(t,'已按确认的口径完成');S.tab='past';return reply(t.summary,t)
+  }
+  return reply('两种口径相差 1,390 元。请告诉我用下单日还是实际到账日。',t)
+ }
+ if(/继续|完成|恢复|验证|接着/.test(text)){
+  if(t.status==='paused')return resume(t)
+  if(t.status==='running')return finish(t)
+ }
+ reply((S.key==='ambiguous'?t.space+'的进度是这样。':'')+t.summary,t)
+}
+function pause(t){
+ t.status='paused';record(t,'执行已暂停');reply('已经暂停「'+t.title+'」，目前的结果和工作区都会保留。',t)
+}
+function resume(t){
+ if(t.sources)return startIncident(t,t.mode)
+ t.status='running';record(t,'继续执行')
+ reply('好，我会接着处理'+t.space+'的「'+t.title+'」。'+(S.key==='ambiguous'?'另一个平台的任务保持原状。':'已经做完的步骤不用重来。'),t)
+ const scope=S,cycle=t.cycle=(t.cycle||0)+1
+ setTimeout(()=>{if(t.cycle===cycle&&t.status==='running'&&data[scope.key]===scope)finish(t,scope)},2900)
+}
+function askCancel(t){
+ confirmBox(t.status==='mail'?'停止准备邮件？':'取消「'+t.title+'」？',t.status==='mail'?'邮件不会发送，当前对话仍可查看。':'会停止这项任务的后续执行。已有结果、未合并的改动和工作区都会保留。','yesCancel','确认取消',t.id,true)
+}
+function discard(t){
+ confirmBox('放弃本次集成？','不会合并到 main。仅放弃这次集成结果，原来的功能改动和报告会保留。','yesDiscard','确认放弃',t.id,true)
+}
+function restore(t){
+ $('modal').close()
+ if(t.status!=='archive')return
+ t.status='done';t.restored=true;S.tab='past';S.filter=''
+ record(t,'会话已移回工作区')
+ reply('「'+t.title+'」的会话已移回工作区。'+(t.treesRemoved?'此前回收的临时工作树和分支没有重建。':'')+'我不会再自动收起它。',t)
+ toast('会话已移回工作区')
+}
+function confirmMail(t){
+ if(t?.status!=='mail')return toast('这封邮件已不需要确认')
+ dialog('确认发送邮件',box(item('<b>收件人</b><br>'+esc(t.to))+item('<b>主题</b><br>产品评审时间调整')+item('<div style="white-space:pre-wrap">'+esc(t.body)+'</div>'))+note('仅演示确认步骤，不会向外发送真实邮件。'),
+  cancelBtn()+button('yesMail','确认发送','primary',t.id))
+}
+function clickAction(act,id){
+ const t=get(id)
+ switch(act){
+ case 'scene':setScene(id);break
+ case 'scenes':
+  if(innerWidth>1060)document.body.classList.remove('focus')
+  else document.body.classList.toggle('nav')
+  break
+ case 'collapse':document.body.classList.add('focus');break
+ case 'dismiss':if(document.body.classList.contains('nav'))document.body.classList.remove('nav');else closeView(true);break
+ case 'reset':setScene(S.key,true);toast('已重置当前场景');break
+ case 'next':setScene(scenes[(scenes.indexOf(currentScene())+1)%scenes.length][0]);break
+ case 'about':
+  dialog('关于这个原型','<p>选个场景，编辑并发送输入框中的文字，或从「示例说法」里选一句。打开「只用对话」后，任务中心和入口都会隐藏。需要核对的操作可以直接点回复下方的链接。</p>'+note('每个场景独立保留本次操作。切换场景可以来回比较，刷新页面会重置所有模拟数据。')+'<p>回复由预设对话和关键词生成。没有连接模型、飞书、GitHub、邮箱或本地工作区。演示不会改动真实数据，也不会发送消息。</p><hr>'+menu('头像与授权','<small>蓝色大肥鱼 · 上善无形原作，ZipZipPipe 女仆装设计。使用 DSH CoBot 项目内置头像原文件，未修改。<br><a href="https://www.bilibili.com/opus/1231977657712771073" target="_blank" rel="noopener">原作</a> · <a href="https://www.bilibili.com/video/BV1tE9XBbErS/" target="_blank" rel="noopener">服装设计</a> · <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a></small>'))
+  break
+ case 'chatOnly':
+  chatOnly=!chatOnly;centerClosed=chatOnly
+  $('chatOnly').setAttribute('aria-checked',String(chatOnly))
+  document.body.classList.remove('nav')
+  S.open=!chatOnly&&!compact()
+  paintPanel()
+  toast(chatOnly?'已隐藏任务中心，所有场景都可以直接在对话里办理':'已恢复任务中心入口')
+  break
+ case 'toggle':if(S.open)closeView(true);else openView();break
+ case 'close':closeView(true);break
+ case 'sources':
+  dialog('同一件事的 2 条来源','<b>'+esc(t.title)+'</b>'+showSources(t)+note('飞书消息直接引用了 GitHub #128。这里展示的是模拟原文，未连接外部服务。'),button('dismissModal','返回','secondary'))
+  break
+ case 'take':case 'investigate':case 'later':case 'ignore':case 'reopen':
+  incidentReply(t,{take:'接手修复',investigate:'仅调查',later:'延后',ignore:'忽略',reopen:'恢复跟进'}[act]);break
+ case 'remind':
+  if(t.status==='later'){
+   append(T('模拟 · 明天 10:00'))
+   updateIncident(t,'inbox','到约好的时间了。电影搜索的问题还在等你决定，要我现在接手修复吗？')
+  }
+  break
+ case 'archivesChat':archivesChat();break
+ case 'cleanChat':cleanChat();break
+ case 'cleanAll':$('modal').close();cleanTasks(id.split(',').map(get).filter(Boolean));break
+ case 'list':S.tab='current';S.filter='';openView();break
+ case 'back':openView(S.back);break
+ case 'archive':S.filter='';S.tab='archive';openView();break
+ case 'tab':S.tab=id;S.filter='';paintPanel();break
+ case 'detail':if(t)openView('detail',id,S.view==='events'||S.view==='clean'?S.view:'list');break
+ case 'events':case 'clean':openView(act);break
+ case 'origin':origin(t);break
+ case 'follow':follow(t);break
+ case 'unref':S.ref='';updateComposer();$('draft').focus();break
+ case 'variants':{
+  const selected=get(S.ref||S.focus)
+  const phrases=S.key==='ambiguous'&&!S.ref?currentScene()[4]:suggested(selected)
+  $('menu').innerHTML=phrases.map(q=>button('phrase',esc(q),'',q)).join('')
+  $('menu').hidden=!$('menu').hidden;updateComposer();break
+ }
+ case 'phrase':$('menu').hidden=true;fill(id);break
+ case 'dismissModal':$('modal').close();break
+ case 'test':case 'single':runTest(t,act==='single'?t.parts:t.selected);break
+ case 'part':dialog(features[id].title,patch(+id)+note('单项验证通过。这里仅展示差异，合并要在最终版本中确认。'),button('dismissModal','知道了','primary'),true);break
+ case 'diff':showDiff(t);break
+ case 'retry':runTest(t,t.selected,true);break
+ case 'stoptest':t.status='ready';t.run=(t.run||0)+1;t.summary='本次集成测试已停止，功能改动都已保留。';record(t,'停止本轮测试');reply(t.summary,t);break
+ case 'merge':
+  if(t.status==='review')confirmBox('合并到 main？','将测试通过的「'+more(t.selected)+'」合入 main。只更新本地分支，不推送到远端。','yesMerge','确认合并',t.id)
+  break
+ case 'yesMerge':{
+  $('modal').close()
+  if(t.status!=='review')break
+  const names=more(t.selected)
+  t.applied=[...(t.applied||[]),...t.selected];t.parts=t.parts.filter(i=>!t.selected.includes(i))
+  t.selected=[...t.parts];t.status=t.parts.length?'ready':'done'
+  t.summary='已把'+names+'合入本地 main，没有推送。'+(t.sources?'没有回复飞书，也没有关闭 GitHub #128。':t.parts.length?more(t.parts)+'单独保留，未合并。':'任务已完成，临时资源将在 7 天后检查。')
+  record(t,'确认合并'+names);S.tab=tabOf(t);reply(t.summary,t);toast('已模拟合并到 main');break
+ }
+ case 'discard':discard(t);break
+ case 'yesDiscard':
+  $('modal').close();t.status='ready';t.summary='已放弃这次集成，原来的功能改动仍保留，main 没有变化。'
+  record(t,'已放弃集成');reply(t.summary,t);break
+ case 'pause':pause(t);break
+ case 'resume':resume(t);break
+ case 'cancel':askCancel(t);break
+ case 'yesCancel':$('modal').close();cancelTask(t);break
+ case 'sendmail':confirmMail(t);break
+ case 'yesMail':
+  $('modal').close()
+  if(t.status!=='mail')break
+  t.status='done';t.summary='已模拟向林然发送「产品评审时间调整」，没有向外部发信。';record(t,'已模拟发送');S.tab='past';reply(t.summary,t);toast('模拟发送完成');break
+ case 'advance':
+  $('modal').close();S.elapsed+=7;S.tasks.forEach(t=>t.age+=7);cleanTasks(S.tasks,true);break
+ case 'cleanOne':
+  if(!canClean(t)){toast('这项任务当前不能整理');break}
+  confirmBox('整理「'+t.title+'」？','收起 '+t.units+' 个委派会话。'+(t.trees?'可安全回收 '+t.trees+' 个工作树和对应的临时分支。':'')+'任务和聊天记录会保留，已回收的资源无法通过恢复会话找回。','yesClean','确认整理',t.id)
+  break
+ case 'yesClean':$('modal').close();if(canClean(t))cleanTasks([t]);break
+ case 'restore':restore(t);break
+ }
+}
+document.addEventListener('click',e=>{
+ const el=e.target.closest('button[data-act],#veil')
+ if(!e.target.closest('#menu,#variants')){$('menu').hidden=true;$('variants').setAttribute('aria-expanded','false')}
+ if(el&&!el.disabled)clickAction(el.dataset.act,el.dataset.id)
+})
+$('composer').addEventListener('submit',e=>{e.preventDefault();submit()})
+$('draft').addEventListener('keydown',e=>{
+ if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();submit()}
+})
+$('draft').addEventListener('input',updateComposer)
+$('panelTools').addEventListener('input',e=>{if(e.target.id==='search'){S.filter=e.target.value;$('centerBody').innerHTML=listTasks()}})
+$('centerBody').addEventListener('change',e=>{
+ if(e.target.type!=='checkbox')return
+ const t=get(S.selected)
+ t.selected=Array.from($('centerBody').querySelectorAll('input:checked'),el=>+el.value)
+ const btn=$('centerBody').querySelector('button[data-act=test]')
+ btn.disabled=t.selected.length<2;btn.innerHTML=icon('fork')+'集成并测试所选 '+t.selected.length+' 项'
+})
+document.addEventListener('keydown',e=>{
+ if(e.key!=='Escape'||$('modal').open)return
+ if(!$('menu').hidden){$('menu').hidden=true;updateComposer();return}
+ if(document.body.classList.contains('nav'))document.body.classList.remove('nav')
+ else if(S.open)closeView(true)
+})
+$('avatar').src=portrait
+$('collapse').innerHTML=icon('left',true)
+$('sceneBtn').innerHTML=icon('menu',true)+'<span>场景</span>'
+$('next').innerHTML='下一个场景'+icon('arrow',true)
+$('guideLabel').innerHTML=icon('tip',true)+'试一试'
+$('reset').innerHTML=icon('repeat',true)+'重置本场景'
+$('about').innerHTML=icon('help',true)+'说明'
+$('send').innerHTML=icon('up')
+$('variants').innerHTML=icon('spark',true)+'示例说法'+icon('down',true)
+window.addEventListener('hashchange',()=>setScene(location.hash.slice(1)))
+setScene(location.hash.slice(1))
+</script>
+</body>
+</html>

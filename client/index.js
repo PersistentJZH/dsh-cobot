@@ -1,7 +1,8 @@
 export function loadMemoryClient(dictionaries, styles, createHub, createChat, createLibrary, createReceipts, registerAssignments,
-  createMentions, hasFileMention, createAvatars, createCatalog, createComposer, createTimeline, createUsage, createActivity,
-  createDashboard, parseReviewDiff, createSkills) {
-  const section = 'dsh-memory-bond'
+  createMentions, hasFileMention, createAvatars, createCatalog, createComposer, createComposerMenus, createTimeline, createUsage, createActivity,
+  createDashboard, parseReviewDiff, createSkills, createMobile, relayURL, createTaskCenter,
+  createCrew, createCrewForms, crewTargets, createAutomations, comicPortraits, createReplyText) {
+  const section = 'dsh-cobot'
   window.__ModuleLoader__.load({
     id: section,
     factory(require) {
@@ -24,18 +25,26 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
     const t = ctx.locale.bind(section)
     const date = at => new Date(Number(at)).toLocaleString(t('language'), { dateStyle: 'medium', timeStyle: 'short' })
     function explain(error) {
+      if (error?.code !== 'model_unavailable' && dictionaries.en?.['memoryFailure.' + error?.code])
+        return t('memoryFailure.' + error.code)
       if (['access_changed', 'revoked'].includes(error?.code)) return t('error.conflict')
-      if (error?.code === 'task_unavailable') return t('error.project_unavailable')
-      const specific = ['invalid_input', 'model_unavailable', 'read_only', 'project_unavailable', 'file_unavailable',
+      if (error?.code === 'task_unavailable') return t('center.unavailable')
+      if (error?.code === 'workspace_unavailable') return t('error.project_unavailable')
+      const specific = ['invalid_input', 'model_unavailable', 'read_only', 'project_unavailable', 'file_unavailable', 'draft_unavailable',
+        'task_in_progress', 'already_delegated',
+        'image_limit', 'image_invalid', 'image_unavailable', 'unsupported_reasoning_effort',
+        'team_unavailable', 'worktree_requires_git_root', 'worktree_not_sent', 'worktree_unavailable', 'worktree_branch_managed',
         'review_changed', 'review_unavailable', 'clean_unavailable', 'worktree_branch_changed',
-        'conflict', 'summary_too_long', 'snapshot_unavailable', 'cleanup_pending',
+        'conflict', 'summary_too_long', 'snapshot_unavailable', 'cleanup_pending', 'not_sent', 'delivery_uncertain',
         'connector_unavailable', 'connector_write_failed', 'avatar_invalid', 'avatar_conflict', 'avatar_unavailable']
       return t('error.' + (specific.includes(error?.code) ? error.code : 'unavailable'))
     }
     async function call(method, args = {}, signal) {
-      if (method === 'bond') args = { ...args, language: t('language'), zone: Intl.DateTimeFormat().resolvedOptions().timeZone }
-      const result = await ctx.connection.rpc.call('/api', 'memory-bond/' + method, args, signal)
+      if (method === 'cobot') args = { ...args, language: t('language'), zone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+      const result = await ctx.connection.rpc.call('/api', 'cobot/' + method, args, signal)
       if (!result.ok) throw Object.assign(new Error(result.error.message), { code: result.error.code })
+      if (method === 'cobot' && args.op === 'send' && result.value.accepted === false)
+        throw Object.assign(new Error('not_sent'), { code: 'not_sent' })
       return result.value
     }
 
@@ -156,12 +165,34 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       return render && !text.includes('![') && !/<img\b/i.test(text)
         ? render('conversation.chat.reasoning.content', { text, running }, { fallback }) : fallback
     }
-    const ui = { ctx, React, h, section, t, date, Mark, Markdown, Problem, useView, useAction }
+    const ui = { ctx, React, h, section, t, date, Mark, Markdown, createReplyText, Problem, useView, useAction }
     const avatars = createAvatars({ ...ui, call, createCatalog })
-    const panel = section + '/bond'
+    const panel = section + '/cobot'
     const hubPanel = section + '/hub'
     let layout, request
-    const openBond = () => layout.selectPanel(panel)
+    // The launcher and the content slot are independent React roots in DSH.
+    // Keep the selected room in sync even when the panel is already open.
+    let route = {}
+    const listeners = new Set()
+    function subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    }
+    const useRoute = () => React.useSyncExternalStore(subscribe, () => route)
+    function navigate(next) {
+      route = next
+      for (const listener of listeners) listener()
+      layout.selectPanel(panel)
+    }
+    function openCoBot(text) {
+      let draft = typeof text === 'string' ? text : undefined
+      navigate({ takeDraft() {
+        const value = draft
+        draft = undefined
+        return value
+      } })
+    }
+    const openCrew = (page, room) => navigate({ page, room })
     function openHub(tab, destination, back) {
       // The native sidebar opens the default page. Shortcuts also remember
       // their caller, including null, which returns to the current conversation.
@@ -169,14 +200,25 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       request = { tab, destination, back: back ?? (() => layout.selectPanel(previous)) }
       layout.selectPanel(hubPanel)
     }
-    const Hub = createHub({ ...ui, avatars, createLibrary, createUsage, createActivity, createDashboard, createSkills, call, openBond,
-      getRequest: () => request, consume: current => { if (request === current) request = undefined } })
+    const mobile = 'dshDesktop' in window && createMobile?.({ ...ui, call, openHub, relayURL })
+    const crew = createCrew({ ...ui, avatars, call, openCrew, openCoBot, openHub, createCrewForms, crewTargets, comicPortraits,
+      createMentions, hasFileMention, createComposerMenus, explain })
+    const Automations = createAutomations({ ...ui, icon: crew.icon, explain })
+    const Hub = createHub({ ...ui, mobile, avatars, createLibrary, createUsage, createActivity, createDashboard, createSkills, call, openCoBot,
+      crewIcon: crew.icon, getRequest: () => request, consume: current => { if (request === current) request = undefined } })
     const openLibrary = target => openHub('manage', target)
     const openSkills = target => openHub('skills', target)
-    const Receipt = createReceipts({ ...ui, call, openLibrary, openSkills, openBond })
-    registerAssignments({ ...ui, call, avatars })
-    const Chat = createChat({ ...ui, avatars, Receipt, openHub, call, createMentions, hasFileMention, createComposer, createTimeline,
-      parseReviewDiff })
+    const Receipt = createReceipts({ ...ui, call, openLibrary, openSkills, openCoBot })
+    const assignmentLookup = registerAssignments({ ...ui, call, avatars, icon: crew.icon })
+    const Chat = createChat({ ...ui, avatars, Receipt, openHub, call, createMentions, hasFileMention, createComposer, createComposerMenus, createTimeline, crewIcon: crew.icon,
+      parseReviewDiff, createTaskCenter, openCrew, Automations, Connectors: crew.Connectors })
+    function Assistant(props) {
+      const destination = useRoute()
+      return destination.page
+        ? h(crew.Panel, { ...props, ...destination, Automations, useRoomTasks: Chat.useRoomTasks,
+          key: destination.page + ':' + destination.room })
+        : h(Chat, { ...props, destination })
+    }
 
     function PluginAction({ subject }) {
       if (subject.kind !== 'bundle' || subject.pkg.name !== section) return null
@@ -201,10 +243,150 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       return new Date(at).toLocaleDateString(t('language'), { month: 'short', day: 'numeric' })
     }
 
+    const sidebarAvatarSize = 32
+    // The sidebar receives short excerpts, sometimes prefixed with a handoff.
+    function sidebarSummary(text = '') {
+      return text.replace(/(^|\s)#{1,6}\s+/gu, '$1')
+        .replace(/!?\[([^\]\n]*)\]\([^\n)]*(?:\)|$)/gu, '$1')
+        .replace(/\*\*([^*]+?)\*\*/gu, '$1')
+        .replace(/`/gu, '').replace(/\s+/gu, ' ').trim()
+    }
+
+    function RoomTags({ tags, selected, choose }) {
+      const strip = React.useRef(null)
+      React.useLayoutEffect(() => {
+        strip.current.querySelector('[aria-pressed=true]')?.scrollIntoView({ inline: 'nearest', block: 'nearest', container: 'nearest' })
+      }, [selected])
+      useEffect(() => {
+        const node = strip.current
+        // Retain native horizontal trackpad scrolling, and support a vertical mouse wheel.
+        function wheel(event) {
+          if (event.deltaX || event.shiftKey || event.ctrlKey || node.scrollWidth <= node.clientWidth) return
+          const before = node.scrollLeft
+          node.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : 1)
+          if (node.scrollLeft !== before) event.preventDefault()
+        }
+        node.addEventListener('wheel', wheel, { passive: false })
+        return () => node.removeEventListener('wheel', wheel)
+      }, [])
+      const language = t('language')
+      const items = [...tags].sort(([a], [b]) => a.localeCompare(b, language))
+      return h('div', { className: 'mb mb-launch-tags', role: 'group', 'aria-label': t('crew.tags'), ref: strip },
+        [['', t('crew.tagAll')], ...items].map(([key, label]) =>
+          h('button', { type: 'button', key, 'data-memory': 'crew-tag', 'data-tag': key ? label : '',
+            title: label, 'aria-pressed': selected === key, onClick: () => choose(selected === key ? '' : key) }, label)))
+    }
+
+    function BotTags({ tags, filter }) {
+      const strip = React.useRef(null)
+      const [shown, show] = useState(3)
+      const active = filter && tags.find(tag => crew.tagKey(tag) === filter)
+      const ordered = active ? [active, ...tags.filter(tag => tag !== active)] : tags
+      const total = tags.length
+      // The name and timestamp have priority. Measure the space between them,
+      // including when the pin appears. Folded chips remain measurable.
+      React.useLayoutEffect(() => {
+        const node = strip.current
+        const chips = [...node.children]
+        const more = chips.pop()
+        const gap = parseFloat(getComputedStyle(node).columnGap)
+        function fit() {
+          const width = node.getBoundingClientRect().width
+          const extra = more.getBoundingClientRect().width
+          let count = extra <= width ? 0 : -1
+          let used = 0
+          for (const [i, chip] of chips.entries()) {
+            used += (i ? gap : 0) + chip.getBoundingClientRect().width
+            if (used + (i + 1 < total ? gap + extra : 0) <= width) count = i + 1
+          }
+          show(count)
+        }
+        fit()
+        const observer = new ResizeObserver(fit)
+        for (const item of [node, ...chips, more]) observer.observe(item)
+        return () => observer.disconnect()
+      }, [total])
+      return h('span', { className: 'mb-bot-tags', ref: strip, 'aria-hidden': true },
+        ordered.slice(0, 3).map((tag, i) => h('span', { key: i, dir: 'auto', className: 'mb-bot-tag',
+          'data-active': tag === active || undefined, 'data-folded': i >= shown || undefined }, tag)),
+        h('span', { className: 'mb-bot-more', 'data-folded': shown < 0 || shown >= total || undefined },
+          '+' + (shown > 0 && shown < total ? total - shown : total)))
+    }
+
+    function recentRoom({ room, group, bots, at, text, imageCount, author, running, pinned = false, tags, attentionCount }, selected, pin, busy, filter) {
+      const title = group?.name || bots[0].name
+      const labels = !group && tags?.join(' · ')
+      const summary = attentionCount ? t('center.attentionCount', { count: attentionCount }) :
+        running && selected !== room ? t('crew.replying') : (author ? author + ' · ' : '') +
+        (sidebarSummary(text) || (imageCount ? '[' + t('crew.image') + ']' : ''))
+      const action = t(pinned ? 'crew.unpin' : 'crew.pin')
+      return h('div', { className: 'mb-launch-room', key: room, 'data-pinned': pinned },
+        h('button', { type: 'button', 'data-memory': 'crew-launch', 'data-room': room,
+          'aria-current': selected === room ? 'page' : undefined, 'aria-label': title,
+          'aria-description': labels ? [labels, summary].filter(Boolean).join(' · ') : summary,
+          'data-recent': true, onClick: () => openCrew('chat', room), title: labels ? title + ' · ' + labels : title },
+          h(crew.Face, { group, bots, bot: group ? null : bots[0], size: sidebarAvatarSize }),
+          h('span', { className: 'mb-chat-preview' },
+            h('span', { className: 'mb-bot-title' },
+              h('span', { className: 'mb-chat-name', dir: 'auto' }, title), labels && h(BotTags, { tags, filter })),
+            h('time', { title: date(at) }, elapsed(at)),
+            h('span', { className: 'mb-chat-snippet', 'data-attention': !!attentionCount || undefined, dir: 'auto' },
+              summary || t(group ? 'crew.groups' : 'crew.botHello')))),
+        pin ? h('button', { type: 'button', className: 'mb-launch-pin', 'data-memory': 'crew-pin', 'data-room': room,
+          title: action, 'aria-label': action + ' ' + title, 'aria-pressed': pinned, 'aria-disabled': busy,
+          onClick: () => pin('cobot', { op: 'crew', action: 'pin', room, pinned: !pinned }) }, crew.icon('pin', 14)) :
+          pinned && h('span', { className: 'mb-launch-pin', title: t('crew.pin') }, crew.icon('pin', 14)))
+    }
+
+    function RoomList({ recent, current, readOnly, filter }) {
+      const { run, busy, error } = useAction('cobot')
+      const list = React.useRef(null)
+      const index = recent.findIndex(entry => entry.room === current)
+      const firstUnpinned = recent.findIndex(entry => !entry.pinned)
+      function edges(node) {
+        node.toggleAttribute('data-above', node.scrollTop > 1)
+        node.toggleAttribute('data-below', node.scrollHeight - node.clientHeight - node.scrollTop > 1)
+      }
+      // A status refresh alone must not pull someone back to the selected room.
+      React.useLayoutEffect(() => {
+        const node = list.current
+        function reveal() {
+          const focused = node.querySelector('.mb-launch-room:focus-within')
+          const target = focused || node.children[index]
+          target?.scrollIntoView({ block: 'nearest', container: 'nearest' })
+          edges(node)
+        }
+        reveal()
+        const observer = new ResizeObserver(reveal)
+        observer.observe(node)
+        // A quick grow/shrink can clamp scrollTop but leave the observed
+        // height unchanged by the next frame. Keep keyboard focus in view.
+        function onResize() {
+          if (node.matches(':focus-within')) reveal()
+        }
+        window.addEventListener('resize', onResize)
+        return () => {
+          observer.disconnect()
+          window.removeEventListener('resize', onResize)
+        }
+      }, [current, index, recent.length, firstUnpinned])
+      return h('section', { className: 'mb mb-launch-rooms', ref: list, 'aria-label': t('crew.list'),
+        onScroll: event => edges(event.currentTarget) },
+        recent.map(entry => recentRoom(entry, current, !readOnly && run, busy, filter)), h(Problem, { error }))
+    }
+
     function Launcher({ wide, children, usePanelInfo }) {
       const selected = usePanelInfo(info => info.activePanelId)
-      const active = selected === panel
-      const { data } = useView('bond', { op: 'status' }, 3000)
+      const { page, room } = useRoute()
+      const active = selected === panel && !page
+      const [collapsed, fold] = useState(false)
+      const current = selected === panel && page === 'chat' && room
+      const { data } = useView('cobot', { op: 'status', ...(wide && { crew: true }) }, 3000)
+      // Batch mounted rows only when an archive changes. Polling all rows
+      // with every status refresh would repeatedly read unrelated sessions.
+      useEffect(() => {
+        if (assignmentLookup) changes.dispatchEvent(new CustomEvent('refresh', { detail: assignmentLookup }))
+      }, [data?.archiveRevision, data?.enabled])
       const [seen, mark] = useState(0)
       const previous = React.useRef()
       const popup = React.useRef()
@@ -220,12 +402,12 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
         try {
           if (window.Notification?.permission !== 'granted') return
           dismiss()
-          const note = new window.Notification(t('bondTitle'), { body: t('notice.' + kind) })
+          const note = new window.Notification(t('cobotTitle'), { body: t('notice.' + kind) })
           popup.current = note
           note.onclick = () => {
             dismiss()
             window.focus()
-            openBond()
+            openCoBot()
           }
         } catch { /* The sidebar still shows unread updates. */ }
       }
@@ -239,8 +421,7 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
         }
         const generation = ctx.connection.generation?.getSnapshot()
         const last = previous.current
-        // On connection or reconnection, establish a baseline without replaying
-        // previous alerts. Advance it even when quiet hours hide the alert.
+        // Establish a baseline on connection or reconnection without replaying previous alerts.
         const resumed = last && last.sessionId === sessionId && last.generation === generation
         const after = resumed ? last.latest : 0
         previous.current = { sessionId, generation, latest: Math.max(after, latest, notification?.at || 0) }
@@ -263,30 +444,63 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
         }
       }, [active, data])
       // Keep the persistent session alive for DSH schedule delivery. Render the
-      // filtered Bond thread here instead of a second, unfiltered sidebar row.
+      // filtered CoBot thread here instead of a second, unfiltered sidebar row.
       const hide = data?.sessionId && h('style', null,
         '[role="treeitem"][data-row-key="session:' + CSS.escape(data.sessionId) + '"] { display:none !important }')
       const recent = wide && data?.enabled && data.preview
-      const title = data?.nickname || t('bondTitle')
-      const label = wide && h('span', { className: 'mb-chat-name', dir: 'auto' }, title)
+      const title = data?.nickname || t('cobotTitle')
+      const summary = sidebarSummary(recent?.text)
+      const primary = t('crew.mainBadge')
+      const label = wide && h('span', { className: 'mb-bot-title' },
+        h('span', { className: 'mb-chat-name', dir: 'auto' }, title),
+        h('span', { className: 'mb-main-badge' }, primary))
+      const rooms = wide && data?.enabled && data.crew
+      const [filter, setFilter] = useState('')
+      const tags = new Map()
+      if (rooms) for (const entry of rooms.recent) for (const tag of entry.tags || []) {
+        const key = crew.tagKey(tag)
+        if (key && !tags.has(key)) tags.set(key, tag)
+      }
+      const selectedTag = tags.has(filter) ? filter : ''
+      useEffect(() => {
+        if (rooms && filter && !selectedTag) setFilter('')
+      }, [!!rooms, filter, selectedTag])
+      const visible = selectedTag ? rooms.recent.filter(entry => entry.tags?.some(tag => crew.tagKey(tag) === selectedTag)) : rooms?.recent
+      const fullRow = !!(recent || (rooms && rooms.recent.length))
+      const show = !rooms || !collapsed
+      const [creating, create] = useState()
       return h('div', { className: 'mb-launch', 'data-wide': wide },
         hide, h('div', null, children),
-        wide && h('span', { className: 'mb-launch-label' }, t('assistantGroup')),
-        h('button', { type: 'button', 'data-memory': 'bond-launch', onClick: openBond, title,
+        mobile && h(mobile.Sidebar, { wide }),
+        wide && h('div', { className: 'mb mb-launch-label' }, rooms ?
+          h('button', { type: 'button', 'aria-expanded': show, onClick: () => fold(!collapsed) },
+            h('span', null, t('assistantGroup')), h('span', null, '· ' + rooms.count), crew.icon('right', 13)) : t('assistantGroup'),
+          rooms && h('button', { type: 'button', 'data-memory': 'crew-list', title: t('crew.search'),
+            'aria-label': t('crew.list'), 'aria-current': selected === panel && page === 'list' ? 'page' : undefined,
+            onClick: () => navigate({ page: 'list', focusSearch: true }) }, crew.icon('search', 16)),
+          rooms && !data.readOnly && h(crew.CreateMenu, { choose: create })),
+        rooms && creating && h(crew.CreateDialog, { kind: creating, close: () => create(), created: id => {
+          fold(false)
+          setFilter('')
+          openCrew('chat', id)
+        } }),
+        show && tags.size > 0 && h(RoomTags, { tags, selected: selectedTag, choose: setFilter }),
+        show && h('button', { type: 'button', 'data-memory': 'cobot-launch', onClick: openCoBot, title,
           'aria-current': active ? 'page' : undefined, 'aria-label': title,
-          'aria-description': recent?.text, 'data-recent': !!recent },
-          h(avatars.Sidebar, { large: !!recent }),
+          'aria-description': [primary, summary].filter(Boolean).join(' · '), 'data-recent': fullRow },
+          h(avatars.Sidebar, { size: fullRow ? sidebarAvatarSize : 25 }),
           recent ? h('span', { className: 'mb-chat-preview' }, label,
             h('time', { title: date(recent.at) }, elapsed(recent.at)),
-            h('span', { className: 'mb-chat-snippet', dir: 'auto' }, recent.text)) : label,
+            h('span', { className: 'mb-chat-snippet', dir: 'auto' }, summary)) : label,
           !active && data?.enabled && data.latest > seen &&
-            h('span', { role: 'status', 'aria-label': t('unread', { name: data.nickname || 'Bond' }) })))
+            h('span', { role: 'status', 'aria-label': t('unread', { name: data.nickname || 'CoBot' }) })),
+        show && visible?.length > 0 && h(RoomList, { key: selectedTag, filter: selectedTag, recent: visible, current, readOnly: data.readOnly }))
     }
 
     ctx.inject(['layout'], host => {
       layout = host.layout
-      host.effect(() => avatars.connectPet(openBond, refresh, openHub))
-      host.slots.inject('main', () => host.slots.register({ name: 'main', key: panel, locale: section }, Chat))
+      host.effect(() => avatars.connectPet(openCoBot, refresh, openHub))
+      host.slots.inject('main', () => host.slots.register({ name: 'main', key: panel, locale: section }, Assistant))
       host.slots.inject('main', () => host.slots.register({ name: 'main', key: hubPanel, locale: section }, Hub))
       host.slots.inject('sidebar.panellist', () => host.slots.register({
         name: 'sidebar.panellist', id: hubPanel, order: 15, locale: section, label: () => t('hubTitle'),

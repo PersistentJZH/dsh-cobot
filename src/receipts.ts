@@ -1,6 +1,6 @@
 import { contextKind, human, ref, type Segment } from './conversation-search.ts'
 import { overlaps, type Entry, type Range } from './files.ts'
-import { messageText, type Agent, type HostEvent, type Message, type Session } from './host.ts'
+import { workspaceRegistry, messageText, type Agent, type HostEvent, type Message, type Session } from './host.ts'
 import { contextPrefix, contextSummary, unmarkedSummary } from './material.ts'
 import { noteBody } from './memory-tools.ts'
 import { redact } from './redact.ts'
@@ -106,7 +106,7 @@ function lookups(events: HostEvent[]): Lookup[] {
 // turn. A previous turn, a list of recent titles or a model quote is no proof.
 function included(events: HostEvent[]): Lookup[] {
   const latest = events.find(e => e.type === 'user/message' &&
-    [contextKind, 'bond-withdrawn', 'bond-revoked'].includes(e.data.source?.kind ?? ''))
+    [contextKind, 'cobot-withdrawn', 'cobot-revoked'].includes(e.data.source?.kind ?? ''))
   if (latest?.data.source?.kind !== contextKind) return []
   const text = messageText(latest.data)
   if (!text.startsWith(contextPrefix)) return []
@@ -168,16 +168,16 @@ function turns(session: Session, requested: Set<number>) {
   return turns
 }
 
-// Per batch only. A receipt must not register another Bond origin or increment
+// Per batch only. A receipt must not register another CoBot origin or increment
 // the file read counters. The existing turn index detects prior directories.
 function destinations(memory: ProjectMemory, agent: Agent) {
-  const { ctx, bond } = memory
+  const { ctx, cobot } = memory
   const current = memory.scope(agent)
   if (!current) return
-  const registry = ctx.get('workspaceRegistry')
+  const registry = workspaceRegistry(ctx)
   const settings = memory.settings()
-  const isBond = !!bond?.isBond(agent.id)
-  const cwd = !isBond && ctx.workingDirectory.get(agent.session)
+  const isCoBot = !!cobot?.isCoBot(agent.id)
+  const cwd = !isCoBot && ctx.workingDirectory.get(agent.session)
   const local = cwd ? (registry?.list()?.find((w: Workspace) => w.path === cwd) as Workspace | undefined) : undefined
   const projects = new Map<string, string | undefined>()
   const masks = new Map<string, { pending: boolean; ranges: Range[] }>()
@@ -187,9 +187,9 @@ function destinations(memory: ProjectMemory, agent: Agent) {
   }
   const indexed = memory.state.db.prepare('SELECT scope FROM segments WHERE session=? AND first=?')
   return (range: Range) => {
-    const roots = isBond ? bond!.origins(agent.id, range.start, range.end) : []
-    if (!roots.every((root) => bond!.allowed(root))) return
-    if (!isBond) {
+    const roots = isCoBot ? cobot!.origins(agent.id, range.start, range.end) : []
+    if (!roots.every((root) => cobot!.allowed(root))) return
+    if (!isCoBot) {
       const old = indexed.get(agent.id, range.start)?.scope
       if (old ? old !== current : agent.session.header.cwd && agent.session.header.cwd !== cwd) return
     }
@@ -197,7 +197,7 @@ function destinations(memory: ProjectMemory, agent: Agent) {
       let workspace = local,
         project: string | undefined = current
       if (args.workspace !== undefined) {
-        if (!isBond || typeof args.workspace !== 'string' || !settings.workspaces.includes(args.workspace)) return
+        if (!isCoBot || typeof args.workspace !== 'string' || !settings.workspaces.includes(args.workspace)) return
         workspace = registry?.get(args.workspace)
         if (!workspace || !roots.includes(workspace.path)) return
         if (!projects.has(workspace.path)) projects.set(workspace.path, memory.projects.boundId(workspace.path))
@@ -254,7 +254,7 @@ export async function receipts(memory: ProjectMemory, agent: Agent, sequences: n
       if (!target) continue
       for (const record of hit.results) {
         const segment = original(memory, target.scopeId, record)
-        if (!segment || (segment.source.bond && segment.source.sessionId !== agent.id)) continue
+        if (!segment || (segment.source.cobot && segment.source.sessionId !== agent.id)) continue
         originals.set(record, segment)
         const id = segment.source.sessionId
         signal.throwIfAborted()
@@ -340,7 +340,7 @@ export async function receipts(memory: ProjectMemory, agent: Agent, sequences: n
               read: false,
               sessionId,
               time,
-              isBond: !!memory.bond?.isBond(sessionId),
+              isCoBot: !!memory.cobot?.isCoBot(sessionId),
             })
           }
           continue
@@ -407,7 +407,7 @@ export async function receipts(memory: ProjectMemory, agent: Agent, sequences: n
           }),
           ...(entry?.kind === 'session' && {
             sessionId: entry.source.sessionId,
-            isBond: !!memory.bond?.isBond(entry.source.sessionId),
+            isCoBot: !!memory.cobot?.isCoBot(entry.source.sessionId),
           }),
         })
       }

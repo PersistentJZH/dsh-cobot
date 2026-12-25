@@ -1,10 +1,10 @@
 .mb-avatar { display: block; object-fit: contain; flex: none; user-select: none }
 .mb-launch [data-recent=true] .mb-avatar {
-  border-radius: 11px;
+  border-radius: 9px;
   background: color-mix(in srgb, var(--mb-accent) 12%, var(--mb-paper));
 }
 .mb .mb-pet { min-height: 30px; padding: 0; flex: none; background: transparent; border-radius: 50% }
-@container bond-chat (max-width: 445px) {
+@container cobot-chat (max-width: 445px) {
   .mb-chat header .mb-avatar { width: 38px; height: 38px }
 }
 

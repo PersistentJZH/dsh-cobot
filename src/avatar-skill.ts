@@ -3,8 +3,8 @@ import { sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Host } from './host.ts'
 
-const name = 'bond-avatar-creator'
-const provider = 'dsh-memory-bond'
+const name = 'cobot-avatar-creator'
+const provider = 'dsh-cobot'
 const root = new URL('../skills/' + name + '/', import.meta.url)
 
 // Only the plugin's bundled instructions are discoverable. Avatar packages

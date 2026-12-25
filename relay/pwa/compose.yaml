@@ -1,0 +1,22 @@
+# Run on the trusted web host. No relay service or deployment credentials.
+services:
+  web:
+    image: ${COBOT_CADDY_IMAGE:-caddy:2-alpine}
+    restart: unless-stopped
+    environment:
+      COBOT_DOMAIN: ${COBOT_DOMAIN:?Run setup.sh}
+      COBOT_TLS_MODE: ${COBOT_TLS_MODE:-domain}
+      COBOT_RELAY_HOST: ${COBOT_RELAY_HOST:?Run setup.sh}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./tls:/etc/caddy/tls:ro
+      - ./web:/srv/cobot:ro
+      - web_data:/data
+      - web_config:/config
+
+volumes:
+  web_data:
+  web_config:

@@ -1,5 +1,5 @@
-import { connectorOrigin } from './bond-ledger.ts'
-import type { AssistantFrame } from './bond-stream.ts'
+import { connectorOrigin } from './cobot-ledger.ts'
+import type { AssistantFrame } from './cobot-stream.ts'
 import { digest, inside } from './domain.ts'
 import { overlaps, type Range, type Source } from './files.ts'
 import { messageText, type HostEvent, type Session } from './host.ts'
@@ -7,7 +7,7 @@ import type { ModelRoute } from './model.ts'
 import { redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
 
-export const contextKind = 'bond-memory-context'
+export const contextKind = 'cobot-memory-context'
 export type Segment = {
   scope: string
   source: Source
@@ -40,7 +40,7 @@ function slice(events: HostEvent[], range: Pick<Range, 'start' | 'end'>) {
 // A provider can fail before committing a reply. Count visible partial text
 // as activity without replaying attempt frames as evidence or retaining them.
 function hasOutcome({ type, data }: HostEvent) {
-  if (type.startsWith('tool/') || type === 'plugin:memory-bond/notification') return true
+  if (type.startsWith('tool/') || type === 'plugin:cobot/notification') return true
   if (type !== 'assistant/message' && type !== 'assistant/attempt') return false
   if (messageText(data.message).trim() || data.message?.content?.some(b => b.type === 'tool-call')) return true
   return 'stream' in data && Array.isArray(data.stream) && data.stream.some((frame: AssistantFrame) => {
@@ -56,13 +56,13 @@ function derivedCall({ name, arguments: args }: HostEvent['data']) {
   if (name?.startsWith('memory_') || name === 'conversation_search') return true
   if (name === 'skill') {
     try {
-      return String((typeof args === 'string' ? JSON.parse(args) : args)?.name).startsWith('bond-learned-')
+      return String((typeof args === 'string' ? JSON.parse(args) : args)?.name).startsWith('cobot-learned-')
     } catch { return true }
   }
-  if (name !== 'bond_task' && name !== 'bond_schedule') return false
+  if (name !== 'cobot_task' && name !== 'cobot_schedule') return false
   try {
     const { action } = typeof args === 'string' ? JSON.parse(args) : args
-    return action === 'list' || (name === 'bond_task' && (action === 'status' || action === 'resume'))
+    return action === 'list' || (name === 'cobot_task' && (action === 'status' || action === 'resume'))
   } catch {
     return true // Do not replay a result whose scope is unknown.
   }
@@ -114,7 +114,7 @@ function evidence(events: HostEvent[], range: Range, inputsOnly = false) {
     if (e.type === 'user/message') {
       const kind = e.data.source?.kind
       if (human(e)) role = 'user'
-      else if (kind === 'bond' || kind === 'schedule' || kind === 'goal') role = kind
+      else if (kind === 'cobot' || kind === 'schedule' || kind === 'goal') role = kind
       else return [] // Never replay superseded memory context.
       text = messageText(e.data)
     } else if (e.type === 'assistant/message') {
@@ -124,7 +124,7 @@ function evidence(events: HostEvent[], range: Range, inputsOnly = false) {
       role = 'tool-call'
       let args = e.data.arguments ?? ''
       // A desktop preview is a display hint, not a second piece of evidence.
-      if (e.data.name === 'bond_notify') {
+      if (e.data.name === 'cobot_notify') {
         try {
           const { preview, ...notice } = JSON.parse(args)
           if (preview !== undefined) args = JSON.stringify(notice)
@@ -143,17 +143,17 @@ export function passages(events: HostEvent[], range: Range, inputsOnly = false) 
   return evidence(events, range, inputsOnly).map((part) => ({ ...part, text: redact(part.text) }))
 }
 
-// Bond may repeat a workspace fact in a later turn without another tool call.
+// CoBot may repeat a workspace fact in a later turn without another tool call.
 // Its earlier context remains relevant until the host retires that context.
 export function exposed(memory: ProjectMemory, session: string, events: HostEvent[], target: string, end: number) {
-  const { bond } = memory
-  if (!bond) return true
+  const { cobot } = memory
+  if (!cobot) return true
   const reset = events.findLast(
-    (e) => e.seq <= end && e.type === 'user/message' && e.data.source?.kind === 'bond-revoked'
+    (e) => e.seq <= end && e.type === 'user/message' && e.data.source?.kind === 'cobot-revoked'
   )
-  return bond
+  return cobot
     .origins(session, reset?.seq ?? 0, end)
-    .some((root) => target === 'global' || connectorOrigin(root) || !bond.allowed(root) || memory.projects.boundId(root) !== target)
+    .some((root) => target === 'global' || connectorOrigin(root) || !cobot.allowed(root) || memory.projects.boundId(root) !== target)
 }
 
 type Passage = ReturnType<typeof passages>[number]
@@ -251,19 +251,19 @@ export class History {
   // Notes written mid-turn and summaries captured at turn/end must agree
   // about the speaker's session, delegation and actual model provider.
   provenance(sessionId: string, events: HostEvent[]) {
-    const { ctx, bond } = this.memory
+    const { ctx, cobot } = this.memory
     const model = events.findLast((e) => e.type === 'assistant/message')?.data.message?.source
     const route =
       model?.provider && model.model
         ? { provider: model.provider, model: model.model }
         : ctx.agents.get(sessionId)?.model?.current()
-    const taskId = bond?.taskId(sessionId)
+    const taskId = cobot?.taskId(sessionId)
     const source = {
       sessionId,
       start: events[0].seq,
       end: events.at(-1)!.seq,
       ...(taskId && { taskId }),
-      ...(bond?.isBond(sessionId) && { bond: true as const }),
+      ...(cobot?.isCoBot(sessionId) && { cobot: true as const }),
       ...(route && { provider: route.provider }),
     }
     return { source, route }
@@ -287,27 +287,27 @@ export class History {
     )
       return
     const { source, route } = this.provenance(id, events)
-    const { bond } = source
-    let workspace = m.bond?.workspace(id)
+    const { cobot } = source
+    let workspace = m.cobot?.workspace(id)
     const inputs = events.filter((e) => e.type === 'user/message')
-    if (bond) {
-      if (inputs.some((e) => e.data.source?.kind === 'schedule' && !m.bond!.knownDelivery(e))) return
-      const origins = m.bond!.origins(id, first.seq, last.seq)
+    if (cobot) {
+      if (inputs.some((e) => e.data.source?.kind === 'schedule' && !m.cobot!.knownDelivery(e))) return
+      const origins = m.cobot!.origins(id, first.seq, last.seq)
       if (origins.length > 1 || origins.some(connectorOrigin)) return // Mixed narratives stay out of personal history.
       workspace = origins[0]
     }
-    if (workspace && !m.bond?.allowed(workspace)) return
+    if (workspace && !m.cobot?.allowed(workspace)) return
     const location =
-      workspace ?? (bond ? undefined : (cwd ?? session.header.cwd ?? m.ctx.workingDirectory.get(session)))
+      workspace ?? (cobot ? undefined : (cwd ?? session.header.cwd ?? m.ctx.workingDirectory.get(session)))
     if (location && inside(m.state.directory, location)) return
     const project = location && m.project(location)
-    if (!project && (!bond || workspace)) return
-    if (workspace && !bond && (!cwd || !(m.bond?.location?.(id, workspace, cwd, historical) ?? cwd === workspace))) return
+    if (!project && (!cobot || workspace)) return
+    if (workspace && !cobot && (!cwd || !(m.cobot?.location?.(id, workspace, cwd, historical) ?? cwd === workspace))) return
     const schedule = inputs.some((e) => e.data.source?.kind === 'schedule')
-    const delegated = inputs.some((e) => ['bond', 'goal'].includes(e.data.source?.kind ?? ''))
+    const delegated = inputs.some((e) => ['cobot', 'goal'].includes(e.data.source?.kind ?? ''))
     const direct = inputs.some(human)
     if (!schedule && !delegated && !direct) return
-    if (!workspace && inputs.some((e) => e.data.source?.kind === 'bond')) return
+    if (!workspace && inputs.some((e) => e.data.source?.kind === 'cobot')) return
     const scope = project ? project.id : 'global'
     return {
       scope,
@@ -317,7 +317,7 @@ export class History {
       source: {
         ...source,
         time: last.time ?? session.header.createdAt,
-        origin: direct ? 'user' : schedule ? 'schedule' : 'bond',
+        origin: direct ? 'user' : schedule ? 'schedule' : 'cobot',
         ...(project && { project: project.id }),
       },
     }
@@ -327,7 +327,7 @@ export class History {
     const { scope, source, workspace } = segment,
       m = this.memory
     if (!m.active(scope) || !m.sourceAllowed(source)) return false
-    if (workspace && (!m.bond?.allowed(workspace) || m.project(workspace)?.id !== scope)) return false
+    if (workspace && (!m.cobot?.allowed(workspace) || m.project(workspace)?.id !== scope)) return false
     if (!recording && m.files.pending(scope)) return false
     return !m.ranges(scope).some((r) => overlaps(r, source))
   }
@@ -352,7 +352,7 @@ export class History {
     if (
       !current ||
       current.scope !== scope ||
-      current.source.bond !== source.bond ||
+      current.source.cobot !== source.cobot ||
       current.workspace !== segment.workspace ||
       current.source.start !== source.start ||
       current.source.end !== source.end ||
@@ -388,7 +388,7 @@ export class History {
   }
 
   passages(events: HostEvent[], { scope, source }: Segment) {
-    return passages(events, source, source.bond && exposed(this.memory, source.sessionId, events, scope, source.end))
+    return passages(events, source, source.cobot && exposed(this.memory, source.sessionId, events, scope, source.end))
   }
 
   emptyFailure(events: HostEvent[], { source }: Segment) {
@@ -400,17 +400,17 @@ export class History {
   // a running heartbeat, start learning at the first non-heartbeat input.
   extractionPassages(events: HostEvent[], segment: Segment) {
     const { source } = segment
-    const bond = this.memory.bond
+    const cobot = this.memory.cobot
     // Earlier versions indexed silent checks. Skip them on queue recovery
     // and ordinary searches while keeping direct source lookups available.
-    if (source.bond && source.origin === 'schedule' && bond?.silentHeartbeat?.(slice(events, source))) return []
+    if (source.cobot && source.origin === 'schedule' && cobot?.silentHeartbeat?.(slice(events, source))) return []
     const parts = this.passages(events, segment)
-    if (!source.bond || !bond?.scheduleForMemory || !parts.some(part => part.role === 'schedule')) return parts
+    if (!source.cobot || !cobot?.scheduleForMemory || !parts.some(part => part.role === 'schedule')) return parts
     const result: Passage[] = []
     for (const part of parts) {
       if (part.role === 'schedule') {
         const event = events[part.seq - events[0].seq]
-        const text = bond.scheduleForMemory(event)
+        const text = cobot.scheduleForMemory(event)
         if (text !== '') result.push(text === undefined ? part : { ...part, text: redact(text) })
       } else if (source.origin !== 'user' || result.length || part.role === 'user') result.push(part)
     }
@@ -437,10 +437,10 @@ export class History {
     const turn = slice(events, { start: first.seq, end: end.seq })
     const segment = this.segment(session, turn, this.cwd(session, events, first.seq))
     // Only genuine outcomes should compete with personal or project knowledge.
-    if (segment?.source.bond && segment.source.origin === 'schedule' && this.memory.bond?.silentHeartbeat?.(turn)) return
+    if (segment?.source.cobot && segment.source.origin === 'schedule' && this.memory.cobot?.silentHeartbeat?.(turn)) return
     // Keep source coordinates for history and erasure, but don't schedule a
     // model call or let a failed, unanswered request replace the working route.
-    if (!segment || (!segment.source.bond && !this.belongs(session, segment.scope, segment.source.start))) return
+    if (!segment || (!segment.source.cobot && !this.belongs(session, segment.scope, segment.source.start))) return
     const pending = this.record(segment, this.emptyFailure(turn, segment) ? 'skipped' : 'pending')
     // Only a committed reply identifies a working model. The selected route
     // may be a fallback, and an attempt can still fail after emitting text.
@@ -607,9 +607,9 @@ export class History {
       nextOffset: number | undefined
     const loaded = new Map<string, { session: Session; events: HostEvent[] } | undefined>()
     const permitted = (s: Segment) => {
-      // A follow-up in Bond can mention a different project even when no tool
-      // was called. Only Bond itself can replay its raw turns in chat.
-      if (!cleanup && s.source.bond && s.source.sessionId !== readerId) return false
+      // A follow-up in CoBot can mention a different project even when no tool
+      // was called. Only CoBot itself can replay its raw turns in chat.
+      if (!cleanup && s.source.cobot && s.source.sessionId !== readerId) return false
       if (!cleanup || (s.source.provider ?? fallback) === provider) return true
       const settings = this.memory.settings()
       return settings.allowCrossProvider && settings.memory?.provider === provider
@@ -637,7 +637,7 @@ export class History {
       if (!log) continue
       if (!this.valid(log.session, segment, log.events, cleanup)) continue
       if (cleanup) {
-        const inputsOnly = source.bond && exposed(this.memory, id, log.events, scope, source.end)
+        const inputsOnly = source.cobot && exposed(this.memory, id, log.events, scope, source.end)
         for (const { role, text } of evidence(log.events, source, inputsOnly)) {
           // Redact before slicing. A clipped assignment might otherwise lose
           // its credential label and expose the value in the excerpt.

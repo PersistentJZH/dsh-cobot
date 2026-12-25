@@ -4,10 +4,10 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { checkAnimation } from '../skills/bond-avatar-creator/scripts/pack.mjs'
+import { checkAnimation } from '../skills/cobot-avatar-creator/scripts/pack.mjs'
 import { tempDirectory } from './temp-directory.ts'
 
-const cli = fileURLToPath(new URL('../skills/bond-avatar-creator/scripts/animate.mjs', import.meta.url))
+const cli = fileURLToPath(new URL('../skills/cobot-avatar-creator/scripts/animate.mjs', import.meta.url))
 const available = spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' })
 const skip = available.stdout?.includes('libwebp_anim') ? false : 'Optional FFmpeg with libwebp_anim unavailable'
 const convert = (cwd, ...args) => execFileSync(process.execPath, [cli, ...args], { cwd, stdio: 'pipe' })

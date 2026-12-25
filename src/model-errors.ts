@@ -4,7 +4,7 @@ const codes = [
   'model_not_configured', 'model_unavailable', 'model_auth', 'model_forbidden', 'model_quota',
   'model_rate_limit', 'model_network', 'model_server', 'model_timeout', 'model_rejected',
   'model_input_limit', 'model_output_limit', 'model_error', 'model_changed', 'model_cancelled',
-  'incomplete_response',
+  'incomplete_response', 'model_image_unsupported', 'model_tool_limit', 'model_tool_failed',
 ] as const
 export const modelErrorCodes: ReadonlySet<string> = new Set(codes)
 type ModelErrorCode = typeof codes[number]
@@ -34,6 +34,9 @@ function classify(outer: Failure & { failure?: Failure }): ModelErrorCode {
   if (status === 403 || code === 'FORBIDDEN' || code === 'PERMISSION_DENIED') return 'model_forbidden'
   if (status === 401 || ['AUTH', 'UNAUTHORIZED', 'INVALID_CREDENTIAL', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_TOKEN_INVALID'].includes(code))
     return 'model_auth'
+  // Some adapters report exhausted credits as a generic error or a 429.
+  const message = typeof cause === 'string' ? cause : cause?.message
+  if (typeof message === 'string' && /^you have no credits remaining\b/i.test(message)) return 'model_quota'
   if (status === 429 || code === 'RATE_LIMIT') return 'model_rate_limit'
   if (status === 413 || code === 'CONTEXT_WINDOW_EXCEEDED' || code === 'CONTEXT_LENGTH_EXCEEDED')
     return 'model_input_limit'
@@ -43,7 +46,6 @@ function classify(outer: Failure & { failure?: Failure }): ModelErrorCode {
   if (['EMPTY_RESPONSE', 'MALFORMED_RESPONSE', 'STREAM_CLOSED', 'ABORTED'].includes(code)) return 'incomplete_response'
   if (status === 400 || ['INVALID_REQUEST', 'CONTENT_REFUSED', 'UNSUPPORTED_CONTENT', 'UNSUPPORTED_OPTION',
     'UNSUPPORTED_REASONING_EFFORT'].includes(code)) return 'model_rejected'
-  const message = typeof cause === 'string' ? cause : cause?.message
   if (typeof message === 'string' && /^(?:provider is not configured|missing (?:api key|credentials?))\b/i.test(message))
     return 'model_not_configured'
   return 'model_error'

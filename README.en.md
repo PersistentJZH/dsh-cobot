@@ -1,14 +1,14 @@
 <h1 align="center">
   <img src="./docs/media/readme/memory-icon.svg" width="72" alt=""><br>
-  Memory Bond
+  DSH CoBot
 </h1>
 
 <p align="center">Cross-session memory · Proactive follow-ups · Task orchestration across workspaces</p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/dsh-memory-bond"><img src="https://img.shields.io/npm/v/dsh-memory-bond.svg" alt="npm version"></a>
+  <a href="https://www.npmjs.com/package/dsh-cobot"><img src="https://img.shields.io/npm/v/dsh-cobot.svg" alt="npm version"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
-  <a href="https://github.com/PersistentJZH/dsh-memory-bond/actions/workflows/test.yml"><img src="https://github.com/PersistentJZH/dsh-memory-bond/actions/workflows/test.yml/badge.svg" alt="Build and test status"></a>
+  <a href="https://github.com/PersistentJZH/dsh-cobot/actions/workflows/test.yml"><img src="https://github.com/PersistentJZH/dsh-cobot/actions/workflows/test.yml/badge.svg" alt="Build and test status"></a>
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/LINUX%20DO-community-1c1c1e.svg" alt="LINUX DO community"></a>
 </p>
 
@@ -22,44 +22,49 @@
   <a href="#development-and-contributions">Development and contributions</a>
 </p>
 
-Memory Bond is an **open-source plugin** that adds **long-term memory and a personal assistant** to DeepSeek Harness (DSH).
+DSH CoBot is an **open-source plugin** that adds **long-term memory and a personal assistant** to DeepSeek Harness (DSH).
 
 The memory system is designed to keep **long-term memory clear and traceable** while minimizing token use. Drawing on [**Claude Code’s auto memory design**](https://code.claude.com/docs/en/memory#auto-memory), it organizes memory in a hierarchy of local Markdown files and reads detailed records on demand.
 
-Memory Bond builds on this approach with **automatic memory consolidation, summary length limits and source tracking**. The [architecture](#system-architecture) is intentionally simple. Each component has a clear role, and the plugin avoids hard-coding workflows that would limit the model’s ability to **reason, plan and choose tools**.
+DSH CoBot builds on this approach with **automatic memory consolidation, summary length limits and source tracking**. The [architecture](#system-architecture) is intentionally simple. Each component has a clear role, and the plugin avoids hard-coding workflows that would limit the model’s ability to **reason, plan and choose tools**.
 
-Memory Bond offers a lightweight alternative to multi-agent frameworks that require a separate runtime. It **schedules work in native DSH project sessions** and uses DSH worktrees and agent teams. Developers can coordinate several projects in their existing DSH workflow and **inspect, guide or take over individual tasks** directly in the sessions where they run.
+DSH CoBot offers a lightweight alternative to multi-agent frameworks that require a separate runtime. It **schedules work in native DSH project sessions** and uses DSH worktrees and agent teams. Developers can coordinate several projects in their existing DSH workflow and **inspect, guide or take over individual tasks** directly in the sessions where they run.
 
-Bond, the personal assistant, can **follow up on activity in systems you authorize**, such as Feishu, GitHub and DingTalk. It identifies requirements in group discussions and issues, checks project memory and the codebase, and proposes an implementation plan that accounts for the affected components and task dependencies.
+CoBot, the personal assistant, can **follow up on activity in systems you authorize**, such as Feishu, GitHub and DingTalk. It identifies requirements in group discussions and issues, checks project memory and the codebase, and proposes an implementation plan that accounts for the affected components and task dependencies.
 
 <!-- Add the Bilibili demo thumbnail and video link here after publication. -->
 
 ## Feature overview
 
 - **[Long-term memory](#personal-and-project-memory)** carries preferences and project conventions across sessions. [Incremental updates and on-demand retrieval](#managing-memory-and-tracing-sources) keep token use low.
-- **[Proactive follow-ups](#proactive-follow-ups-and-scheduled-reminders)** let Bond alert you through the [desktop pet](#chat-avatars-and-desktop-pet) and suggest next steps when work stalls or you need to make a decision.
-- **[External integrations](#external-integrations)** track Feishu messages and GitHub activity. With permission and individual approval, Bond can reply to messages, close issues or publish releases.
+- **[Proactive follow-ups](#proactive-follow-ups-and-scheduled-reminders)** let CoBot alert you through the [desktop pet](#chat-avatars-and-desktop-pet) and suggest next steps when work stalls or you need to make a decision.
+- **[External integrations](#external-integrations)** track Feishu messages and GitHub activity. With permission and individual approval, CoBot can reply to messages, close issues or publish releases.
 - **[Cross-workspace scheduling](#tasks-across-workspaces)** coordinates native DSH project sessions by dependency and collects their results. Agent teams collaborate within a single session.
-- **[Parallel development](#parallel-development-with-git-worktrees)** gives each task its own worktree. Bond merges selected changes into the original local branch only after integration tests pass and you approve.
+- **[Task center](#task-center)** lets you save, assign and review work. You can also manage tasks entirely in chat.
+- **[Parallel development](#parallel-development-with-git-worktrees)** uses separate worktrees. CoBot combines and checks changes as needed and requires your approval before merging into the original local branch.
 - **[Skill learning](#turn-workflows-into-skills)** turns recurring workflows into draft skills. Once approved, a skill can be reused in one or more projects.
 - **[Read-only MCP access](#read-memory-from-an-mcp-client)** lets other local AI clients read summaries and notes from the personal or project memory you authorize.
-- **[Activity logs](#activity-log-and-troubleshooting) and [token usage](#token-usage)** show how Bond updates memory, delegates tasks and queries apps, with token counts by project, purpose and chat turn.
+- **[Activity logs](#activity-log-and-troubleshooting) and [token usage](#token-usage)** show how CoBot updates memory, delegates tasks and queries apps, with token counts by project, purpose and chat turn.
 
 ## Quick start
+
+Install `dsh-cobot` from DSH Desktop or its CLI. If the previous plugin is active in the same DSH profile, disable it first so only one plugin handles your sessions.
+
+CoBot stores its data in the current DSH profile’s `cobot/` directory. It does not import memories, tasks or settings from the previous plugin or index conversations from before activation.
 
 ### Install in DSH Desktop
 
 1. Open DeepSeek Harness Desktop and select **Plugins → Add plugin** in the sidebar.
-2. Enter `dsh-memory-bond` in **Package name or address** and set **Registry** to **Official npm registry**.
+2. Enter `dsh-cobot` in **Package name or address** and set **Registry** to **Official npm registry**.
 3. Select **Install**, then **Enable now**. Restart DSH if prompted.
-4. Select **Memory Bond** in the sidebar to open the plugin.
+4. Select **CoBot** in the sidebar to open the plugin.
 
 ### Install with the DSH Desktop CLI
 
 Launch DSH Desktop once to initialize the `desktop` profile, then quit the app completely. Run the following command with the [CLI bundled with DSH Desktop](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md), then reopen DSH.
 
 ```sh
-dsh plugin --profile desktop add dsh-memory-bond --registry=https://registry.npmjs.org
+dsh plugin --profile desktop add dsh-cobot --registry=https://registry.npmjs.org
 ```
 
 On macOS, if your shell cannot find `dsh` or uses a separately installed CLI, run this command in the same terminal before installing.
@@ -77,57 +82,120 @@ Use **Node.js 22.18 or later**. After launching DSH Desktop at least once, quit 
 dir="${DSH_HOME:-$HOME/.dsh}/local-packages/$(date +%Y%m%d-%H%M%S)"
 npm ci &&
   mkdir -p "$dir" &&
-  archive=$(npm pack --silent --pack-destination "$dir") &&
+  archive=$(npm pack --silent --foreground-scripts=false --pack-destination "$dir") &&
   dsh plugin --profile desktop add --offline "$dir/$archive"
 ```
 
 Reopen DSH. Keep the generated `.tgz` file in place because the desktop profile references it. See the [development guide](./docs/development/README.md) for environment requirements.
 
-When upgrading from the legacy database format, the plugin skips old notes, tasks and settings and leaves earlier DSH conversations unindexed. Versions that use the same Markdown format reuse the data in your current profile.
-
 </details>
 
 ## Features
 
-### Bond assistant
+### CoBot assistant
 
-In the main DSH window, Bond shows the current action, step and elapsed time as it works. Expand the progress row to see the status and duration of web searches, memory lookups, project assignments and other tool calls. The summary stays with the reply and counts all calls. Details cover the latest 50 calls and omit arguments, results and model reasoning.
+In the main DSH window, CoBot shows the current action, step and elapsed time as it works. Expand the progress row to see the status and duration of web searches, memory lookups, project assignments and other tool calls. The summary stays with the reply and counts all calls. Details cover the latest 50 calls and omit arguments, results and model reasoning.
+
+#### Bots and group chats
+
+Use **+** next to the assistant heading in the DSH sidebar to create a bot or start a group. The **Main** badge identifies CoBot at the top of the list. Your direct and group chats scroll below it. You can also ask CoBot to create a reviewer and invite it to a release group with you and CoBot.
+
+In a direct bot chat, **Conversation overview** opens on the right by default when the chat area is at least 744 pixels wide. In narrower windows, the panel starts closed. Use the sidebar button at the top right to open it. If you close the panel, CoBot remembers that choice for each bot until you reconnect. Select the gear at the top right of the sidebar, the bot’s avatar or its name to open **Bot settings**. **Profile** lets you edit the bot’s details and tags and view its groups. **Bot memory** lets you edit the note and control automatic organization. Each tab saves separately. Expand **Permissions & capabilities** to manage workspaces, connectors, skills and automations in place.
+
+- **Track tasks.** Select **All tasks** to expand or collapse the list in place. Open a task to see its details. Your search and filters stay in place when you go back. To start a task, describe it in chat. The **Dispatch tree** appears below **Permissions & capabilities** even when no sessions are running. Expand a task and its workspaces to see each session’s assignment and status. Each session shows whether it runs in the workspace root or a worktree. Worktrees show their branch, and integration worktrees also list their sources. Select **View task** in chat to locate a task. Open the project session for DSH approvals.
+- **Review delivered work.** Delivered tasks move to the finished group under **All tasks**. Search, filter, check the archive or expand the panel for the board view. Select **View task** under a final report to reopen its tree and results.
+- **Add tags.** Use Enter or a comma to separate tags during setup or in the bot profile or **Group details**. Each bot can have up to 3 tags and each group up to 24. The sidebar shows tags beside the bot’s name. A count such as `+2` indicates hidden tags. Hover over the row to see them all.
+- **Filter and pin chats.** The first tag reveals a horizontally scrollable filter in the sidebar. The selected tag appears first beside each bot’s name. Select it again or choose **All** to reset the filter. Hover over a chat and click the pin to pin or unpin it.
+- **Find bots and groups.** Click the magnifying glass to search names, roles, group goals and tags. Enter `#testing` to search tags only, or ask CoBot which bots have the testing tag. Groups and members have independent tags. Tags leave permissions, memories and automations unchanged.
+
+- **Choose a model and reasoning effort.** In the main assistant or a direct bot chat, click the model name at the bottom right of the message box. The same menu lists models and the reasoning levels supported by the current model. Choosing an effort pins the current model. Switching models resets the effort. Select **Use the DSH default** to follow DSH again. Each bot uses its choice for future direct and group replies, consultations and scheduled briefings. Workspace sessions keep their own selections.
+- **Attach images and reference files.** Click **+** at the bottom left or type `@` to reference a file. In a bot or group chat, you can also add images from **+** or paste them directly, up to four per message (8 MiB total). Each direct recipient needs a model that supports image input. Groups can reference files in workspaces all members can access. Only files selected in that message are available for group reads.
+- **Choose who replies.** A group has 2–6 bots. By default the lead responds and can ask a teammate for input. Use `@` to address members. Group settings also offer mentions only or replies from everyone. When you address several members, each answers independently. Up to three can reply at once. If some fail, **Retry** asks only those members again. To assign project work, address one member.
+- **Manage memory.** Each private bot chat and group has its own Markdown note. When the chat is idle, the memory service extracts lasting preferences and decisions from your new messages. Manual edits are preserved. Select **Bot settings → Bot memory** or open **Group details** to edit the full note and manage automatic organization. You can also save a message to memory. In the memory library, open **Bots & groups** to search by name or content and edit the same file. Groups have no access to private conversations or notes. Forward a message to share selected text with another room.
+- **Manage workspaces.** In **Permissions & capabilities → Workspaces**, select where the bot can read files and dispatch tasks, then save. Only workspaces enabled for DSH CoBot are available. New bots start with no access. Add each new workspace explicitly. The main assistant follows the global settings.
+- **Assign work.** Ask a bot directly or address one member in a group, for example “@Reviewer fix the navigation in a separate worktree in the website workspace and run the tests.” You can also ask the main assistant to consult a specialist. Consultations share only the question and sources both assistants can access. Scheduled tasks check access at run time. Revoking access interrupts replies involving that bot. Tasks stay in the chat where you assigned them, including group chats. Project sessions remain in the DSH sidebar.
+- **Manage connectors.** Enable the account in **Settings → Connected apps**, then open **Connectors** in **Permissions & capabilities** or **Group details**. The main assistant keeps this control in the chat header. The main assistant keeps its existing grants. Bots and groups start with no access. Group reads require permission for both the speaker and the group. Bots and groups have read access only. Disconnecting an account clears its grants.
 
 #### Proactive follow-ups and scheduled reminders
 
-Bond uses recent conversations, long-term memory and task status to track progress. When a task finishes, runs into a problem or needs your approval, Bond reports back in the original chat. You can also ask Bond to remind you about a specific task at a particular time. [Quiet hours and daily limits](#bond-scheduling-wake-ups-and-notifications) govern automatic wake-ups and desktop notifications.
+CoBot uses recent conversations, long-term memory and task status to track progress. When a task finishes, runs into a problem or needs your approval, CoBot reports back in the original chat. You can also ask CoBot to remind you about a specific task at a particular time. Automatic wake-ups have a [daily limit](#cobot-scheduling-wake-ups-and-notifications).
+
+In a direct bot chat, the **Automations** row under **Permissions & capabilities** shows the next run. Expand it to create, edit or pause schedules. Select a schedule name to see its instructions and history. In a group, open **Group details**. For the main assistant, select the **clock** in the chat header. All chats support one-time and recurring reminders that deliver the original text. Choose **Generate a briefing** in the main chat or **Read and report** in a direct bot chat to check authorized sources on a schedule. These briefings cannot dispatch project work. For example, enable GitHub for a research bot and ask it to check for DSH bot plugin updates every day at 9 AM and include links. Results appear in that chat. Expand **Routine follow-up** to turn off individual app checks while keeping access for manual queries.
+
+Pausing a schedule leaves the current run in progress. You can stop a bot’s current run or a single automation running on its own in the main chat. Project progress stays in the task center. **Settings → Memory settings → Organize memory automatically** controls idle extraction and organization for personal, project, bot and group memory. You can read, edit and clear existing memories while paused.
+
+**Settings → Task limits** controls daily wakeups and autonomous delegations, counted separately, and the execution rounds shared by all workspaces in a task. Memory organization uses none of these allowances.
 
 #### External integrations
 
-Authorize apps in **Settings → Connected apps**. Bond checks Feishu messages and GitHub activity, verifies important changes and suggests next steps. Feishu uses the official DSH connector. The built-in GitHub connector uses your local GitHub CLI (`gh`) account. You can add [custom connectors](./src/bond-connectors.ts) for other systems.
+Authorize apps in **Settings → Connected apps**. CoBot checks Feishu messages and GitHub activity, verifies important changes and suggests next steps. Feishu uses the official DSH connector. The built-in GitHub connector uses your local GitHub CLI (`gh`) account. You can add [custom connectors](./src/cobot-connectors.ts) for other systems.
 
-Each routine check looks for Feishu mentions, GitHub review requests and issues involving you in the apps you enabled. Bond can follow a lead back to its discussion and inspect authorized workspace code. Queries have independent checkpoints and large result sets can take several checks to process. Activity distinguishes skipped checks, searches with no matches and failed reads.
+Each routine check looks for Feishu mentions, GitHub review requests and issues involving you in the apps you enabled. CoBot can follow a lead back to its discussion and inspect authorized workspace code. Queries have independent checkpoints and large result sets can take several checks to process. Activity distinguishes skipped checks, searches with no matches and failed reads.
 
 **Background checks are read-only.** To reply to a Feishu message, close a GitHub issue, publish a release or trigger a workflow, enable write access separately for that app and confirm each action in chat.
 
-Once you review the cards for a request, Bond considers the results together with the original conversation and decides whether to draft a reply or ask for a decision. Drafts stay in Bond. Automatic follow-ups respect quiet hours and your daily limit. If you ask a question first, Bond uses the results already available.
+Once you review the cards for a request, CoBot considers the results together with the original conversation and decides whether to draft a reply or ask for a decision. Drafts stay in CoBot. Automatic follow-ups count toward your daily limit. If you ask a question first, CoBot uses the results already available.
 
-When GitHub returns a run ID, Bond checks that exact run on subsequent routine checks and watches for issue feedback in the repository for seven days. Verify live behavior separately. If the dispatch has no run ID, check Actions manually.
+When GitHub returns a run ID, CoBot checks that exact run on subsequent routine checks and watches for issue feedback in the repository for seven days. Verify live behavior separately. If the dispatch has no run ID, check Actions manually.
 
 #### Tasks across workspaces
 
-Bond plans work around the task goal, project memory and workspace permissions. The model identifies which tasks can run in parallel and which depend on earlier results. Each project session receives only the instructions relevant to its workspace. The model selects authorized DSH tools and adjusts its plan as results come in.
+CoBot plans work around the task goal, project memory and workspace permissions. The model identifies which tasks can run in parallel and which depend on earlier results. Each project session receives only the instructions relevant to its workspace. The model selects authorized DSH tools and adjusts its plan as results come in.
 
-**Bond coordinates work across sessions.** It schedules project sessions in different workspaces, uses DSH worktrees for parallel development in the same repository and collects the results. **DSH agent teams coordinate work within a session.** When the host supports Team mode, you can ask Bond to enable the shared task board for a new assignment. The setting applies only to that project session.
+**CoBot coordinates work across sessions.** It schedules project sessions in different workspaces, uses DSH worktrees for parallel development in the same repository and collects the results. **DSH agent teams coordinate work within a session** using a shared task board.
+
+Ask CoBot, message a bot directly or address one member in a group. A bot can independently split one request into several assignments under a single task, each with its own brief. Sessions can run in parallel across workspaces or in separate worktrees of one repository. Each session can use its own model, reasoning effort and team mode. Unspecified options follow DSH defaults. The bot explains the assignments in the original chat. Select **View task** to see each project session.
+
+**Track progress in a direct bot chat.** Progress and follow-up reports stay linked to your original request. Expand **Activity log** to see the types and status of recent tool calls by the bot and each project session. The progress view omits raw commands, arguments and results.
+
+- **View progress.** The status above the message box stays visible while you chat. The sidebar flags tasks waiting for a reply and failed reports. Select **View progress** to open the dispatch trees, starting with tasks that need your input. The status disappears when all tasks end.
+- **Send messages anytime.** Background project work leaves the bot free to respond. If the bot is already replying, new messages wait in a local queue. You can withdraw a queued message. When the reply ends, the bot handles the remaining messages in order.
+- **Update a task in chat.** Try “For the login fix, report frontend and API test results separately.” To specify a task, select **Add instructions** on its card or in Task center. You can remove the reference before sending. Queued and sent messages show the selected task. The bot checks your update at the next follow-up. Sessions already running keep their original instructions.
+- **Answer a question or continue earlier work.** Select **Waiting for your reply** in the tree to return to the question in chat, or select **Reply to task** below the question. The composer links your reply to that task. Removing the link keeps your draft. For an earlier task, find it in Task center and select **Continue task**. The bot checks access and existing results and leaves the project session alone if you’ve taken it over. An explicit request lets the bot run one more turn in the original session without resetting the task’s automatic execution budget.
+- **Retry a report.** If the project finished but the summary failed, select **Retry report only**. The bot uses existing results without rerunning the project. If the project model ran out of credits, ask the bot to continue once credits are available.
+- **Stopping a reply** interrupts the bot’s current response. Assigned work continues in the background. To stop the entire task, select **Cancel task** in the progress view or Task center and confirm. Finish or cancel outstanding work before deleting its original request or conversation.
+
+When parallel work finishes, CoBot or the bot you asked checks the results against your goal and summarizes the work, checks and open issues in the original chat. The model decides whether the changes need to be verified together. Automatic follow-ups count toward your daily limit. Further assignments use the task’s remaining rounds. Ask “How did the last task go?” to get an update from existing reports.
+
+In a direct bot chat, you can make a follow-up conditional. For example, “Check the API response format. Only if the fields have changed, update the types and tests in the frontend workspace.” The bot checks the report before assigning the frontend work. It can add work only in workspaces you specified up front that still point to the same directories and remain authorized.
+
+#### Task center
+
+In the DSH workspace sidebar, a gray tree icon follows the timestamp of each delegated session. Hover over the row to see who assigned it. DSH keeps its activity and notification indicators on the left.
+
+Open the task details to see sessions grouped by workspace, including the original directory, worktrees, dependencies and integrations. Expand a session to see its model, reasoning effort, team mode and results. Selections are marked as pending until the first model request. Older sessions without recorded settings are labeled accordingly.
+
+**You can manage tasks entirely in chat.** Tell CoBot “Test sorting and filtering together. Leave search separate for now.” Ask for progress, stop an assignment or continue work. Say “Show me the sorting changes” to open a diff from chat. Merging, discarding changes and manual cleanup each require your confirmation.
+
+With access to Feishu or GitHub, CoBot can identify items that need your attention. Ordinary notifications stay in chat. CoBot deduplicates updates from the same source and can group related messages and issues. New items await confirmation or follow-up. Recording an item never delegates work or writes to an external app. Try “Remind me tomorrow” or “Track these two together.” You can also ignore an item, mark it as resolved or explicitly ask CoBot to take it on.
+
+Open **Task center** at the top of chat to see what needs your attention, what’s in progress and what CoBot is following up on. Each task counts once. Ordinary worktree changes appear in the task details without creating extra to-dos. Search, filter by source, switch to a list or expand the board. Chat and the board share the available space. Drag the divider to resize them or double-click to restore the default split. In narrow windows, Task center fills the chat area and keeps your draft ready when you return.
+
+- Choose **＋ New task**, describe the work and select **Save for later**. You can also tell CoBot “Save a to-do to check the installation guide. Don’t start yet.” The same item is available in chat and on the board.
+- **Ask CoBot** to coordinate work across projects and report results in chat. **Open in workspace** fills a new session with an editable draft. Pick a workspace if you have more than one authorized. Edit the instructions or attach files, then send the message to start work. CoBot receives the result. For completed tasks, check the individual results, then continue with CoBot or start new work in a workspace.
+- Hover over a card and open **···** to cancel a task. CoBot stops its assignments and keeps existing changes. The task stays under **In progress** while stopping and moves to **Finished** once confirmed. To stop just one assignment, tell the main assistant “Stop search and keep working on sorting and filters.” Pausing an eligible goal lets its current round finish.
+- Panel actions leave a short record in chat. Cancelling from the board requires no model call. Next, you can say “Test the two finished changes together.” CoBot can check the retained results and start a separate integration task. The original task stays cancelled and merging still requires your confirmation.
+- Open a task link in chat to check sources, progress and changes. **View in chat** takes you to the original message. **Quote in chat** adds a removable task reference to your draft. See the [Activity log](#activity-log-and-troubleshooting) for background checks.
+- **Private bot chats.** After delivery, CoBot automatically archives idle sessions created exclusively for that task. Sessions you take over or pin, and those with pending input, stay visible. Archiving hides sessions from the sidebar and preserves the conversation, branches, worktrees and uncommitted changes. The native DSH archive stays unchanged.
+- In task details, open **···** to **Archive execution sessions** or **Restore execution sessions**. Private bot tasks are exempt from automatic cleanup after seven days. To remove temporary worktrees and branches, select **Clean up development files** and confirm separately. The menu shows only available actions.
+- **Other tasks.** CoBot archives unassigned items **seven days after you ignore or resolve them**. For tasks delegated by the main assistant or a group chat, CoBot checks sessions seven days after delivery and hides eligible sessions that nobody has taken over. Search and restore tasks in chat or under **Archived**.
+- Cleanup only removes unchanged or merged temporary worktrees managed by CoBot and temporary branches it can safely delete. CoBot keeps anything it cannot verify for your review. Restoring a session to the sidebar does not recreate removed worktrees or branches.
 
 #### Parallel development with Git worktrees
 
-Bond schedules parallel tasks within a repository through the native DSH worktree service. Enable the service in DSH and open the root of the Git repository as a workspace. DSH creates and assigns each branch. Describe the changes and acceptance tests in the brief. If a worker moves off its branch, preserve its edits and bring the intended commits back to the assigned branch before refreshing the review.
+CoBot schedules parallel tasks within a repository through the native DSH worktree service. Enable the service in DSH and open the root of the Git repository as a workspace. DSH creates and assigns each branch. Describe the changes and acceptance criteria in the brief. If a worker moves off its branch, preserve its edits and bring the intended commits back to the assigned branch before refreshing the review.
 
-- **Parallel tasks** start from the same commit by default. Each gets its own worktree and branch so tasks can edit files independently.
+- **Parallel tasks** within one assignment start from the same commit in separate worktrees by default. Only one assignment can run in the original directory at a time, even across chats. Use separate worktrees to run in parallel, or wait for the first assignment to finish. If you cancel it, wait for confirmation before reusing the directory.
 - **Dependent tasks** can start from a prerequisite task’s commit and build on its changes.
-- **Integration testing** lets you select multiple committed changes from the same task and workspace. Select **Integrate and test** to combine them in a fresh worktree. Bond delegates testing to a separate session and leaves unselected branches available for review.
+- **Changes that belong together** can be checked in a fresh worktree. CoBot combines related commits from the same task and workspace. You can also specify the scope in chat, for example “Verify these two changes together.”
 
-Bond merges the result into the original local branch only after the tests pass and you approve.
+The project session chooses checks based on your instructions and the actual changes. For example, when updating README translations, it can compare the steps, terminology and links, then explain why tests don’t apply. If you or the project require tests, merging requires a reported passing run on the current commit. Review the report and diff before approving the merge into the original local branch.
+
+In this example, CoBot tests code changes A and B together and keeps documentation change C separate for review.
 
 <p align="center">
   <a href="./docs/media/readme/en/worktree-integration.drawio.svg">
-    <img src="./docs/media/readme/en/worktree-integration.drawio.svg" width="760" alt="Bond delegates work to three project sessions. A new session tests commits A and B together. After approval, Bond merges them into the original local branch and keeps C for separate review.">
+    <img src="./docs/media/readme/en/worktree-integration.drawio.svg" width="760" alt="CoBot delegates work to three project sessions. A new session tests commits A and B together. After approval, CoBot merges them into the original local branch and keeps C for separate review.">
   </a>
 </p>
 
@@ -135,11 +203,11 @@ Bond merges the result into the original local branch only after the tests pass 
 
 The chat portrait and desktop pet default to [Whale Girl](./NOTICE.md) (CC BY-NC-SA 4.0, noncommercial use only). The pet starts automatically in the desktop app. Use **Settings → Appearance** to turn it off or switch to Ink Dot or another character. Saved preferences are preserved.
 
-The desktop pet shares Bond’s conversation, task progress and permissions with the main DSH window. Its appearance reflects whether Bond is working, thinking or resting. Use the mini window to receive reminders, continue the conversation and check on tasks. Hover over a source link in a reply or briefing to see the URL, then click to open it.
+The desktop pet shares CoBot’s conversation, task progress and permissions with the main DSH window. A small label shows activities such as “Checking tasks” and “Reading a file” and turns amber when CoBot needs your approval. Completion alerts appear on the label for three seconds. The label hides when idle and never includes file names, search terms or message text. Use the mini window to receive reminders, continue the conversation and check on tasks. Hover over a source link in a reply or briefing to see the URL, then click to open it.
 
 For follow-ups, briefings and progress updates, the model can write a short desktop preview in the same call as the full message. The pet uses a generic alert if the preview is missing, too long or flagged as sensitive. **Others may see previews when you share your screen.** Turn off **Show message previews in bubbles** under **Settings → Appearance** to keep the full messages in chat and show only generic alerts on the desktop.
 
-Use the [`bond-avatar-creator` skill](./skills/bond-avatar-creator/SKILL.md) to create chat avatars and desktop pets from reference images. With an image generation tool, you can also start from a text prompt. Import a character pack and switch characters in **Settings → Appearance**. Windows and Linux support is experimental and requires PySide6.
+Use the [`cobot-avatar-creator` skill](./skills/cobot-avatar-creator/SKILL.md) to create chat avatars and desktop pets from reference images. With an image generation tool, you can also start from a text prompt. Import a character pack and switch characters in **Settings → Appearance**. Windows and Linux support is experimental and requires PySide6.
 
 <details>
 <summary>Desktop pet setup on Windows and Linux (experimental)</summary>
@@ -149,18 +217,58 @@ Install PySide6 in a dedicated Python environment before enabling the pet. Windo
 Linux
 
 ```sh
-python3 -m venv ~/.dsh/bond-pet-venv
-~/.dsh/bond-pet-venv/bin/python3 -m pip install "PySide6-Essentials>=6.8,<7"
+python3 -m venv ~/.dsh/cobot-pet-venv
+~/.dsh/cobot-pet-venv/bin/python3 -m pip install "PySide6-Essentials>=6.8,<7"
 ```
 
 Windows PowerShell
 
 ```powershell
-py -3 -m venv "$HOME\.dsh\bond-pet-venv"
-& "$HOME\.dsh\bond-pet-venv\Scripts\python.exe" -m pip install "PySide6-Essentials>=6.8,<7"
+py -3 -m venv "$HOME\.dsh\cobot-pet-venv"
+& "$HOME\.dsh\cobot-pet-venv\Scripts\python.exe" -m pip install "PySide6-Essentials>=6.8,<7"
 ```
 
 </details>
+
+#### Mobile access
+
+Open CoBot in **DSH Desktop**, then go to **CoBot → Settings → Mobile access**. Keep DSH and the computer running. All connections start off and require fresh pairing after a restart.
+
+- **Self-hosted relay (development)** connects one phone to one computer per instance. The project operates no public relay and never switches to a public service automatically. Update the desktop plugin, relay and phone client together.
+  - **Deploy** — Run `npm run pack:relay` at the repository root to create the relay-only package `cobot-relay-0.1.0.tgz` and the separate PWA package `cobot-web-0.1.0.tgz`. Follow the [relay guide](./relay/README.md) to deploy it with Docker Compose or Node.js. On the desktop, enter the deployment token and a WSS URL with your domain or public IPv4 address and the path `/v1/link`.
+  - **Connect** — On your phone, open the independently hosted trusted HTTPS app. You can add it to your Home Screen before pairing. Scan the code inside the page, take a photo or paste the one-time pairing text. You can also scan in the [CoBot app](./mobile/README.md). Messages are end-to-end encrypted. When using the web client, you must also trust the server that supplies its code.
+- **LAN over HTTPS** works on a shared, trusted network. Check the suggested address and start LAN access. CoBot manages certificates locally and shows the first pairing code automatically. Advanced settings let you change the address or supply an existing PEM certificate chain and key. Each grant lasts at most 60 minutes.
+  - **First connection** — Expand the setup guide, show the public `.cer` file in the file manager and transfer it to the phone using AirDrop or USB. Verify its source and SHA-256 fingerprint before following the instructions to install and trust it. A trusted root affects the phone's system trust. Only trust a computer you manage and remove the root when you stop using CoBot. Never share private keys or bypass certificate warnings.
+  - **Later connections** — Scan directly while the same root remains trusted. Restart LAN access if the computer's IP changes. Verify the new root when changing DSH profiles or replacing an expired root.
+- **Temporary public access on macOS** requires a recent [cloudflared installation](https://developers.cloudflare.com/tunnel/downloads/) in `/opt/homebrew/bin` or `/usr/local/bin`. Confirm the duration each time you start it. The default is 60 minutes. **Cloudflare processes pages, credentials and chat content.** Keep this off for confidential workspaces. The [Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) address expires when the tunnel closes.
+
+For LAN or temporary public access, scan with your phone's camera to open the browser. All web clients work without an Expo server. With global CoBot access, **Assistant** opens with your desktop avatar and nickname. Use the floating bar to switch between **Assistant**, **Workspaces** and **Usage**. Open **Task Center** at the top right to review pending items and track progress.
+
+**iPhone Home Screen** — Add the LAN page or your independently hosted web app to your Home Screen. The app pairs separately from Safari. Open the icon, select **Create pairing code** on the computer and choose one of these options.
+
+- Tap **Scan pairing code** and point the camera at the QR code on your computer.
+- If the live scan stalls, tap **Scan a photo** and take a picture of the code with the system camera. The browser reads the photo locally. CoBot never uploads it, but iOS may keep a copy in Photos.
+- To skip the camera on LAN, select **Show pairing link** → **Copy link** on the computer, then tap **Paste pairing link** on your phone. For the relay, copy the one-time pairing text from your computer and tap **Paste pairing text** on your phone. Transfer invitations only between your own devices and check where clipboard sync or history might save them.
+
+The QR code and its matching link or text share a single-use invitation, valid for up to 90 seconds. Select **Create pairing code** if the code is missing or expired. Check that the address on your phone matches the one on your computer, then tap **Request access** or **Confirm and request access** on the relay page.
+
+**After unlocking** — Return to the same tab or Home Screen app after locking the phone or briefly losing network access. It reconnects automatically while the grant is valid. Reconnecting does not reset the idle timer. Keep the computer connected to your relay. If that link drops, reconnect on the desktop and pair again.
+
+Pair again if you sign out, lose the tab session, restart DSH or your access expires or is revoked. LAN reuses its port when possible. Add a new icon if the computer’s IP changes. Temporary tunnel URLs change between launches.
+
+Enter the six digits from your phone on the computer. Review the workspaces and connected apps before approving. By default, the phone can view up to 24 recent chat messages and 30 recent tasks in the current CoBot session. These can span projects. All sharing options default to off for each pairing.
+
+- **Workspaces** shares project names, CoBot topics and up to 100 tasks from the desktop task center, prioritizing active work. Each workspace shows its own progress on shared tasks. CoBot topics still share the assistant’s context.
+- **Share DSH sessions** requires workspace sharing. Open **Workspaces → project → DSH sessions** to read up to 24 recent text messages from an existing conversation. A separate **Send messages to original DSH sessions** grant lets you reply in the original context.
+- **Statistics** shares the workspace count and daily token usage for the last seven days in the computer’s time zone. Totals include all topics in the current session, follow-ups and compaction. They exclude delegated project work.
+
+**Selected workspaces** lets you share only the projects and individual DSH sessions checked on the desktop. The phone opens Workspaces and omits global CoBot messages, avatar, usage and task summaries. Session text can still refer to other projects. Future sessions are excluded.
+
+**Actions** require separate grants for sending to CoBot, replying in DSH, stopping a CoBot reply and cancelling a task. The relay allows only the first two. Sending to sessions already running with full access requires an additional opt-in. Desktop DSH retains control of tool and file access. Prompts may incur fees or trigger tools and delegation.
+
+**Remembered devices** on the relay require opt-in on both ends and a macOS or Linux desktop. For 30 days, select the phone on the computer and the computer on the phone to skip the QR scan. Check a fresh six-digit code and approve each new grant. Settings lists the last 200 access events and lets you revoke an active grant or forget a device.
+
+Each device signs out after 15 idle minutes by default. If a phone is lost or you notice unexpected activity, choose **Stop all mobile access** on the computer, forget any lost device and check the chat, tasks and schedules. Work already accepted by DSH can continue. See [security and privacy](./SECURITY.md#mobile-access).
 
 ### Memory system
 
@@ -173,7 +281,7 @@ While background processing is still underway, a new chat can use [references to
 
 #### Managing memory and tracing sources
 
-Memory Bond organizes local Markdown files in a directory tree. It periodically extracts useful information from new conversations, updates the main summaries and archives session summaries for duplicate or completed work. A new session automatically loads up to about 2,500 tokens each from the personal and project summaries. For more detail, the assistant searches notes, session summaries and original records on demand. Keyword searches with `memory_search` also cover the current `SUMMARY.md` and prioritize individual records with precise sources.
+DSH CoBot organizes local Markdown files in a directory tree. It periodically extracts useful information from new conversations, updates the main summaries and archives session summaries for duplicate or completed work. A new session automatically loads up to about 2,500 tokens each from the personal and project summaries. For more detail, the assistant searches notes, session summaries and original records on demand. Keyword searches with `memory_search` also cover the current `SUMMARY.md` and prioritize individual records with precise sources.
 
 The **Memory receipt** shows which records the assistant read or wrote. You can follow a conclusion from a summary back to the original chat and tool output. In the **Memory library**, you can review suggested preferences, correct records, restore an earlier version of a personal or project summary, and [forget information by source or description](#archiving-correcting-and-forgetting).
 
@@ -185,7 +293,7 @@ Other local AI clients can use [MCP stdio](https://modelcontextprotocol.io/speci
 <summary>Connect a local client, check permissions and explore the available tools</summary>
 
 1. Keep DSH running. The client needs Node.js 22.18 or later on its path.
-2. Open **Memory Bond → Settings → Read-only MCP** and turn on **Enable local MCP**.
+2. Open **CoBot → Settings → Read-only MCP** and turn on **Enable local MCP**.
 3. Grant access to a single project or your personal memory. If a project is unavailable, open it in DSH and check its memory binding and settings.
 4. Select **Copy configuration**. Merge the generated entry into your client's `mcpServers`, or copy its `command`, `args` and `env` into the corresponding fields. Reload the client and ask it to look up a previous project decision.
 
@@ -209,15 +317,17 @@ Each configuration grants access to one scope. Queries leave memory and read cou
 
 #### Turn workflows into skills
 
-Turn on **Enable skill learning** in **Settings → General**. In a project session, ask the assistant to turn a completed workflow into a skill. Bond can also recognize recurring workflows, draft skills automatically and remind you to review them.
+Turn on **Enable skill learning** in **Settings → General**, then open **Skills** on desktop.
 
-**Skills take effect only after you approve them.** By default, a skill is available only in the current project. At the first review, you can remove project-specific details and save it as a personal skill for use across projects.
+- **Create a skill.** Choose personal skills or a project, click **New skill**, and enter a name, when to use it and the steps. For example, use `release-check` for release reviews and ask the bot to check test results, list open issues and recommend whether to ship. Saving a skill you wrote confirms it.
+- **Learn from a conversation.** Ask the assistant in a project session to turn a completed workflow into a skill. CoBot can also draft suggestions from recurring tasks. Review and approve drafts before use. During the first review, you can remove project-specific details and save a personal skill for reuse across projects.
+- **Assign skills to a bot.** In a private chat, open **Permissions & capabilities → Skills**, select skills and save. Bots start with none selected. Choose automatic personal skills or automatic skills from authorized workspaces. The bot matches the request to the descriptions and loads relevant steps as needed. In groups, a project skill requires a file reference from that project in the current message. Skills grant no additional tool permissions.
 
 ### Logs and usage
 
 #### Activity log and troubleshooting
 
-The **Activity log** records how the plugin processes memory, delegates tasks and follows up on work. Even when Bond sends no notification, you can check which apps it queried, whether each query succeeded and whether the results were truncated.
+The **Activity log** records how the plugin processes memory, delegates tasks and follows up on work. Even when CoBot sends no notification, you can check which apps it queried, whether each query succeeded and whether the results were truncated.
 
 Open a failed memory task to see the known cause, the provider and model attempted, and the retry plan. The log keeps error categories and omits raw provider errors and credentials. Temporary failures such as timeouts retry automatically. Missing provider setup, expired sign-in, insufficient permissions or an unavailable model pause automatic retries for the affected task. After fixing the issue, select **Retry** in the **Memory library**. Changing the memory model or getting a successful reply from the same provider and model can also resume processing.
 
@@ -248,7 +358,7 @@ The plugin estimates project memory input from character counts. It also estimat
 
 <p align="center">
   <a href="./docs/media/readme/en/architecture.drawio.svg">
-    <img src="./docs/media/readme/en/architecture.drawio.svg" width="800" alt="Memory Bond architecture. Authorized local MCP clients have read-only access to memory. Bond checks connected apps, delegates work and reports progress. Project sessions draft skills and load approved instructions on demand.">
+    <img src="./docs/media/readme/en/architecture.drawio.svg" width="800" alt="DSH CoBot architecture. Authorized local MCP clients have read-only access to memory. CoBot checks connected apps, delegates work and reports progress. Project sessions draft skills and load approved instructions on demand.">
   </a>
 </p>
 
@@ -261,10 +371,11 @@ The plugin estimates project memory input from character counts. It also estimat
 | `SUMMARY.md` | Personal or project summary | Carries common conventions and key conclusions into new chats. |
 | `notes/`, `sessions/` | Notes and session summaries with source references | Preserves corrections, exceptions and verification steps for later searches or for rebuilding the main summary. |
 | `skills/`, `skill-drafts/`, `skill-history/` | Approved skills, drafts and earlier versions | Stores project and personal workflows for review and restoration. |
-| `state.sqlite` | Project bindings, session index, job progress, skill approvals and MCP credentials | Resumes work after a restart and checks skill versions and access. |
+| `crew/<room ID>.md` | Long-term memory for one bot conversation or group | Supplies notes to that conversation only. |
+| `state.sqlite` | Bot profiles and private and group messages, project bindings, session index, job progress, skill approvals and MCP credentials | Restores conversations and progress after a restart and checks skill versions and access. |
 | DSH session logs | Original conversations, tool calls and results | Checks exact wording, commands and errors when permissions allow. |
 
-Under `memory-bond/` in the current profile, project skills live in `projects/<project-id>/skills/<name>/SKILL.md` and personal skills in `global/skills/<name>/SKILL.md`. Editing an approved file directly requires a new review. Copying the file alone does not transfer its approval.
+Under `cobot/` in the current profile, project skills live in `projects/<project-id>/skills/<name>/SKILL.md` and personal skills in `global/skills/<name>/SKILL.md`. Editing an approved file directly requires a new review. Copying the file alone does not transfer its approval.
 
 <p align="center">
   <a href="./docs/media/readme/en/memory-flow.drawio.svg">
@@ -286,7 +397,7 @@ Under `memory-bond/` in the current profile, project skills live in `projects/<p
 | New chat | When DSH runtime context is enabled, the plugin checks permissions locally and assembles summaries, excerpts from pending notes and recent references. This requires no extra model call for retrieval. |
 | Skill use | Project assistants select automatic skills from a catalog of about 500 tokens and load instructions only when needed. Project skills take priority over personal skills of the same name. Space is limited and the assistant may miss a match. |
 | Growing history | The personal and project summaries each contribute up to about 2,500 tokens automatically. The assistant reads details on demand to leave room in the first turn. |
-| DSH restart | The plugin resumes extraction, review and cleanup from saved progress. Bond reopens its chat by session ID and rechecks permissions. |
+| DSH restart | The plugin resumes extraction, review and cleanup from saved progress. CoBot reopens its chat by session ID and rechecks permissions. |
 | Lost index | The plugin rebuilds entries only for turns covered by existing session summaries and verified against DSH logs. Conversations from periods when memory was off stay out of the index. |
 
 ### Archiving, correcting and forgetting
@@ -300,39 +411,39 @@ Under `memory-bond/` in the current profile, project skills live in `projects/<p
 
 **While the plugin processes a request to forget information, it pauses reads from the affected memory.** A search by description covers only personal memory and the current project. The plugin blocks copies from the same sources in other projects and removes them once it has access. Records from independent sources may still mention the same information.
 
-### Bond scheduling, wake-ups and notifications
+### CoBot scheduling, wake-ups and notifications
 
-Each DSH profile has one long-lived Bond chat. Bond uses personal memory and information from authorized projects to break down a task. Each project session receives only the instructions relevant to its workspace.
+Each DSH profile has one long-lived CoBot chat. CoBot uses personal memory and information from authorized projects to break down a task. Each project session receives only the instructions relevant to its workspace.
 
-By default, parallel tasks in the same workspace start from the same commit in separate worktrees. If one task depends on another, it can start from the earlier task’s commit. The combined result must include every selected commit. Once you approve the merge, the plugin rechecks the branch and workspace. It fast-forwards the original local branch only to the commit for which the project session reported passing tests.
+By default, parallel tasks in the same workspace start from the same commit in separate worktrees. If one task depends on another, it can start from the earlier task’s commit. The combined result must include every selected commit. Once you approve the merge, the plugin rechecks the branch and workspace. It fast-forwards the original local branch only to the exact commit covered by the report.
 
-**Task status reports require no extra model call.** When a task finishes, fails or needs confirmation, the plugin reports directly to the original chat without waiting for the next routine check. Project events can also wake Bond to verify progress. Bond sends an additional notification only when new evidence affects a decision or next step.
+**Project events can wake CoBot before the next routine check.** When multiple assignments finish, the model uses authorized project reports to summarize the results in the original chat. The plugin records each report independently, so you can still see results, failures and requests for approval if the model cannot produce a summary.
 
 <p align="center">
-  <a href="./docs/media/readme/en/bond-scheduling.drawio.svg">
-    <img src="./docs/media/readme/en/bond-scheduling.drawio.svg" width="760" alt="Project events can trigger reports or wake Bond to verify progress. Idle checks end locally. Automatic skill drafts trigger review reminders without waking the model.">
+  <a href="./docs/media/readme/en/cobot-scheduling.drawio.svg">
+    <img src="./docs/media/readme/en/cobot-scheduling.drawio.svg" width="760" alt="Project events can trigger reports or wake CoBot to verify progress. Idle checks end locally. Automatic skill drafts trigger review reminders without waking the model.">
   </a>
 </p>
 
-- **Routine checks run hourly by default.** If no tasks or plans need follow-up and no connectors are enabled, the check ends locally without calling a model or using a wake-up credit. With connectors enabled, checks can consume tokens even when Bond sends no notification.
+- **Routine checks run hourly by default.** If no tasks or plans need follow-up and no connectors are enabled, the check ends locally without calling a model or using a wake-up credit. With connectors enabled, checks can consume tokens even when CoBot sends no notification.
 - **The plugin checks for duplicate assignments and notifications separately.** It stores assignment status in SQLite and checks the original project session if delivery is uncertain. It identifies duplicate task reports by session and status version, and duplicate reminders by schedule and due time.
-- **Bond sends one reminder per automatic skill draft.** After quiet hours, Bond checks permissions and makes sure the draft still needs review. The desktop pet, if enabled, only announces that a draft is ready. Approving or dismissing it clears the suggestion from chat and the task panel.
-- **Quiet hours and a daily limit govern automatic wake-ups.** During quiet hours, Bond defers task updates. Scheduled reminders still appear in the chat without a desktop alert. Delivering a reminder on its own requires no model call.
+- **CoBot sends one reminder per automatic skill draft.** Before sending it, CoBot checks permissions and makes sure the draft still needs review. The desktop pet, if enabled, only announces that a draft is ready. Approving or dismissing it clears the suggestion from chat and Task center.
+- **Automatic wake-ups have a daily limit.** CoBot delivers reminders at the scheduled time. Delivering a reminder on its own uses no model call or wake-up credit.
 
 ### Data and privacy
 
-- **Local memory** is separate for each DSH profile. The default desktop directory is `~/.dsh/profiles/desktop/memory-bond/`. Git worktrees share project memory through their common Git directory. After you clone a repository again, the plugin can reconnect it to existing memory if its remote URL matches exactly one project.
-- **Project memory and Bond access have separate controls.** In workspaces it can access, Bond can read files, review related chats and automatically delegate tasks. Tasks running in the original checkout can edit files there, subject to DSH sandbox and approval rules.
+- **Local memory** is separate for each DSH profile. The default desktop directory is `~/.dsh/profiles/desktop/cobot/`. Git worktrees share project memory through their common Git directory. After you clone a repository again, the plugin can reconnect it to existing memory if its remote URL matches exactly one project.
+- **Project memory and CoBot access have separate controls.** In workspaces it can access, CoBot can read files, review related chats and automatically delegate tasks. Tasks running in the original checkout can edit files there, subject to DSH sandbox and approval rules.
 - **MCP has independent grants.** Linked worktrees share project memory. Give configurations only to trusted clients, since they may send query results to their own models.
-- **Memory extraction** uses the original chat’s model by default. You can choose a separate memory model in **Settings → Models & limits**. Unless you authorize cross-provider processing, chats from other providers keep their original model for extraction. Switching Bond’s chat model leaves extraction for existing chats unchanged.
-- **Results from connected apps** enter the Bond chat and go to the selected model. The plugin skips automatic memory extraction for any turn that reads from multiple workspaces or queries an external system.
+- **Memory extraction** uses the original chat’s model by default. In groups, the first responder supplies the model for each owner message, even if several bots reply. Auto-organization covers new, answered text messages while enabled. It skips images, file references, dispatches and scheduled work. You can choose a separate memory model in **Settings → Memory settings**. Unless you authorize cross-provider processing, chats from other providers keep their original model for extraction. Switching CoBot’s chat model leaves extraction for existing chats unchanged.
+- **Results from connected apps** enter the CoBot chat and go to the selected model. The plugin skips automatic memory extraction for any turn that reads from multiple workspaces or queries an external system.
 - **Forgetting** removes the records managed by the plugin and any skills, drafts and revisions linked to the source. Original DSH logs, exported files, results already saved by external clients and content already sent to models are outside this cleanup. See [Security and privacy](./SECURITY.md).
 
 ## Development and contributions
 
 ### Contributing code
 
-Contributions to the memory system and Bond assistant are welcome, as are connectors for other systems. The project code is available under the [MIT license](./LICENSE).
+Contributions to the memory system and CoBot assistant are welcome, as are connectors for other systems. The project code is available under the [MIT license](./LICENSE).
 
 [Development guide](./docs/development/README.md) · [Architecture (Chinese)](./docs/architecture.zh-CN.md) · [Evaluation methods (Chinese)](./docs/benchmark.zh-CN.md)
 
@@ -340,4 +451,4 @@ Contributions to the memory system and Bond assistant are welcome, as are connec
 
 We welcome original character packs and packs you have permission to distribute publicly. Each character needs a chat portrait and a desktop pet. Expressions and animations are optional.
 
-[Character pack creation guide](./skills/bond-avatar-creator/SKILL.md) · [Ink Dot example](./avatars/inkdot/) · [Artwork credits and license (Chinese)](./NOTICE.md)
+[Character pack creation guide](./skills/cobot-avatar-creator/SKILL.md) · [Ink Dot example](./avatars/inkdot/) · [Artwork credits and license (Chinese)](./NOTICE.md)

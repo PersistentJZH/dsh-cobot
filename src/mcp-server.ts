@@ -1,3 +1,4 @@
+import { workspaceRegistry } from './host.ts'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync, rmdirSync, unlinkSync } from 'node:fs'
 import { createServer, type Server, type Socket } from 'node:net'
@@ -31,7 +32,7 @@ export class MemoryMcp {
   private resolve(workspaceId?: string) {
     const m = this.memory
     if (!workspaceId) return { scope: 'global' }
-    const w: Workspace | undefined = m.ctx.get('workspaceRegistry')?.get(workspaceId)
+    const w: Workspace | undefined = workspaceRegistry(m.ctx)?.get(workspaceId)
     if (!w || m.ctx.get('remoteAccess')?.allows({ kind: 'workspace', id: w.id }) === false) return
     const scope = m.projects.boundId(w.path)
     if (scope && m.enabled(scope)) return { scope, location: digest(w.path) }
@@ -50,7 +51,7 @@ export class MemoryMcp {
       if (allow) {
         const target = this.resolve(workspaceId)
         if (!m.active('global') || !m.settings().mcpEnabled || !target) throw Error('project_unavailable')
-        grants.push({ workspaceId, ...target, token: 'bond_mcp_' + randomBytes(32).toString('hex') })
+        grants.push({ workspaceId, ...target, token: 'cobot_mcp_' + randomBytes(32).toString('hex') })
       }
       m.state.set(grantsKey, grants)
     })
@@ -66,9 +67,9 @@ export class MemoryMcp {
       const available = grant ? !!this.current(grant) : !!this.resolve(w?.id)
       const config = ready && available && grant && !readOnly ? JSON.stringify({
         mcpServers: {
-          ['bond-' + (w ? grant.scope.slice(0, 8) : 'personal')]: {
+          ['cobot-' + (w ? grant.scope.slice(0, 8) : 'personal')]: {
             command: 'node', args: [stdio],
-            env: { BOND_MCP_ENDPOINT: this.pointer, BOND_MCP_TOKEN: grant.token },
+            env: { COBOT_MCP_ENDPOINT: this.pointer, COBOT_MCP_TOKEN: grant.token },
           },
         },
       }, null, 2) : undefined
@@ -81,7 +82,7 @@ export class MemoryMcp {
     const m = this.memory
     try {
       const { token, name, args } = JSON.parse(raw)
-      if (typeof token !== 'string' || !token.startsWith('bond_mcp_')) throw Error('unavailable')
+      if (typeof token !== 'string' || !token.startsWith('cobot_mcp_')) throw Error('unavailable')
       return m.readMemory(() => {
         if (!m.settings().mcpEnabled || !m.active('global') || !this.endpoint) throw Error('unavailable')
         const grant = this.grants.find(g => g.token === token)
@@ -124,8 +125,8 @@ export class MemoryMcp {
     }
     server.on('error', failed)
     try {
-      const dir = process.platform === 'win32' ? undefined : mkdtempSync(join(tmpdir(), 'bond-'))
-      const address = dir ? join(dir, 'mcp') : '\\\\.\\pipe\\bond-' + randomUUID()
+      const dir = process.platform === 'win32' ? undefined : mkdtempSync(join(tmpdir(), 'cobot-'))
+      const address = dir ? join(dir, 'mcp') : '\\\\.\\pipe\\cobot-' + randomUUID()
       server.once('close', () => {
         if (dir) try { rmdirSync(dir) } catch { /* Node unlinks the socket on close. */ }
       })

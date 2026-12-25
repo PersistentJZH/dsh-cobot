@@ -1,0 +1,2 @@
+# Used only by compose.internal.yaml in the isolated test network.
+tls internal

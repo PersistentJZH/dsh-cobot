@@ -1,18 +1,19 @@
 import { exposed, human } from './conversation-search.ts'
 import { digest, inside } from './domain.ts'
 import type { Agent, Host, Message } from './host.ts'
+import { workspaceRegistry } from './host.ts'
 import { tokens } from './material.ts'
 import { bounded } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
 import type { SkillText } from './skill-store.ts'
 
-export const learnedProvider = 'dsh-memory-bond-learned'
-const prefix = 'bond-learned-'
+export const learnedProvider = 'dsh-cobot-learned'
+const prefix = 'cobot-learned-'
 
 // Both the native skill tool and an explicit /name invocation use this
 // envelope. Never attribute a same-name project override to our provider.
 export function learnedSkillFrame(text: string) {
-  const match = /^<skill_content name="(bond-learned-[a-z0-9]+(?:-[a-z0-9]+)*)">\n<skill_resources>\n/.exec(text)
+  const match = /^<skill_content name="(cobot-learned-[a-z0-9]+(?:-[a-z0-9]+)*)">\n<skill_resources>\n/.exec(text)
   if (!match || !text.startsWith('Resources for this skill are managed by provider "' + learnedProvider + '".', match[0].length))
     return
   const start = '\n<skill_instructions>\n'
@@ -56,7 +57,7 @@ export function skillRequest(memory: ProjectMemory, agent: Agent, project: strin
   if (args.action !== 'propose') throw Error('invalid_action')
   if (!memory.writable(agent.session)) throw Error('read_only')
   const { source } = memory.history.provenance(agent.id, turn)
-  if (source.bond && exposed(memory, agent.id, events, project, source.end)) throw Error('mixed_sources')
+  if (source.cobot && exposed(memory, agent.id, events, project, source.end)) throw Error('mixed_sources')
   const previous = events.slice(0, start).filter(e => e.type === 'turn/start')
   const count = args.previousTurns ?? Math.min(previous.length, 1)
   if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0 || count > previous.length)
@@ -71,7 +72,7 @@ export function skillRequest(memory: ProjectMemory, agent: Agent, project: strin
     ...source, start: first, time: user.time ?? Date.now(), origin: 'user',
     ...(project !== 'global' && { project }),
   }, false)
-  return { status: 'draft', name: text.name, review: 'Memory Bond → Skills' }
+  return { status: 'draft', name: text.name, review: 'CoBot → Skills' }
 }
 
 type Lookup = { cwd?: string; host?: string; signal?: AbortSignal; scope?: Agent }
@@ -82,9 +83,9 @@ function catalog(memory: ProjectMemory, lookup: Lookup) {
   if (host || !cwd || !memory.settings().skillsEnabled || !memory.active('global') ||
       inside(memory.state.directory, cwd) || lookup.signal?.aborted) return []
   const live = reader?.session ? reader : undefined
-  if (live && (memory.foreignTurn.has(live) || memory.bond?.isBond(live.id) ||
+  if (live && (memory.foreignTurn.has(live) || memory.cobot?.isCoBot(live.id) ||
     ctx.workingDirectory.get(live.session) !== cwd)) return []
-  const workspace = ctx.get('workspaceRegistry')?.list()?.find((w: { path: string }) => w.path === cwd)
+  const workspace = workspaceRegistry(ctx)?.list()?.find((w: { path: string }) => w.path === cwd)
   if (workspace && ctx.get('remoteAccess')?.allows({ kind: 'workspace', id: workspace.id }) === false) return []
   const project = live ? memory.scope(live) : memory.projects.boundId(cwd)
   if (!project || !memory.active(project)) return []
@@ -105,7 +106,7 @@ function visible(memory: ProjectMemory, project: string, reader?: Agent) {
     const size = tokens(name + description) + 3
     const modelInvocable = mode === 'auto' && size <= budget
     if (modelInvocable) budget -= size
-    const summary = { name, description, source: 'memory-bond', provider: learnedProvider,
+    const summary = { name, description, source: 'cobot', provider: learnedProvider,
       invocation: { modelInvocable, userInvocable: true } }
     return [{ scope, active, summary, reader }]
   }))

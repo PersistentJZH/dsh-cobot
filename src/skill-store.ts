@@ -3,6 +3,7 @@ import { lstatSync, rmdirSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { digest } from './domain.ts'
 import { overlaps, type Source } from './files.ts'
+import { skillText } from './learned-skills.ts'
 import { redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
 import { directory, readText, writeText } from './state.ts'
@@ -11,6 +12,7 @@ export type SkillText = { name: string; description: string; body: string }
 export type SkillRevision = SkillText & { time: number; sources: Source[]; automatic?: boolean; external?: true }
 type Mode = 'auto' | 'manual' | 'off'
 export type SkillItem = {
+  id: string
   name: string
   version: string
   mode: Mode
@@ -25,6 +27,7 @@ export type SkillItem = {
 type Revision = { id: string; hash: string; time: number; sources: Source[]; automatic?: boolean }
 type Seed = Source & { steps?: string; purpose?: string }
 type RecordData = {
+  id?: string
   version: string
   mode: Mode
   seeds?: Seed[]
@@ -37,7 +40,7 @@ type RecordData = {
 type Row = { scope: string; name: string; data: string }
 const initial = (): RecordData => ({ version: '', mode: 'auto', history: [], uses: 0 })
 const validName = (name: unknown): name is string => typeof name === 'string' && name.length <= 64 &&
-  /^bond-learned-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && redact(name) === name
+  /^cobot-learned-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && redact(name) === name
 const validMode = (mode: unknown): mode is Mode => mode === 'auto' || mode === 'manual' || mode === 'off'
 const task = (s: Source) => s.taskId ? 'task:' + s.taskId : 'session:' + s.sessionId
 
@@ -202,7 +205,8 @@ export class SkillStore {
     }
     const version = digest(JSON.stringify([data.version, current?.hash, pending?.hash, versions]))
     const canPromote = !!pending && !data.active && scope !== 'global'
-    return { name, version, mode, active, draft, canPromote, history, uses, lastUsed }
+    const id = data.id ?? data.active?.id ?? data.draft!.id
+    return { id, name, version, mode, active, draft, canPromote, history, uses, lastUsed }
   }
 
   list(scope: string, activeOnly = false): SkillItem[] {
@@ -219,7 +223,7 @@ export class SkillStore {
     })
   }
 
-  // Only pending automatic revisions can generate a Bond notification. Its
+  // Only pending automatic revisions can generate a CoBot notification. Its
   // identity survives mode changes and retries, unlike an owner's edit token.
   suggestions() {
     const m = this.memory
@@ -336,12 +340,22 @@ export class SkillStore {
 
   change(scope: string, input: Record<string, unknown>) {
     const m = this.memory
-    const { name, op, mode, personal } = input
+    const { op, mode, personal } = input
+    const name = op === 'create' ? skillText(input).name : input.name
     if (!validName(name) || (mode !== undefined && !validMode(mode)) ||
       (personal !== undefined && typeof personal !== 'boolean')) throw Error('invalid_input')
     m.readMemory(check => {
       if (!m.settings().skillsEnabled || !m.active(scope)) throw Error('unavailable')
       const row = this.load(scope, name)
+      if (op === 'create') {
+        if (!m.writable()) throw Error('read_only')
+        if (row?.active || row?.draft || lstatSync(this.path(scope, name, 'active'), { throwIfNoEntry: false }))
+          throw Error('conflict')
+        // Saving from the owner editor is explicit approval, with no originating chat.
+        const active = this.write(scope, text(name, input.description, input.body), 'active', [])
+        this.save(scope, name, { ...initial(), mode: mode ?? 'auto', active })
+        return
+      }
       if (!row) throw Error('unavailable')
       const allowed = this.access(scope, check)
       const item = this.item(name, scope, row, allowed)
@@ -383,6 +397,8 @@ export class SkillStore {
           promoted.active = this.write('global', next, 'active', value.sources)
           this.save('global', name, promoted)
         } else {
+          // Bot selections follow edits but never a new skill reusing a deleted name.
+          if (row.active) row.id ??= row.active.id
           if (item.active && row.active) {
             const raw = readText(this.path(scope, name, 'active'))
             if (!raw || digest(raw) !== row.active.hash) throw Error('conflict')
@@ -432,7 +448,10 @@ export class SkillStore {
       dirty = true
       return true
     }
-    if (row.active && retire(row.active, 'active')) delete row.active
+    if (row.active && retire(row.active, 'active')) {
+      delete row.active
+      delete row.id
+    }
     if (row.draft && retire(row.draft, 'draft')) delete row.draft
     row.history = row.history.filter(r => !retire(r, r.id))
     if (dirty) this.save(scope, name, row)

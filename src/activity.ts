@@ -1,5 +1,6 @@
+import { workspaceRegistry } from './host.ts'
 import { readFileSync } from 'node:fs'
-import type { Report } from './bond-reports.ts'
+import type { Report } from './cobot-reports.ts'
 import { digest } from './domain.ts'
 import { overlaps, type Range, type Source } from './files.ts'
 import { failureInfo, type FailureInfo } from './jobs.ts'
@@ -7,7 +8,7 @@ import { redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
 
 type Outcome = 'complete' | 'partial' | 'failed'
-type Evidence = Pick<Source, 'sessionId' | 'start' | 'end' | 'taskId' | 'bond' | 'project' | 'time'>
+type Evidence = Pick<Source, 'sessionId' | 'start' | 'end' | 'taskId' | 'cobot' | 'project' | 'time'>
 type Maintenance = FailureInfo & {
   kind: 'extract' | 'organize' | 'clean'
   scope: string
@@ -45,7 +46,7 @@ type Workspace = { id: string; path: string; title: string; sessionIds?: string[
 type RecordRow = { id: number; started: number; ended: number; data: string }
 type Filter = {
   days?: number
-  source?: 'all' | 'memory' | 'bond'
+  source?: 'all' | 'memory' | 'cobot'
   offset?: number
   status?: 'all' | 'attention' | Outcome
   id?: number
@@ -74,7 +75,7 @@ function searchLabels() {
 // metadata (including session IDs and the identifiers of revoked origins).
 function matches(item: NonNullable<ReturnType<ReturnType<typeof visibility>>>['item'], needle: string) {
   const parts: (string | undefined)[] = [item.kind, item.project, item.source, item.status]
-  if (item.source === 'bond') {
+  if (item.source === 'cobot') {
     parts.push(item.report)
     for (const r of item.reads ?? []) parts.push(r.app, r.operation)
   }
@@ -82,17 +83,17 @@ function matches(item: NonNullable<ReturnType<ReturnType<typeof visibility>>>['i
     const name = (key: string) => ui['journal.' + key]
     parts.push(name('kind.' + item.kind), name(String(item.status)))
     if (item.source === 'memory') {
-      const scope = ui[item.personal ? 'personalMemory' : 'projectMemory']
+      const scope = ui[item.crew ? 'lib.crew' : item.personal ? 'personalMemory' : 'projectMemory']
       for (const issue of item.issues ?? [item]) {
         if (issue.code) parts.push(issue.code, ui['memoryFailure.' + issue.code])
         parts.push(issue.route?.provider, issue.route?.model)
       }
-      parts.push(name('memory'), scope, name('action.' + item.kind)?.replace('{scope}', () => item.project || scope))
+      parts.push(name('memory'), scope, item.crew, name('action.' + item.kind)?.replace('{scope}', () => item.crew || item.project || scope))
       if (item.kind === 'extract') parts.push('会话摘要', 'Chat summaries')
-      if (item.kind === 'organize') parts.push('总摘要', 'Summary')
+      if (item.kind === 'organize' && !item.crew) parts.push('总摘要', 'Summary')
       continue
     }
-    parts.push(ui.bondTitle)
+    parts.push(ui.cobotTitle)
     if (item.kind === 'task') parts.push(name(item.report === 'delegated' ? 'delegate' : 'taskUpdate'))
     if (item.report) parts.push(name('report.' + item.report))
     const apps = new Set<string>(), categories = new Set<string>()
@@ -115,7 +116,7 @@ function matches(item: NonNullable<ReturnType<ReturnType<typeof visibility>>>['i
 const limit = 20
 const operations = {
   feishu: ['chats', 'messages', 'message', 'thread', 'doc', 'wiki'],
-  github: ['prs', 'issues', 'pr', 'issue', 'diff', 'reviews', 'file', 'runs', 'run', 'logs', 'releases', 'release'],
+  github: ['repos', 'prs', 'issues', 'pr', 'issue', 'diff', 'reviews', 'file', 'runs', 'run', 'logs', 'releases', 'release'],
 }
 
 // A tool can fail before validating its operation. Never persist arbitrary
@@ -138,8 +139,8 @@ function metadata(event: Activity) {
     const { scope, turns, summaries, notes, candidates, adopted, changed } = event
     const failure = status === 'complete' ? {} : diagnostics(event)
     if (kind === 'clean') return { kind, scope, status, ...failure }
-    const sources = event.sources?.map(({ sessionId, start, end, project, taskId, bond, time }) =>
-      ({ sessionId, start, end, project, taskId, bond, time: kind === 'extract' ? time : undefined }))
+    const sources = event.sources?.map(({ sessionId, start, end, project, taskId, cobot, time }) =>
+      ({ sessionId, start, end, project, taskId, cobot, time: kind === 'extract' ? time : undefined }))
     return { kind, scope, status, sources, turns, summaries, notes, candidates, adopted, changed, ...failure }
   }
   const { session, start, end, task, notice, report } = event
@@ -155,10 +156,10 @@ function midnight(now: Date, days: number) {
 // Build a fresh, private authorization snapshot for each list or jump. Never
 // bind new projects, start an assistant session, or contact a connector here.
 function visibility(memory: ProjectMemory) {
-  const { ctx, bond, files } = memory
-  const registry = ctx.get('workspaceRegistry')
-  const context = bond?.contextAccess?.()
-  const bondEnabled = memory.settings().bondEnabled
+  const { ctx, cobot, files } = memory
+  const registry = workspaceRegistry(ctx)
+  const context = cobot?.contextAccess?.()
+  const cobotEnabled = memory.settings().cobotEnabled
   const workspaces = new Map<string, Workspace>()
   const denied = new Set<string>(registry?.archivedSessionIds)
   for (const w of (registry?.list() ?? []) as Workspace[]) {
@@ -189,7 +190,7 @@ function visibility(memory: ProjectMemory) {
     const blocked = masks.get(scope)
     return blocked && !blocked.some(r => overlaps(r, range))
   }
-  let access: ReturnType<NonNullable<typeof bond>['activityAccess']> | undefined
+  let access: ReturnType<NonNullable<typeof cobot>['activityAccess']> | undefined
   let origins: Set<string> | undefined
   return (row: RecordRow) => {
     const event: Activity = JSON.parse(row.data)
@@ -197,27 +198,30 @@ function visibility(memory: ProjectMemory) {
     if ('scope' in event) {
       const { scope, turns, summaries, notes, candidates, adopted, changed } = event
       const personal = scope === 'global'
-      const workspace = workspaceFor(scope)
-      if (!personal && !workspace) return
+      const room = scope.startsWith('crew:') ? scope.slice(5) : undefined
+      const crew = room && cobotEnabled && event.kind === 'organize' && cobot?.crewName?.(room)
+      const workspace = room ? undefined : workspaceFor(scope)
+      if (!personal && !workspace && !crew) return
       for (const ref of event.sources ?? []) {
         if (denied.has(ref.sessionId) || !memory.sourceAllowed(ref, context) || !visibleRange('global', ref) ||
           (!personal && !visibleRange(scope, ref)) || (personal && ref.project && !visibleRange(ref.project, ref))) return
       }
       const library = event.kind === 'organize' || (event.kind === 'extract' && !!summaries)
-      const item = { ...base, source: 'memory' as const, personal, project: redact(workspace?.title ?? '').slice(0, 120),
+      const item = { ...base, source: 'memory' as const, crew: crew ? redact(crew) : undefined,
+        personal: room ? undefined : personal, project: room ? undefined : redact(workspace?.title ?? '').slice(0, 120),
         turns, summaries, notes, candidates, adopted, changed, ...diagnostics(event), library: library && event.status !== 'failed' }
       return { item, workspace, event }
     }
     const { session, start, end, notice, report, task } = event
-    if (!bondEnabled || !bond?.isBond(session) || denied.has(session) || !memory.permits(session) ||
+    if (!cobotEnabled || !cobot?.isCoBot(session) || denied.has(session) || !memory.permits(session) ||
       !visibleRange('global', { sessionId: session, start, end }) ||
       (task && (denied.has(task) || !memory.permits(task)))) return
-    access ??= bond.activityAccess()
+    access ??= cobot.activityAccess()
     origins ??= new Set(access.origins.map(digest))
     if (!event.origins?.every(id => origins!.has(id)) || (notice !== undefined && !access.notice(notice))) return
     const path = task && context?.workspace(task)
     const project = path ? redact(workspaces.get(path)?.title ?? '').slice(0, 120) : undefined
-    const item = { ...base, source: 'bond' as const, project, reads: readsOf(event.reads), report, notified: notice !== undefined }
+    const item = { ...base, source: 'cobot' as const, project, reads: readsOf(event.reads), report, notified: notice !== undefined }
     return { item }
   }
 }
@@ -299,7 +303,7 @@ export class ActivityLog {
   }
 
   view({ days = 7, source = 'all', offset = 0, status = 'all', query: text = '', id }: Filter = {}) {
-    if (![1, 7, 30].includes(days) || !['all', 'memory', 'bond'].includes(source) ||
+    if (![1, 7, 30].includes(days) || !['all', 'memory', 'cobot'].includes(source) ||
       !['all', 'attention', 'complete', 'partial', 'failed'].includes(status) ||
       typeof text !== 'string' || text.length > 256 ||
       (id !== undefined && (!Number.isSafeInteger(id) || id < 1)) ||
@@ -311,7 +315,7 @@ export class ActivityLog {
     const now = new Date()
     const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('-')
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
-    const counts = { all: 0, memory: 0, bond: 0 }
+    const counts = { all: 0, memory: 0, cobot: 0 }
     let attention = 0
     const rows = []
     const readOnly = !this.memory.writable()
@@ -350,6 +354,7 @@ export class ActivityLog {
     const entry = row && visibility(this.memory)(row as RecordRow)
     if (!entry?.event || !entry.item.library) return
     const { event, workspace } = entry
+    if (entry.item.crew) return { room: event.scope.slice(5) }
     const target = { scopeId: event.scope, workspaceId: workspace?.id, workspacePath: workspace?.path }
     if (event.kind === 'organize') return { ...target, entry: 'SUMMARY.md', kind: 'summary' }
     const source = event.sources?.[0]

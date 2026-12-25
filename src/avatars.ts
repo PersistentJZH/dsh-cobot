@@ -2,8 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { MAX_ZIP, parseAvatar, readAvatarFiles, unzipAvatar, type Avatar } from '../skills/bond-avatar-creator/scripts/pack.mjs'
-import { check } from './bond-ledger.ts'
+import { MAX_ZIP, parseAvatar, readAvatarFiles, unzipAvatar, type Avatar } from '../skills/cobot-avatar-creator/scripts/pack.mjs'
+import { check } from './cobot-ledger.ts'
 import { directory, type State } from './state.ts'
 
 type Item = Omit<Avatar, 'portrait' | 'pet'> & { local: boolean; reactive: boolean; revision: string; sha256?: string }

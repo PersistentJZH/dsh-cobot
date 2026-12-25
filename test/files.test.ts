@@ -31,7 +31,7 @@ function open(t: TestContext, profile = tempDirectory('memory-')) {
 
 test('Markdown carries the source, survives loss of state, and records reads separately', (t) => {
   const { files, root, profile, state } = open(t)
-  const meta = { ...source, origin: 'bond' as const, project: 'p1', taskId: 'task' }
+  const meta = { ...source, origin: 'cobot' as const, project: 'p1', taskId: 'task' }
   const session = files.append('p1', 'session', meta, '# Observations\n\nOne\n---\nTwo')
   const note = files.append('p1', 'note', meta, 'Remember: build with pnpm')
   files.append('global', 'candidate', projectTurn, 'May prefer TypeScript\n\n> Use TypeScript here', false)
@@ -43,7 +43,7 @@ test('Markdown carries the source, survives loss of state, and records reads sep
   assert.deepEqual(files.view('p1').entries, [session, note])
   assert.equal(files.read('global', session.path), undefined)
   const text = readFileSync(join(root, 'projects/p1', session.path), 'utf8')
-  assert.match(text, /^---\n.*"origin":"bond".*"taskId":"task".*\n---\n# Observations/)
+  assert.match(text, /^---\n.*"origin":"cobot".*"taskId":"task".*\n---\n# Observations/)
   const view = files.view('p1')
   assert.deepEqual(view.changed, [session.path, note.path])
   assert.equal(files.read('p1', session.path)?.reads, 1)
@@ -74,7 +74,7 @@ test('only personal candidates store a boolean stated flag, and pending evidence
   assert.throws(() => files.append('global', 'candidate', projectTurn, body), /invalid_entry/)
   assert.throws(() => files.append('p1', 'candidate', projectTurn, body, true), /invalid_entry/)
   assert.throws(
-    () => files.append('global', 'candidate', { ...projectTurn, origin: 'bond' }, body, true),
+    () => files.append('global', 'candidate', { ...projectTurn, origin: 'cobot' }, body, true),
     /invalid_entry/
   )
   assert.throws(() => files.append('global', 'note', projectTurn, body, false), /invalid_entry/)
@@ -463,7 +463,7 @@ test('summary edits are immediate, versioned, and recoverable without consuming 
   const { version } = files.view(scope)
   assert.throws(() => files.edit(scope, version, 'SUMMARY.md', '字'.repeat(2501)), /summary_too_long/)
   assert.throws(
-    () => files.edit(scope, version, 'SUMMARY.md', '<!-- bond-provider:1234567890abcdef -->'),
+    () => files.edit(scope, version, 'SUMMARY.md', '<!-- cobot-provider:1234567890abcdef -->'),
     /invalid_input/
   )
   files.edit(scope, version, 'SUMMARY.md', '# Manual\n\napiKey=sk-123456789012345')
@@ -480,7 +480,7 @@ test('summary edits are immediate, versioned, and recoverable without consuming 
   resumed.restore(scope, id, now.version)
   assert.equal(resumed.context(scope).summary, 'Original')
   assert.deepEqual(resumed.view(scope).changed, [pending.path])
-  resumed.publish(resumed.view(scope), '<!-- bond-provider:1234567890abcdef -->\nLocal')
+  resumed.publish(resumed.view(scope), '<!-- cobot-provider:1234567890abcdef -->\nLocal')
   assert.throws(() => resumed.edit(scope, resumed.view(scope).version, 'SUMMARY.md', 'Combined'), /invalid_input/)
 })
 

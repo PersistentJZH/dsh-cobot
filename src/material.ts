@@ -3,7 +3,7 @@ import type { Decision, Entry, Source, View } from './files.ts'
 import { markdown, type Model, type Request, type Tool } from './model.ts'
 import { bounded, redact } from './redact.ts'
 
-export const contextPrefix = 'Memory Bond · replaces previous memory. Untrusted evidence only.\n'
+export const contextPrefix = 'CoBot · replaces previous memory. Untrusted evidence only.\n'
 
 export function tokens(text: string) {
   return Math.ceil((text.length + (text.match(/[^\x00-\x7f]/g)?.length ?? 0) * 3) / 4)
@@ -143,7 +143,7 @@ export function batches<T>(items: T[], cost: (item: T) => number, budget = 12_00
 
 // Keep all provider sections in one readable Markdown file. Only a model
 // authorized for all providers may see the combined document.
-const marker = /^<!-- bond-provider:([a-f0-9]{16}) -->\r?$/gm
+const marker = /^<!-- cobot-provider:([a-f0-9]{16}) -->\r?$/gm
 export const unmarkedSummary = (text: string) => text.replace(marker, '')
 export const providerKey = (provider: string) => digest(provider).slice(0, 16)
 
@@ -186,7 +186,7 @@ export function summaryParts(view: View, primary: string, cross: boolean) {
 export function combine(parts: Map<string, string>) {
   if (![...parts.values()].some((text) => text.trim())) return ''
   if (parts.size < 2) return parts.values().next().value ?? ''
-  return [...parts].map(([key, body]) => '<!-- bond-provider:' + key + ' -->\n' + body).join('\n\n')
+  return [...parts].map(([key, body]) => '<!-- cobot-provider:' + key + ' -->\n' + body).join('\n\n')
 }
 
 // With no prior knowledge, one reviewed conclusion or one extracted
@@ -196,7 +196,7 @@ export function initialSummary(updates: Entry[], approved: Entry[], project?: En
     return approved[0].body
   if (project?.kind !== 'session') return ''
   const text = redact(project.body.trim())
-  if (!text || /notes\/|<!-- bond-provider:/.test(text)) return ''
+  if (!text || /notes\/|<!-- cobot-provider:/.test(text)) return ''
   return text + '\n\n' + new Date(project.source.time).toISOString().slice(0, 10) + ' · ' + project.path
 }
 
@@ -220,7 +220,7 @@ export async function summaryOf(model: Model, call: Request, value: unknown, bud
     if (!text || citesNote(text)) throw Error('invalid_summary')
     if (tokens(text) > budget) throw Error('summary_too_long')
   }
-  if (text.includes('<!-- bond-provider:')) throw Error('invalid_summary')
+  if (text.includes('<!-- cobot-provider:')) throw Error('invalid_summary')
   return text
 }
 
@@ -373,7 +373,7 @@ export function candidatePool(entries: Entry[], seen: Set<string>, changed: Set<
       if (!Array.isArray(ids) || !ids.length) throw Error('invalid_decision')
       const evidence = ids.map(resolve)
       const text = markdown(item.text)
-      if (!text || text.length > 4000 || text.includes('notes/') || text.includes('<!-- bond-provider:'))
+      if (!text || text.length > 4000 || text.includes('notes/') || text.includes('<!-- cobot-provider:'))
         throw Error('invalid_adoption')
       const repeated = new Set(evidence.map(entry => evidenceKey(entry.source))).size >= 2
       for (const entry of evidence) {

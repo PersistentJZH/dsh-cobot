@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createCatalog } from '../client/avatar-catalog.js'
-import { zipAvatar } from '../skills/bond-avatar-creator/scripts/pack.mjs'
+import { zipAvatar } from '../skills/cobot-avatar-creator/scripts/pack.mjs'
 import { tempDirectory } from './temp-directory.ts'
 
 const source = 'https://community.example/pets/index.json'
@@ -14,7 +14,7 @@ const zip = Buffer.from('mock ZIP transport')
 const entry = { id: 'square', name: { en: 'Square', zh: '方块' }, author: 'Test', license: 'MIT',
   url: 'square.zip', sha256: createHash('sha256').update(zip).digest('hex') }
 const list = (...items) => JSON.stringify({ schemaVersion: 1, items })
-const cli = fileURLToPath(new URL('../skills/bond-avatar-creator/scripts/catalog.mjs', import.meta.url))
+const cli = fileURLToPath(new URL('../skills/cobot-avatar-creator/scripts/catalog.mjs', import.meta.url))
 function buildCatalog(folder, ...packs) {
   execFileSync(process.execPath, [cli, 'catalog.json', ...packs], { cwd: folder, stdio: 'pipe' })
   return readFileSync(join(folder, 'catalog.json'), 'utf8')

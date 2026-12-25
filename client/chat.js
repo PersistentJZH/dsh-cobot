@@ -1,30 +1,39 @@
-export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem, Receipt, useView, useAction, openHub,
-  call, createMentions, hasFileMention, createComposer, createTimeline, parseReviewDiff }) {
+export function createChat({ ctx, React, h, t, date, avatars, Markdown, createReplyText, Problem, Receipt, useView, useAction, openHub, openCrew,
+  call, createMentions, hasFileMention, createComposer, createComposerMenus, createTimeline, parseReviewDiff, createTaskCenter, Automations, Connectors, crewIcon }) {
   const { useState, useRef } = React
+  const { reveal, ReplyText } = createReplyText({ React, h, Markdown })
   const { Avatar, useAvatar, useMood } = avatars
   const paths = {
-    bondRemember: 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
-    bondProjects: 'M3 5h7v6H3zM14 13h7v6h-7zM10 8h6a2 2 0 0 1 2 2v3M6 11v3a2 2 0 0 0 2 2h6',
-    bondFollow: 'M2 12h5l3-8 4 16 3-8h5',
+    cobotRemember: 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
+    cobotProjects: 'M3 5h7v6H3zM14 13h7v6h-7zM10 8h6a2 2 0 0 1 2 2v3M6 11v3a2 2 0 0 0 2 2h6',
+    cobotFollow: 'M2 12h5l3-8 4 16 3-8h5',
     settings: 'M3 6h5m4 0h9M3 12h11m4 0h3M3 18h3m4 0h11M12 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM18 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM10 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
     activity: 'm3 6 1.5 1.5 3-3M11 6h10m-18 6 1.5 1.5 3-3M11 12h10M5 18h.5m5.5 0h10',
+    group: 'M9 12a4 4 0 100-8 4 4 0 000 8M2 21v-2q0-4 7-4t7 4v2M16 4q6 3 0 7M18 15q4 0 4 5',
     at: 'M16 8v5a2.5 2.5 0 0 0 5 0v-1a9 9 0 1 0-4.5 7.8M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
     plus: 'M5 12h14M12 5v14',
     up: 'M12 20V4m-7 7 7-7 7 7',
     remove: 'M6 6l12 12M6 18 18 6',
     enter: 'M20 5v10H4m5-5-5 5 5 5',
     down: 'M6 9l6 6 6-6',
+    right: 'M9 6l6 6-6 6',
     latest: 'M12 4v16m-7-7 7 7 7-7',
     arrow: 'M4 12h16m-6-6 6 6-6 6',
     fill: 'M18 18 6 6m0 11V6h11',
     open: 'M5 19 19 5M6 5h13v13',
     clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
+    apps: 'M8 7V3m8 4V3M5 7h14M7 7v5a5 5 0 0 0 10 0V7m-5 10v4',
     running: 'M21 12a9 9 0 1 1-9-9',
     done: 'M4 12l5 5L20 6',
+    checked: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8.5 12l2.4 2.5 4.8-5',
     attention: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v6m0 3.5v.1',
     paused: 'M9 6v12M15 6v12',
     stopped: 'M6 6h12v12H6z',
     file: 'M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4',
+    folder: 'M3 6q0-2 2-2h4l2 2h8q2 0 2 2v10q0 2-2 2H5q-2 0-2-2z',
+    session: 'M4 4h16q1 0 1 2v9q0 2-2 2H9l-5 4v-4q-1 0-1-2V6q0-2 1-2M7 9h10m-10 4h5',
+    merge: 'M6 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6M6 9v6m0 0a3 3 0 1 0 0 6 3 3 0 0 0 0-6M6 9c1 4 8 4 11 7m1-1a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
+    refresh: 'M21 5v6h-6M3 19v-6h6M4 9a8 8 0 0 1 15-1l2 3M3 13l2 3a8 8 0 0 0 15-1',
     branch: 'M6 3v12m0 0a3 3 0 1 0 0 6 3 3 0 1 0 0-6Zm12-6a3 3 0 1 0 0-6 3 3 0 1 0 0 6ZM6 15c8 0 12-1 12-6',
   }
   function icon(name, size = 17) {
@@ -33,16 +42,25 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       h('path', { d: paths[name] }))
   }
 
-  function Header({ title, enabled, activity, show, avatar, mood, play }) {
+  function Header({ title, enabled, activity, show, avatar, mood, play, model, openPanel }) {
+    const label = [t('activity'), model.summary].filter(Boolean).join(' · ')
     const portrait = h(Avatar, { avatar, size: 48, mood })
     return h('header', null, h('h2', { title, dir: 'auto' }, title),
       avatar.motion && avatar.actions?.petted
         ? h('button', { type: 'button', className: 'mb-pet', 'aria-label': t('avatar.petted'),
             onClick: () => play('petted') }, portrait) : portrait,
       h('div', { className: 'mb-chat-actions' },
-        enabled && h('button', { type: 'button', 'data-memory': 'chat-activity', 'aria-label': t('activity'),
-          title: t('activity'), 'aria-haspopup': 'dialog', 'aria-expanded': activity, onClick: () => show(true) },
-          icon('activity'), h('span', null, t('activity'))),
+        enabled && h('button', { type: 'button', 'data-memory': 'chat-rooms', title: t('crew.list'),
+          'aria-label': t('crew.list'), onClick: () => openCrew('list') }, icon('group', 19)),
+        enabled && h('button', { type: 'button', 'data-memory': 'chat-connectors', title: t('connectors.title'),
+          'aria-label': t('connectors.title'), 'aria-haspopup': 'dialog', onClick: () => openPanel('connectors') }, icon('apps', 18)),
+        enabled && h('button', { type: 'button', 'data-memory': 'chat-automations', title: t('auto.title'),
+          'aria-label': t('auto.title'), 'aria-haspopup': 'dialog', onClick: () => openPanel('automations') }, icon('clock', 18)),
+        enabled && h('button', { type: 'button', 'data-memory': 'chat-activity', 'aria-label': label,
+          title: label, 'aria-haspopup': 'dialog', 'aria-expanded': !!activity, onClick: () => show(!activity) },
+          icon('activity'), h('span', null, t('activity')),
+          !!model.count && h('b', { 'data-badge': model.badge }, model.count,
+            h('span', null, t('center.badge.' + model.badge)))),
         h('button', { type: 'button', 'data-memory': 'chat-settings', title: t('assistantSettings'),
           'aria-label': t('assistantSettings'), onClick: () => openHub('assistant') }, icon('settings', 19))))
   }
@@ -51,10 +69,10 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
     const examples = enabled && !readOnly
     return h('div', { className: 'mb-welcome' },
       h('div', { className: 'mb-hero-mark' }, h(Avatar, { avatar, size: 72, mood })),
-      h('h2', null, t('bondHello', { name })),
-      h('p', null, t(examples ? 'bondTry' : 'bondIntro')),
+      h('h2', null, t('cobotHello', { name })),
+      h('p', null, t(examples ? 'cobotTry' : 'cobotIntro')),
       h('div', { className: 'mb-features' },
-        ['bondRemember', 'bondProjects', 'bondFollow'].map(key => {
+        ['cobotRemember', 'cobotProjects', 'cobotFollow'].map(key => {
           const text = t(key + (examples ? 'Example' : 'Hint'))
           return h(examples ? 'button' : 'div', { key, className: 'mb-feature',
             ...(examples && { type: 'button', 'data-memory': 'chat-example', onClick: () => fill(text) }) },
@@ -62,36 +80,36 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
             h('span', null, h('strong', null, t(key)), h('small', null, text)),
             examples && icon('fill', 14))
         })),
-      !enabled && h('button', { type: 'button', className: 'mb-solid', 'data-memory': 'start-bond',
-        onClick: () => openHub('assistant') }, t('bondStart'), icon('arrow')),
-      !enabled && h('small', null, t('bondSetup')))
+      !enabled && h('button', { type: 'button', className: 'mb-solid', 'data-memory': 'start-cobot',
+        onClick: () => openHub('assistant') }, t('cobotStart'), icon('arrow')),
+      !enabled && h('small', null, t('cobotSetup')))
   }
 
   const statusIcons = {
     creating: 'clock', queued: 'clock', running: 'running', stopping: 'clock', stopped: 'stopped',
-    complete: 'done', ended: 'stopped', failed: 'attention', blocked: 'attention', paused: 'paused',
+    complete: 'done', ended: 'attention', failed: 'attention', blocked: 'attention', paused: 'paused',
     waiting: 'attention', resume_required: 'paused', uncertain: 'attention', unsent: 'attention',
   }
 
   const treeLabel = (key, params) => t('worktree.' + key, params)
-  // A mixed turn may have no shareable answer ('ended'). Its Git commits
-  // are independently reviewable under exactly the same server checks.
-  const completed = status => status === 'complete' || status === 'ended'
-  const settled = status => completed(status) || status === 'failed' || status === 'stopped'
+  // A finished session without verifiable evidence can still have reviewable commits.
+  const completed = status => status === 'complete'
+  const reviewable = status => completed(status) || status === 'ended'
+  const settled = status => reviewable(status) || status === 'failed' || status === 'stopped'
+  const integrationReady = ({ outcome, requireTests }) => outcome === 'passed' || (!requireTests && outcome === 'reviewed')
   const branchHint = tree => treeLabel('wrongBranch', { branch: tree.branch, base: tree.baseBranch || tree.baseCommit.slice(0, 7) })
   const base = tree => [tree.baseBranch, tree.baseCommit.slice(0, 7)].filter(Boolean).join(' · ')
   const baseLabel = tree => treeLabel(tree.snapshot ? 'snapshotBase' : 'base')
 
-  // Receipts, reports and the activity drawer can all show the same session.
   // Share a single check per settled worktree, independent of the chat cursor.
   // On return DSH remounts this panel. Show only recent status metadata for
   // the same connection and grants, and recheck each visible tree on mount.
   const recentTrees = new Map()
-  function useTreeStatus(projects, data) {
+  function useTreeStatus(projects, data, opened, room) {
     const [checks, set] = useState(new Map())
     const requests = useRef(new Map())
     const generation = ctx.connection?.generation?.getSnapshot()
-    const scope = JSON.stringify([data?.sessionId, data?.cursor?.grants, data?.cursor?.access])
+    const scope = JSON.stringify([room, data?.sessionId, data?.cursor?.grants, data?.cursor?.access])
     const prior = useRef({ projects, scope, generation })
     const reset = prior.current.scope !== scope || prior.current.generation !== generation
     const states = React.useMemo(() => {
@@ -109,23 +127,24 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       const controller = new AbortController()
       requests.current.set(sessionId, controller)
       set(previous => new Map(previous).set(sessionId, null))
-      call('bond', { op: 'treeStatus', sessionId }, controller.signal)
+      call('cobot', { op: 'treeStatus', room, sessionId }, controller.signal)
         .catch(() => ({ state: 'unavailable' }))
         .then(info => {
           if (controller.signal.aborted) return
           requests.current.set(sessionId, null)
-          const last = recentTrees.get(sessionId)
-          const checked = last?.scope === scope && last.generation === generation ? last.checked : undefined
-          recentTrees.set(sessionId, { info, scope, generation, checked, expires: Date.now() + 5 * 60_000 })
+          recentTrees.set(sessionId, { info, scope, generation, expires: Date.now() + 5 * 60_000 })
           set(previous => new Map(previous).set(sessionId, info))
         })
-    }, [scope, generation])
+    }, [room, scope, generation])
     function refresh(ids) {
       const stale = ids.filter(id => requests.current.has(id))
       if (!stale.length) return
       for (const id of stale) {
         requests.current.get(id)?.abort()
         requests.current.delete(id)
+        // An explicit refresh or invalidation must not restore the superseded
+        // verification from the short-lived remount cache.
+        recentTrees.delete(id)
       }
       set(previous => {
         const next = new Map(previous)
@@ -143,34 +162,102 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
         const project = projects.get(id)
         const previous = prior.current.projects.get(id)?.worktree?.integration
         return !settled(project?.status) || !project.worktree || project.worktree.cleaned || merged.has(project.workspace) ||
-          previous?.outcome !== project.worktree.integration?.outcome
+          previous?.outcome !== project.worktree.integration?.outcome ||
+          previous?.requireTests !== project.worktree.integration?.requireTests
       }
       if (data) for (const [id, last] of recentTrees) {
-        if (stale(id) || last.scope !== scope || last.generation !== generation || last.expires <= Date.now())
+        if (stale(id) || last.scope !== scope || last.generation !== generation ||
+          (last.expires <= Date.now() && !checks.has(id)))
           recentTrees.delete(id)
       }
       refresh([...requests.current.keys()].filter(id => stale(id) || (reset && checks.has(id))))
       prior.current = { projects, scope, generation }
     }, [projects, scope, generation])
+    // A task can outlive its chat page. Fill gaps in the badge lazily,
+    // reserving priority for visible cards and sharing their in-flight checks.
+    const queue = []
+    let slots = 2
+    if ((data?.sessionId || (room !== 'cobot' && data?.enabled)) && !data.readOnly) {
+      for (const [id, project] of projects) {
+        if (checks.get(id) === null) slots--
+        if (queue.length < 2 && !checks.has(id) && !states.has(id) && settled(project.status) &&
+          project.worktree && !project.worktree.decision && !project.worktree.cleaned) queue.push(id)
+      }
+    }
+    const next = slots > 0 && queue[0]
+    const second = slots > 1 && queue[1]
+    React.useEffect(() => {
+      if (!next) return
+      const timer = setTimeout(() => {
+        load(next)
+        if (second) load(second)
+      }, opened ? 0 : 250)
+      return () => clearTimeout(timer)
+    }, [next, second, load, opened])
     React.useEffect(() => () => {
       for (const controller of requests.current.values()) controller?.abort()
       requests.current.clear()
     }, [])
-    return { states, checks, load, refresh, scope, generation }
+    return { states, checks, load: data?.readOnly ? undefined : load, refresh }
   }
 
-  function Branch({ tree, hideBase }) {
+  function Branch({ tree }) {
     return h('div', { className: 'mb-branch', dir: 'ltr' }, icon('branch', 14),
-      h('code', null, tree.branch), !hideBase && h('code', { title: tree.baseCommit },
+      h('code', null, tree.branch), h('code', { title: tree.baseCommit },
         '← ', tree.snapshot && baseLabel(tree) + ' ', base(tree)),
       tree.dependsOn?.length > 0 && h('span', null, treeLabel('dependsOn'), ' ', h('code', null, tree.dependsOn.join(', '))))
   }
 
-  function Project({ sessionId, title, workspace, status, activity, worktree, actions, hideBase, selection,
-    result, showResult, render }) {
+  function TreeStats({ stats }) {
+    if (!stats) return null
+    const { files, additions, deletions } = stats
+    return h('span', { className: 'mb-tree-stats', title: treeLabel('lines', { additions, deletions }) },
+      files != null && h('span', null, treeLabel('files', { count: files })),
+      h('span', { dir: 'ltr' },
+        h('span', { 'data-change': 'add' }, '+' + additions),
+        h('span', { 'data-change': 'del' }, '−' + deletions)))
+  }
+
+  function Execution({ execution }) {
+    const { model, provider, reasoningEffort, team, pending } = execution || {}
+    const missing = treeLabel('missing')
+    if (!model && !reasoningEffort && team == null)
+      return h('small', { 'data-memory': 'tree-execution' }, treeLabel('noConfig'))
+    const fields = [
+      ['model', model || missing, provider && model && provider + ' / ' + model],
+      ['effort', reasoningEffort || (model ? treeLabel('default') : missing)],
+      ['team', team == null ? missing : treeLabel(team ? 'enabled' : 'disabled')],
+    ]
+    return h('dl', { 'data-memory': 'tree-execution', 'aria-label': treeLabel('config') },
+      fields.map(([key, value, title]) => h('div', { key },
+        h('dt', null, pending && key === 'model' && h('span', null, treeLabel('pending')), treeLabel(key)),
+        h('dd', { title, dir: 'auto', 'data-field': key }, value))))
+  }
+
+  function TreeRef({ tree }) {
+    const kind = !tree ? 'original' : tree.integration ? 'integratedTree' : 'tree'
+    return h('span', { className: 'mb-tree-ref' },
+      h('span', { className: 'mb-tree-kind', 'data-kind': kind },
+        icon(!tree ? 'folder' : tree.integration ? 'merge' : 'branch', 13), treeLabel(kind)),
+      tree && h('code', { dir: 'ltr', title: tree.branch }, tree.branch))
+  }
+
+  function integrationSources(tree, siblings, code) {
+    const integration = tree.integration
+    const names = integration.sourceSessionIds?.map(id => siblings.find(p => p.sessionId === id)?.title)
+    const sources = names?.length && names.length === integration.count && names.every(Boolean)
+      ? names.join(' + ') : treeLabel('integration', { count: integration.count })
+    return !tree.decision && code === 'changes' && tree.baseBranch
+      ? sources + ' · ' + treeLabel('notMerged', { branch: tree.baseBranch }) : sources
+  }
+
+  function Project({ sessionId, title, workspace, status, execution, worktree, actions, expanded, expand,
+    result, render, siblings }) {
     const [failed, setFailed] = useState(false)
-    const [clean, confirmClean] = useState()
     const node = useRef(null)
+    React.useLayoutEffect(() => {
+      if (siblings && expanded) node.current?.scrollIntoView({ block: 'nearest' })
+    }, [expanded])
     const info = actions?.states.get(sessionId)
     const load = settled(status) && worktree && !worktree.cleaned && !actions?.checks.has(sessionId) && actions?.load
     React.useEffect(() => {
@@ -185,134 +272,185 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       return () => observer.disconnect()
     }, [load, sessionId])
     const known = Object.hasOwn(statusIcons, status)
-    const integration = worktree?.integration
-    // A retest flag withdraws a stale pass. A known failure remains visible.
-    const outcome = integration && settled(status) &&
-      (integration.outcome === 'passed' && info?.retest && !worktree.decision ? 'unknown' : integration.outcome || 'unknown')
-    const pending = !!actions && !!worktree && settled(status) && !info && !worktree.cleaned
-    const code = worktree?.cleaned ? 'cleaned' : completed(status) && (pending ? 'checking' : info?.state)
-    const state = worktree?.decision ? treeLabel(worktree.decision) + (worktree.cleaned ? ' · ' + treeLabel('state.cleaned') : '')
-      : code ? treeLabel('state.' + code) : known ? t(status) : status
     const name = title && workspace && title !== workspace ? workspace + ' · ' + title : title || workspace
-    const label = [t('openTask'), name, state].join(' · ')
     async function open() {
       setFailed(false)
       try { await ctx.uiWorkspace.openSession(sessionId) }
       catch { setFailed(true) }
     }
-    const canStop = worktree && !settled(status) && !['unsent', 'stopping'].includes(status)
-    const report = worktree?.cleaned || ['clean', 'included', 'unavailable'].includes(info?.state)
-    const canClean = actions && !worktree?.cleaned && info?.canClean && info.head
-    const ready = outcome === 'passed' && code === 'changes' && !info.sourceDirty && worktree.baseBranch
-    const review = ready ? treeLabel('reviewMerge', { branch: worktree.baseBranch }) : treeLabel('review')
+    const error = failed && h('small', { role: 'alert' }, t('error.project_unavailable'))
+    if (!actions) {
+      const state = status === 'ended' ? t('center.unverified') : known ? t(status) : status
+      const label = [t('openTask'), name, state].filter(Boolean).join(' · ')
+      return h('div', { className: 'mb-project' },
+        h('button', { type: 'button', 'data-memory': 'chat-project',
+          'data-status': status, title: label, 'aria-label': label, onClick: open },
+          icon(known ? statusIcons[status] : 'clock', 16),
+          h('span', { className: 'mb-project-title' }, title || workspace),
+          h('span', { className: 'mb-project-status' }, state), icon('open', 13)), error)
+    }
+    const integration = worktree?.integration
+    const view = treeLabel(siblings ? 'continue' : status !== 'complete' ? 'viewSession' : integration ? 'report' : 'viewResult')
+    // A changed commit invalidates both test and review reports.
+    const outcome = integration && settled(status) && (integration.outcome === 'failed' ? 'failed'
+      : integrationReady(integration) && (!info?.retest || worktree.decision) ? integration.outcome : 'unknown')
+    const summary = expanded && status === 'complete' && !!(result?.summary || result?.text) && h('details', {
+      className: 'mb-tree-result', key: result.id, open: outcome !== 'passed' },
+      h('summary', { 'aria-label': treeLabel('result') + ' · ' + name }, treeLabel('result')),
+      h(Markdown, { text: result.summary ?? result.text, render }),
+      result.details && h(Markdown, { text: result.details, render }))
+    const pending = !!actions.load && !!worktree && settled(status) && !info && !worktree.cleaned
+    const code = worktree?.cleaned ? 'cleaned' : settled(status) && (pending ? 'checking' : info?.state)
+    const decision = integration && worktree.decision === 'merged' && worktree.baseBranch
+      ? treeLabel('mergedInto', { branch: worktree.baseBranch }) : worktree?.decision && treeLabel(worktree.decision)
+    const state = decision ? decision + (worktree.cleaned ? ' · ' + treeLabel('state.cleaned') : '')
+      : status === 'ended' ? t('center.unverified')
+      : code && status === 'complete' ? treeLabel('state.' + code)
+      : known ? t(status) : status
     const mark = worktree?.decision === 'discarded' ? 'stopped' : outcome === 'failed' ? 'failed'
-      : outcome === 'unknown' || ['unavailable', 'uncommitted', 'wrongBranch'].includes(code) ? 'uncertain' : status
-    return h('div', { ref: node, className: 'mb-project', 'data-tree': !!worktree || undefined },
-      h('button', { type: 'button', 'data-memory': activity ? 'activity-project' : 'chat-project',
-        'data-status': mark, title: label, 'aria-label': label, onClick: open },
-        icon(known ? statusIcons[mark] : 'clock', 16),
-        h('span', { className: 'mb-project-title' }, activity ? name : title || workspace),
-        h('span', { className: 'mb-project-status' }, state),
-        icon('open', 13)),
-      integration && h('small', { className: 'mb-tree-outcome' },
-        treeLabel('integration', { count: integration.count }), outcome && ' · ' + treeLabel('outcome.' + outcome)),
-      ready && !worktree.decision && h('small', { className: 'mb-tree-outcome' },
-        treeLabel('reviewChecks', { branch: worktree.baseBranch })),
-      info?.state === 'wrongBranch' && h('small', { className: 'mb-tree-dirty' }, branchHint(worktree)),
-      worktree && h('div', { className: 'mb-branch-line' }, h(Branch, { tree: worktree, hideBase }),
-        actions && h('div', { className: 'mb-tree-actions' },
-          selection && h('label', null, h('input', { type: 'checkbox', 'data-memory': 'tree-select',
-            'aria-label': treeLabel('select') + ' · ' + name, disabled: actions.disabled, ...selection }), treeLabel('select')),
-          canClean && h('button', { type: 'button', 'data-memory': 'tree-clean', disabled: actions.disabled,
-            'aria-label': treeLabel('clean') + ' · ' + name, 'aria-expanded': clean === info, onClick: () => confirmClean(info) },
-          treeLabel('clean')),
-          (report || outcome) && h('button', { type: 'button', 'data-memory': 'tree-report',
-            'aria-label': treeLabel('report') + ' · ' + name, onClick: open }, treeLabel('report')),
-          !report && !worktree.decision &&
-          h('button', { type: 'button', 'data-memory': 'tree-review', disabled: actions.disabled || pending, 'aria-haspopup': 'dialog',
-            className: ready ? 'mb-solid' : undefined,
-            'aria-label': review + ' · ' + name, onClick: () => actions.review(sessionId) }, review),
-          canStop && h('button', { type: 'button', 'data-memory': 'tree-stop', disabled: actions.disabled,
-            'aria-label': treeLabel('stop') + ' · ' + name, onClick: () => actions.perform('stopProject', { sessionId }) }, treeLabel('stop')))),
-      result && h('details', { className: 'mb-tree-result', key: result.id,
-        open: (integration ? outcome !== 'passed' : showResult) || undefined },
-        h('summary', { 'aria-label': treeLabel('result') + ' · ' + name }, treeLabel('result')),
-        h(Markdown, { text: result.summary ?? result.text, render }),
-        result.details && h(Markdown, { text: result.details, render })),
-      canClean && clean === info && h('div', { className: 'mb-tree-confirm' },
-        h('small', null, treeLabel('cleanHint', { branch: worktree.branch })),
-        h('button', { type: 'button', onClick: () => confirmClean(undefined) }, t('cancel')),
-        h('button', { type: 'button', 'data-memory': 'tree-cleanConfirm', disabled: actions.disabled, onClick: async () => {
-          confirmClean(undefined)
-          if (!await actions.perform('cleanTree', { sessionId, head: info.head })) actions.refresh([sessionId])
-        } }, treeLabel('cleanConfirm'))),
-      failed && h('small', { role: 'alert' }, t('error.project_unavailable')))
+      : status === 'ended' || outcome === 'unknown' || ['unavailable', 'uncommitted', 'wrongBranch'].includes(code) ? 'uncertain' : status
+    const canReview = worktree && !worktree.decision && !['cleaned', 'clean', 'included', 'unavailable'].includes(code)
+    const stats = worktree && !worktree.cleaned && info?.stats
+    const toggle = { type: 'button', 'data-memory': 'tree-toggle', 'data-session-id': sessionId, 'aria-expanded': expanded,
+      onClick: () => expand(expanded ? undefined : sessionId) }
+    const hint = siblings && integration && integrationSources(worktree, siblings, expanded ? undefined : code)
+    const branch = worktree?.dependsOn?.[0] || worktree?.baseBranch
+    const unmerged = integration && !decision && (code === 'changes' || ['creating', 'queued', 'running'].includes(status))
+    // While DSH is creating the checkout, a missing tree does not establish
+    // that the session runs in the workspace root.
+    const locationKnown = worktree || !['creating', 'unsent', 'uncertain'].includes(status)
+    const statusText = !siblings || decision || status === 'ended' ? state :
+      code === 'changes' && outcome ? treeLabel('short.' + outcome) :
+      code === 'changes' && status === 'complete' ? treeLabel('committed') :
+      code === 'checking' || code === 'uncommitted' ? treeLabel('short.' + code) : state
+    return h('div', { ref: node, className: 'mb-project', 'data-tree': !!worktree || undefined, 'data-open': expanded || undefined },
+      siblings ? h('button', { ...toggle, className: 'mb-overview-row', 'data-complete': mark === 'complete' || undefined },
+        h('span', { className: 'mb-overview-session' }, icon('session', 15),
+          h('span', { className: 'mb-overview-kind' }, treeLabel('session')),
+          h('span', { className: 'mb-project-title', dir: 'auto', title: title || workspace }, title || workspace),
+          h('small', { title: state, 'data-status': mark },
+            icon(mark === 'complete' ? 'checked' : statusIcons[mark] || 'clock', 14), h('span', null, statusText))),
+        locationKnown && h(TreeRef, { tree: worktree }),
+        hint && h('span', { className: 'mb-overview-hint' },
+          h('span', { className: 'mb-overview-kind' }, treeLabel('sources')),
+          h('span', { title: hint, dir: 'auto' }, hint))) :
+      h('div', { className: 'mb-tree-row' },
+        h('button', toggle,
+          h('span', { className: 'mb-tree-name' },
+            h('strong', { dir: 'auto' }, title || workspace), h(TreeRef, { tree: worktree })),
+          h(TreeStats, { stats }),
+          h('span', { className: 'mb-tree-status', 'data-status': mark },
+            icon(known ? statusIcons[mark] : 'clock', 15), state),
+          icon(expanded ? 'down' : 'right', 14))),
+      integration && (!siblings || expanded && outcome && (info || decision)) && h('small', { className: 'mb-tree-outcome' },
+        treeLabel('integration', { count: integration.count }),
+        outcome && ' · ' + treeLabel('outcome.' + outcome)),
+      expanded && h('div', { className: 'mb-tree-detail' },
+        siblings && branch && !worktree.snapshot && h('div', { className: 'mb-overview-base' },
+          h('span', null, treeLabel(integration ? 'target' : 'basedOn')), h('code', { dir: 'ltr' }, branch),
+          unmerged && h('span', null, treeLabel('unmerged'))),
+        h(Execution, { execution }),
+        summary,
+        !!stats?.entries?.length && h('ul', { className: 'mb-tree-files' },
+          stats.entries.map((file, i) => h('li', { key: i },
+            h('button', { type: 'button', 'data-memory': 'tree-file', disabled: !canReview || actions.disabled,
+              onClick: () => actions.review(sessionId, file.name), 'aria-haspopup': 'dialog' },
+              icon('file', 14), h('code', { dir: 'ltr' }, file.name), h(TreeStats, { stats: file }))))),
+        stats?.files > stats?.entries?.length && h('small', null, treeLabel('moreFiles', { count: stats.files - stats.entries.length })),
+        h('div', { className: 'mb-branch-line' },
+          worktree && h('details', { className: 'mb-center-branch' },
+            h('summary', null, treeLabel('details')),
+            h(Branch, { tree: worktree }),
+            info?.head && h('small', null, treeLabel('head'), ' ', h('code', { title: info.head }, info.head.slice(0, 8))),
+            !worktree.cleaned && info?.path && h('small', null, treeLabel('path'), ' ', h('code', { dir: 'ltr' }, info.path))),
+          h('div', { className: 'mb-tree-actions' },
+            h('button', { type: 'button', 'data-memory': worktree && settled(status) ? 'tree-report' : 'activity-project',
+              title: t('openTask'), 'aria-label': view + ' · ' + name, onClick: open }, view, icon('open', 13)),
+            canReview && h('button', { type: 'button', 'data-memory': 'tree-review', disabled: actions.disabled || pending,
+              'aria-haspopup': 'dialog', 'aria-label': treeLabel('review') + ' · ' + name,
+              onClick: () => actions.review(sessionId) }, treeLabel('review')))),
+        error))
   }
 
-  const cardId = projects => 'mb-worktrees-' + projects[0].sessionId
   const progress = projects => treeLabel('progress', {
     done: projects.filter(project => completed(project.status)).length, count: projects.length,
   })
 
-  function Worktrees({ projects, actions, reports, render }) {
-    const [chosen, choose] = useState()
+  function Worktrees({ projects, actions, expanded, expand, closed, fold, compact }) {
     const first = projects[0]
-    const integrated = first.worktree.integration
-    const merged = integrated && first.worktree.decision === 'merged' && first.worktree.baseBranch
-    const shared = projects.every(({ worktree }) => worktree.baseCommit === first.worktree.baseCommit &&
-      worktree.baseBranch === first.worktree.baseBranch && !!worktree.snapshot === !!first.worktree.snapshot)
-    const eligible = projects.filter(({ sessionId, worktree, status }) => {
-      const info = actions?.states.get(sessionId)
-      return actions && completed(status) && !worktree.decision && !worktree.cleaned && !worktree.integration &&
-        !worktree.snapshot && (!info || (info.state === 'changes' && info.head))
-    })
-    const checking = eligible.some(p => !actions.states.get(p.sessionId))
-    const selected = eligible.filter(p => actions.states.get(p.sessionId) &&
-      (chosen?.scope === actions.scope && chosen.generation === actions.generation
-        ? chosen.ids.includes(p.sessionId) : recentTrees.get(p.sessionId)?.checked !== false))
-    function toggle(project, checked) {
-      const entry = recentTrees.get(project.sessionId)
-      if (entry) entry.checked = checked
-      const ids = eligible.filter(p => p === project ? checked : selected.includes(p)).map(p => p.sessionId)
-      choose({ ids, scope: actions.scope, generation: actions.generation })
+    const trees = projects.filter(p => p.worktree)
+    const baseBranch = trees[0]?.worktree.baseBranch
+    const common = baseBranch && trees.every(p => p.worktree.baseBranch === baseBranch && !p.worktree.snapshot)
+    const checking = trees.some(p => actions.checks.get(p.sessionId) === null)
+    const dirty = trees.some(p => !p.worktree.snapshot && actions.states.get(p.sessionId)?.sourceDirty)
+    const mismatches = trees.filter(p => actions.states.get(p.sessionId)?.state === 'wrongBranch')
+    const canRefresh = actions.load && trees.some(p => settled(p.status) && !p.worktree.cleaned)
+    const refresh = () => actions.refresh(trees.map(p => p.sessionId))
+
+    // DSH starts a dependent worktree from one parent branch. A parent outside
+    // this task is still named in the branch details but never synthesized.
+    const branches = new Map(trees.map(p => [p.worktree.branch, p]))
+    const children = new Map()
+    for (const project of projects) {
+      const dependency = project.worktree?.dependsOn?.[0]
+      const parent = dependency && branches.get(dependency)
+      if (!children.has(parent)) children.set(parent, [])
+      children.get(parent).push(project)
     }
-    const dirty = projects.some(p => !p.worktree.snapshot && actions?.states.get(p.sessionId)?.sourceDirty)
-    const canRefresh = actions && projects.some(p => settled(p.status) && !p.worktree.cleaned)
-    const refresh = () => actions.refresh(projects.map(p => p.sessionId))
-    const overLimit = selected.length > 12
-    async function integrate() {
-      const sessionIds = selected.map(p => p.sessionId)
-      const heads = sessionIds.map(id => actions.states.get(id).head)
-      if (!await actions.perform('integrate', { sessionIds, heads, requestId: crypto.randomUUID() })) refresh()
+    function row(project) {
+      const { sessionId } = project
+      const sub = children.get(project)
+      return h('li', { key: sessionId },
+        h(Project, { ...project, actions, expanded: expanded === sessionId, siblings: compact ? projects : undefined,
+          expand, result: actions.reports.get(sessionId), render: actions.render,
+          workspace: project.workspaceTitle || project.workspace }),
+        sub && h('ul', { className: 'mb-tree-level' }, sub.map(row)))
     }
-    return h('div', { className: 'mb-worktrees', id: cardId(projects), tabIndex: -1 },
-      h('div', { className: 'mb-line' },
-        h('strong', null, merged ? treeLabel('mergedInto', { branch: first.worktree.baseBranch }) :
-          treeLabel('title'), first.workspaceTitle && ' · ' + first.workspaceTitle),
-        canRefresh && h('button', { type: 'button', 'data-memory': 'tree-refresh', disabled: actions.disabled || checking,
-          onClick: refresh }, t('refresh')),
-        !integrated && h('span', null, progress(projects))),
-      shared && h('div', { className: 'mb-branch' }, baseLabel(first.worktree),
-        h('code', { title: first.worktree.baseCommit }, base(first.worktree))),
-      dirty && h('small', { className: 'mb-tree-dirty' }, treeLabel('localEdits')),
-      projects.map(project => h(Project, { key: project.sessionId, ...project, actions, hideBase: shared,
-        result: reports.get(project.sessionId), showResult: projects.length === 1, render,
-        selection: eligible.length > 1 && eligible.includes(project) && {
-          checked: selected.includes(project),
-          disabled: actions.disabled || checking,
-          onChange: event => toggle(project, event.target.checked),
-        },
-        workspace: project.workspaceTitle || project.workspace })),
-      eligible.length > 1 && h('div', { className: 'mb-tree-integrate' },
-        h('small', null, treeLabel(checking ? 'checking' : overLimit ? 'integrateLimit' : 'integrateHint', { count: selected.length })),
-        h('button', { type: 'button', 'data-memory': 'tree-integrate', className: 'mb-solid',
-          disabled: actions.disabled || checking || selected.length < 2 || overLimit, onClick: integrate }, treeLabel('integrate'))))
+    return h('li', { className: 'mb-worktrees', 'data-integration': trees.some(p => p.worktree.integration) || undefined },
+      h('div', { className: 'mb-tree-folder' },
+        h('button', { type: 'button', 'data-memory': 'tree-workspace', 'aria-expanded': !closed, onClick: fold,
+          title: compact ? progress(projects) : undefined },
+          !compact && icon(closed ? 'right' : 'down', 14),
+          h('span', null, icon('folder', compact ? 15 : 14), t('center.workspace')),
+          h('strong', { dir: 'auto' }, first.workspaceTitle || first.workspace),
+          compact && icon(closed ? 'right' : 'down', 13),
+          compact ? (closed || projects.length > 1) && h('small', null,
+            treeLabel(projects.length === 1 ? 'oneSession' : 'sessions', { count: projects.length })) :
+          projects.length > 1 && h('small', { title: progress(projects) },
+            projects.filter(p => completed(p.status)).length + '/' + projects.length)),
+        !compact && common && h('span', { className: 'mb-tree-target', title: treeLabel('target') + ' · ' + baseBranch },
+          h('span', null, treeLabel('target')), icon('branch', 13), h('code', { dir: 'ltr' }, baseBranch)),
+        canRefresh && (!compact || trees.some(p => p.sessionId === expanded)) &&
+          h('button', { type: 'button', 'data-memory': 'tree-refresh', disabled: actions.disabled || checking,
+          title: t('refresh'), 'aria-label': t('refresh'), onClick: refresh }, icon('refresh', 14))),
+      !closed && h(React.Fragment, null,
+        dirty && h('small', { className: 'mb-tree-dirty' }, treeLabel('localEdits')),
+        h('ul', { className: 'mb-tree-level' }, children.get(undefined)?.map(row)),
+        !!mismatches.length && h('details', { className: 'mb-center-branch-warning' },
+          h('summary', null, treeLabel('checkBranches', { count: mismatches.length })),
+          h('small', null, treeLabel('checkBranchesHint')),
+          h('ul', null, mismatches.map(p => h('li', { key: p.sessionId },
+            p.title || p.workspaceTitle || p.workspace, h(Branch, { tree: p.worktree })))),
+          h('small', null, treeLabel('restoreBranches')))))
   }
 
-  const ReviewDiff = React.memo(function ReviewDiff({ text, truncated }) {
+  const ReviewDiff = React.memo(function ReviewDiff({ text, truncated, file }) {
     const [raw, setRaw] = useState(false)
     const list = useRef(null)
     const files = React.useMemo(() => truncated ? [] : parseReviewDiff(text), [text, truncated])
+    function jump(index) {
+      const item = list.current?.children?.[index]
+      if (!item) return
+      item.open = true
+      item.querySelector('summary').focus({ preventScroll: true })
+      list.current.scrollTop += item.getBoundingClientRect().top - list.current.getBoundingClientRect().top
+    }
+    React.useEffect(() => {
+      if (file && list.current?.children) {
+        const frame = requestAnimationFrame(() => jump(files.findIndex(f => f.path === file)))
+        return () => cancelAnimationFrame(frame)
+      }
+    }, [file, files])
     const source = h('pre', { tabIndex: 0, dir: 'ltr' }, text)
     if (!files.length) return source
     // Bound the number of DOM nodes for patches with many very short lines.
@@ -325,13 +463,6 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       return h('span', { className: 'mb-diff-counts' },
         additions > 0 && h('span', { 'data-change': 'add' }, '+' + additions),
         deletions > 0 && h('span', { 'data-change': 'del' }, '−' + deletions))
-    }
-    function jump(event) {
-      const file = list.current.children[event.target.value]
-      if (!file) return
-      file.open = true
-      file.querySelector('summary').focus({ preventScroll: true })
-      list.current.scrollTop += file.getBoundingClientRect().top - list.current.getBoundingClientRect().top
     }
     function line(row, key) {
       const { type, text } = row
@@ -348,7 +479,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       h('div', { className: 'mb-diff-tools' },
         files.length === 1 || raw ? h('span', null, label) :
           h('label', { title: treeLabel('jump') }, icon('file', 14), label, icon('down', 14),
-            h('select', { 'aria-label': treeLabel('jump'), value: '', onChange: jump, 'data-memory': 'tree-jump' },
+            h('select', { 'aria-label': treeLabel('jump'), value: '', onChange: event => jump(event.target.value), 'data-memory': 'tree-jump' },
               h('option', { value: '', disabled: true }, treeLabel('jump')),
               files.map((file, i) => h('option', { key: i, value: i }, file.path)))),
         counts(totals),
@@ -367,34 +498,35 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
               h('div', { className: 'mb-diff-info' }, treeLabel('noLines'))))))
   })
 
-  function Review({ project, close }) {
+  function Review({ room, project, close, viaChat, file }) {
     const { sessionId, status, worktree } = project
     const dialog = useRef(null)
     const [confirm, ask] = useState()
-    const { data, error } = useView('bond', { op: 'review', sessionId })
-    const { run, busy, error: failed } = useAction('bond')
+    const { data, error } = useView('cobot', { op: 'review', room, sessionId })
+    const { run, busy, error: failed } = useAction('cobot')
     React.useEffect(() => {
       const node = dialog.current
       node.showModal()
       return () => node.close()
     }, [])
-    const merge = completed(status) && data?.canMerge && data.revision && !data.truncated &&
-      (!worktree.integration || worktree.integration.outcome === 'passed')
+    const merge = reviewable(status) && data?.canMerge && data.revision && !data.truncated &&
+      (!worktree.integration || integrationReady(worktree.integration))
     const op = data && confirm?.revision === data.revision && confirm?.op
     const button = (name, onClick, primary = false) => h('button', { type: 'button', disabled: busy,
       'data-memory': 'tree-' + name, className: primary ? 'mb-solid' : undefined, onClick }, treeLabel(name))
     async function decide() {
       ask(undefined)
-      if (await run('bond', { op, sessionId, revision: data.revision })) close()
+      if (await run('cobot', { op, room, sessionId, revision: data.revision, viaChat })) close()
     }
     return h('dialog', { ref: dialog, className: 'mb-tree-review', 'aria-label': treeLabel('review'), onCancel: close },
       h('div', { className: 'mb-line' }, h('h2', null, project.title || treeLabel('review')),
         h('button', { type: 'button', 'aria-label': treeLabel('close'), onClick: close }, icon('remove'))),
       h(Branch, { tree: worktree }),
+      merge && worktree.integration && h('small', null, treeLabel('outcome.' + worktree.integration.outcome)),
       h(Problem, { error: error || failed }),
       !data && !error && h('p', { role: 'status' }, t('loading')),
       data && h(React.Fragment, null,
-        data.diff && h(ReviewDiff, { text: data.diff, truncated: data.truncated }),
+        data.diff && h(ReviewDiff, { text: data.diff, truncated: data.truncated, file }),
         data.truncated && h('small', null, treeLabel('truncated')),
         data.reason && !data.truncated && h('small', null, data.reason === 'wrongBranch' ? branchHint(worktree) : treeLabel(data.reason)),
         op && h('p', null, treeLabel(op + 'Hint', { branch: worktree.baseBranch || worktree.baseCommit.slice(0, 7) })),
@@ -424,61 +556,91 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
           onClick: () => actions.suggestion(skill, 'dismiss') }, t('skills.dismiss'))))
   }
 
-  function Activity({ data, events, actions, close, error }) {
-    const { disabled, perform } = actions
-    const back = useRef(null)
-    React.useLayoutEffect(() => {
-      const trigger = document.activeElement
-      back.current.focus({ preventScroll: true })
-      return () => trigger?.focus({ preventScroll: true })
-    }, [])
-    function keyDown(event) {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        close()
-      }
-      if (event.key !== 'Tab') return
-      const controls = event.currentTarget.querySelectorAll('button:enabled, summary')
-      const first = controls[0], last = controls[controls.length - 1]
-      if (event.target === (event.shiftKey ? first : last)) {
-        event.preventDefault()
-        const next = event.shiftKey ? last : first
-        next.focus()
-      }
+  async function openWorkspaceDraft({ text, ...target }) {
+    const input = ctx.get('conversation')?.input
+    const unavailable = () => Object.assign(new Error('draft_unavailable'), { code: 'draft_unavailable' })
+    if (!input?.requestDraftInitialization || !ctx.sessions.using) throw unavailable()
+    const navigation = ctx.get('layout')?.beginNavigation()
+    const { sessionId } = await call('cobot', { op: 'prepareTaskDraft', room: 'cobot', ...target })
+    const discard = () => call('cobot', { op: 'discardTaskDraft', room: 'cobot', sessionId }).catch(() => {})
+    try {
+      // A newly created host session can arrive before its catalog update.
+      if (!ctx.sessions.list.getSnapshot().byId[sessionId]) await ctx.sessions.refresh()
+      await ctx.sessions.using(sessionId, { source: 'draft', connection: false }, ({ binding }) => {
+        if (navigation?.aborted || input.requestDraftInitialization(binding,
+          { prompt: text, whenDraftExists: 'keep' }) !== 'applied') throw unavailable()
+        // Clearing an unsent draft frees this blank session for unrelated
+        // work. DSH also clears its editor after accepting a submission.
+        const { state } = input.for(binding.ctx)
+        let sending = false
+        const off = state.subscribe(() => {
+          const { phase, draft } = state.getSnapshot()
+          if (phase === 'plain' && !draft.trim()) {
+            off()
+            if (!sending) void discard()
+          }
+          sending = phase === 'sending'
+        })
+        ctx.uiWorkspace.openSession(sessionId)
+      })
+    } catch {
+      await discard()
+      throw unavailable()
     }
-    return h('div', { className: 'mb-activity-layer', onClick: event => {
-      if (event.target === event.currentTarget) close()
-    } },
-      h('aside', { className: 'mb-activity', role: 'dialog', 'aria-label': t('activity'), 'aria-modal': true, onKeyDown: keyDown },
-        h('div', { className: 'mb-activity-heading' }, h('h2', null, t('activity')),
-          h('button', { type: 'button', ref: back, 'data-memory': 'chat-back', onClick: close,
-            title: t('chat'), 'aria-label': t('chat') }, icon('remove', 19))),
-        h('div', { className: 'mb-activity-body' },
-          h(Problem, { error }),
-          h('button', { type: 'button', 'data-memory': 'chat-journal', onClick: () => openHub('activity') },
-            icon('clock'), t('journal.shortcut'), icon('open', 14)),
-          !!data.skillSuggestions?.length && h('section', null,
-            h('h3', null, t('skills.suggestions')),
-            data.skillSuggestions.map(skill => h(SkillSuggestion, { key: skill.id, skill, actions }))),
-          h('h3', null, t('tasks')),
-          data.tasks.length ? data.tasks.map(task => h('article', { key: task.id },
-            h('div', { className: 'mb-line' },
-              h('strong', null, t(task.source === 'user' ? 'userTask' : 'bondTask'),
-                // An open task can still accept work after every project has finished.
-                (task.status !== 'active' || !task.projects.length) && ' · ' + t(task.status)),
-              task.canCancel && h('button', { type: 'button', disabled,
-                onClick: () => perform('cancelTask', { taskId: task.id }) }, t('cancelTask'))),
-            h('small', { title: task.id }, date(task.created), ' · ', t('remaining', { count: task.remaining })),
-            task.projects.map(project => h(Project, { key: project.sessionId, ...project, activity: true,
-              workspace: project.workspaceTitle || project.workspace, actions })))) :
-            h('small', null, t('emptyTasks')),
-          !!events.length && h('details', null,
-            h('summary', null, t('background', { count: events.length })),
-            events.slice().reverse().map((event, index) => h('small', { key: event.id || index },
-              date(event.at), ' · ', t(['scheduled', 'event'].includes(event.text) ? event.text : 'heartbeat')))))))
   }
 
-  function TaskResult({ project, title, workspace, status, details, render, worktree, actions }) {
+  const TaskCenter = createTaskCenter({ React, h, t, icon, crewIcon, date, Problem, Worktrees, SkillSuggestion,
+    openHub, settled, completed, integrationReady, progress, useView })
+
+  function useTaskModel(room, data, opened) {
+    const tasks = React.useMemo(() => (data?.tasks || []).filter(task => (task.room ?? 'cobot') === room),
+      [data?.tasks, room])
+    const projects = React.useMemo(() => new Map(
+      tasks.flatMap(task => (task.projects || []).map(project => [project.sessionId, project]))
+    ), [tasks])
+    const trees = useTreeStatus(projects, data, opened, room)
+    const model = React.useMemo(() => TaskCenter.summarize(tasks, trees.states, data?.readOnly),
+      [tasks, trees.states, data?.readOnly])
+    return { projects, trees, model }
+  }
+
+  // Crew views contain only this room's tasks. Keep their actions and tree
+  // reviews here so they never mount the main assistant or its composer.
+  function useRoomTasks({ room, name, target, close, dispatch, origin, render, readOnly,
+    privateRoom, visible, back, locateTask, selectTask, showTasks, reference, running }) {
+    const opened = !!target || !!visible
+    const { data, error } = useView('cobot', { op: 'view', room }, opened ? 2200 : 5000)
+    const { projects, trees, model } = useTaskModel(room, data, opened)
+    const [review, select] = useState()
+    const { busy, error: failed, run } = useAction('cobot')
+    const project = projects.get(review?.sessionId)
+    const disabled = !data?.enabled || readOnly || data.readOnly || busy
+    const actions = { busy, disabled, render, reports: new Map(), review: (sessionId, file) => select({ sessionId, file }), dispatch, roomName: name, ...trees,
+      reference: privateRoom && reference,
+      retryReport: !running && (taskId => run('cobot', { op: 'crew', action: 'retryReport', taskId, room })),
+      openSession: sessionId => run(() => ctx.uiWorkspace.openSession(sessionId)),
+      perform: (op, args) => run('cobot', { op, ...args, room }),
+      sessions: privateRoom && ((op, taskId, report) => run(async () => report(await call('cobot', { op, taskId, room })))) }
+    const props = { model, actions, loading: !data && !error, error: error || failed }
+    const roomProps = { ...props, room, name, origin, privateRoom, data: data || { tasks: [] } }
+    const inspecting = !disabled && project?.worktree && !project.worktree.decision && !project.worktree.cleaned
+    return { model, loading: props.loading,
+      overview: visible && {
+        all: h(TaskCenter.OverviewTasks, roomProps),
+        tree: h(TaskCenter.DispatchTree, { ...props, locateTask, selectTask, showTasks }),
+      },
+      panel: (target || inspecting) && h(React.Fragment, null,
+        target && h(TaskCenter, { ...roomProps, key: JSON.stringify([room, target]), close, back,
+          target: typeof target === 'string' ? target : undefined }),
+        inspecting && h(Review, { key: project.sessionId + project.status, room, project, file: review.file, viaChat: false, close: () => select() })) }
+  }
+
+  function TaskLink({ taskId, openTask }) {
+    return h('button', { type: 'button', 'data-memory': 'task-open', 'aria-haspopup': 'dialog',
+      onClick: () => openTask(taskId) }, t('center.details'), icon('arrow', 14))
+  }
+
+  function TaskResult({ project, title, workspace, status, details, render, taskId, openTask, inspect }) {
     const [expanded, expand] = useState(false)
     const panel = useRef(null)
     React.useLayoutEffect(() => {
@@ -492,47 +654,13 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
     }, [expanded])
     return h(React.Fragment, null,
       h('div', { className: 'mb-task-line' },
-        h(Project, { sessionId: project.sessionId, title, workspace, status, worktree, actions }),
+        !project.worktree && h(Project, { sessionId: project.sessionId, title, workspace, status }),
+        inspect && h('button', { type: 'button', 'data-memory': 'chat-review', 'aria-haspopup': 'dialog',
+          onClick: () => inspect(project.sessionId) }, treeLabel('review'), icon('arrow', 14)),
+        taskId && h(TaskLink, { taskId, openTask }),
         details && h('button', { type: 'button', 'data-memory': 'chat-details', 'aria-expanded': expanded,
           onClick: () => expand(!expanded) }, t('chatDetails'), icon('down', 14))),
       details && expanded && h('div', { ref: panel, className: 'mb-task-details' }, h(Markdown, { text: details, render })))
-  }
-
-  // Live deltas generally need no animation. A fast attempt can also settle
-  // between two reads, and the host publishes dispatch receipts in one piece.
-  // Only newly arrived text gets a short reveal, never a history snapshot.
-  function reveal(text, prior, running = false) {
-    if (!text) return
-    if (text === prior?.text) return prior.reveal
-    const from = prior?.text?.length ?? 0
-    const added = text.length - from
-    if (added > 3 && globalThis.matchMedia?.('(prefers-reduced-motion: no-preference)').matches)
-      return { from, at: performance.now(), duration: Math.min(added * 15, running ? 120 : 600) }
-  }
-
-  function ReplyText({ text, render, running, timing, follow }) {
-    const [now, tick] = useState(performance.now())
-    React.useLayoutEffect(() => {
-      if (!timing) return
-      let frame, last = timing.at
-      const advance = time => {
-        const done = time >= timing.at + timing.duration
-        if (done || time - last >= 24) {
-          tick(time)
-          last = time
-        }
-        if (!done) frame = requestAnimationFrame(advance)
-      }
-      frame = requestAnimationFrame(advance)
-      return () => cancelAnimationFrame(frame)
-    }, [timing])
-    let end = text.length
-    if (timing && now < timing.at + timing.duration) {
-      end = timing.from + Math.max(1, Math.ceil((text.length - timing.from) * (now - timing.at) / timing.duration))
-      if (/[\uD800-\uDBFF]/.test(text[end - 1])) end++
-    }
-    React.useLayoutEffect(() => { if (timing) follow() }, [timing, end, follow])
-    return h(Markdown, { text: text.slice(0, end), render, running: running || end < text.length })
   }
 
   const progressLabel = (key, fields) => t('chatProgress.' + key, fields)
@@ -594,41 +722,95 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
           h('span', null, item.ms !== undefined && duration(item.ms))))))
   }
 
+  function LinkedTasks({ items, text, openTask }) {
+    const [expanded, expand] = useState(false)
+    const active = items.filter(item => item.task.stage !== 'ignored')
+      .sort((a, b) => Number(b.group === 'attention') - Number(a.group === 'attention'))
+    const stopped = items.filter(item => item.task.stage === 'ignored')
+    const more = [...active.slice(2), ...stopped]
+    const stoppedTracking = item => item.decision?.action === 'ignore' && item.decision.wasFollowing !== false
+    const allStopped = more.every(stoppedTracking)
+    const allIgnored = more.every(item => item.task.stage === 'ignored' && !stoppedTracking(item))
+    const summary = allStopped ? 'stoppedCount' : allIgnored ? 'ignoredCount' : active.length ? 'moreTasks' : 'closedTasks'
+    // Only a single verified GitHub reference can stand in for a title.
+    // Keep the repository when the notification spans multiple projects.
+    const refs = new Map()
+    for (const { task } of items) {
+      const [source] = task.evidence || []
+      if (task.evidence?.length !== 1 || source.app !== 'github') continue
+      const ref = /^([\w.-]+\/[\w.-]+) (#\d+)$/u.exec(source.label)
+      if (ref) refs.set(task.id, ref)
+    }
+    const mixed = new Set([...refs.values()].map(ref => ref[1].toLowerCase())).size > 1
+    function link(item, detail) {
+      const { task, title, decidedAt } = item
+      const ref = refs.get(task.id)
+      let subject = title
+      if (!detail && ref) subject = mixed ? ref[0] : ref[2]
+      else if (!detail && items.length === 1 && text?.includes(title)) subject = ''
+      const state = stoppedTracking(item) ? t('center.stoppedTracking') :
+        item.reason === 'proposed' ? t('center.pendingShort') : TaskCenter.outcome(item)
+      const stamp = decidedAt && date(decidedAt)
+      const label = [title, state, stamp].filter(Boolean).join(' · ')
+      return h('button', { key: task.id, type: 'button', 'data-memory': 'task-open',
+        'aria-haspopup': 'dialog', 'aria-label': label, title: label, onClick: () => openTask(task.id) },
+        subject && h('span', { className: 'mb-link-name', dir: 'auto' }, subject),
+        (!detail || !(allStopped || allIgnored)) && h('span', { className: 'mb-link-state' }, state),
+        detail && stamp && h('time', { title: stamp }, item.decisionTime), icon('right', 14))
+    }
+    return h('div', { className: 'mb-linked-tasks', role: 'group', 'aria-label': t('center.linked') },
+      h('div', { className: 'mb-linked-line', 'data-multiple': active.length > 1 || undefined },
+        h('span', { className: 'mb-linked-label' }, icon('activity', 16), h('span', null, t('center.linked'))),
+        active.slice(0, 2).map(item => link(item, false)),
+        more.length > 0 && h('button', { type: 'button', 'data-memory': 'task-stopped-toggle',
+          'aria-expanded': expanded, onClick: () => expand(!expanded) },
+          t('center.' + summary, { count: more.length }), icon('down', 14))),
+      expanded && more.length > 0 && h('div', { className: 'mb-linked-list' }, more.map(item => link(item, true))))
+  }
+
   const Message = React.memo(function Message({ message, name, render, sessionId, continued, title, workspace, status, idle,
-    worktrees, worktree, actions, reports, shortcut, follow }) {
+    actions, follow, taskId, openTask, linked, inspect }) {
     const { role, text, at } = message
     const user = role === 'user'
     const stamp = date(at)
+    if (message.taskAction) {
+      const change = message.taskAction
+      return h('article', { className: 'mb-task-event', 'data-memory': 'task-event', 'data-message-id': message.id,
+        'data-action': change.action, title: stamp },
+        icon(change.status === 'stopping' ? 'clock' : 'done', 15),
+        change.source === 'panel' && h('span', null, t('activity'), ' · '),
+        title && h('button', { type: 'button', 'data-memory': 'task-open', 'aria-haspopup': 'dialog',
+          title, onClick: () => openTask(change.taskId) }, h('span', { dir: 'auto' }, title), icon('arrow', 13)),
+        h('span', null, text))
+    }
     return h('article', { className: 'mb-message', 'data-author': user ? 'user' : 'assistant',
-      'data-continued': continued || undefined, 'data-worktrees': worktrees ? true : undefined,
+      'data-message-id': message.id,
+      'data-continued': continued || undefined,
       title: stamp, 'aria-label': user ? stamp : name + ' · ' + stamp },
       !user && !continued && h(Avatar, { avatar: { idle }, still: true, size: 31 }),
       h('div', { className: 'mb-message-content' },
+        message.reference && h('div', { className: 'mb-task-quote' }, icon('activity', 14), message.reference),
         message.progress && h(Progress, { progress: message.progress }),
+        message.project?.worktree && message.summary && title && !message.summary.includes(title) &&
+          h('small', { className: 'mb-result-name', dir: 'auto' }, title),
         h('div', { className: 'mb-message-body' },
           message.skill ? h(SkillSuggestion, { skill: message.skill, actions, chat: true }) :
-          shortcut ? h('button', { type: 'button', className: 'mb-tree-receipt', 'aria-controls': cardId(shortcut),
-            onClick: () => {
-              const card = document.getElementById(cardId(shortcut))
-              card?.focus({ preventScroll: true })
-              card?.scrollIntoView({ block: 'center' })
-            } }, icon('branch', 14), workspace, ' · ', progress(shortcut), icon('latest', 14))
-            : (!worktrees || !message.project?.worktree || message.kind !== 'complete') &&
-              h(message.reveal ? ReplyText : Markdown, { text: message.summary ?? text, render: user ? null : render,
-                timing: follow && message.reveal, follow })),
-        !shortcut && message.project && (!worktrees || !message.project.worktree) && h(TaskResult, {
-          key: message.id, project: message.project, title, workspace, status, details: message.details, render, worktree, actions }),
-        message.lookup && sessionId && h(Receipt, { sessionId, seq: Number(message.id) }),
-        worktrees && h(Worktrees, { projects: worktrees, actions, reports, render })))
+            h(message.reveal ? ReplyText : Markdown, { text: message.summary ?? text, render: user ? null : render,
+              timing: follow && message.reveal, follow })),
+        message.project && (taskId || message.details || !message.project.worktree) && h(TaskResult, {
+          project: message.project, title, workspace, status, details: message.details, render, taskId, openTask, inspect }),
+        linked?.length > 0 && h(LinkedTasks, { items: linked, text, openTask }),
+        message.lookup && sessionId && h(Receipt, { sessionId, seq: Number(message.id) })))
   })
 
-  function StreamingReply({ name, text, render, avatar, timing, follow, progress, preparing }) {
+  function StreamingReply({ name, text, render, avatar, timing, follow, progress, preparing, taskId, openTask }) {
     return h('article', { className: 'mb-message', 'data-author': 'assistant', 'aria-label': name,
       'aria-busy': true, 'data-streaming': !!text || undefined },
       h(Avatar, { avatar, size: 31, mood: text ? 'speaking' : 'thinking' }),
       h('div', { className: 'mb-message-content' },
         (!text || !!progress?.count) && h(Progress, { key: progress?.start, progress, writing: !!text, preparing, follow }),
-        text && h(ReplyText, { text, render, running: true, timing, follow })))
+        text && h(ReplyText, { text, render, running: true, timing, follow }),
+        taskId && h('div', { className: 'mb-task-line' }, h(TaskLink, { taskId, openTask }))))
   }
 
   function merge(previous, page, older) {
@@ -652,7 +834,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
   }
 
   // DSH unmounts inactive panels. Keep the unsent draft in this client only.
-  const Composer = createComposer({ React, h, t, icon, call, useView, createMentions, hasFileMention })
+  const Composer = createComposer({ React, h, t, icon, call, useView, createMentions, hasFileMention, createComposerMenus })
   let savedDraft = { text: '', files: [] }
   function ConnectorChange({ change, disabled, perform }) {
     const { id, app, action, repo, messageId, number, tag, ref, workflow, text, status } = change
@@ -676,19 +858,25 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
           onClick: () => decide('approve') }, label('approve.' + action))))
   }
 
-  function Chat({ renderFactorySlot }) {
-    const { data, error, earlier } = useView('bond', { op: 'view' }, 2200, merge)
-    const title = data?.nickname || t('bondTitle')
-    const name = data?.nickname || 'Bond'
+  function Chat({ renderFactorySlot, destination }) {
+    const { data, error, earlier } = useView('cobot', { op: 'view', room: 'cobot' }, 2200, merge)
+    const title = data?.nickname || t('cobotTitle')
+    const name = data?.nickname || 'CoBot'
     const avatar = useAvatar()
     const { mood, play } = useMood(data)
     const { busy, error: failed, run } = useAction()
     const [draft, setDraft] = useState(savedDraft)
-    function write(text, files = draft.files) {
-      savedDraft = { text, files }
+    const [panel, openPanel] = useState()
+    function write(text, files = draft.files, taskId = draft.taskId) {
+      savedDraft = { text, files, taskId }
       setDraft(savedDraft)
     }
-    const [activity, show] = useState(false)
+    const [activity, setActivity] = useState()
+    const opening = useRef(0)
+    const show = React.useCallback(value => {
+      setActivity(value && { id: value === true ? undefined : value, key: ++opening.current })
+    }, [])
+    const [jump, locate] = useState()
     const [review, select] = useState()
     const [away, setAway] = useState(false)
     const thread = useRef(null)
@@ -698,15 +886,19 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
     const scrollTop = useRef(0)
     const field = useRef(null)
     const disabled = !data?.enabled || busy || data?.readOnly
-    const perform = (op, args = {}) => run('bond', { op, ...args })
+    const perform = (op, args = {}) => run('cobot', { op, ...args, room: 'cobot' })
     const timeline = React.useMemo(() => createTimeline(t), [t('language')])
-    const projects = React.useMemo(() => new Map(
-      data?.tasks?.flatMap(task => task.projects.map(project => [project.sessionId, project]))
-    ), [data?.tasks])
-    const { rows, events } = React.useMemo(() => timeline(data?.messages, new Date(), projects),
-      [timeline, data?.messages, projects, new Date().toDateString()])
-    const trees = useTreeStatus(projects, data)
-    const selected = projects.get(review)
+    const { projects, trees, model } = useTaskModel('cobot', data, !!activity)
+    const { rows, reports, liveTaskId } = React.useMemo(() => timeline(data?.messages, new Date(), model.byId, data?.running),
+      [timeline, data?.messages, data?.running, model, new Date().toDateString()])
+    const reference = draft.taskId && model.byId.get(draft.taskId)
+    const missing = !!draft.taskId && reference?.task.origin == null
+    const selected = projects.get(review?.sessionId)
+    const reviewInChat = React.useCallback(sessionId => select({ sessionId, viaChat: true }), [])
+    const prompt = data?.taskPrompt
+    const requested = prompt && model.byId.get(prompt.taskId)
+    const target = prompt?.sessionId && projects.get(prompt.sessionId)
+    const dismiss = () => perform('dismissTaskPrompt', { id: prompt.id })
     const last = rows.at(-1)?.message
     // A foreground turn spans multiple model attempts. Between attempts a
     // tool may be running without a draft. Keep the row, never the old text.
@@ -762,7 +954,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
     }
     React.useLayoutEffect(() => {
       if (sticky.current && (rows.length || replying)) latest()
-    }, [rows.length, rows.at(-1)?.worktrees?.length, last?.id, last?.text, replying, replyText, trees.states])
+    }, [rows.length, last?.id, last?.text, replying, replyText, liveTaskId, prompt?.id])
     React.useLayoutEffect(() => {
       // Growing the composer reduces the thread's height, even without new messages.
       const node = thread.current
@@ -785,15 +977,52 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
       observer.observe(top.current)
       return () => observer.disconnect()
     }, [data?.before, earlier])
+    // A receipt may be folded into an assistant reply or a batch. Load the
+    // authorized pages up to the origin, then use its projected chat row.
+    React.useLayoutEffect(() => {
+      if (!jump || jump.failed) return
+      const task = model.byId.get(jump.id)?.task || (jump.archived && jump)
+      const unavailable = () => locate({ failed: true })
+      if (!task || data.sessionId !== jump.sessionId || task.origin !== jump.origin) return unavailable()
+      if (earlier && Number(jump.origin) < data.before) {
+        void earlier()
+        return
+      }
+      const row = rows.find(r => r.message.id === jump.origin) ||
+        rows.find(r => r.message.project?.taskId === jump.id || r.message.taskIds?.includes(jump.id))
+      const node = row && thread.current.querySelector('[data-message-id="' + CSS.escape(String(row.message.id)) + '"]')
+      if (!node) return unavailable()
+      sticky.current = false
+      node.tabIndex = -1
+      node.addEventListener('blur', () => node.removeAttribute('tabindex'), { once: true })
+      node.scrollIntoView({ block: 'center' })
+      node.focus({ preventScroll: true })
+      locate(undefined)
+    }, [jump, data, earlier, rows, model])
+    function origin(task) {
+      show(false)
+      locate({ id: task.id, origin: task.origin, sessionId: data.sessionId, archived: task.archived })
+    }
+    function followTask(task) {
+      show(false)
+      locate(undefined)
+      write(draft.text, draft.files, task.id)
+      requestAnimationFrame(() => field.current?.focus())
+    }
     function fill(text) {
       write(draft.text.trim() ? draft.text + '\n' + text : text)
       field.current?.focus()
     }
+    React.useEffect(() => {
+      const text = destination?.takeDraft?.()
+      if (text) fill(text)
+    }, [destination])
     async function send(text, files) {
-      if (disabled || !text.trim()) return false
-      const sent = await perform('send', { text, files, requestId: crypto.randomUUID() })
+      if (disabled || missing || !text.trim()) return false
+      const sent = await perform('send', { text, files, requestId: crypto.randomUUID(),
+        ...(draft.taskId && { taskId: draft.taskId }) })
       if (sent) {
-        if (savedDraft === draft) write('', [])
+        if (savedDraft === draft) write('', [], null)
         if (thread.current) latest()
         field.current?.focus()
       }
@@ -801,27 +1030,34 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
     }
     function suggestion({ id, version }, action) {
       return run(async () => {
-        const result = await call('bond', { op: 'skillSuggestion', action, id, version })
+        const result = await call('cobot', { op: 'skillSuggestion', room: 'cobot', action, id, version })
         if (action === 'review') openHub('skills', result.destination)
       })
     }
-    const actions = { busy, disabled, perform, suggestion, review: select, ...trees }
-    function row({ message, continued, separator, worktrees, shortcut, reports }) {
+    const actions = { busy, disabled, perform, suggestion, reports, latest, render: renderFactorySlot,
+      draft: args => run(openWorkspaceDraft, args), review: (sessionId, file) => select({ sessionId, file, viaChat: false }), ...trees }
+    function row({ message, continued, separator, hideLink, linked }) {
       const project = message.project && (projects.get(message.project.sessionId) || message.project)
-      const group = (worktrees || shortcut)?.map(p => ({ ...p, ...projects.get(p.sessionId), title: p.title || projects.get(p.sessionId)?.title }))
-      // A card moving past intervening chat turns keeps its checkbox state.
-      return h(React.Fragment, { key: worktrees ? cardId(worktrees) : message.id },
+      const taskId = !hideLink && project?.taskId
+      const event = message.taskAction
+      const assignment = event?.sessionId && projects.get(event.sessionId)
+      return h(React.Fragment, { key: message.id },
         separator && h('time', { className: 'mb-time-break', dateTime: new Date(message.at).toISOString() }, separator),
         h(Message, { message, name, continued, render: renderFactorySlot, idle: avatar.idle,
+          taskId: model.byId.has(taskId) ? taskId : undefined, openTask: show,
+          inspect: taskId && message.kind === 'complete' && !data.readOnly && project?.worktree &&
+            !project.worktree.cleaned && !project.worktree.decision && trees.states.get(project.sessionId)?.state === 'changes' &&
+            (project.worktree.integration || model.byId.get(taskId)?.task.projects?.length === 1) ? reviewInChat : undefined,
+          linked,
           follow: message === last && message.reveal ? follow : undefined,
-          title: message.project?.title || project?.title, workspace: project?.workspaceTitle || project?.workspace,
-          worktrees: worktrees && group, reports, shortcut: shortcut && group, worktree: project?.worktree,
-          actions: message.skill || (group || (project?.worktree && [project]))?.every(p => projects.get(p.sessionId)?.worktree)
-            ? actions : undefined,
+          title: assignment?.title || message.project?.title || project?.title || (event && model.byId.get(event.taskId)?.title),
+          workspace: project?.workspaceTitle || project?.workspace,
+          actions: message.skill ? actions : undefined,
           status: project?.status, sessionId: data.running && message === last ? undefined : data.sessionId }))
     }
     return h('section', { className: 'mb mb-chat', lang: t('language'), 'aria-label': title },
-      h(Header, { title, enabled: data?.enabled, activity, show, avatar, mood, play }),
+      h('div', { className: 'mb-chat-main' },
+      h(Header, { title, enabled: data?.enabled, activity, show, avatar, mood, play, model, openPanel }),
       h('div', { ref: thread, className: 'mb-thread', 'data-away': away || undefined, tabIndex: 0, onScroll: event => {
         const node = event.currentTarget
         scrollTop.current = node.scrollTop
@@ -834,23 +1070,84 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, Problem,
         !data.enabled || (!rows.length && !replying) ? h(Welcome, { name, enabled: data.enabled, readOnly: data.readOnly, fill, avatar, mood }) :
         h('div', { className: 'mb-log', role: 'log' }, rows.map(row),
           replying && h(StreamingReply, { key: 'foreground-reply', name, text: replyText, render: renderFactorySlot, avatar,
-            timing: data.draft?.reveal, progress: data.progress, preparing: data.draft?.preparing, follow }),
+            timing: data.draft?.reveal, progress: data.progress, preparing: data.draft?.preparing, follow,
+            taskId: liveTaskId, openTask: show }),
+          !data.readOnly && requested && (!prompt.sessionId || target) &&
+            h('div', { className: 'mb-chat-approval', role: 'group', 'data-memory': 'chat-approval' },
+              h('span', { dir: 'auto' }, target?.title || requested.title),
+              !target && h('small', null, t('center.cleanupHint')),
+              h('div', null,
+                h('button', { type: 'button', disabled, onClick: dismiss }, t('cancel')),
+                h('button', { type: 'button', disabled: disabled || data.running, 'data-memory': 'chat-confirm',
+                  onClick: () => target ? reviewInChat(target.sessionId) :
+                    perform('cleanupTask', { taskId: prompt.taskId, promptId: prompt.id }) },
+                  target ? treeLabel('review') : t('center.confirmCleanup')))),
           !data.readOnly && data.connectorChanges?.map(change =>
             h(ConnectorChange, { key: change.id, change, disabled: disabled || data.running, perform })))),
       data?.enabled && h('footer', null,
         away && !!rows.length && h('button', { type: 'button', 'data-memory': 'chat-latest', onClick: latest },
           icon('latest', 15), t('chatLatest')),
+        jump && h('div', { className: 'mb-center-jump', role: 'status' },
+          t(jump.failed ? 'center.unavailable' : 'center.locating'),
+          h('button', { type: 'button', onClick: () => locate(undefined) }, t(jump.failed ? 'log.close' : 'cancel'))),
         !activity && h(Problem, { error: failed }),
         data.readOnly && h('small', null, t('error.read_only')),
         h(Composer, { name, field, draft, write, disabled, readOnly: data.readOnly, grants: data.cursor?.grants,
-          model: data.bondModel, onModel: choice => run('configure', {
-            setting: 'bond', provider: choice?.provider, model: choice?.model,
-          }),
-          running: data.running, onSend: send, onStop: () => perform('cancel') })),
-      data?.enabled && activity && h(Activity, { data, events, actions, error: failed, close: () => show(false) }),
+          task: draft.taskId && (missing ? t('center.unavailable') : reference.title), missing,
+          removeTask: () => { write(draft.text, draft.files, null); field.current?.focus() },
+          model: data.cobotModel, onModel: choice => run('configure', { setting: 'cobot', ...choice }),
+          running: data.running, onSend: send, onStop: () => perform('cancel') }))),
+      data?.enabled && panel === 'connectors' && h(Connectors, { room: 'cobot', name: title, readOnly: data.readOnly,
+        close: () => openPanel() }),
+      data?.enabled && panel === 'automations' && h(Automations, { owner: 'cobot', name: title, close: () => openPanel() }),
+      data?.enabled && activity && h(TaskCenter, { key: activity.key, room: 'cobot', name: title, data, model, actions, error: failed,
+        target: activity.id, close: () => show(false), origin, follow: followTask }),
       data?.enabled && !data.readOnly && selected?.worktree && !selected.worktree.decision && !selected.worktree.cleaned &&
-        h(Review, { key: selected.sessionId + selected.status, project: selected, close: () => select(undefined) }))
+        h(Review, { key: selected.sessionId + selected.status, room: 'cobot', project: selected,
+          viaChat: review.viaChat, file: review.file, close: () => select(undefined) }))
   }
 
+  Chat.useRoomTasks = useRoomTasks
   return Chat
+}
+
+export function createReplyText({ React, h, Markdown }) {
+  // Live deltas generally need no animation. A fast attempt can also settle
+  // between two reads, and the host publishes dispatch receipts in one piece.
+  // Only newly arrived text gets a short reveal, never a history snapshot.
+  function reveal(text, prior, running = false) {
+    if (!text) return
+    if (text === prior?.text) return prior.reveal
+    const from = prior?.text?.length ?? 0
+    const added = text.length - from
+    if (added > 3 && globalThis.matchMedia?.('(prefers-reduced-motion: no-preference)').matches)
+      return { from, at: performance.now(), duration: Math.min(added * 15, running ? 120 : 600) }
+  }
+
+  function ReplyText({ text, render, running, timing, follow }) {
+    const [now, tick] = React.useState(performance.now())
+    React.useLayoutEffect(() => {
+      if (!timing) return
+      let frame, last = timing.at
+      const advance = time => {
+        const done = time >= timing.at + timing.duration
+        if (done || time - last >= 24) {
+          tick(time)
+          last = time
+        }
+        if (!done) frame = requestAnimationFrame(advance)
+      }
+      frame = requestAnimationFrame(advance)
+      return () => cancelAnimationFrame(frame)
+    }, [timing])
+    let end = text.length
+    if (timing && now < timing.at + timing.duration) {
+      end = timing.from + Math.max(1, Math.ceil((text.length - timing.from) * (now - timing.at) / timing.duration))
+      if (/[\uD800-\uDBFF]/.test(text[end - 1])) end++
+    }
+    React.useLayoutEffect(() => { if (timing) follow() }, [timing, end, follow])
+    return h(Markdown, { text: text.slice(0, end), render, running: running || end < text.length })
+  }
+
+  return { reveal, ReplyText }
 }

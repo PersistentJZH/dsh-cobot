@@ -1,4 +1,4 @@
-# Developing Memory Bond
+# Developing DSH CoBot
 
 [Project overview](../../README.en.md) · [简体中文](./README.zh-CN.md)
 
@@ -16,12 +16,12 @@ npm test
 - `src/files.ts` owns Markdown files, snapshot recovery and erasure. `src/state.ts` stores local settings and progress.
 - `src/pipeline.ts` processes conversations and updates summaries. `src/jobs.ts` tracks retries and `src/material.ts` prepares bounded inputs by provider.
 - `src/memory-tools.ts` and `src/conversation-search.ts` enforce the current scope when reading. Continue a search with `nextOffset` even if the current page is empty.
-- `src/bond*.ts` connects Bond to the host scheduler and project sessions. `src/ui.ts` serves the authenticated settings and chat requests.
-- `client/index.js` registers the **Memory Bond** sidebar panel and the separate **Bond assistant** chat. `client/library.js` renders the folder tree, file details and chat memory preview. Receipts open the same file details. `client/settings.js` renders the shared settings page. `client/chat.js` renders the Bond chat.
+- `src/cobot*.ts` connects CoBot to the host scheduler and project sessions. `src/ui.ts` serves the authenticated settings and chat requests.
+- `client/index.js` registers the **CoBot** sidebar panel and the separate **CoBot assistant** chat. `client/library.js` renders the folder tree, file details and chat memory preview. Receipts open the same file details. `client/settings.js` renders the shared settings page. `client/chat.js` renders the CoBot chat.
 
 ## Verify with DSH
 
-Use DSH `^0.3.0-rc.4`. CI tests Bond's connectors and Git worktrees with both the minimum supported CLI version and npm's `latest` release. The [standalone CLI for rc.4](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/apps/cli/package.json) requires Node.js `^24.22.3 || >=26.13.1`. DSH Desktop includes its own runtime.
+Use DSH `^0.3.0-rc.4`. CI tests CoBot's connectors and Git worktrees with both the minimum supported CLI version and npm's `latest` release. The [standalone CLI for rc.4](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/apps/cli/package.json) requires Node.js `^24.22.3 || >=26.13.1`. DSH Desktop includes its own runtime.
 
 These checks run in disposable profiles with a scripted model. They test integration and permissions. Evaluating the quality of model decisions requires separate [benchmarks](../benchmark.zh-CN.md).
 
@@ -29,25 +29,27 @@ These checks run in disposable profiles with a scripted model. They test integra
 npm run build
 npm run verify:dsh
 npm run verify:dsh -- --skills
-npm run verify:bond
-npm run verify:bond -- --ptc
-npm run verify:bond -- --connectors
-npm run verify:bond -- --context
-npm run verify:bond -- --compression
-npm run verify:bond -- --worktrees
+npm run verify:cobot
+npm run verify:cobot -- --ptc
+npm run verify:cobot -- --connectors
+npm run verify:cobot -- --followup
+npm run verify:cobot -- --context
+npm run verify:cobot -- --compression
+npm run verify:cobot -- --worktrees
 npm run verify:install
 npm run verify:web
 npm run verify:desktop
 ```
 
 - The headless checks cover memory injection, cross-project isolation, private turns and erasure. The installation check also installs and removes the tarball.
+- `--followup` compares estimated input for routine checks with full history, previews and an explicit lookup. It checks tool declarations, compaction during a tool loop, foreground recovery, revocation and event replay in a temporary workspace.
 - `--skills` exercises approval, native loading, project isolation, manual invocation and disabling. It also reports estimated input tokens for each scenario.
-- `--worktrees` exercises the DSH Team task board in an assigned session, prevention of conflicting branch creation, concurrent DSH writes, local edit preservation, follow-up, reports, dependencies, integration, stale inputs, confirmed merge, snapshots, cleanup and revocation in a temporary repository. The Web check covers branch selection, failed tests blocking a merge and individual review.
-- The default Bond check exercises delegation, Goals, schedules and workspace revocation. The `--ptc` check enables PTC on the host and verifies that Bond can use its native task tool without access to `run_code`.
+- `--worktrees` exercises the DSH Team task board in an assigned session, prevention of conflicting branch creation, concurrent DSH writes, local edit preservation, follow-up, reports, dependencies, integration, stale inputs, confirmed merge, snapshots, cleanup and revocation in a temporary repository. It covers review when tests don’t apply and blocks a merge if required tests are missing. The Web check requests joint verification in the original chat, checks that failed verification blocks a merge and confirms a separate change after review.
+- The default CoBot check exercises delegation, Goals, schedules and workspace revocation. The `--ptc` check enables PTC on the host and verifies that CoBot can use its native task tool without access to `run_code`.
 - `--connectors` runs the shared DSH heartbeat with offline Feishu and GitHub CLI fixtures. It checks that enabling both apps adds no schedules, verifies reads and notification deduplication, and confirms that revoking access hides prior findings and preserves manual checks. It also verifies that a proposed issue closure runs only once, after confirmation in chat. An additional tick with no model tools verifies automatic discovery, the exact approved workflow run, its notification and the absence of duplicate writes.
 - The Web and macOS desktop checks use a temporary profile to test the folder tree, chat memory preview, edits and restores, search and source navigation, discarding suggestions and forgetting records. They also cover project scope, workspace grants, advanced settings, steering a running conversation and silent heartbeat delivery. They use the installed macOS app by default. For standalone CLI and Web testing set `DSH_CLI` and `DSH_INSTALL_DIR` to the executable and package directory. Set `CHROME_BIN` to a Chrome executable for Web.
-- Receipt tests cover regular chats and Bond. They check that automatic context stays silent, lookups are deduplicated, explicit saves and corrections link to their notes and forgotten entries disappear.
-- Append `-- /path/to/plugin.tgz` to the installation, Web or desktop command to reuse an archive. Set `DSH_MEMORY_UI_SCREENSHOTS` to a directory to save screenshots and `DSH_MEMORY_SETTINGS_DEMO=zh` for Chinese UI checks.
+- Receipt tests cover regular chats and CoBot. They check that automatic context stays silent, lookups are deduplicated, explicit saves and corrections link to their notes and forgotten entries disappear.
+- Append `-- /path/to/plugin.tgz` to the installation, Web or desktop command to reuse an archive. Set `DSH_COBOT_UI_SCREENSHOTS` to a directory to save screenshots and `DSH_COBOT_SETTINGS_DEMO=zh` for Chinese UI checks.
 
 ## Package
 

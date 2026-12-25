@@ -1,4 +1,4 @@
-import { connectorOrigin } from './bond-ledger.ts'
+import { connectorOrigin } from './cobot-ledger.ts'
 import { contextKind } from './conversation-search.ts'
 import { digest } from './domain.ts'
 import { overlaps, type Source } from './files.ts'
@@ -13,7 +13,7 @@ import type { StreamRequest } from './usage-metrics.ts'
 type Grant = { scope: string; taskOnly: boolean; skill?: boolean; version: string; sources: Source[]; publication?: string; personalThrough?: number }
 type Proof = { createdAt: number; provider?: string; background?: boolean; grants: Grant[] }
 const key = (reader: string) => 'contextProof:' + reader
-const withdrawn = 'bond-withdrawn'
+const withdrawn = 'cobot-withdrawn'
 const reads = new Set(['memory_read', 'memory_search', 'conversation_search', 'memory_skill'])
 
 function unverified(memory: ProjectMemory, session: Session) {
@@ -36,8 +36,8 @@ function unverified(memory: ProjectMemory, session: Session) {
       if (kind === contextKind) return true
       if (kind === 'skill-invocation' && learnedSkillFrame(messageText(event.data))) return true
       if (kind === 'skill-catalog' && event.data.source?.entries?.some(e =>
-        e.name.startsWith('bond-learned-') && memory.skills.hasApproval(e.name))) return true
-      if (kind === withdrawn || kind === 'bond-revoked') continue
+        e.name.startsWith('cobot-learned-') && memory.skills.hasApproval(e.name))) return true
+      if (kind === withdrawn || kind === 'cobot-revoked') continue
       if (kind === 'compact-checkpoint' && !event.sourceEventSeqs?.length) return true
     }
     if (event.type === 'tool/result' && learnedSkillFrame(messageText(event.data.message))) return true
@@ -47,7 +47,7 @@ function unverified(memory: ProjectMemory, session: Session) {
           if (JSON.parse(event.data.arguments ?? '').action === 'list') return true
         } catch { return true }
       } else if (reads.has(event.data.name ?? '')) return true
-      if (event.data.name === 'bond_task') {
+      if (event.data.name === 'cobot_task') {
         try {
           if (['status', 'resume'].includes(JSON.parse(event.data.arguments ?? '').action)) return true
         } catch { return true }
@@ -187,14 +187,14 @@ export function contextSafety(memory: ProjectMemory, sdk: Sdk) {
     if (proof.createdAt !== agent.session.header.createdAt || !memory.permissions(agent)) return false
     if (provider && proof.provider && proof.provider !== provider && !memory.settings().allowCrossProvider) return false
     const current = memory.scope(agent)
-    const bond = memory.bond?.isBond(agent.id)
-    const access = memory.bond?.contextAccess?.()
+    const cobot = memory.cobot?.isCoBot(agent.id)
+    const access = memory.cobot?.contextAccess?.()
     return proof.grants.every(({ scope, version, taskOnly, skill, sources, publication: hash, personalThrough }) => {
       if (skill && !memory.settings().skillsEnabled) return false
       if (!version || !memory.files.readerVersion(scope, version)) return false
-      if (taskOnly ? !bond || !memory.settings().bondEnabled : !current || !memory.active(scope)) return false
+      if (taskOnly ? !cobot || !memory.settings().cobotEnabled : !current || !memory.active(scope)) return false
       if (scope !== 'global' && scope !== current &&
-        !(bond && memory.bond!.roots().some(root => !connectorOrigin(root) && memory.projects.boundId(root) === scope))) return false
+        !(cobot && memory.cobot!.roots().some(root => !connectorOrigin(root) && memory.projects.boundId(root) === scope))) return false
       // Already cleaned entries may legitimately cover an earlier mask.
       // Recheck only masks added since this reader's first authorized read.
       const inherited = scope === 'global' ? memory.files.ranges(scope).slice(personalThrough ?? 0) : memory.files.inherited(scope)
@@ -202,7 +202,7 @@ export function contextSafety(memory: ProjectMemory, sdk: Sdk) {
       const allowed = (source: Source) => !inherited.some(r => overlaps(r, source)) &&
         (!skill || !source.project || scope === source.project ||
           (memory.active(source.project) && memory.files.observedRanges(source.project)?.every(r => !overlaps(r, source)))) &&
-        memory.sourceAllowed(source, access) && (!taskOnly || memory.bond?.evidenceAllowed(source.sessionId, scope))
+        memory.sourceAllowed(source, access) && (!taskOnly || memory.cobot?.evidenceAllowed(source.sessionId, scope))
       if (!sources.every(allowed)) return false
       if (!hash) return true
       try { return publication(hash).every(allowed) } catch { return false }
@@ -228,6 +228,12 @@ export function contextSafety(memory: ProjectMemory, sdk: Sdk) {
     checked.add(agent.session)
   }
 
+  function cobotAccess(agent: Agent) {
+    const roots = memory.cobot!.roots()
+    return memory.permissions(agent) && memory.settings().cobotEnabled && !state.get('cobotRetire', false) &&
+      state.get<string[]>('cobotGranted', []).every(root => roots.includes(root))
+  }
+
   function check(request: StreamRequest) {
     const agent = request.sessionId && ctx.agents.get(request.sessionId)
     const proof = request.sessionId && read(request.sessionId)
@@ -242,11 +248,7 @@ export function contextSafety(memory: ProjectMemory, sdk: Sdk) {
       if (state.get(revision, 0) !== before || (proof && !valid(agent, proof, request.provider)))
         throw Error('memory_context_changed')
     }
-    if (memory.bond?.isBond(agent.id)) {
-      const roots = memory.bond.roots()
-      if (!memory.permissions(agent) || !memory.settings().bondEnabled || state.get('bondRetire', false) ||
-        state.get<string[]>('bondGranted', []).some(root => !roots.includes(root))) throw Error('workspace_access_changed')
-    }
+    if (memory.cobot?.isCoBot(agent.id) && !cobotAccess(agent)) throw Error('workspace_access_changed')
     if (!proof) {
       if (background.length || (!checked.has(agent.session) && unverified(memory, agent.session)))
         throw Error('memory_context_unverified')
@@ -261,5 +263,5 @@ export function contextSafety(memory: ProjectMemory, sdk: Sdk) {
     }
     return confirm
   }
-  return { prepare, check }
+  return { prepare, check, cobotAccess }
 }

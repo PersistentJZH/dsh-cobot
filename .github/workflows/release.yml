@@ -1,4 +1,4 @@
-name: Release Memory Bond
+name: Release DSH CoBot
 
 on:
   push:
@@ -13,7 +13,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: release-memory-bond
+  group: release-cobot
   cancel-in-progress: false
 
 jobs:
@@ -47,7 +47,7 @@ jobs:
           api="repos/$GITHUB_REPOSITORY"
           artifact=$(gh api "$api/actions/artifacts/$ARTIFACT_ID")
           name=$(jq -er 'select(.expired == false) | .name' <<< "$artifact")
-          [[ "$name" =~ ^memory-bond-(v[0-9]+\.[0-9]+\.[0-9]+)-([1-9][0-9]*)$ ]] || { echo "Unexpected release artifact: $name" >&2; exit 1; }
+          [[ "$name" =~ ^cobot-(v[0-9]+\.[0-9]+\.[0-9]+)-([1-9][0-9]*)$ ]] || { echo "Unexpected release artifact: $name" >&2; exit 1; }
           tag=${BASH_REMATCH[1]}
           attempt=${BASH_REMATCH[2]}
           run=$(jq -er '.workflow_run.id' <<< "$artifact")
@@ -82,7 +82,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ needs.release.outputs.tag }}
         run: |
-          node -e "const p = require('./package.json'); require('node:assert/strict').equal(p.name, 'dsh-memory-bond'); require('node:assert/strict').equal('v' + p.version, process.env.RELEASE_TAG)"
+          node -e "const p = require('./package.json'); require('node:assert/strict').equal(p.name, 'dsh-cobot'); require('node:assert/strict').equal('v' + p.version, process.env.RELEASE_TAG)"
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
       - run: npm ci
       - run: npm test
@@ -99,7 +99,7 @@ jobs:
       - id: artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: memory-bond-${{ needs.release.outputs.tag }}-${{ github.run_attempt }}
+          name: cobot-${{ needs.release.outputs.tag }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release/*.tgz
           if-no-files-found: error
     outputs:
@@ -133,18 +133,40 @@ jobs:
           merge-multiple: true
           path: bundle
       - name: Publish the verified tarball and check the registry
+        shell: bash
         env:
           RELEASE_TAG: ${{ needs.release.outputs.tag }}
         run: |
           version="${RELEASE_TAG#v}"
-          archive="./bundle/dsh-memory-bond-$version.tgz"
+          archive="./bundle/dsh-cobot-$version.tgz"
           integrity="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
-          package="dsh-memory-bond@$version"
+          package="dsh-cobot@$version"
+          # Read the public package metadata directly so a missing latest tag does not hide existing versions.
+          metadata="$RUNNER_TEMP/dsh-cobot.json"
+          status=$(curl -sS --retry 3 --max-time 30 -o "$metadata" -w '%{http_code}' https://registry.npmjs.org/dsh-cobot)
+          case "$status" in
+            200)
+              jq -e '.name == "dsh-cobot" and (.versions | type == "object")' "$metadata" >/dev/null
+              published=$(jq -r --arg version "$version" '.versions | has($version)' "$metadata")
+              # Without latest, guard against rolling back past an existing stable release.
+              current=$(jq -r '."dist-tags".latest // (.versions | keys[] | select(test("^[0-9]+[.][0-9]+[.][0-9]+$")))' "$metadata" | sort -V | tail -1)
+              ;;
+            404)
+              jq -e '.error == "Not found"' "$metadata" >/dev/null
+              published=false
+              current=
+              ;;
+            *)
+              echo "npm registry returned HTTP $status for dsh-cobot." >&2
+              exit 1
+              ;;
+          esac
           # A retry after a successful upload must resolve to the exact tested bytes.
-          published=$(npm view dsh-memory-bond versions --json)
-          if ! node -e "process.exit(JSON.parse(process.argv[1]).includes(process.argv[2]) ? 0 : 1)" "$published" "$version"; then
-            current=$(npm view dsh-memory-bond@latest version)
-            [[ "$(printf '%s\n' "$current" "$version" | sort -V | tail -1)" == "$version" ]]
+          if [[ "$published" == false ]]; then
+            if [[ -n "$current" && "$(printf '%s\n' "$current" "$version" | sort -V | tail -1)" != "$version" ]]; then
+              echo "Refusing to move latest from $current back to $version." >&2
+              exit 1
+            fi
             publish_attempts=4
             for attempt in $(seq 1 "$publish_attempts"); do
               if output=$(npm publish "$archive" --access public --tag latest --ignore-scripts 2>&1); then

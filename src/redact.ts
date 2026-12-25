@@ -29,7 +29,7 @@ function mask(match: string, label: string, scheme: string | undefined, raw: str
 export function redact(text: string) {
   return text
     .replace(keyBlock, '[REDACTED]')
-    .replace(/bond_mcp_[a-f0-9]{64}/gu, '[REDACTED]')
+    .replace(/cobot_mcp_[a-f0-9]{64}/gu, '[REDACTED]')
     .replace(/(:\/\/)[^/\s@?#]+@/gu, '$1[REDACTED]@')
     .replace(value, mask)
     .replace(/\b(Bearer|Basic)[ \t]+[a-z0-9._~+\/-]{16,}=*/giu, '$1 [REDACTED]')

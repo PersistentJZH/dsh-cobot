@@ -1,0 +1,59 @@
+.mb-crew-capability .mb-access-options {
+  max-height: min(38vh, 282px); margin-top: 6px; overflow-y: auto; scrollbar-width: thin;
+  overscroll-behavior: contain
+}
+.mb-access-options > label {
+  display: flex; align-items: center; gap: 8px; padding: 4px; min-height: 30px;
+  border-radius: 6px; font-size: 13px; font-weight: 400; line-height: 1.5; color: var(--mb-text)
+}
+.mb-access-options > label:has(:enabled) { cursor: pointer }
+.mb-access-options > label:has(:enabled):hover { background: var(--mb-tint) }
+.mb-access-options > label:has(:disabled) { color: var(--mb-muted) }
+.mb-access-options label > svg, .mb-crew-grants label > svg { color: var(--mb-muted) }
+.mb-access-options input[name=connector] + svg { color: inherit }
+.mb-access-options input:disabled + svg { opacity: .6; filter: grayscale(1) }
+.mb .mb-access-options input[type=checkbox] {
+  width: 15px; height: 15px; margin-inline: 1px; flex: none; accent-color: var(--mb-text); cursor: inherit
+}
+.mb-access-options :is(span, small) {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap
+}
+.mb .mb-access-options small {
+  margin: 0; margin-inline-start: auto; font-size: 12px; max-width: 45%; flex-shrink: 0
+}
+.mb-crew-capability .mb-capability-body > small { line-height: 1.6 }
+.mb-crew-capability .mb-capability-body > small[role=status] { color: var(--mb-text) }
+.mb .mb-crew-capability button.mb-access-link {
+  margin-top: 4px; margin-inline-start: -5px; min-height: 26px; padding: 3px 5px; gap: 3px;
+  background: transparent; color: var(--mb-muted); font-size: 12.5px; font-weight: 450
+}
+.mb .mb-crew-capability button.mb-access-link:enabled:hover { background: var(--mb-hover); color: var(--mb-text) }
+.mb-access-actions {
+  display: flex; gap: 7px; justify-content: flex-end; margin-top: 8px; align-items: center; flex-wrap: wrap
+}
+.mb .mb-access-actions button { min-height: 28px; padding: 4px 10px; border-radius: 7px; font-size: 12.5px }
+.mb .mb-access-actions button:not(.mb-solid) { background: transparent; color: var(--mb-muted) }
+.mb .mb-access-actions button:not(.mb-solid):enabled:hover { background: var(--mb-hover); color: var(--mb-text) }
+.mb textarea.mb-access-note {
+  display: block; width: 100%; flex: none; min-height: clamp(150px, 31vh, 290px); max-height: 50vh;
+  margin-top: 5px; padding: 10px 12px;
+  font-size: 13px; line-height: 1.7; color: var(--mb-text); resize: vertical; scrollbar-width: thin;
+  border-radius: 8px; border: 1px solid var(--mb-line);
+  background: color-mix(in srgb, var(--mb-text) 2%, var(--mb-paper))
+}
+@supports (field-sizing: content) {
+  .mb textarea.mb-access-note { field-sizing: content; resize: none }
+}
+.mb textarea.mb-access-note:focus-visible {
+  border-color: var(--mb-text); background: var(--mb-paper); outline: 1px solid var(--mb-text); outline-offset: -1px
+}
+.mb .mb-access-count { font-size: 12px; text-align: end; font-variant-numeric: tabular-nums }
+.mb-bot-memory section { padding: 2px 0 15px; margin-bottom: 13px; border-bottom: 1px solid var(--mb-line) }
+.mb-bot-memory .mb-crew-line > label, .mb-bot-memory .mb-switch-row {
+  font-size: 13.5px; font-weight: 560; color: var(--mb-text); padding: 0
+}
+.mb-bot-memory small { line-height: 1.65; font-size: 12px; margin: 4px 0 0 }
+.mb-bot-memory .mb-crew-line small { margin: 0 }
+.mb-bot-memory .mb-access-actions button { min-height: 32px; padding-inline: 14px; font-size: 13px }
+.mb-bot-memory input[role=switch]:checked { background: var(--mb-text) }
+.mb-bot-memory input[role=switch]::after { background: var(--mb-paper) }

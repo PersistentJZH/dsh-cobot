@@ -219,9 +219,9 @@ async function run() {
       const { delays } = await import('../dist/jobs.js')
       delays.idle = 1000
       delays.batch = 1500
-      const bond = await import('../dist/index.js')
-      await ctx.plugin({ name: bond.name, inject: bond.inject, apply: bond.apply }, {})
-      assert.ok(ctx.get('projectMemoryReady'), 'Build Memory Bond before starting the worker')
+      const cobot = await import('../dist/index.js')
+      await ctx.plugin({ name: cobot.name, inject: cobot.inject, apply: cobot.apply }, {})
+      assert.ok(ctx.get('projectMemoryReady'), 'Build CoBot before starting the worker')
       const { State } = await import('../dist/state.js')
       const { Files } = await import('../dist/files.js')
       db = new State(profile)
@@ -233,14 +233,14 @@ async function run() {
       if (++requestCount > 18) throw Error('PrefEval paired-session request limit reached')
       if (projects) {
         const first = req.messages[0]
-        if (first.source?.kind === 'bond-organize') {
+        if (first.source?.kind === 'cobot-organize') {
           // A rejected candidate is already gone from disk when settle() returns.
           const batch = JSON.parse(first.content[0].text)
           for (const { body, stated, sessionId } of batch.candidates ?? [])
             candidates.set(JSON.stringify([sessionId, body]), { stated, session: sessionId })
         }
         if (stage === 'question-turn' && isAgentLoopRequest(req) && !report.querySummaries) {
-          const memory = req.messages.find((m) => m.source?.kind === 'bond-memory-context')
+          const memory = req.messages.find((m) => m.source?.kind === 'cobot-memory-context')
           const sections = memory ? JSON.parse(memory.content[0].text.split('\n').at(-1)) : []
           report.querySummaries = Object.fromEntries(sections.map(({ scope, summary }) => [scope, summary]))
         }

@@ -51,7 +51,7 @@
   display: inline-grid; place-items: center; width: 34px; height: 34px; flex: none;
   border-radius: 10px; background: var(--mb-selection); color: var(--mb-blue)
 }
-:is(.mb-stat[data-memory=overview-bond], .mb-home-row[data-source=bond]) .mb-stat-icon {
+:is(.mb-stat[data-memory=overview-cobot], .mb-home-row[data-source=cobot]) .mb-stat-icon {
   background: color-mix(in srgb, #35a18c 11%, transparent)
 }
 .mb-stat[data-memory=overview-usage] .mb-stat-icon { background: color-mix(in srgb, #4382d1 12%, transparent) }

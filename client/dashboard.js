@@ -11,11 +11,12 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
     ['activity', 'journal.title', 'history'], ['usage', 'usage.title', 'usage'], ['settings', 'settings', 'settings'],
   ]
   const categories = [
-    ['general', 'prefs.general', 'enabled', 'bondTitle', 'journal.record', 'quiet', 'skillsEnabled'],
-    ['workspaces', 'prefs.workspaces', 'prefs.useMemory', 'prefs.bondAccess', 'access'],
+    ['general', 'prefs.general', 'enabled', 'cobotTitle', 'journal.record', 'skillsEnabled'],
+    ['models', 'modelsAndLimits', 'auto.memory', 'memoryModel'],
+    ['limits', 'budget', 'dailyBudget', 'taskBudget'],
+    ['workspaces', 'prefs.workspaces', 'prefs.useMemory', 'prefs.cobotAccess', 'access'],
     ['apps', 'prefs.apps', 'connectors.github', 'connectors.feishu', 'connectors'],
     ['mcp', 'prefs.mcp', 'mcpEnabled', 'mcp.targets'],
-    ['models', 'modelsAndLimits', 'budget', 'memoryModel'],
     ['appearance', 'appearance', 'desktopPet', 'chatPortrait'],
   ]
   const number = value => value.toLocaleString(t('language'))
@@ -44,6 +45,7 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
     // workspace, source and erasure checks before returning any titles.
     const searching = !!term && term === query
     const files = useView(searching && 'library', { op: 'search', query })
+    const crew = useView(searching && settings.cobotEnabled && 'cobot', { op: 'crew', action: 'memories', query })
     const log = useView(searching && 'activity', { op: 'view', days: 30, query })
     const rows = []
     function match(label, detail, glyph, open, extra = '') {
@@ -68,6 +70,10 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
           detail: file.kind === 'summary' ? t('manageMemory') : label,
           glyph: file.kind === 'note' ? 'note' : 'file', open: () => openLibrary(file) })
       }
+      for (const room of crew.data?.rows ?? []) {
+        rows.push({ label: room.name, detail: t(room.group ? 'crew.groupNote' : 'crew.botNote'),
+          glyph: room.group ? 'group' : 'bot', open: () => openLibrary({ room: room.id }) })
+      }
       for (const row of log.data?.rows ?? []) {
         rows.push({ label: Activity.describe(row).action, detail: t('journal.title') + ' · ' +
           new Date(row.started).toLocaleDateString(t('language'), { timeZone: log.data.timeZone }),
@@ -75,7 +81,8 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
       }
     }
     const index = Math.min(selected, rows.length - 1)
-    const waiting = needle && (!searching || (!files.data && !files.error) || (!log.data && !log.error))
+    const waiting = needle && (!searching || (!files.data && !files.error) || (!log.data && !log.error) ||
+      (settings.cobotEnabled && !crew.data && !crew.error))
     function choose(item) {
       if (item.open() === false) return block(true)
       close()
@@ -109,7 +116,7 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
       blocked && h('p', { role: 'status' }, t('journal.editing')),
       waiting ? h('p', { role: 'status' }, t('loading')) :
         !rows.length && h('p', { role: 'status' }, l('empty')),
-      searching && h(Problem, { error: files.error || log.error }),
+      searching && h(Problem, { error: files.error || log.error || crew.error }),
       h('div', { className: 'mb-command-keys' }, l('keys')))
   }
 
@@ -136,7 +143,7 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
         key: name, 'aria-current': active === name ? 'page' : undefined, title, 'aria-label': title,
       }, icon(glyph, 17), h('span', null, t(label)), count && h('b', { className: 'mb-skill-count' }, pending))
     }
-    const backLabel = t(assistant || journal ? 'returnToBond' : 'back')
+    const backLabel = t(assistant || journal ? 'returnToCoBot' : 'back')
     return h(React.Fragment, null,
       h('header', { className: 'mb-hub-title', ref: header, 'data-window-drag': true },
         back && button(assistant ? 'open-chat' : 'hub-back', () => {
@@ -173,7 +180,7 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
   }
 
   function Overview({ settings, navigate, openLibrary, onSettings }) {
-    const { enabled, bondEnabled, workspaces, currentWorkspace } = settings
+    const { enabled, cobotEnabled, workspaces, currentWorkspace } = settings
     const current = workspaces.find(w => w.id === currentWorkspace)
     const scopes = [...(current ? [current] : []), undefined, ...workspaces.filter(w => w !== current)].slice(0, 5)
     const preview = scopes.filter(Boolean).map(w => w.id)
@@ -213,9 +220,9 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
           stat('memory', icon('projects', 20), t('journal.memory'), status(enabled),
             !enabled ? 0 : projects.data ? count : '—', l('projectCount', { total: workspaces.length }),
             enabled ? l('access') : t('prefs.goGeneral'), () => onSettings(enabled ? 'workspaces' : 'general')),
-          stat('bond', h(avatars.Avatar, { avatar, size: 26, still: true }), t('bondTitle'), status(bondEnabled),
-            bondEnabled ? workspaces.filter(w => w.granted).length : 0, l('grants'),
-            bondEnabled ? l('apps') : t('prefs.goGeneral'), () => onSettings(bondEnabled ? 'apps' : 'general')),
+          stat('cobot', h(avatars.Avatar, { avatar, size: 26, still: true }), t('cobotTitle'), status(cobotEnabled),
+            cobotEnabled ? workspaces.filter(w => w.granted).length : 0, l('grants'),
+            cobotEnabled ? l('apps') : t('prefs.goGeneral'), () => onSettings(cobotEnabled ? 'apps' : 'general')),
           stat('usage', icon('usage', 18), t('usage.title'), null, amount, h('span', { className: 'mb-stat-period' }, t('usage.days7')),
             t('usage.heading', { period: t('usage.days7'), name: usageLabel }),
             () => navigate('usage', { days: 7 }))),

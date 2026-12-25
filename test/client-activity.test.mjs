@@ -5,8 +5,8 @@ import { createActivity } from '../client/activity.js'
 import { createHub } from '../client/settings.js'
 
 const now = new Date(2026, 11, 18, 15).getTime()
-const bond = (id, props = {}) => ({
-  id, kind: 'followup', source: 'bond', started: now, ended: now + 25000,
+const cobot = (id, props = {}) => ({
+  id, kind: 'followup', source: 'cobot', started: now, ended: now + 25000,
   status: 'complete', notified: false, ...props,
 })
 const memory = (id, props = {}) => ({
@@ -19,11 +19,11 @@ function panel(language, rows, source = 'all') {
   const dict = JSON.parse(readFileSync(new URL('../locale/' + language + '.json', import.meta.url))).ui
   const t = (key, args) => dict[key].replace(/\{(\w+)\}/g, (_, field) => args[field])
   const memoryIssue = createHub({ t, React: {}, createLibrary: ui => ui.memoryIssue })
-  const props = { initialSource: source, bondEnabled: true, canLeave: () => true,
+  const props = { initialSource: source, cobotEnabled: true, canLeave: () => true,
     onSettings: page => { ui.settings = page }, openLibrary: target => { ui.opened = target } }
   const ui = { data: { today: '2026-12-18', enabled: true, rows, limit: 20, offset: 0, total: rows.length,
     counts: { all: rows.length, memory: rows.filter(r => r.source === 'memory').length,
-      bond: rows.filter(r => r.source === 'bond').length } }, props }
+      cobot: rows.filter(r => r.source === 'cobot').length } }, props }
   const state = []
   let index
   const Activity = createActivity({
@@ -54,7 +54,7 @@ function panel(language, rows, source = 'all') {
     },
     useAction: () => ({ busy: false, run: (...args) => { ui.action = args } }),
     call: async (method, args) => { ui.request = [method, args]; return ui.target },
-    openBond() { ui.chat = true },
+    openCoBot() { ui.chat = true },
     icon: name => name === 'projects' ? 'stack' : '',
     t, memoryIssue,
     Problem: ({ error }) => error?.code,
@@ -86,7 +86,7 @@ function panel(language, rows, source = 'all') {
 
 test('Host calendar boundaries and timestamps stay aligned for a remote viewer', () => {
   const at = Date.parse('2026-12-17T16:03:00Z')
-  const ui = panel('zh', [bond(1, { started: at, ended: at })])
+  const ui = panel('zh', [cobot(1, { started: at, ended: at })])
   ui.data.timeZone = 'Asia/Shanghai'
   assert.match(ui.render(), /今天.*00:03/)
   ui.click('row1')
@@ -139,15 +139,15 @@ test('One review can show distinct failures and retry plans for several provider
   assert.equal(ui.settings, 'models')
 })
 
-test('Activity uses the selected static portrait for every Bond row and groups authorized reads by run', () => {
+test('Activity uses the selected static portrait for every CoBot row and groups authorized reads by run', () => {
   const ui = panel('zh', [
-    bond(7, { notified: true, reads: [
+    cobot(7, { notified: true, reads: [
       { app: 'feishu', at: now + 2000, operation: 'messages', status: 'ok', from: now - 3600000, to: now },
       { app: 'feishu', at: now + 6000, operation: 'thread', status: 'ok' },
       { app: 'feishu', at: now + 9000, operation: 'doc', status: 'ok', text: 'PRIVATE' },
     ] }),
-    bond(6, { kind: 'reminder', notified: true }),
-    bond(5, { kind: 'task', report: 'attention', notified: true }),
+    cobot(6, { kind: 'reminder', notified: true }),
+    cobot(5, { kind: 'task', report: 'attention', notified: true }),
     memory(4, { personal: true, project: '', changed: false, candidates: 2, adopted: 0 }),
   ])
   assert.deepEqual(ui.avatarCalls, [true])
@@ -166,7 +166,7 @@ test('Activity uses the selected static portrait for every Bond row and groups a
   assert.match(ui.click('row4'), /今天.*昨天/)
   assert.match(ui.controls.detail.text, /stack.*总摘要未变.*2 条待定偏好.*其中 0 条/)
   assert.ok(!ui.controls.chat)
-  ui.data.rows = [bond(2, { kind: 'briefing' })]
+  ui.data.rows = [cobot(2, { kind: 'briefing' })]
   assert.doesNotMatch(ui.render(), /总摘要未变|飞书|查阅文档/)
   assert.ok(!ui.controls.detail)
   ui.click('close')
@@ -174,9 +174,20 @@ test('Activity uses the selected static portrait for every Bond row and groups a
   assert.match(ui.controls.detail.text, /定时简报.*本次未发送消息/)
 })
 
+test('Repository lookups are named in the activity list and the read details', () => {
+  const rows = [cobot(1, { reads: [{ app: 'github', at: now, operation: 'repos', status: 'ok' }] })]
+  for (const [language, title, operation] of [['zh', /查询GitHub的仓库/, /搜索仓库/],
+    ['en', /Check GitHub repositories/, /Search repositories/]]) {
+    const ui = panel(language, rows)
+    assert.match(ui.controls.row1.text, title)
+    ui.click('row1')
+    assert.match(ui.controls.detail.text, operation)
+  }
+})
+
 test('Filters and paging are server-side, reset expired offsets and stop polling outside the activity page', () => {
-  const ui = panel('en', [bond(1)], 'bond')
-  const fields = { op: 'view', source: 'bond', offset: 0, status: 'all', query: '' }
+  const ui = panel('en', [cobot(1)], 'cobot')
+  const fields = { op: 'view', source: 'cobot', offset: 0, status: 'all', query: '' }
   assert.deepEqual(ui.view, { method: 'activity', args: { ...fields, days: 7 }, interval: 10000 })
   ui.data.total = 45
   ui.render()
@@ -204,7 +215,7 @@ test('Filters and paging are server-side, reset expired offsets and stop polling
 })
 
 test('Search, attention and deep links use the server projection and respect each new navigation request', () => {
-  const ui = panel('zh', [bond(9), memory(4)])
+  const ui = panel('zh', [cobot(9), memory(4)])
   ui.change('status', 'partial')
   ui.change('search', '  Books ')
   ui.controls.search.onKeyDown({ key: 'Enter' })
@@ -228,10 +239,10 @@ test('Search, attention and deep links use the server projection and respect eac
   assert.match(ui.controls.detail.text, /Books/)
   ui.click('go-settings')
   assert.equal(ui.settings, 'workspaces')
-  ui.props.request = { source: 'bond' }
+  ui.props.request = { source: 'cobot' }
   ui.render()
   ui.render()
-  assert.equal(ui.view.args.source, 'bond')
+  assert.equal(ui.view.args.source, 'cobot')
   assert.ok(!ui.controls.detail)
   ui.click('settings')
   assert.equal(ui.settings, 'general')
@@ -239,7 +250,7 @@ test('Search, attention and deep links use the server projection and respect eac
 
 test('Pausing only affects logging and leaves partial results and retry details readable', () => {
   const ui = panel('en', [
-    bond(9, { status: 'partial', reads: [
+    cobot(9, { status: 'partial', reads: [
       { app: 'github', operation: 'reviews', at: now + 1000, status: 'ok' },
       { app: 'github', operation: 'logs', at: now + 4000, status: 'truncated' },
       { app: 'feishu', operation: 'PRIVATE', at: now + 8000, status: 'failed' },
@@ -285,8 +296,23 @@ test('Memory links revalidate targets on click and empty extractions do not clai
   assert.match(draft.render(), /保存或取消当前编辑/)
 })
 
+test('Bot and group activity shows the room outcome and navigates to that room in the library', async () => {
+  const ui = panel('zh', [
+    memory(2, { project: undefined, crew: '研发群', turns: 4, changed: true, library: true }),
+    memory(1, { project: undefined, crew: '小研', changed: false }),
+  ])
+  assert.match(ui.controls.row1.text, /整理记忆 · 小研.*未生成新记录/)
+  ui.click('row2')
+  assert.match(ui.controls.detail.text, /整理记忆 · 研发群.*已保存记忆.*处理了 4 轮对话/)
+  assert.doesNotMatch(ui.controls.detail.text, /总摘要|工作区|项目记忆|个人记忆/)
+  ui.target = { room: 'team' }
+  await ui.controls.library.onClick()
+  assert.deepEqual(ui.request, ['activity', { op: 'target', id: 2 }])
+  assert.deepEqual(ui.opened, ui.target)
+})
+
 test('Same-second project reports show the outcome separately from delivery and guard unsaved edits', () => {
-  const ui = panel('zh', [bond(4, { kind: 'task', report: 'failed', status: 'failed', notified: true,
+  const ui = panel('zh', [cobot(4, { kind: 'task', report: 'failed', status: 'failed', notified: true,
     project: 'Example', ended: now + 150 })])
   ui.click('row4')
   assert.match(ui.controls.detail.text, /已汇报.*汇报项目任务进展 · Example.*项目任务执行失败/)

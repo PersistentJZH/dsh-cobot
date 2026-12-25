@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
-import type { Experiments } from './bond-context.ts'
-import { currentTurn } from './bond-projects.ts'
+import type { Experiments } from './cobot-context.ts'
+import { currentTurn } from './cobot-projects.ts'
 import { digest } from './domain.ts'
 import type { Agent, Message, Session } from './host.ts'
+import { workspaceRegistry } from './host.ts'
 import { memoryJobs } from './model.ts'
 import { redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
@@ -29,6 +30,7 @@ const empty = {
   failed: 0, skipped: 0, compressions: 0,
 }
 type Counts = typeof empty
+type DayUsage = { date: string; input: number; output: number; reports: number }
 const keys = Object.keys(empty) as (keyof Counts)[]
 type Group = Source & { date: string; route: string; change: string; gap: string } & ReturnType<typeof policyOf>
 const originalDimensions = ['date', 'kind', 'scope', 'workspace', 'session', 'route', 'change', 'gap'] as const
@@ -41,7 +43,7 @@ type Round = Pick<Counts, typeof roundKeys[number]> & {
   date: string; at: number; kind: 'chat' | 'followup' | 'compaction'; connectorCalls: number | null
 }
 
-// Calendar dates match Bond's local daily budget. Calendar arithmetic handles
+// Calendar dates match CoBot's local daily budget. Calendar arithmetic handles
 // months, year boundaries and 23/25-hour days.
 function date(offset = 0) {
   const day = new Date()
@@ -52,14 +54,14 @@ function date(offset = 0) {
 function owner(messages: readonly Message[]) {
   const sources = messages.map(m => m.source?.kind)
   if (sources.includes('user')) return 'user'
-  if (sources.some(k => k === 'bond' || k === 'goal')) return 'delegated'
-  if (sources.includes('schedule') || sources.includes('bond-result')) return 'schedule'
+  if (sources.some(k => k === 'cobot' || k === 'goal')) return 'delegated'
+  if (sources.includes('schedule') || sources.includes('cobot-result')) return 'schedule'
 }
 
 function sourceOf(memory: ProjectMemory, req: StreamRequest, agent: Agent | undefined,
   pending: readonly Message[] | undefined, isLoop: boolean): (Source & { round?: Turn }) | undefined {
   const job = req.signal && memoryJobs.get(req.signal)
-  if (job && !isLoop && !req.sessionId && req.messages[0]?.source?.kind === 'bond-' + job.kind)
+  if (job && !isLoop && !req.sessionId && req.messages[0]?.source?.kind === 'cobot-' + job.kind)
     return { ...shared, scope: job.scope ?? 'global', kind: job.kind }
   if (!req.sessionId) return { ...shared, kind: 'unknown' }
   if (!agent || !memory.permissions(agent)) return
@@ -69,7 +71,7 @@ function sourceOf(memory: ProjectMemory, req: StreamRequest, agent: Agent | unde
   // A pre-step compaction can run before DSH appends the newly claimed input.
   // Later human turns in a delegated session are ordinary project requests.
   const actor = pending && owner(pending) || ownerFromHistory(req.messages)
-  if (memory.bond?.isBond(agent.id)) {
+  if (memory.cobot?.isCoBot(agent.id)) {
     // Compaction has its own model usage, even inside a running turn.
     if (compact) return { ...shared, session, kind: 'compaction', round: { turn: randomUUID(), at: Date.now() } }
     if (!isLoop) return { ...shared, session, kind: 'unknown' }
@@ -87,9 +89,9 @@ function sourceOf(memory: ProjectMemory, req: StreamRequest, agent: Agent | unde
   const cwd = memory.ctx.workingDirectory.get(agent.session)
   let root = cwd
   let kind: Kind = purpose ? 'project' : 'unknown'
-  if (purpose && memory.bond?.taskId(agent.id) && actor === 'delegated') {
-    const grant = memory.bond.workspace(agent.id)
-    if (!grant || !memory.bond.allowed(grant) || !(memory.bond.location?.(agent.id, grant, cwd) ?? cwd === grant)) return
+  if (purpose && memory.cobot?.taskId(agent.id) && actor === 'delegated') {
+    const grant = memory.cobot.workspace(agent.id)
+    if (!grant || !memory.cobot.allowed(grant) || !(memory.cobot.location?.(agent.id, grant, cwd) ?? cwd === grant)) return
     root = grant
     kind = 'delegated'
   }
@@ -112,8 +114,8 @@ function ownerFromHistory(messages: readonly Message[]) {
 // conversation identifiers are stored in the accounting table. A second
 // checkout sharing the same project must not reveal a revoked checkout.
 function access(memory: ProjectMemory) {
-  const { ctx, bond } = memory
-  const registry = ctx.get('workspaceRegistry')
+  const { ctx, cobot } = memory
+  const registry = workspaceRegistry(ctx)
   const workspaces = new Map<string, { scope: string; path: string; title: string }>()
   const names = new Map<string, string>([['global', '']])
   const sessions = new Set<string>()
@@ -121,7 +123,7 @@ function access(memory: ProjectMemory) {
   const addSession = (id: string) => {
     if (id && !archived.has(id) && memory.permits(id)) sessions.add(digest(id))
   }
-  addSession(memory.state.get('bondSession', ''))
+  addSession(memory.state.get('cobotSession', ''))
   for (const agent of ctx.agents.list?.() ?? []) addSession(agent.id)
   for (const w of (registry?.list() ?? []) as Workspace[]) {
     if (ctx.get('remoteAccess')?.allows({ kind: 'workspace', id: w.id }) === false) continue
@@ -137,7 +139,7 @@ function access(memory: ProjectMemory) {
     if (!row.workspace) return names.get(row.scope)
     const w = workspaces.get(row.workspace)
     if (!w || (w.scope !== row.scope && row.scope !== 'workspace-' + row.workspace)) return
-    if (row.kind === 'delegated' && !bond?.allowed(w.path)) return
+    if (row.kind === 'delegated' && !cobot?.allowed(w.path)) return
     return w.title
   }
 }
@@ -149,14 +151,14 @@ function ledger(memory: ProjectMemory) {
   // using different presets can never be averaged together. Preserve all
   // earlier counters, which predate policy observations, in one transaction.
   state.write(() => {
-    const metadata = db.prepare('PRAGMA table_info(bond_usage)').all()
+    const metadata = db.prepare('PRAGMA table_info(cobot_usage)').all()
     for (const key of ['replySamples', 'replyMs', 'skillCatalog', 'skillBody', 'skillTools']) {
       if (metadata.length && !metadata.some(c => c.name === key))
-        db.exec('ALTER TABLE bond_usage ADD COLUMN ' + key + ' INTEGER NOT NULL DEFAULT 0')
+        db.exec('ALTER TABLE cobot_usage ADD COLUMN ' + key + ' INTEGER NOT NULL DEFAULT 0')
     }
     const legacy = metadata.length && ['requested', 'turn'].some(key => !metadata.some(c => c.name === key))
-    if (legacy) db.exec('ALTER TABLE bond_usage RENAME TO bond_usage_legacy')
-    db.exec(`CREATE TABLE IF NOT EXISTS bond_usage (
+    if (legacy) db.exec('ALTER TABLE cobot_usage RENAME TO cobot_usage_legacy')
+    db.exec(`CREATE TABLE IF NOT EXISTS cobot_usage (
       ${columns.map(key => key + ' TEXT NOT NULL').join(',')},
       ${keys.map(key => key + ' INTEGER NOT NULL').join(',')},
       turn TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL DEFAULT 0,
@@ -166,14 +168,14 @@ function ledger(memory: ProjectMemory) {
     // Old daily counters remain totals only. No synthetic turns or connector
     // use can be inferred from their route or cache-prefix dimensions.
     if (legacy) db.exec(`
-      INSERT INTO bond_usage (${[...columns, ...keys].join(',')})
+      INSERT INTO cobot_usage (${[...columns, ...keys].join(',')})
       SELECT ${originalDimensions.join(',')},
         ${metadata.some(c => c.name === 'requested') ? 'requested,compression,"references",prune'
-          : "'unknown','unconfirmed','unknown','unknown'"},${keys.join(',')} FROM bond_usage_legacy;
-      DROP TABLE bond_usage_legacy;
+          : "'unknown','unconfirmed','unknown','unknown'"},${keys.join(',')} FROM cobot_usage_legacy;
+      DROP TABLE cobot_usage_legacy;
     `)
   })
-  const upsert = db.prepare(`INSERT INTO bond_usage (${[...columns, ...keys].join(',')},turn,at,connectorCalls)
+  const upsert = db.prepare(`INSERT INTO cobot_usage (${[...columns, ...keys].join(',')},turn,at,connectorCalls)
     VALUES (${[...dimensions, ...keys].map(() => '?').join(',')},?,?,?)
     ON CONFLICT DO UPDATE SET connectorCalls=connectorCalls+excluded.connectorCalls,
       ${keys.map(key => key + '=' + key + '+excluded.' + key).join(',')}`)
@@ -184,16 +186,36 @@ function ledger(memory: ProjectMemory) {
     if (!memory.writable()) return
     state.write(() => {
       if (!state.get('usageSince', '')) state.set('usageSince', today)
-      db.prepare('DELETE FROM bond_usage WHERE date < ?').run(date(-29))
+      db.prepare('DELETE FROM cobot_usage WHERE date < ?').run(date(-29))
     })
     lastDate = today
   }
   maintain()
+  let recent: { session: string; today: string; at: number; days: DayUsage[] } | undefined
   function save(group: Group, counts: Partial<Counts>, turn?: Turn, connectorCalls = 0) {
     if (!memory.writable()) return
     maintain()
     upsert.run(...dimensions.map(key => group[key]), ...keys.map(key => counts[key] ?? 0),
       turn?.turn ?? '', turn?.at ?? 0, connectorCalls)
+    if (counts.reports && group.session === recent?.session) recent = undefined
+  }
+  // This read never runs maintenance or materializes the owner's diagnostic
+  // view. A single seven-day summary suffices across repeated full snapshots.
+  function daily(session: string) {
+    const today = date(), at = performance.now()
+    if (recent?.session === session && recent.today === today && at - recent.at < 10_000) return recent.days
+    const days = Array.from({ length: 7 }, (_, i) => ({ date: date(i - 6), input: 0, output: 0, reports: 0 }))
+    const totals = db.prepare(`SELECT date, SUM(input) AS input, SUM(output) AS output, SUM(reports) AS reports
+      FROM cobot_usage WHERE date BETWEEN ? AND ? AND session = ? AND scope = 'global' AND workspace = ''
+      AND kind IN ('chat', 'followup', 'compaction') AND reports > 0 GROUP BY date`)
+    for (const row of totals.iterate(days[0].date, today, session)) {
+      const { date, input, output, reports } = row as DayUsage
+      const day = days.find(d => d.date === date)
+      if (!day || ![input, output, reports].every(n => Number.isSafeInteger(n) && n >= 0)) return
+      Object.assign(day, { input, output, reports })
+    }
+    recent = { session, today, at, days }
+    return days
   }
   function view(args: Record<string, unknown> = {}) {
     const days = args.days === undefined ? 7 : args.days
@@ -215,7 +237,7 @@ function ledger(memory: ProjectMemory) {
       for (const field of keys) (summary as Counts)[field] += record[field]
       map.set(key, summary)
     }
-    for (const data of db.prepare('SELECT * FROM bond_usage WHERE date BETWEEN ? AND ?').iterate(dates[0] ?? today, today)) {
+    for (const data of db.prepare('SELECT * FROM cobot_usage WHERE date BETWEEN ? AND ?').iterate(dates[0] ?? today, today)) {
       const record = data as Group & Counts & Turn & { connectorCalls: number }
       const label = allowed(record)
       if (label === undefined) continue
@@ -242,12 +264,22 @@ function ledger(memory: ProjectMemory) {
       rounds: [...rounds.values()].filter(r => r.calls).sort((a, b) => b.at - a.at),
     }
   }
-  return { save, view }
+  return { save, view, daily }
 }
 
 const installed = new WeakMap<ProjectMemory, ReturnType<typeof ledger>>()
 const submitted = new WeakMap<Session, number>()
 const lastRequest = new WeakMap<Session, { group: Group; turn: Turn }>()
+
+export function mobileUsage(memory: ProjectMemory, sessionId: string) {
+  try {
+    if (!memory.cobot?.isCoBot(sessionId) || !memory.permits(sessionId) ||
+      workspaceRegistry(memory.ctx)?.archivedSessionIds?.includes(sessionId)) return
+    return installed.get(memory)?.daily(digest(sessionId))
+  } catch {
+    // A missing or unreadable ledger is not a report of zero tokens.
+  }
+}
 
 // The connector may finish before the stream observer's finally block. Credit
 // the most recent request in the same host turn without adding another call.
@@ -274,7 +306,7 @@ export function recordIdle(memory: ProjectMemory) {
   try {
     installed.get(memory)?.save({
       ...shared, ...noPolicy, date: date(), kind: 'followup', route: '', change: '', gap: '',
-      session: digest(memory.state.get('bondSession', '')),
+      session: digest(memory.state.get('cobotSession', '')),
     }, { skipped: 1 })
   } catch {
     // Accounting failure cannot interfere with an idle no-op.
@@ -311,7 +343,7 @@ export function registerUsage(memory: ProjectMemory, settings: Experiments = {})
     if (agent && isLoop) prefixes.set(agent.session, metrics.current)
     const group = {
       ...source, date: date(), route: metrics.current.route, change: metrics.change,
-      ...(agent && memory.bond?.isBond(agent.id) && (isLoop || request.purpose === 'compaction')
+      ...(agent && memory.cobot?.isCoBot(agent.id) && (isLoop || request.purpose === 'compaction')
         ? policyOf(ctx, agent, request, settings) : noPolicy),
       gap: !previous ? 'first' : metrics.intervalMs < 60000 ? 'minute' : metrics.intervalMs < 3600000 ? 'hour' : 'long',
     }
