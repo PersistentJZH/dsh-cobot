@@ -28,6 +28,7 @@ import { createCatalog } from '../client/avatar-catalog.js'
 import { hasFileMention } from '../dist/cobot-mentions.js'
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8')
+const logo = 'data:image/svg+xml;base64,' + readFileSync(new URL('../client/cobot-icon.svg', import.meta.url), 'base64')
 const dictionaries = Object.fromEntries(['en', 'zh'].map(language => [
   language, JSON.parse(read('locale/' + language + '.json')).ui,
 ]))
@@ -44,5 +45,5 @@ const styles = read('client/memory.css') + read('client/library.css') + read('cl
 const args = [JSON.stringify(dictionaries), JSON.stringify(styles), createHub, createChat, createLibrary, createReceipts, registerAssignments,
   createMentions, hasFileMention, createAvatars, createCatalog, createComposer, createComposerMenus, createTimeline, createUsage, createActivity,
   createDashboard, parseReviewDiff, createSkills, createMobile, relayURL, createTaskCenter,
-  createCrew, createCrewForms, crewTargets, createAutomations, JSON.stringify(comicPortraits), createReplyText]
+  createCrew, createCrewForms, crewTargets, createAutomations, JSON.stringify(comicPortraits), createReplyText, JSON.stringify(logo)]
 writeFileSync(new URL('../dist/client.js', import.meta.url), '(' + loadMemoryClient + ')(' + args.join(',\n') + ')\n')

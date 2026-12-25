@@ -202,6 +202,7 @@ async function returnToLibrary() {
 async function openHub() {
   await memoryPanel().click()
   await hubControl('overview-page').waitFor()
+  await hub().locator('.mb-hub-title img.mb-cobot-mark').evaluate(img => img.decode())
   assert.equal(await hubControl('overview').getAttribute('aria-current'), 'page')
   await hubControl('overview-event').nth(1).waitFor()
   await hubControl('overview-scope').first().filter({ hasText: t('hub.counts', { session: 1, note: 1 }) }).waitFor()
@@ -267,7 +268,7 @@ async function expandReceipt(container, count, name, reopened = false) {
   const sources = receipt.locator('button[data-memory="receipt-source"]:visible')
   await toggle.waitFor()
   await toggle.getByText(t('receiptTitle'), { exact: true }).waitFor()
-  await toggle.locator('svg[viewBox="0 0 128 128"]').waitFor()
+  await toggle.locator('img.mb-cobot-mark').evaluate(img => img.decode())
   // Returning from the management panel may reuse the original turn.
   if (reopened && await toggle.getAttribute('aria-expanded') === 'true') await toggle.click()
   assert.equal(await sources.count(), 0, 'Memory receipts start collapsed')
@@ -390,6 +391,7 @@ async function verifyWelcome() {
   await assistantGroup.waitFor()
   await assistantGroup.getByText(t('assistantGroup'), { exact: true }).waitFor()
   await memoryPanel().waitFor()
+  await memoryPanel().locator('svg[stroke="currentColor"]').waitFor()
   const panels = await page.locator('nav button[aria-describedby]').evaluateAll(nodes => nodes.map(n => n.ariaLabel))
   const index = panels.indexOf('CoBot')
   assert.ok(index >= 0, 'CoBot is a native sidebar panel')
@@ -414,7 +416,7 @@ async function verifyWelcome() {
   const opener = page.locator('[data-sidebar-opener]:visible')
   if (await opener.isVisible()) await opener.click()
   else {
-    await memoryPanel().locator('svg').waitFor()
+    await memoryPanel().locator('svg[stroke="currentColor"]').waitFor()
     await launcher().waitFor()
     await toggleSidebar.click()
   }
@@ -2354,10 +2356,11 @@ fi
   assert.ok(manifest.dsh.profile.bundles.includes('dsh-cobot'))
   const installed = createRequire(join(profile, 'package.json'))
   const moduleRoot = dirname(installed.resolve('dsh-cobot/package.json'))
-  for (const path of ['dist/client.js', 'client/memory-icon.svg', 'locale/zh.json', 'locale/en.json', 'locale/detail.zh.md', 'locale/detail.en.md',
+  for (const path of ['dist/client.js', 'locale/zh.json', 'locale/en.json', 'locale/detail.zh.md', 'locale/detail.en.md',
     'dist/mobile/runtime.js', 'dist/mobile/qrcode.mjs', 'dist/mobile/access/automatic.js', 'dist/mobile/forge/index.js',
     'dist/mobile/forge/LICENSE', 'dist/mobile-web/index.html', 'dist/mobile-web/app.js', 'dist/mobile-web/app.css'])
     assert.ok(existsSync(join(moduleRoot, path)), 'missing installed file ' + path)
+  assert.equal(installed.resolve('dsh-cobot/icon'), join(moduleRoot, installed('dsh-cobot/package.json').icon))
   for (const entry of ['client', 'icon', 'locale/en.json', 'locale/zh.json']) {
     assert.ok(existsSync(installed.resolve('dsh-cobot/' + entry)), 'unresolved installed UI export ' + entry)
   }

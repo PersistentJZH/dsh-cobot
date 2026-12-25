@@ -1,5 +1,5 @@
 // Both the board and the badge count authorized tasks, never their assignments.
-export function createTaskCenter({ React, h, t, icon, crewIcon = icon, date, Problem, Worktrees, SkillSuggestion,
+export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, date, Problem, Worktrees, SkillSuggestion,
   openHub, settled, completed, integrationReady, progress, useView }) {
   const { useRef, useState } = React
   const label = (key, args) => t('center.' + key, args)
@@ -281,9 +281,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, date, Pro
   outcome(item))
 
   function brand(app) {
-    const mark = app === 'feishu' || app === 'github' ? crewIcon(app, 18) :
-      h('svg', { width: 18, height: 18, 'aria-hidden': true, viewBox: '0 0 128 128', fill: 'none', stroke: 'currentColor', strokeWidth: 13 },
-          h('path', { d: 'M64 60 54 45.6Q49.5 39 41.2 39H28.5C18.5 39 12 46 12 56v8c0 10 6.7 17 17 17h12.2c6.2 0 9.7-2.5 13.8-8l18-26c4.1-5.5 7.6-8 13.8-8H99c10.3 0 17 7 17 17v8c0 10-6.5 17-16.5 17H86.8q-8.3 0-12.8-6.6L64 60Z' }))
+    const mark = app === 'feishu' || app === 'github' ? crewIcon(app, 18) : h(Mark, { size: 18 })
     return h('span', { key: app, className: 'mb-center-brand', 'data-app': app }, mark)
   }
   const source = (item, actions) => h('span', { className: 'mb-center-source' }, item.sources.map(brand),

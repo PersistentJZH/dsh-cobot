@@ -18,7 +18,7 @@
 .mb :is(p,h2,h3) { margin: 0 }
 .mb :is(h2,h3) { font-weight: 600; color: inherit; font-size: 16px }
 .mb small { display: block; color: var(--mb-muted); font-size: 12.5px; margin-top: 3px; font-weight: 400 }
-.mb svg, .mb-launch svg { flex: none; display: block }
+.mb svg, .mb-launch svg, .mb-cobot-mark { flex: none; display: block }
 /* DSH inserts its source glyph inside the link. Keep it in the text flow
    and let the native renderer own its size, alignment and click behavior. */
 .mb [data-markdown-variant] a[href] > svg { display: inline-block }

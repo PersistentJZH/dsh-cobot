@@ -154,9 +154,7 @@ body.sizing{user-select:none;cursor:col-resize}
 .face:hover,.face:focus-visible{background:none}
 .from{font-size:12px;color:var(--secondary);font-weight:500;gap:6px;min-width:0;line-height:20px}
 .brand{display:inline-grid;place-items:center;flex:none;width:18px;height:18px}
-.brand svg{width:18px;height:18px}
-.brand.cobot{background:#eeedff;color:#615cce;border-radius:6px}
-.brand.cobot svg{width:18px;height:18px}
+.brand svg,.brand img{width:18px;height:18px}
 .brand.gh{color:#242634}
 .brand.duo{margin-left:-11px;box-shadow:0 0 0 2px #fff;background:white;border-radius:50%}
 .when{color:#898c9d;font-size:11.5px;font-weight:400;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -450,7 +448,7 @@ const icbtn=(act,path,title,id='',attrs='')=>btn(act,ico(path),'ic',id,title,att
 const sm=n=>ico(n,'sm'),xs=n=>ico(n,'xs')
 const gh='<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.8 11.8 0 0 0-3.74 23c.6.1.81-.26.81-.57v-2.2c-3.3.74-4-1.39-4-1.39-.54-1.36-1.31-1.72-1.31-1.72-1.08-.74.08-.72.08-.72 1.19.08 1.82 1.22 1.82 1.22 1.06 1.8 2.78 1.28 3.46.98.11-.76.42-1.29.76-1.59-2.64-.3-5.41-1.31-5.41-5.86 0-1.29.46-2.35 1.22-3.18-.12-.3-.53-1.51.12-3.15 0 0 1-.32 3.26 1.21a11.5 11.5 0 0 1 5.94 0c2.26-1.53 3.26-1.21 3.26-1.21.65 1.64.24 2.85.12 3.15.76.83 1.22 1.89 1.22 3.18 0 4.56-2.78 5.56-5.42 5.86.42.36.8 1.1.8 2.21v3.21c0 .31.22.67.82.56A11.8 11.8 0 0 0 12 .5Z"/></svg>'
 const fei='<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#16c69e" d="M3 4c3.2 8 9 10 16 7-7 7-17 2-16-7Z"/><path fill="#3077f0" d="M1 8c4.4 7.4 11.8 9.1 18 3.4l-6 7Q11 21 8 20L1 17Z"/><path fill="#12b7ea" d="M9 12 17 3q1-1.4 3 .2l3 3-2 .3Q18 7 17 9l-3 4Z"/></svg>'
-const cobot='<svg viewBox="0 0 128 128" aria-hidden="true"><path d="M64 60 54 45.6Q49.5 39 41.2 39H28.5C18.5 39 12 46 12 56v8c0 10 6.7 17 17 17h12.2c6.2 0 9.7-2.5 13.8-8l18-26c4.1-5.5 7.6-8 13.8-8H99c10.3 0 17 7 17 17v8c0 10-6.5 17-16.5 17H86.8q-8.3 0-12.8-6.6L64 60Z" stroke="currentColor" stroke-width="13" fill="none"/></svg>'
+const cobot='<img src="../../client/cobot-icon.svg" alt="">'
 const brands={gh,fei,cobot},names={gh:'GitHub',fei:'飞书',cobot:'CoBot 对话',both:'飞书 · GitHub'}
 function source(s){
  const ids=s==='both'?['fei','gh']:[s]

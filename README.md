@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="./docs/media/readme/memory-icon.svg" width="72" alt=""><br>
+  <img src="./client/cobot-icon.svg" width="108" alt=""><br>
   DSH CoBot
 </h1>
 

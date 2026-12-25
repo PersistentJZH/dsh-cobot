@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { ScrollView, Switch, Text, View, useColorScheme, useWindowDimensions } from 'react-native'
 import { LiveScreen } from '../mobile/src/LiveScreen'
-import { CoBotMark, Icon } from '../mobile/src/art'
+import { Icon } from '../mobile/src/art'
 import { Box, Tap, Theme, palette, styles as s, useTheme } from '../mobile/src/ui'
 
 const zh = navigator.language.startsWith('zh')
@@ -38,7 +38,7 @@ function Pair({ landing, logout, photoInput, photo, setPhoto, commands }) {
     <ScrollView nativeID="pair" keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 26 }}>
       <View style={{ paddingHorizontal: compact ? 15 : 20 }}>
         <View style={[s.row, { gap: 7, minHeight: 66 }]}>
-          <CoBotMark color={t.ink} size={26} />
+          <img className="pair-icon" src="/icon.png" width="34" height="34" alt="" />
           <Text style={[s.title, { flex: 1, fontSize: 17, color: t.ink }]}>CoBot</Text>
           <Text style={[s.sub, { color: t.sub }]}>{hero}</Text>
         </View>
@@ -55,9 +55,7 @@ function Pair({ landing, logout, photoInput, photo, setPhoto, commands }) {
               <path stroke={t.quiet} strokeDasharray="2 4" d="M98 42h54"/>
               <circle cx="125" cy="42" r="10" fill={t.ink} />
               <path d="m121 42 3 3 5-6" stroke={t.onAccent} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <g transform="translate(39 31)" stroke={t.ink} strokeWidth="2.8" strokeLinecap="round">
-                <path d="M10 7C4-1 0 5 0 10s5 10 11 3L17 6c6-7 11-1 11 4s-5 11-10 4"/>
-              </g>
+              <image className="pair-icon" href="/icon.png" x="34" y="21" width="38" height="38" />
             </svg>
           </View>
         )}

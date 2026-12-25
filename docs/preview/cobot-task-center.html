@@ -48,8 +48,7 @@ small,.small{font-size:12px;color:var(--muted)}
 #rail{width:var(--rail);background:#f5f6fb;border-right:1px solid var(--line);flex:none;padding:0 13px 14px}
 .brand{height:73px;flex:none;gap:10px;padding:0 9px}
 .brand strong{font-size:21px;letter-spacing:-.6px}
-.brand .mark{width:34px;height:34px;display:grid;place-items:center;background:var(--indigo);border-radius:11px;color:white;box-shadow:0 3px 8px #5140b422}
-.mark svg{width:27px;height:27px}
+.brand .mark{width:34px;height:34px;flex:none}
 .tag{font-size:11px;font-weight:510;background:#e8e9f2;color:#65677f;padding:2px 7px;border-radius:6px;white-space:nowrap}
 #scenes{padding:0 1px 8px}
 #scenes h3{color:#85899b;font-size:12px;margin:18px 12px 7px;font-weight:500}
@@ -249,23 +248,7 @@ dialog::backdrop{background:#1a1c3442;backdrop-filter:blur(3px)}
 <div id="app">
  <div id="veil" data-act="dismiss"></div>
  <aside class="stack" id="rail" aria-label="演示场景">
-  <div class="brand flex"><div class="mark"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="name">
-  <title id="name">CoBot</title>
-
-  <defs>
-    <mask id="crossing" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
-      <rect width="128" height="128" fill="white"/>
-      <path d="M58 68.67 70 51.33" fill="none" stroke="black" stroke-width="16"/>
-    </mask>
-  </defs>
-  <g mask="url(#crossing)">
-    <path fill="currentColor" d="M21.7 81.4v14.1q0 .8.7.3l17.4-12.3z M106.3 81.4v14.1q0 .8-.7.3L88.2 83.5z"/>
-    <path d="M64 60 54 45.6Q49.5 39 41.2 39H28.5C18.5 39 12 46 12 56v8c0 10 6.7 17 17 17h12.2c6.2 0 9.7-2.5 13.8-8l18-26c4.1-5.5 7.6-8 13.8-8H99c10.3 0 17 7 17 17v8c0 10-6.5 17-16.5 17H86.8q-8.3 0-12.8-6.6L64 60Z"
-          fill="none" stroke="currentColor" stroke-width="11.5" stroke-linejoin="round"/>
-  </g>
-  <path d="M55 73 73 47" fill="none" stroke="currentColor" stroke-width="11.5"/>
-</svg>
-</div><strong>CoBot</strong><span class="tag">交互原型</span><button class="icon" id="collapse" data-act="collapse" title="收起演示导航" aria-label="收起演示导航" style="padding:3px;margin-left:auto"></button></div>
+  <div class="brand flex"><img class="mark" src="../../client/cobot-icon.svg" alt=""><strong>CoBot</strong><span class="tag">交互原型</span><button class="icon" id="collapse" data-act="collapse" title="收起演示导航" aria-label="收起演示导航" style="padding:3px;margin-left:auto"></button></div>
   <nav id="scenes" class="grow scroll" aria-label="切换演示"></nav>
   <button id="chatOnly" data-act="chatOnly" role="switch" aria-checked="false" title="隐藏任务中心和入口，所有场景都只用对话办理">只用对话</button>
   <div class="guide"><b id="guideLabel"></b><p id="guideText"></p><button class="link" data-act="next" id="next"></button></div>

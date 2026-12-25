@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   AppState,
+  Image,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
@@ -13,7 +14,7 @@ import {
 } from 'react-native'
 import { Camera, CameraView } from 'expo-camera'
 import { randomUUID } from 'expo-crypto'
-import { CoBotMark, Icon } from './art'
+import { Icon } from './art'
 import { sessionActions } from './session-actions'
 import { LiveScreen, type LiveContext, type LiveView } from './LiveScreen'
 import { connectRelay, forgetDesktop, parseOffer, rememberedDesktop, type Contact, type RelayClient } from './relay'
@@ -125,7 +126,7 @@ function Pair({ start }: { start: (offer: Pairing) => void }) {
   return (
     <>
       <View style={[s.center, { gap: 9 }]}>
-        <CoBotMark color={t.ink} size={52} />
+        <Image source={require('../assets/icon.png')} style={{ width: 64, height: 64, borderRadius: 14 }} />
         <Text style={[s.title, { color: t.ink }]}>连接自己的电脑</Text>
         <Text style={{ color: t.sub, lineHeight: 22, textAlign: 'center' }}>
           在电脑的「手机访问」中开启自建中继，{'\n'}仅使用自己生成的配对信息。

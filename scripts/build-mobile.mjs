@@ -10,8 +10,9 @@ for (const name of Object.keys(clients)) {
   const dest = new URL('../' + name + '/', output)
   rmSync(dest, { recursive: true, force: true })
   mkdirSync(dest, { recursive: true })
-  for (const file of ['index.html', 'app.css', 'manifest.webmanifest', 'icon.png'])
+  for (const file of ['index.html', 'app.css', 'manifest.webmanifest'])
     copyFileSync(new URL('../mobile-web/' + file, import.meta.url), new URL(file, dest))
+  copyFileSync(new URL('../mobile/assets/icon.png', import.meta.url), new URL('icon.png', dest))
 }
 
 // Each independent entry uses the same live screens, without shipping the

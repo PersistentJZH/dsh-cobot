@@ -21,6 +21,10 @@ test('mobile build serves only local assets and a clean Home Screen start URL', 
   assert.equal(manifest.scope, '/')
   assert.equal(manifest.display, 'standalone')
   assert.equal(manifest.icons[0].src, '/icon.png')
+  const { expo } = JSON.parse(read('mobile/app.json'))
+  const icon = readFileSync(new URL('../mobile/' + expo.icon, import.meta.url))
+  for (const target of ['mobile-web', 'relay-web'])
+    assert.deepEqual(readFileSync(new URL('../dist/' + target + '/icon.png', import.meta.url)), icon)
   assert.ok(!JSON.stringify(manifest).includes('invite='))
   for (const file of ['index.html', 'app.css', 'manifest.webmanifest']) {
     const built = read(bundle + file)
@@ -598,6 +602,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     }
     await page.goto(origin + '/#invite=' + invite)
     assert.equal(page.url(), origin + '/')
+    await page.locator('#pair img[src="/icon.png"]').evaluate(img => img.decode())
     await visibility(true)
     await visibility(false)
     assert.deepEqual(calls, [])
