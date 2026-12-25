@@ -219,7 +219,7 @@ export class ProjectMemory {
     if (!access) return !taskId && !cobot
     if (taskId && access.taskId(sessionId) !== taskId) return false
     const workspace = access.workspace(sessionId)
-    if (workspace && !access.allowed(workspace)) return false
+    if (workspace && !access.allowed(workspace, sessionId)) return false
     if (!access.isCoBot(sessionId)) return !cobot
     return 'allowsRange' in access
       ? access.allowsRange(start, end)
@@ -243,7 +243,7 @@ export class ProjectMemory {
     if (workspaceId) return
     const cwd = this.ctx.workingDirectory.get(agent.session)
     const grant = this.cobot?.workspace(agent.id)
-    if (grant && (!this.cobot!.allowed(grant) || !(this.cobot!.location?.(agent.id, grant, cwd) ?? grant === cwd))) return
+    if (grant && (!this.cobot!.allowed(grant, agent.id) || !(this.cobot!.location?.(agent.id, grant, cwd) ?? grant === cwd))) return
     const project = this.project(cwd)
     return project && this.enabled(project.id) && this.history.belongs(agent.session, project.id)
       ? project.id

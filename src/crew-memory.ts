@@ -1,4 +1,4 @@
-import { content, noteLimit, type CrewStore } from './cobot-crew-store.ts'
+import { content, crewUsageRun, noteLimit, type CrewStore } from './cobot-crew-store.ts'
 import { check } from './cobot-ledger.ts'
 import { delays } from './jobs.ts'
 import type { ModelRoute } from './model.ts'
@@ -99,7 +99,10 @@ export function crewMemory(memory: ProjectMemory, store: CrewStore, open: () => 
             JSON.stringify(batch(room)) === JSON.stringify(rows) && store.note(room).version === note.version
           check(validRoom, 'model_cancelled')
         }
+        // A batch has a single model bill. Never charge the full amount to each message.
+        const run = crewUsageRun(room, rows.length === 1 ? rows[0].id : 'batch:' + rows[0].id + ':' + rows.at(-1)!.id)
         const result = await memory.model({ kind: 'organize', route, system: prompt, signal: memory.stop.signal,
+          usageOrigin: { bot: 'system', room, run },
           check: valid, input: { previous, messages: rows.map(row => row.text), maxCharacters } })
         const summary = content(result.summary, maxCharacters).trim()
         const changed = summary !== previous

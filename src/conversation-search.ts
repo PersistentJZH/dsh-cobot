@@ -296,7 +296,9 @@ export class History {
       if (origins.length > 1 || origins.some(connectorOrigin)) return // Mixed narratives stay out of personal history.
       workspace = origins[0]
     }
-    if (workspace && !m.cobot?.allowed(workspace)) return
+    // Only a delegated session inherits the assigning bot's grant. A workspace
+    // origin in the main assistant's own transcript still uses its own grants.
+    if (workspace && !m.cobot?.allowed(workspace, cobot ? undefined : id)) return
     const location =
       workspace ?? (cobot ? undefined : (cwd ?? session.header.cwd ?? m.ctx.workingDirectory.get(session)))
     if (location && inside(m.state.directory, location)) return
@@ -327,7 +329,8 @@ export class History {
     const { scope, source, workspace } = segment,
       m = this.memory
     if (!m.active(scope) || !m.sourceAllowed(source)) return false
-    if (workspace && (!m.cobot?.allowed(workspace) || m.project(workspace)?.id !== scope)) return false
+    if (workspace && (!m.cobot?.allowed(workspace, source.cobot ? undefined : source.sessionId) ||
+      m.project(workspace)?.id !== scope)) return false
     if (!recording && m.files.pending(scope)) return false
     return !m.ranges(scope).some((r) => overlaps(r, source))
   }

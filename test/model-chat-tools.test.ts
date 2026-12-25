@@ -1,12 +1,12 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import type { Host } from '../src/host.ts'
-import { chatReply, hostModel, type Request, type Sdk } from '../src/model.ts'
+import { chatReply, hostModel, memoryJobs, type Request, type Sdk } from '../src/model.ts'
 
 const call = (id: string, args = '{"path":"src"}') => ({ type: 'tool-call', id, name: 'read', arguments: args })
 const answer = (text = 'partial update') => ({ type: 'text', text })
 type Chunk = ReturnType<typeof call | typeof answer>
-type Frame = { system: string; messages: any[]; tools?: unknown[] }
+type Frame = { system: string; messages: any[]; tools?: unknown[]; signal: AbortSignal }
 
 function fixture(replies: (step: number) => Chunk[] | Error, read: () => unknown = () => 'verified') {
   const frames: Frame[] = []
@@ -35,7 +35,7 @@ function fixture(replies: (step: number) => Chunk[] | Error, read: () => unknown
     },
   }
   const model = hostModel({ get: () => llm } as unknown as Host, sdk)
-  const run = (kind: Request['kind'] = 'chat', callbacks: Partial<Pick<Request, 'draft' | 'progress' | 'update' | 'signal' | 'onPlainReply'>> = {}) => model({
+  const run = (kind: Request['kind'] = 'chat', callbacks: Partial<Pick<Request, 'draft' | 'progress' | 'update' | 'signal' | 'onPlainReply' | 'usageOrigin'>> = {}) => model({
     kind, route: { provider: 'local', model: 'test' }, signal: new AbortController().signal, system: 'base', input: {}, check() {},
     ...callbacks,
     tools: { read: { fields: ['path'], description: 'Read', properties: { flag: { type: 'boolean' } },
@@ -43,6 +43,56 @@ function fixture(replies: (step: number) => Chunk[] | Error, read: () => unknown
   })
   return { frames, run, get calls() { return calls } }
 }
+
+test('tool continuations keep their local usage identity without sending it to the provider', async () => {
+  const usageOrigin = { bot: 'private-bot', room: 'private-group', run: 'private-run', task: 'private-task' }
+  const origins: Request['usageOrigin'][] = []
+  const f = fixture(i => {
+    origins.push(memoryJobs.get(f.frames.at(-1)!.signal)?.usageOrigin)
+    return i === 1 ? [call('read')] : [answer('Checked.')]
+  })
+  await f.run('chat', { usageOrigin })
+  assert.deepEqual(origins, [usageOrigin, usageOrigin])
+  assert.doesNotMatch(JSON.stringify(f.frames), /private-|usageOrigin/)
+  for (const frame of f.frames) assert.equal(memoryJobs.has(frame.signal), false)
+})
+
+test('a long chat gives each model call and tool its full deadline without replaying actions', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = fixture(step => {
+    t.mock.timers.tick(80_000)
+    return step === 1 ? [call('first'), call('second')] : [answer('Done')]
+  }, () => {
+    t.mock.timers.tick(70_000)
+    return 'ok'
+  })
+  assert.deepEqual(await f.run(), { text: 'Done' })
+  assert.equal(f.calls, 2)
+  assert.equal(f.frames.length, 2)
+  t.mock.timers.tick(120_000)
+  assert.ok(f.frames.every(frame => !frame.signal.aborted))
+})
+
+test('a stalled model step times out and cannot dispatch another tool', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = fixture(step => {
+    t.mock.timers.tick(step === 1 ? 60_000 : 120_000)
+    return [call(String(step))]
+  })
+  await assert.rejects(f.run(), /model_timeout/)
+  assert.equal(f.calls, 1)
+  assert.equal(f.frames[1].signal.aborted, true)
+})
+
+test('tool continuations do not extend a maintenance deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = fixture(step => {
+    t.mock.timers.tick(65_000)
+    return step === 1 ? [call('once')] : [answer('{}')]
+  })
+  await assert.rejects(f.run('organize'), /model_timeout/)
+  assert.equal(f.calls, 1)
+})
 
 test('a public introduction is committed before the first tool and survives a tool-only step', async () => {
   const drafts: string[] = []

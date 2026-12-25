@@ -15,6 +15,17 @@ function fixture(t: TestContext, profile = tempDirectory('crew-')) {
   return { state, store, profile, path }
 }
 
+test('adding session references preserves existing task quotes across restarts', t => {
+  const { state, store } = fixture(t)
+  const room = store.saveBot({ name: 'Reviewer' }).id
+  const start = store.append(room, 'user', 'Review')
+  const old = store.append(room, 'user', 'Status?', undefined, undefined, undefined, start.id)
+  state.db.exec('ALTER TABLE cobot_crew_references DROP COLUMN sessionId')
+  const upgraded = new CrewStore(state)
+  const recent = upgraded.append(room, 'user', 'Continue', undefined, undefined, undefined, start.id, 'session-a')
+  assert.deepEqual(new CrewStore(state).messages(room, 2), [old, recent])
+})
+
 test('reply pointers are local to an owner request and disappear with the request', t => {
   const { store } = fixture(t)
   const room = store.saveBot({ name: 'Reviewer' }).id
@@ -54,7 +65,7 @@ test('a fresh profile only has CoBot, with no duplicate main conversation', t =>
   state.set('petOptions', { nickname: 'reviewer' })
   store.saveBot({ id: bot.id, name: 'Editor' })
   assert.equal(store.bots()[0].name, 'reviewer')
-  assert.equal(store.groups()[0].lead, group.lead)
+  assert.deepEqual(store.groups(), [group])
 })
 
 test('bot names remain unambiguous and partial edits preserve the latest settings', t => {
@@ -88,14 +99,15 @@ test('classic and comic bot portraits round-trip across profile edits', t => {
   }
 })
 
-test('workspace grants are explicit, limited to global choices and independent of concurrent profile edits', t => {
+test('workspace grants are explicit, limited to available choices and independent of concurrent profile edits', t => {
   const { store, profile } = fixture(t)
   const peer = fixture(t, profile).store
   const available = ['qa', 'dev']
   const bot = store.saveBot({ name: 'Reviewer' }, available)
   const group = store.saveGroup({ name: 'Testing', members: [bot.id, 'cobot'] })
   assert.deepEqual(bot.workspaceIds, [])
-  assert.equal(botAllows(store.bots()[0], 'qa'), true)
+  assert.equal(botAllows(store.bots()[0], 'qa'), false)
+  assert.equal(botAllows(store.bots(['qa'])[0], 'qa'), true)
   assert.equal(botAllows(bot, 'qa'), false)
   assert.equal(botAllows({ ...bot, access: 'work', workspaceIds: undefined }, 'qa'), false)
   assert.throws(() => store.saveBot({ name: 'Implicit', access: 'work' }, available), /invalid_input/)
@@ -169,6 +181,75 @@ test('only legacy work-enabled bots snapshot their workspaces, once even when no
   assert.deepEqual(store.bots()[2], chat)
 })
 
+test('independent grants retain the old allowed intersection, including currently unregistered IDs', t => {
+  const { store, state, profile } = fixture(t)
+  const peer = fixture(t, profile).store
+  const ids = ['qa', 'dev', 'offline']
+  const mixed = store.saveBot({ name: 'Tester', workspaceIds: ids, tags: ['QA'] }, ids)
+  const hidden = store.saveBot({ name: 'Author', workspaceIds: ['dev'] }, ids)
+  const group = store.saveGroup({ name: 'Team', members: [mixed.id, hidden.id] })
+  peer.organize(mixed.id, 'pin', true)
+  const preferences = { workspaces: ['qa', 'offline'], excludedWorkspaces: ['qa'] }
+  state.set('preferences', preferences)
+  store.migrateWorkspaces(['qa'])
+  assert.deepEqual(peer.bots().slice(1), [
+    { ...mixed, workspaceIds: ['qa', 'offline'], pinned: true },
+    { ...hidden, access: 'chat', workspaceIds: [] },
+  ])
+  assert.deepEqual(peer.groups(), [group])
+  assert.deepEqual(state.get('preferences', {}), preferences)
+
+  // An already-open second window must not trim independent grants again.
+  peer.setWorkspaces(hidden.id, ['dev'], ids)
+  state.set('preferences', { workspaces: [] })
+  peer.migrateWorkspaces([])
+  assert.deepEqual(store.bots()[1].workspaceIds, ['qa', 'offline'])
+  assert.deepEqual(store.bots()[2], hidden)
+  const reopened = fixture(t, profile).store
+  reopened.migrateWorkspaces([])
+  assert.deepEqual(reopened.bots(), store.bots())
+})
+
+test('excluded IDs are removed before registry startup while older broad grants wait for a snapshot', t => {
+  const { store, state, profile } = fixture(t)
+  const ids = ['qa', 'dev']
+  const scoped = store.saveBot({ name: 'Reviewer', workspaceIds: ids }, ids)
+  const broad = store.saveBot({ name: 'Legacy' })
+  state.db.prepare(`UPDATE cobot_crew_rooms SET data=json_remove(json_set(data, '$.access', 'work'), '$.workspaceIds')
+    WHERE id=?`).run(broad.id)
+  state.set('preferences', { excludedWorkspaces: ['dev'] })
+  store.migrateWorkspaces()
+  assert.deepEqual(store.bots()[1], { ...scoped, workspaceIds: ['qa'] })
+  assert.equal(store.bots()[2].workspaceIds, undefined)
+  assert.equal(botAllows(store.bots()[2], 'qa'), false)
+
+  const peer = fixture(t, profile).store
+  peer.setWorkspaces(scoped.id, ['dev'], ids)
+  peer.migrateWorkspaces(['qa'])
+  store.migrateWorkspaces(ids)
+  assert.deepEqual(store.bots().slice(1), [
+    { ...scoped, workspaceIds: ['dev'] },
+    { ...broad, access: 'work', workspaceIds: ['qa'] },
+  ])
+})
+
+test('an empty allowlist revokes old grants and the migration marker rolls back with the grants', t => {
+  const { store, state, profile } = fixture(t)
+  const bot = store.saveBot({ name: 'Reviewer', workspaceIds: ['qa'] }, ['qa'])
+  state.set('preferences', { workspaces: [] })
+  assert.throws(() => state.write(() => {
+    store.migrateWorkspaces([])
+    assert.deepEqual(store.bots()[1].workspaceIds, [])
+    throw Error('rollback')
+  }), /rollback/)
+  assert.deepEqual(store.bots()[1], bot)
+  fixture(t, profile).store.migrateWorkspaces([])
+  assert.deepEqual(store.bots()[1], { ...bot, access: 'chat', workspaceIds: [] })
+  state.set('preferences', { workspaces: ['qa'] })
+  store.migrateWorkspaces(['qa'])
+  assert.equal(botAllows(store.bots()[1], 'qa'), false)
+})
+
 test('room tags normalize, round-trip across windows and stay independent from settings and pins', t => {
   const { store, profile } = fixture(t)
   const peer = fixture(t, profile).store
@@ -179,7 +260,7 @@ test('room tags normalize, round-trip across windows and stay independent from s
   store.saveBot({ id: bot.id, role: 'Review changes', workspaceIds: ['w'] }, ['w'])
   peer.organize(bot.id, 'tags', [' #测试 ', '测试'])
   assert.deepEqual(store.bots()[1], { ...bot, tags: ['测试'], pinned: true, role: 'Review changes', access: 'work', workspaceIds: ['w'] })
-  assert.deepEqual(store.saveGroup({ id: group.id, mode: 'at' }), { ...group, mode: 'at' })
+  assert.deepEqual(store.saveGroup({ id: group.id, goal: 'Review' }), { ...group, goal: 'Review' })
   assert.deepEqual(peer.saveGroup({ id: group.id, tags: [] }).tags, [])
   assert.deepEqual(store.recent(1).map(item => item.room), [bot.id])
   peer.organize(bot.id, 'pin', false)
@@ -232,21 +313,38 @@ test('older bot tags survive unrelated edits until explicitly reduced to three',
   assert.throws(() => store.saveBot({ id, tags }), /invalid_input/)
 })
 
-test('groups need distinct existing bots, a member as lead, and release a member before deletion', t => {
+test('old reply settings disappear without touching group history, notes or membership', t => {
+  const { store, state, profile } = fixture(t)
+  const bot = store.saveBot({ name: 'Reviewer' })
+  const group = store.saveGroup({ name: 'QA', members: ['cobot', bot.id], tags: ['launch'], goal: 'Review' })
+  const message = store.append(group.id, bot.id, 'Ready')
+  store.saveNote(group.id, 'Group note', store.note(group.id).version)
+  store.organize(group.id, 'pin', true)
+  const old = state.db.prepare("UPDATE cobot_crew_rooms SET data=json_set(data,'$.lead',?,'$.mode',?) WHERE id=?")
+  for (const mode of ['at', 'all', 'lead']) {
+    old.run(bot.id, mode, group.id)
+    const reopened = fixture(t, profile).store
+    assert.deepEqual(reopened.groups(), [{ ...group, pinned: true }])
+    assert.deepEqual(reopened.messages(group.id, 10), [message])
+    assert.equal(reopened.note(group.id).text, 'Group note')
+    assert.deepEqual(reopened.saveGroup({ id: group.id, lead: bot.id, mode }), { ...group, pinned: true })
+  }
+})
+
+test('groups need distinct existing bots and release a member before deletion', t => {
   const { store } = fixture(t)
   const a = store.saveBot({ name: 'A' }).id
   const b = store.saveBot({ name: 'B' }).id
   const members = [a, b]
   for (const edit of [{ members: [a] }, { members: [a, a] }, { members: [a, 'unknown'] },
-    { lead: 'cobot' }, { mode: 'quiet' }, { goal: 1 }, { id: a }])
+    { goal: 1 }, { id: a }])
     assert.throws(() => store.saveGroup({ name: 'Launch', members, ...edit }), /invalid_input/)
   const group = store.saveGroup({ name: 'Launch', members })
-  assert.equal(group.mode, 'lead')
-  assert.equal(group.lead, a)
+  assert.deepEqual(group, { id: group.id, name: 'Launch', members, goal: '' })
   assert.throws(() => store.saveBot({ id: group.id, name: 'Bot' }), /invalid_input/)
   assert.throws(() => store.saveGroup({ name: 'Other', members: [a, group.id] }), /invalid_input/)
   assert.throws(() => store.remove(a), /conflict/)
-  const edited = store.saveGroup({ id: group.id, lead: 'cobot', members: ['cobot', b], mode: 'at', goal: 'Review' })
+  const edited = store.saveGroup({ id: group.id, members: ['cobot', b], goal: 'Review' })
   assert.deepEqual(store.groups(), [edited])
   assert.throws(() => store.append(group.id, a, 'no longer in group'), /invalid_input/)
   assert.equal(store.append(group.id, 'cobot', 'ok').sender, 'cobot')

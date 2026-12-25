@@ -17,11 +17,12 @@ function panel(page = 'chat', room = 'team') {
     bots: [{ id: 'cobot', name: 'CoBot' },
       { id: 'qa', name: '小测', avatar: 2, workspaceIds: ['app'] },
       { id: 'edit', name: '小编', avatar: 3, workspaceIds: [] }],
-    groups: [{ id: 'team', name: '开发组', members: ['cobot', 'qa'], mode: 'at', lead: 'cobot' }],
+    groups: [{ id: 'team', name: '开发组', members: ['cobot', 'qa'] }],
     workspaces: [{ id: 'app', title: 'App' }], note: { text: 'original', version: 'v1' },
     messages: [{ id: 1, room, sender: 'qa', text: 'draft' }],
   }
   const ui = { data, calls: [], open: {} }
+  ui.main = { cobotEnabled: true, readOnly: false, workspaces: [{ id: 'app', title: 'App', path: '/app', granted: true }] }
   const { summarize } = createTaskCenter({ React: {}, t: key => key,
     settled: status => ['complete', 'ended', 'failed', 'stopped'].includes(status) })
   // Conditional profile lists must not shift hook slots in an open editor.
@@ -31,7 +32,7 @@ function panel(page = 'chat', room = 'team') {
     indices[component] = (indices[component] || 0) + 1
     return component + ':' + indices[component]
   }
-  const { Panel, Connectors } = createCrew({
+  const { Panel, Connectors, AssistantPermissions, RoomAction } = createCrew({
     createReplyText,
     createComposerMenus, createMentions, hasFileMention, explain: error => 'error.' + error.code,
     React: {
@@ -49,7 +50,17 @@ function panel(page = 'chat', room = 'team') {
     createCrewForms, crewTargets, avatars: { Still: () => '' }, Problem: () => '', Markdown: ({ text }) => text,
     t: (key, args) => key === 'language' ? 'zh' : key + (args?.name || args?.tool || ''),
     useView(method, args, interval, merge) {
+      if (method === 'settings') {
+        ui.settingsRead = [method, args, interval]
+        return { data: ui.main }
+      }
+      if (args?.action === 'toolDetail') {
+        ui.detailRequest = args
+        return ui.detailView || {}
+      }
+      if (args?.action === 'list') ui.directoryRead = [method, args, interval]
       if (args?.action === 'chat' && merge) ui.merge = merge
+      if (args?.action === 'chat' && !merge && args.limit === 1) ui.rowRead = args
       if (method && args?.action === 'chat' && args.before) {
         ui.before = args.before
         return ui.pages?.[args.before] || {}
@@ -76,6 +87,7 @@ function panel(page = 'chat', room = 'team') {
     },
     useAction: () => ({ busy: ui.busy, run: async (fn, args) => {
       if (typeof fn === 'function') await fn()
+      else if (fn === 'configure') ui.calls.push([fn, args])
       else { assert.equal(fn, 'cobot'); ui.calls.push(args) }
       return true
     } }),
@@ -90,6 +102,7 @@ function panel(page = 'chat', room = 'team') {
     openHub: (...args) => { ui.hub = args },
     openCoBot: text => { ui.cobotDraft = text },
     h(type, props, ...children) {
+      if (props?.className === 'mb-crew-call') ui.toggleCall = open => props.onToggle({ currentTarget: { open } })
       if (props?.onSave) ui.save = props.onSave
       if (typeof type === 'function') {
         if (type.name === 'Overview' && props?.hidden) return ''
@@ -101,6 +114,11 @@ function panel(page = 'chat', room = 'team') {
       }
       if (props?.['data-memory']) ui.controls[props['data-memory'].replace(/^crew-/, '')] = props
       if (props?.['data-memory'] === 'room-connector') ui.grants[props['data-app']] = props
+      if (props?.['data-memory'] === 'bot-permissions') ui.botRows[props['data-bot']] = props
+      if (props?.className === 'mb-bot-permissions') props.ref.current = {
+        querySelector: () => ui.controls['save-workspaces'] && { closest: () => ({ dataset: { id: 'workspaces' } }) },
+      }
+      if (props?.['data-memory'] === 'workspace-grant') ui.mainGrants.push(props)
       if (type === 'input' || type === 'textarea') ui.fields[props.name || 'composer'] = props
       if (type === 'input' && props.name === 'workspaceIds') ui.spaces[props.value] = props
       if (type === 'input' && props.name === 'skillIds') ui.skills[props.value] = props
@@ -114,6 +132,8 @@ function panel(page = 'chat', room = 'team') {
       if (props?.role === 'option') ui.options.push(props)
       if (props?.role === 'menuitemradio') ui.choices.push(props)
       const text = children.flat(Infinity).filter(Boolean).join(' ')
+      if (type === 'button' && text === 'cancel') ui.cancel = props.onClick
+      if (type === 'button' && text === 'crew.older') ui.older = props
       if (props?.className === 'mb-crew-capability') ui.capabilities.push(props['data-id'])
       if (props?.role === 'tablist' && props['aria-label'] === 'crew.botInfo') ui.settingsTabs = props
       if (props?.role === 'tabpanel') {
@@ -146,11 +166,19 @@ function panel(page = 'chat', room = 'team') {
     ui.tabPanels = []
     ui.settingsTabs = undefined
     ui.grants = {}
+    ui.mainGrants = []
+    ui.botRows = {}
     ui.save = undefined
+    ui.cancel = undefined
     ui.profile = undefined
     ui.overview = undefined
     ui.automation = undefined
-    if (room === 'cobot') return Connectors({ room, name: 'CoBot', close() {} })
+    if (page === 'permissions') return AssistantPermissions({ settings: ui.main,
+      onPermissions: () => { ui.selected = 'main' }, onSettings: tab => { ui.selected = tab },
+      onSkills: () => { ui.selected = 'skills' } })
+    if (page === 'row-settings' || page === 'row-remove') return RoomAction({ target: { kind: page, id: room },
+      close() { ui.closed = true }, removed(id) { ui.removed = id } })
+    if (room === 'cobot') return Connectors({ room, name: 'CoBot', close() {}, settings: ui.hubSettings, onSettings: ui.onSettings })
     const text = Panel({ page, room, Automations, useRoomTasks(options) {
       ui.tasks = options
       const tasks = (data.tasks || []).filter(task => !task.room || task.room === room)
@@ -178,6 +206,49 @@ function panel(page = 'chat', room = 'team') {
   ui.render()
   return ui
 }
+
+test('sidebar settings and deletion use the requested Bot, without opening its chat', async () => {
+  const settings = panel('row-settings', 'edit')
+  assert.deepEqual(settings.rowRead, { op: 'crew', action: 'chat', room: 'edit', limit: 1 })
+  assert.equal(settings.fields.name.value, '小编')
+  settings.fill('name', '编辑')
+  await settings.save(new Map([['role', '审稿'], ['instructions', '验证正文']]))
+  assert.deepEqual(settings.calls, [{ op: 'crew', action: 'saveBot', bot: {
+    id: 'edit', name: '编辑', avatar: 3, role: '审稿', instructions: '验证正文',
+  } }])
+  assert.equal(settings.closed, true)
+  assert.equal(settings.opened, undefined)
+
+  const cancelled = panel('row-remove', 'edit')
+  assert.match(cancelled.render(), /crew.removeHint小编/)
+  assert.equal(cancelled.controls.confirm.disabled, false)
+  cancelled.cancel()
+  assert.equal(cancelled.closed, true)
+  assert.deepEqual(cancelled.calls, [])
+
+  const deleted = panel('row-remove', 'edit')
+  await deleted.save()
+  assert.deepEqual(deleted.calls, [{ op: 'crew', action: 'remove', room: 'edit' }])
+  assert.equal(deleted.removed, 'edit')
+  assert.equal(deleted.opened, undefined)
+})
+
+test('the sidebar confirmation respects a fresh read-only, group, reply or task restriction', () => {
+  const grouped = panel('row-remove', 'qa')
+  assert.match(grouped.render(), /crew.inGroup/)
+  assert.equal(grouped.controls.confirm.disabled, true)
+  const ui = panel('row-remove', 'edit')
+  for (const [key, value, reason] of [
+    ['readOnly', true, 'error.read_only'], ['running', true, 'crew.replying'],
+    ['tasks', [{ phase: 'awaiting_user' }], 'error.task_in_progress'],
+  ]) {
+    ui.data[key] = value
+    assert.ok(ui.render().includes(reason))
+    assert.equal(ui.controls.confirm.disabled, true)
+    delete ui.data[key]
+  }
+  assert.deepEqual(ui.calls, [])
+})
 
 test('the add menu offers images and room-appropriate references without changing the draft', () => {
   for (const room of ['qa', 'team']) {
@@ -364,14 +435,15 @@ test('Jumping to the same tree twice refocuses it and an ordinary message does n
   assert.equal(ui.fields.composer.value, '')
 })
 
-test('delivery links open historical details directly without retaining a selected tree', () => {
+test('delivery links open historical details and leave the next message unbound', async () => {
   for (const phase of ['delivered', 'complete', 'failed']) {
     const ui = privateRun()
     const task = ui.data.tasks[0]
-    task.phase = phase
+    Object.assign(task, { phase, canReference: true })
     task.projects[0].status = phase === 'failed' ? 'failed' : 'complete'
     ui.click('info')
     ui.fill('composer', 'Next request')
+    assert.ok(ui.controls.reference)
     ui.card.onClick()
     assert.match(ui.render(), /room-tasks/)
     assert.equal(ui.tasks.target, task.id)
@@ -380,6 +452,8 @@ test('delivery links open historical details directly without retaining a select
     ui.render()
     assert.match(ui.overview, /crew\.workspaces.*App/)
     assert.equal(ui.fields.composer.value, 'Next request')
+    await ui.submit({ preventDefault() {} })
+    assert.deepEqual(ui.calls, [{ op: 'crew', action: 'send', room: 'qa', text: 'Next request' }])
   }
 })
 
@@ -673,11 +747,12 @@ test('New Bot and group editors submit identities and enter the room returned by
   assert.equal(group.opened, undefined)
   assert.deepEqual(group.spaces, {})
   group.fill('name', 'Testers')
-  group.fill('select', 'qa')
+  assert.equal(group.fields.select, undefined)
+  assert.equal(group.fields.mode, undefined)
   assert.ok(!group.controls.confirm.disabled)
-  await group.save(new Map([['mode', 'at'], ['goal', 'Verify releases']]))
+  await group.save(new Map([['goal', 'Verify releases']]))
   assert.deepEqual(group.calls, [{ op: 'crew', action: 'saveGroup',
-    group: { name: 'Testers', members: ['cobot', 'qa'], lead: 'qa', goal: 'Verify releases', mode: 'at' } }])
+    group: { name: 'Testers', members: ['cobot', 'qa'], goal: 'Verify releases' } }])
   assert.deepEqual(group.opened, ['chat', 'new'])
 })
 
@@ -799,15 +874,61 @@ test('A running bot can lose all workspace access without changing its profile, 
   assert.equal(ui.controls['save-workspaces'], undefined)
 })
 
-test('Empty global grants explain how to enable workspaces, and groups have no blanket grants', () => {
+test('The main assistant owns its workspace switches, including duplicate names and read-only states', async () => {
+  const ui = panel('chat', 'cobot')
+  ui.main.workspaces.push({ id: 'second', title: 'App', path: '/second', granted: false },
+    { id: 'missing', title: 'Unavailable', granted: true })
+  assert.match(ui.render(), /crew.capabilities.*crew.workspaces.*App.*\/app.*App.*\/second.*connectors.title/)
+  assert.deepEqual(ui.settingsRead, ['settings', {}, 15000])
+  assert.deepEqual(ui.mainGrants.map(row => [row.checked, row.disabled]), [[true, false], [false, false], [false, true]])
+  assert.match(ui.mainGrants[1]['aria-label'], /App.*\/second/)
+  await ui.mainGrants[2].onChange({ target: { checked: false } })
+  await ui.mainGrants[0].onChange({ target: { checked: false } })
+  await ui.mainGrants[1].onChange({ target: { checked: true } })
+  assert.deepEqual(ui.calls, [
+    ['configure', { setting: 'workspace', workspaceId: 'app', path: '/app', value: false }],
+    ['configure', { setting: 'workspace', workspaceId: 'second', path: '/second', value: true }],
+  ])
+  assert.deepEqual(ui.data.bots[1].workspaceIds, ['app'])
+  for (const [owner, key] of [[ui.main, 'readOnly'], [ui.main, 'cobotEnabled'], [ui, 'busy']]) {
+    owner[key] = !owner[key]
+    ui.render()
+    for (const row of ui.mainGrants) {
+      assert.equal(row.disabled, true)
+      await row.onChange({ target: { checked: !row.checked } })
+    }
+    owner[key] = !owner[key]
+  }
+  assert.equal(ui.calls.length, 2)
+  ui.main.workspaces = []
+  assert.match(ui.render(), /noWorkspaces/)
+  assert.equal(ui.mainGrants.length, 0)
+})
+
+test('The hub reuses its settings and can manage connected accounts in place', () => {
+  const ui = panel('chat', 'cobot')
+  ui.settingsRead = undefined
+  ui.hubSettings = { ...ui.main, workspaces: [{ id: 'hub', path: '/hub', granted: false }] }
+  ui.onSettings = tab => { ui.selected = tab }
+  assert.match(ui.render(), /\/hub/)
+  assert.equal(ui.settingsRead, undefined)
+  ui.click('connector-settings')
+  assert.equal(ui.selected, 'apps')
+  assert.equal(ui.hub, undefined)
+})
+
+test('No available workspaces never directs a bot to main assistant grants, and groups have no blanket grants', () => {
   const group = panel()
   group.click('info')
   assert.equal(group.controls.workspaces, undefined)
+  assert.equal(group.settingsRead, undefined)
   const ui = panel('chat', 'qa')
   ui.data.workspaces = []
   assert.match(ui.click('info'), /crew.noAccess/)
   assert.match(ui.click('workspaces'), /crew.accessEmpty/)
   assert.equal(ui.controls['save-workspaces'], undefined)
+  assert.equal(ui.settingsRead, undefined)
+  assert.doesNotMatch(ui.overview, /assistantSettings/)
 })
 
 test('Bot tags support existing labels, comma-separated input and IME up to the third tag', async () => {
@@ -960,16 +1081,16 @@ test('Editing just the tags leaves chat drafts and bot or group settings alone',
   }
 })
 
-test('Mention-only groups require a member and respect IME input before sending', async () => {
+test('Group messages need no mention and the picker respects IME composition', async () => {
   const ui = panel()
-  ui.fill('composer', '检查改动')
-  assert.equal(ui.controls.send.disabled, true)
+  assert.match(ui.fill('composer', '检查改动'), /crew.groupVisible/)
+  assert.equal(ui.controls.send.disabled, false)
   await ui.submit({ preventDefault() {} })
-  assert.deepEqual(ui.calls, [])
+  assert.deepEqual(ui.calls.pop(), { op: 'crew', action: 'send', room: 'team', text: '检查改动' })
   ui.fill('composer', '检查改动 @小')
   assert.equal(ui.options.length, 1)
   ui.fields.composer.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true } })
-  assert.equal(ui.render().includes('crew.noRecipient'), true)
+  assert.match(ui.render(), /crew.groupVisible/)
   ui.fields.composer.onKeyDown({ key: 'Enter', nativeEvent: {}, preventDefault() {}, stopPropagation() {} })
   assert.match(ui.render(), /crew.recipient小测/)
   assert.equal(ui.controls.send.disabled, false)
@@ -1004,15 +1125,14 @@ test('Saving a message to memory keeps the original version across background up
   for (const action of ['remember', 'relay', 'removeMessage', 'send', 'dispatch']) assert.equal(ui.controls[action], undefined)
 })
 
-test('Forwarding rechecks the destination group and leaves the main assistant with an unsent draft', async () => {
+test('Forwarding to a group needs no mention and the main assistant gets an unsent draft', async () => {
   const ui = panel('chat', 'qa')
   ui.click('relay')
   ui.fill('select', 'team')
-  assert.equal(ui.controls.confirm.disabled, true)
-  ui.fill('copy', '@CoBot review')
+  ui.fill('copy', 'review')
   assert.equal(ui.controls.confirm.disabled, false)
   await ui.save()
-  assert.deepEqual(ui.calls, [{ op: 'crew', action: 'send', room: 'team', text: '@CoBot review' }])
+  assert.deepEqual(ui.calls, [{ op: 'crew', action: 'send', room: 'team', text: 'review' }])
   assert.deepEqual(ui.opened, ['chat', 'team'])
 
   const other = panel()
@@ -1149,7 +1269,7 @@ test('a waiting reply shows the speaker and real tool activity without interrupt
   const ui = panel('chat', 'qa')
   ui.data.messages = [{ id: 2, room: 'qa', sender: 'user', text: 'review' }]
   ui.data.running = true
-  assert.match(ui.render(), /review.*小测.*chatProgress.thinking/)
+  assert.match(ui.render(), /review.*小测.*running/)
   ui.data.progress = { sender: 'qa', requestId: 2, preparing: true }
   assert.match(ui.render(), /chatProgress.preparing/)
   ui.data.draft = { sender: 'qa', text: 'I’ll check the guide.' }
@@ -1251,6 +1371,127 @@ function privateRun() {
   return ui
 }
 
+test('private chat folds adjacent calls between public messages and keeps failures, retries and live status', () => {
+  const ui = panel('chat', 'qa')
+  const file = { name: 'cobot_workspace', state: 'done', afterId: 2 }
+  const calls = [
+    { name: 'cobot_task', action: 'list', state: 'done', afterId: 1 },
+    file, file, { ...file, state: 'failed' }, { ...file, retry: true },
+    { ...file, afterId: 3 }, { ...file, state: 'running', afterId: 3 },
+  ]
+  ui.data.messages = [
+    { room: 'qa', id: 1, sender: 'user', text: 'Review', steps: calls },
+    { room: 'qa', id: 2, sender: 'qa', replyTo: 1, text: 'Reading' },
+    { room: 'qa', id: 3, sender: 'qa', replyTo: 1, text: 'Checking' },
+  ]
+  ui.data.running = true
+  ui.data.progress = { sender: 'qa', requestId: 1, name: 'cobot_workspace' }
+  const live = ui.render()
+  assert.match(live, /Review.*chatProgress.task.list.*Reading.*× 4.*retried.*callsFailed.*failed.*cobot_workspace.*Checking.*× 2.*running/)
+  assert.equal(live.match(/×/g).length, 2)
+  assert.equal(live.match(/running/g).length, 2)
+  assert.doesNotMatch(live, /crew.steps|chatProgress.using|chatProgress.thinking/)
+  ui.data.running = false
+  calls.at(-1).state = 'done'
+  ui.data.messages.push({ room: 'qa', id: 4, sender: 'qa', replyTo: 1, text: 'Final answer' })
+  const done = ui.render()
+  assert.match(done, /Reading.*× 4.*failed.*Checking.*× 2.*Final answer/)
+  assert.equal(done.match(/chatProgress.task.list/g).length, 1)
+  ui.data.messages[1].replyTo = 42
+  assert.doesNotMatch(ui.render(), /Reading.*failed.*Checking/, 'an unrelated reply cannot take a call')
+})
+
+test('private call rows open the selected result on demand and distinguish workspace reads and searches', () => {
+  const ui = panel('chat', 'qa')
+  const task = { name: 'cobot_task', action: 'list', state: 'done' }
+  const file = { name: 'cobot_workspace', state: 'done' }
+  ui.data.messages = [
+    { room: 'qa', id: 1, sender: 'user', text: 'Find files', steps: [
+      { ...task, detail: { scope: 'models', query: 'fixture' } },
+      { ...task, detail: { scope: 'workspaces', query: 'Shop' } },
+      { ...file, detail: { kind: 'directory', path: 'src' } },
+      { ...file, detail: { kind: 'file', path: 'src/a.ts', workspace: 'Shop', room: 'qa', message: 1, id: 'one' } },
+    ] },
+    { room: 'qa', id: 2, sender: 'qa', replyTo: 1, text: 'Found it' },
+  ]
+  assert.match(ui.render(), /listModels.*fixture.*listWorkspaces.*Shop.*listDirectory.*src.*activity.read.*src\/a.ts · Shop/)
+  assert.equal(ui.detailRequest, undefined)
+  ui.detailView = { data: { output: 'first line' } }
+  ui.toggleCall(true)
+  assert.match(ui.render(), /toolOutput.*first line/)
+  assert.deepEqual(ui.detailRequest, { op: 'crew', action: 'toolDetail', room: 'qa', message: 1, id: 'one' })
+  ui.toggleCall(false)
+  assert.doesNotMatch(ui.render(), /first line/)
+})
+
+test('mixed project tools keep their identifiers and fetch only the opened call in that session', () => {
+  const ui = privateRun()
+  ui.data.tasks[0].projects[0].steps = [
+    { kind: 'shell', tool: 'bash', seq: 2, state: 'done' },
+    { kind: 'other', tool: 'lookup_custom', seq: 8, state: 'done' },
+  ]
+  assert.match(ui.render(), /activity.shell · lookup_custom.*activity.shell.*bash.*lookup_custom/)
+  assert.equal(ui.detailRequest, undefined)
+  ui.detailView = { data: { parameters: '{"q":"test"}', output: 'first result' } }
+  ui.toggleCall(true)
+  assert.match(ui.render(), /toolParameters.*test.*toolOutput.*first result/)
+  assert.deepEqual(ui.detailRequest, { op: 'crew', action: 'toolDetail', room: 'qa', sessionId: 'first', id: '8' })
+})
+
+test('an interrupted call stays visible without a reply and a missing update cannot merge calls', () => {
+  const ui = panel('chat', 'qa')
+  const step = { name: 'web_search', state: 'ended', afterId: 1 }
+  ui.data.messages = [{ room: 'qa', id: 1, sender: 'user', text: 'Search', steps: [step] }]
+  assert.match(ui.render(), /Search.*chatProgress.tool.web_search.*ended/)
+  ui.data.messages[0].steps = [{ ...step, state: 'done' }, { ...step, state: 'done', afterId: 2 }]
+  ui.data.messages.push({ room: 'qa', id: 3, sender: 'qa', replyTo: 1, text: 'Found' })
+  const result = ui.render()
+  assert.match(result, /web_search.*web_search.*Found/)
+  assert.doesNotMatch(result, /×/)
+})
+
+test('a newer reference alone does not hide the original reply when paging back', () => {
+  const ui = privateRun()
+  const [task] = ui.data.tasks
+  task.phase = 'delivered'
+  task.projects[0].status = 'complete'
+  ui.pages = { 17: { data: { tasks: [task], messages: ui.data.messages } } }
+  ui.data.messages = [
+    { room: 'qa', sender: 'user', id: 17, text: 'Update?', replyTo: 1, referenceTaskId: task.id },
+    { room: 'qa', sender: 'qa', id: 18, text: 'Reported', replyTo: 17 },
+  ]
+  ui.data.more = true
+  ui.render()
+  ui.older.onClick()
+  const history = ui.render()
+  assert.match(history, /On it.*chatProgress.task.delegate.*crew.viewTask.*Update\?/)
+  assert.equal(history.match(/crew.viewTask/g).length, 1)
+})
+
+test('a session reference preserves the draft, checks availability and binds just this message', async t => {
+  const frame = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = () => 0
+  t.after(() => { globalThis.requestAnimationFrame = frame })
+  const ui = privateRun()
+  const task = ui.data.tasks[0]
+  Object.assign(task, { phase: 'delivered', canReference: true, title: 'Two changes' })
+  const project = { sessionId: 'second', title: 'Print ticket', status: 'complete' }
+  task.projects.push(project)
+  ui.fill('composer', 'Narrow the margins')
+  ui.tasks.reference(task, { project })
+  assert.match(ui.render(), /crew.referenceSession Print ticket/)
+  task.projects.pop()
+  assert.match(ui.render(), /crew.referenceUnavailable/)
+  assert.equal(ui.controls.send.disabled, true)
+  task.projects.push(project)
+  ui.render()
+  await ui.submit({ preventDefault() {} })
+  assert.deepEqual(ui.calls, [{ op: 'crew', action: 'send', room: 'qa', text: 'Narrow the margins',
+    taskId: task.id, referenceSessionId: project.sessionId }])
+  ui.render()
+  assert.equal(ui.controls.unreference, undefined)
+})
+
 test('only an explicit private task reference binds the draft, even when queued or switching trees', async t => {
   const frame = globalThis.requestAnimationFrame
   globalThis.requestAnimationFrame = () => 0
@@ -1259,11 +1500,17 @@ test('only an explicit private task reference binds the draft, even when queued 
   const task = ui.data.tasks[0]
   Object.assign(task, { canReference: true, title: 'Check prices' })
   ui.fill('composer', 'Verify receipts')
-  assert.match(ui.click('reference'), /crew.reference Check prices.*crew.referenceHint/)
+  assert.ok(ui.controls.reference)
+  assert.equal(ui.controls.progress, undefined, 'the newest task already shows its own progress')
+  assert.equal(ui.fields.composer.placeholder, 'crew.followUpWrite')
+  assert.doesNotMatch(ui.render(), /center.supplement/)
+  ui.click('reference')
+  assert.match(ui.render(), /crew.reference Check prices.*crew.referenceHint/)
   ui.click('unreference')
   assert.equal(ui.fields.composer.value, 'Verify receipts')
   assert.equal(ui.controls.unreference, undefined)
-  ui.click('reference')
+  ui.tasks.reference(task)
+  ui.render()
   const next = { id: 'two', projects: [], canReference: true, title: 'Another task', phase: 'delivered' }
   ui.data.tasks.unshift(next)
   ui.tasks.showTasks(true)
@@ -1274,7 +1521,8 @@ test('only an explicit private task reference binds the draft, even when queued 
   next.canReference = false
   assert.match(ui.render(), /crew.referenceUnavailable/)
   assert.equal(ui.controls.send.disabled, true)
-  ui.click('reference')
+  ui.tasks.reference(task)
+  ui.render()
   const file = { workspace: 'app', title: 'App', path: 'src/api.ts', token: '@App/src/api.ts' }
   ui.files = [file]
   ui.fill('composer', 'Verify receipts @')
@@ -1500,7 +1748,8 @@ test('private cards distinguish a user decision, report retry, and unverified co
   task.phase = 'failed'
   task.canRetryReport = false
   task.projects[0].status = 'ended'
-  assert.match(ui.render(), /crew.viewTask.*center.unverified.*crew.continueTask/)
+  assert.match(ui.render(), /crew.viewTask.*center.unverified/)
+  assert.ok(ui.controls.reference)
   assert.equal(ui.controls.progress, undefined)
   assert.equal(ui.controls.removeMessage.disabled, false)
 })
@@ -1594,7 +1843,7 @@ test('an assignment stays in its turn across other questions, reports and comple
   const task = ui.data.tasks[0]
   ui.data.messages.push({ room: 'qa', id: 3, sender: 'user', text: 'Another question' },
     { room: 'qa', id: 4, sender: 'qa', text: 'Another answer', replyTo: 3 })
-  assert.match(ui.render(), /On it.*crew.phase.executing.*Check pricing.*crew.activity.read.*crew.steps.*chatProgress.task.delegate.*crew.activity.shell.*Another question/)
+  assert.match(ui.render(), /On it.*chatProgress.task.delegate.*crew.activity.shell.*crew.activity.read.*running.*crew.viewTask.*Another question/)
   assert.equal(ui.controls.send.disabled, true)
   ui.fill('composer', 'New question')
   assert.equal(ui.controls.send.disabled, false)
@@ -1617,7 +1866,7 @@ test('an assignment stays in its turn across other questions, reports and comple
   const done = ui.render()
   assert.doesNotMatch(done, /crew.phase/)
   assert.equal(ui.controls['linked-task'], undefined)
-  assert.match(done, /Final result.*crew.viewTask.*complete.*crew.steps/)
+  assert.match(done, /Final result.*chatProgress.task.delegate.*crew.activity.shell.*crew.viewTask.*complete/)
   assert.equal(done.match(/crew.viewTask/g).length, 1)
   assert.equal(ui.fields.composer.value, 'New question')
   ui.data.messages = ui.data.messages.slice(2)
@@ -1680,10 +1929,10 @@ test('the newest page keeps a single active execution when the original request 
   ui.data.messages = [{ room: 'qa', id: 31, sender: 'user', text: 'Later question',
     steps: [{ name: 'web_search', state: 'failed' }] }, { room: 'qa', id: 32, sender: 'qa', text: 'Later answer', replyTo: 31 }]
   const view = ui.render()
-  assert.equal(view.match(/crew.phase.executing/g).length, 1)
-  assert.match(view, /crew.phase.executing.*chatProgress.task.delegate.*Later question.*Later answer.*chatProgress.tool.web_search.*failed/)
+  assert.equal(view.match(/crew.viewTask/g).length, 1)
+  assert.match(view, /chatProgress.task.delegate.*crew.activity.shell.*crew.viewTask.*Later question.*Later answer.*chatProgress.tool.web_search.*failed/)
   ui.data.tasks[0].room = 'elsewhere'
-  assert.doesNotMatch(ui.render(), /Check pricing|crew.phase.executing/)
+  assert.doesNotMatch(ui.render(), /chatProgress.task.delegate|crew.activity.shell|crew.viewTask/)
 })
 
 test('intervention and cancellation leave the task link available without offering new instructions', () => {
@@ -1703,4 +1952,51 @@ test('intervention and cancellation leave the task link available without offeri
   ui.card.onClick()
   ui.render()
   assert.equal(ui.tasks.target, task.id)
+})
+
+test('Assistant settings use the live directory, keep bots independent and protect unsaved changes', async () => {
+  const ui = panel('permissions')
+  ui.main.workspaces[0].granted = false
+  ui.apps = { items: [{ id: 'github', allowed: false, enabled: true }] }
+  ui.catalog = { skillsEnabled: true, items: [] }
+  const overview = ui.render()
+  assert.match(overview, /crew.primary.*小测.*小编/)
+  assert.doesNotMatch(overview, /开发组/)
+  assert.deepEqual(ui.directoryRead, ['cobot', { op: 'crew', action: 'list' }, 5000])
+  assert.deepEqual(Object.keys(ui.botRows), ['qa', 'edit'])
+  ui.click('main-permissions')
+  assert.equal(ui.selected, 'main')
+  ui.botRows.qa.onClick()
+  ui.render()
+  assert.equal(ui.spaces.app.checked, true)
+  assert.deepEqual(ui.capabilities, ['workspaces', 'connectors', 'skills'])
+  assert.equal(ui.connectorRead[1].room, 'qa')
+  ui.spaces.app.onChange({ target: { checked: false } })
+  ui.render()
+  assert.match(ui.click('connector-close'), /prefs.finishAccess/)
+  assert.match(ui.click('connector-settings'), /prefs.finishAccess/)
+  assert.equal(ui.selected, 'main')
+  assert.ok(ui.controls['save-workspaces'])
+  await ui.controls['save-workspaces'].onClick()
+  ui.render()
+  assert.deepEqual(ui.calls, [{ op: 'crew', action: 'workspaces', room: 'qa', changes: { add: [], remove: ['app'] } }])
+  assert.equal(ui.main.workspaces[0].granted, false)
+  ui.click('connector-settings')
+  assert.equal(ui.selected, 'apps')
+  assert.equal(ui.hub, undefined)
+  ui.botRows.edit.onClick()
+  ui.render()
+  assert.equal(ui.spaces.app.checked, false)
+  assert.equal(ui.connectorRead[1].room, 'edit')
+  ui.click('manage-skills')
+  assert.equal(ui.selected, 'skills')
+  ui.main.readOnly = true
+  ui.botRows.edit.onClick()
+  ui.render()
+  assert.equal(ui.spaces.app.disabled, true)
+  assert.equal(ui.grants.github.disabled, true)
+  ui.data.bots.pop()
+  ui.render()
+  assert.equal(ui.controls['connector-close'], undefined)
+  assert.deepEqual(Object.keys(ui.botRows), ['qa'])
 })

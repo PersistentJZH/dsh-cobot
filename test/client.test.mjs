@@ -280,7 +280,7 @@ function sidebar(language) {
   const bot = { id: 'qa', name: 'Reviewer' }
   const recent = [
     { room: 'team', group: { name: 'Team', members: ['qa'] }, bots: [bot], tags: ['QA', '研发'], pinned: true },
-    { room: 'qa', bots: [bot], tags: ['ｑａ'] },
+    { room: 'qa', bots: [bot], tags: ['ｑａ'], inGroup: true },
     { room: 'writer', bots: [{ name: 'Writer' }] },
   ]
   const data = { enabled: true, crew: { count: 4, recent } }
@@ -410,17 +410,38 @@ test('sidebar filters bots and groups by tag and pins rooms without switching ch
   recent[1].tags = ['QA']
   render()
   assert.equal(all('crew-tag')[0]['aria-pressed'], true)
-  buttons.find(b => b['aria-expanded']).onClick()
+  const fold = () => buttons.find(b => !b['data-memory'] && typeof b['aria-expanded'] === 'boolean')
+  fold().onClick()
   render()
   assert.equal(all('crew-tag').length, 0)
   assert.equal(all('cobot-launch').length, 0)
-  buttons.find(b => b['aria-expanded'] === false).onClick()
+  fold().onClick()
   render(false)
   assert.equal(all('crew-tag').length, 0)
   recent[0].tags = recent[1].tags = []
   render()
   assert.equal(all('crew-tag').length, 0)
   assert.equal(rooms().length, 3)
+})
+
+test('only Bot rows expose settings and deletion, including protected and read-only Bots', () => {
+  const { all, render, data, recent, calls } = sidebar()
+  render()
+  assert.deepEqual(all('crew-room-actions').map(b => b['data-room']), ['cobot', 'qa', 'writer'])
+  assert.ok(all('crew-room-actions').every(b => b['aria-haspopup'] === 'menu' && b['aria-expanded'] === false))
+  assert.ok(all('crew-room-actions')[1]['aria-label'].includes('crew.rowActions'))
+  assert.equal(all('crew-row-settings').length, 3)
+  assert.deepEqual(all('crew-row-remove').map(b => b['aria-description']), ['crew.mainRemoveBlocked', 'crew.inGroup', undefined])
+  for (const item of all('crew-row-remove').slice(0, 2)) item.onClick()
+  assert.equal(calls.length, 0)
+  recent[2].running = true
+  render()
+  assert.equal(all('crew-row-remove')[2]['aria-description'], 'crew.replying')
+  data.readOnly = true
+  render()
+  assert.deepEqual(all('crew-row-remove').slice(1).map(b => b['aria-description']), ['error.read_only', 'error.read_only'])
+  render(false)
+  assert.equal(all('crew-room-actions').length, 0)
 })
 
 test('the sidebar batches visible sessions and retries only a pending delivery without reading task text', async () => {
@@ -789,7 +810,7 @@ test('the settings panel localizes job status, filenames and the retry action in
       useView: (key, input) => ({ data: input?.op === 'projects' ? [] : { settings, scope, models: [] }[key] }),
       useAction: () => ({ busy: false, run: (...args) => actions.push(args) }),
     })
-    const render = () => Page()
+    const render = () => Page({ tab: 'workspaces' })
     scope.readOnly = false
     const text = render()
     for (const key of ['cleaning', 'job.clean', 'job.organize', 'job.extract', 'providerMissing', 'retry',

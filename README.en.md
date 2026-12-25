@@ -92,6 +92,15 @@ Reopen DSH. Keep the generated `.tgz` file in place because the desktop profile 
 
 ## Features
 
+Open **CoBot** in the DSH sidebar to see **Overview**. Choose a page from the left sidebar or press `⌘K` or `Ctrl+K` to search settings, memory files and the last 30 days of activity.
+
+| Sidebar group | Pages |
+| --- | --- |
+| Workspace | Overview, Memory library, Skills |
+| Activity and usage | Activity log, Token usage |
+| Preferences | Assistant settings, Memory settings |
+| Connections and access | Connected apps, Read-only MCP, Mobile access |
+
 ### CoBot assistant
 
 In the main DSH window, CoBot shows the current action, step and elapsed time as it works. Expand the progress row to see the status and duration of web searches, memory lookups, project assignments and other tool calls. The summary stays with the reply and counts all calls. Details cover the latest 50 calls and omit arguments, results and model reasoning.
@@ -110,11 +119,11 @@ In a direct bot chat, **Conversation overview** opens on the right by default wh
 
 - **Choose a model and reasoning effort.** In the main assistant or a direct bot chat, click the model name at the bottom right of the message box. The same menu lists models and the reasoning levels supported by the current model. Choosing an effort pins the current model. Switching models resets the effort. Select **Use the DSH default** to follow DSH again. Each bot uses its choice for future direct and group replies, consultations and scheduled briefings. Workspace sessions keep their own selections.
 - **Attach images and reference files.** Click **+** at the bottom left or type `@` to reference a file. In a bot or group chat, you can also add images from **+** or paste them directly, up to four per message (8 MiB total). Each direct recipient needs a model that supports image input. Groups can reference files in workspaces all members can access. Only files selected in that message are available for group reads.
-- **Choose who replies.** A group has 2–6 bots. By default the lead responds and can ask a teammate for input. Use `@` to address members. Group settings also offer mentions only or replies from everyone. When you address several members, each answers independently. Up to three can reply at once. If some fail, **Retry** asks only those members again. To assign project work, address one member.
+- **Talk to the group.** All 2–6 members can see group messages. For an open message, a model uses the conversation and member roles to decide who should reply. One or more members can answer, and a simple update may need no response. If you use `@`, only the members you mention reply. Use `@all` to hear from everyone. To assign project work, mention just one member. Up to three members can answer at once. **Retry** asks only those who failed.
 - **Manage memory.** Each private bot chat and group has its own Markdown note. When the chat is idle, the memory service extracts lasting preferences and decisions from your new messages. Manual edits are preserved. Select **Bot settings → Bot memory** or open **Group details** to edit the full note and manage automatic organization. You can also save a message to memory. In the memory library, open **Bots & groups** to search by name or content and edit the same file. Groups have no access to private conversations or notes. Forward a message to share selected text with another room.
-- **Manage workspaces.** In **Permissions & capabilities → Workspaces**, select where the bot can read files and dispatch tasks, then save. Only workspaces enabled for DSH CoBot are available. New bots start with no access. Add each new workspace explicitly. The main assistant follows the global settings.
+- **Manage workspaces.** In **Assistant settings → Assistants and access**, select the main assistant or a bot. Open **Permissions & capabilities → Workspaces**. You can also open these controls in the main chat header or the sidebar of a direct bot chat. Changes to the main assistant’s switches take effect immediately. New bots start with no workspace grants. For a bot, select workspaces allowed by DSH and save. Upgrades preserve each assistant’s existing access. Changing one assistant’s grants leaves the others unchanged.
 - **Assign work.** Ask a bot directly or address one member in a group, for example “@Reviewer fix the navigation in a separate worktree in the website workspace and run the tests.” You can also ask the main assistant to consult a specialist. Consultations share only the question and sources both assistants can access. Scheduled tasks check access at run time. Revoking access interrupts replies involving that bot. Tasks stay in the chat where you assigned them, including group chats. Project sessions remain in the DSH sidebar.
-- **Manage connectors.** Enable the account in **Settings → Connected apps**, then open **Connectors** in **Permissions & capabilities** or **Group details**. The main assistant keeps this control in the chat header. The main assistant keeps its existing grants. Bots and groups start with no access. Group reads require permission for both the speaker and the group. Bots and groups have read access only. Disconnecting an account clears its grants.
+- **Manage connectors.** Enable the account in **Connections and access → Connected apps**, then open **Connectors** under that assistant’s **Permissions & capabilities** or in **Group details**. The main assistant keeps its existing grants. Bots and groups start with no access. Group reads require permission for both the speaker and the group. Bots and groups have read access only. Disconnecting an account clears its grants.
 
 #### Proactive follow-ups and scheduled reminders
 
@@ -122,13 +131,13 @@ CoBot uses recent conversations, long-term memory and task status to track progr
 
 In a direct bot chat, the **Automations** row under **Permissions & capabilities** shows the next run. Expand it to create, edit or pause schedules. Select a schedule name to see its instructions and history. In a group, open **Group details**. For the main assistant, select the **clock** in the chat header. All chats support one-time and recurring reminders that deliver the original text. Choose **Generate a briefing** in the main chat or **Read and report** in a direct bot chat to check authorized sources on a schedule. These briefings cannot dispatch project work. For example, enable GitHub for a research bot and ask it to check for DSH bot plugin updates every day at 9 AM and include links. Results appear in that chat. Expand **Routine follow-up** to turn off individual app checks while keeping access for manual queries.
 
-Pausing a schedule leaves the current run in progress. You can stop a bot’s current run or a single automation running on its own in the main chat. Project progress stays in the task center. **Settings → Memory settings → Organize memory automatically** controls idle extraction and organization for personal, project, bot and group memory. You can read, edit and clear existing memories while paused.
+Pausing a schedule leaves the current run in progress. You can stop a bot’s current run or a single automation running on its own in the main chat. Project progress stays in the task center. **Memory settings → Memory service → Organize memory automatically** controls idle extraction and organization for personal, project, bot and group memory. You can read, edit and clear existing memories while paused.
 
-**Settings → Task limits** controls daily wakeups and autonomous delegations, counted separately, and the execution rounds shared by all workspaces in a task. Memory organization uses none of these allowances.
+The limits in **Assistant settings → Task limits** apply to the main assistant, bots and groups. Wakeups and autonomous delegations have separate daily limits. All workspaces in a task share its execution rounds. Memory organization uses none of these allowances.
 
 #### External integrations
 
-Authorize apps in **Settings → Connected apps**. CoBot checks Feishu messages and GitHub activity, verifies important changes and suggests next steps. Feishu uses the official DSH connector. The built-in GitHub connector uses your local GitHub CLI (`gh`) account. You can add [custom connectors](./src/cobot-connectors.ts) for other systems.
+Authorize apps in **Connections and access → Connected apps**. CoBot checks Feishu messages and GitHub activity, verifies important changes and suggests next steps. Feishu uses the official DSH connector. The built-in GitHub connector uses your local GitHub CLI (`gh`) account. You can add [custom connectors](./src/cobot-connectors.ts) for other systems.
 
 Each routine check looks for Feishu mentions, GitHub review requests and issues involving you in the apps you enabled. CoBot can follow a lead back to its discussion and inspect authorized workspace code. Queries have independent checkpoints and large result sets can take several checks to process. Activity distinguishes skipped checks, searches with no matches and failed reads.
 
@@ -140,22 +149,23 @@ When GitHub returns a run ID, CoBot checks that exact run on subsequent routine 
 
 #### Tasks across workspaces
 
-CoBot plans work around the task goal, project memory and workspace permissions. The model identifies which tasks can run in parallel and which depend on earlier results. Each project session receives only the instructions relevant to its workspace. The model selects authorized DSH tools and adjusts its plan as results come in.
+CoBot uses your goal, workspace permissions and dependencies to decide whether to answer directly, continue an existing task or split the work. When delegating or continuing work, the model chooses which parts each project needs. For example, one session can receive a screenshot and a design brief, while another gets only its review checklist. Project sessions choose how to implement and verify their work.
 
 **CoBot coordinates work across sessions.** It schedules project sessions in different workspaces, uses DSH worktrees for parallel development in the same repository and collects the results. **DSH agent teams coordinate work within a session** using a shared task board.
 
 Ask CoBot, message a bot directly or address one member in a group. A bot can independently split one request into several assignments under a single task, each with its own brief. Sessions can run in parallel across workspaces or in separate worktrees of one repository. Each session can use its own model, reasoning effort and team mode. Unspecified options follow DSH defaults. The bot explains the assignments in the original chat. Select **View task** to see each project session.
 
-**Track progress in a direct bot chat.** Progress and follow-up reports stay linked to your original request. Expand **Activity log** to see the types and status of recent tool calls by the bot and each project session. The progress view omits raw commands, arguments and results.
+**Track progress in a direct bot chat.** Progress and follow-up reports stay linked to your original request. The bot’s updates stay in order. Consecutive tool calls collapse into one row with action counts and indicators for running, failed, interrupted or retried calls. Expand the row to see tool names and outcomes in order. Open an individual call to inspect available redacted arguments, instructions and result excerpts. Parallel project sessions stay separate.
 
-- **View progress.** The status above the message box stays visible while you chat. The sidebar flags tasks waiting for a reply and failed reports. Select **View progress** to open the dispatch trees, starting with tasks that need your input. The status disappears when all tasks end.
+- **View progress.** Check the status under the latest reply. When you change topics, scroll up or have several tasks running, progress is also available above the message box. The sidebar flags tasks waiting for a reply and failed reports. Select **View progress** to open the dispatch trees, starting with tasks that need your input. The status disappears when all tasks end.
 - **Send messages anytime.** Background project work leaves the bot free to respond. If the bot is already replying, new messages wait in a local queue. You can withdraw a queued message. When the reply ends, the bot handles the remaining messages in order.
-- **Update a task in chat.** Try “For the login fix, report frontend and API test results separately.” To specify a task, select **Add instructions** on its card or in Task center. You can remove the reference before sending. Queued and sent messages show the selected task. The bot checks your update at the next follow-up. Sessions already running keep their original instructions.
-- **Answer a question or continue earlier work.** Select **Waiting for your reply** in the tree to return to the question in chat, or select **Reply to task** below the question. The composer links your reply to that task. Removing the link keeps your draft. For an earlier task, find it in Task center and select **Continue task**. The bot checks access and existing results and leaves the project session alone if you’ve taken it over. An explicit request lets the bot run one more turn in the original session without resetting the task’s automatic execution budget.
+- **Refer to a task or session.** Ask directly or select **Reference task** on an active or completed task in a private chat. To pick one session, expand it in the dispatch tree and select **Reference session**. The reference applies to your next message only. Removing it keeps your draft. Your message tells the bot whether to check progress, continue the work or use the result as a starting point for a separate task. Running sessions keep their current instructions. The bot considers updates at the next follow-up.
+- **Answer a question.** Select **Waiting for your reply** in the tree to return to the question in chat, or select **Reply to task** below the question. The composer links your reply to that task. Removing the link keeps your draft.
+- **Continue completed work.** Ask in chat, for example, “Make a dark version of that prototype too.” Even while other work runs, the bot can find the earlier result and continue in its original session. It checks workspace access and checkout availability first. The task keeps its remaining automatic execution budget. If you’ve taken over the project session, the bot leaves it alone.
 - **Retry a report.** If the project finished but the summary failed, select **Retry report only**. The bot uses existing results without rerunning the project. If the project model ran out of credits, ask the bot to continue once credits are available.
-- **Stopping a reply** interrupts the bot’s current response. Assigned work continues in the background. To stop the entire task, select **Cancel task** in the progress view or Task center and confirm. Finish or cancel outstanding work before deleting its original request or conversation.
+- **Stopping a reply** interrupts the bot’s current response. Assigned work continues in the background. To stop the entire task, select **Stop** next to the progress indicator or **Cancel task** in Task center and confirm. Finish or cancel outstanding work before deleting its original request or conversation.
 
-When parallel work finishes, CoBot or the bot you asked checks the results against your goal and summarizes the work, checks and open issues in the original chat. The model decides whether the changes need to be verified together. Automatic follow-ups count toward your daily limit. Further assignments use the task’s remaining rounds. Ask “How did the last task go?” to get an update from existing reports.
+As results arrive, the bot checks them against your goal and any updates. It can continue a session, assign more checks or verify changes together as soon as their prerequisites are ready. It can wait quietly when there’s nothing to do. Once the work settles, the bot summarizes the results, checks and open issues in the original chat. Automatic follow-ups count toward your daily limit. Additional automatic assignments use the task’s remaining rounds.
 
 In a direct bot chat, you can make a follow-up conditional. For example, “Check the API response format. Only if the fields have changed, update the types and tests in the frontend workspace.” The bot checks the report before assigning the frontend work. It can add work only in workspaces you specified up front that still point to the same directories and remain authorized.
 
@@ -185,7 +195,8 @@ Open **Task center** at the top of chat to see what needs your attention, what�
 
 CoBot schedules parallel tasks within a repository through the native DSH worktree service. Enable the service in DSH and open the root of the Git repository as a workspace. DSH creates and assigns each branch. Describe the changes and acceptance criteria in the brief. If a worker moves off its branch, preserve its edits and bring the intended commits back to the assigned branch before refreshing the review.
 
-- **Parallel tasks** within one assignment start from the same commit in separate worktrees by default. Only one assignment can run in the original directory at a time, even across chats. Use separate worktrees to run in parallel, or wait for the first assignment to finish. If you cancel it, wait for confirmation before reusing the directory.
+- **Choose where edits belong.** Tell the bot if you want edits on the current branch. One assignment can use the original directory at a time. Others can run in parallel in separate worktrees. These start from committed code and omit uncommitted edits in the original directory.
+- **Bring changes back.** Tell the bot in a direct chat which result you want to review or merge. It can open the diff for you. Merging requires your confirmation and an available original directory. For open tasks, the bot uses your decision to determine which checks are still needed.
 - **Dependent tasks** can start from a prerequisite task’s commit and build on its changes.
 - **Changes that belong together** can be checked in a fresh worktree. CoBot combines related commits from the same task and workspace. You can also specify the scope in chat, for example “Verify these two changes together.”
 
@@ -201,13 +212,13 @@ In this example, CoBot tests code changes A and B together and keeps documentati
 
 #### Chat avatars and desktop pet
 
-The chat portrait and desktop pet default to [Whale Girl](./NOTICE.md) (CC BY-NC-SA 4.0, noncommercial use only). The pet starts automatically in the desktop app. Use **Settings → Appearance** to turn it off or switch to Ink Dot or another character. Saved preferences are preserved.
+The chat portrait and desktop pet default to [Whale Girl](./NOTICE.md) (CC BY-NC-SA 4.0, noncommercial use only). The pet starts automatically in the desktop app. Use **Assistant settings → Appearance** to turn it off or switch to Ink Dot or another character. Saved preferences are preserved.
 
 The desktop pet shares CoBot’s conversation, task progress and permissions with the main DSH window. A small label shows activities such as “Checking tasks” and “Reading a file” and turns amber when CoBot needs your approval. Completion alerts appear on the label for three seconds. The label hides when idle and never includes file names, search terms or message text. Use the mini window to receive reminders, continue the conversation and check on tasks. Hover over a source link in a reply or briefing to see the URL, then click to open it.
 
-For follow-ups, briefings and progress updates, the model can write a short desktop preview in the same call as the full message. The pet uses a generic alert if the preview is missing, too long or flagged as sensitive. **Others may see previews when you share your screen.** Turn off **Show message previews in bubbles** under **Settings → Appearance** to keep the full messages in chat and show only generic alerts on the desktop.
+For follow-ups, briefings and progress updates, the model can write a short desktop preview in the same call as the full message. The pet uses a generic alert if the preview is missing, too long or flagged as sensitive. **Others may see previews when you share your screen.** Turn off **Show message previews in bubbles** under **Assistant settings → Appearance** to keep the full messages in chat and show only generic alerts on the desktop.
 
-Use the [`cobot-avatar-creator` skill](./skills/cobot-avatar-creator/SKILL.md) to create chat avatars and desktop pets from reference images. With an image generation tool, you can also start from a text prompt. Import a character pack and switch characters in **Settings → Appearance**. Windows and Linux support is experimental and requires PySide6.
+Use the [`cobot-avatar-creator` skill](./skills/cobot-avatar-creator/SKILL.md) to create chat avatars and desktop pets from reference images. With an image generation tool, you can also start from a text prompt. Import a character pack and switch characters in **Assistant settings → Appearance**. Windows and Linux support is experimental and requires PySide6.
 
 <details>
 <summary>Desktop pet setup on Windows and Linux (experimental)</summary>
@@ -232,7 +243,7 @@ py -3 -m venv "$HOME\.dsh\cobot-pet-venv"
 
 #### Mobile access
 
-Open CoBot in **DSH Desktop**, then go to **CoBot → Settings → Mobile access**. Keep DSH and the computer running. All connections start off and require fresh pairing after a restart.
+Open CoBot in **DSH Desktop**, then go to **CoBot → Connections and access → Mobile access**. Keep DSH and the computer running. All connections start off and require fresh pairing after a restart.
 
 - **Self-hosted relay (development)** connects one phone to one computer per instance. The project operates no public relay and never switches to a public service automatically. Update the desktop plugin, relay and phone client together.
   - **Deploy** — Run `npm run pack:relay` at the repository root to create the relay-only package `cobot-relay-0.1.0.tgz` and the separate PWA package `cobot-web-0.1.0.tgz`. Follow the [relay guide](./relay/README.md) to deploy it with Docker Compose or Node.js. On the desktop, enter the deployment token and a WSS URL with your domain or public IPv4 address and the path `/v1/link`.
@@ -266,7 +277,7 @@ Enter the six digits from your phone on the computer. Review the workspaces and 
 
 **Actions** require separate grants for sending to CoBot, replying in DSH, stopping a CoBot reply and cancelling a task. The relay allows only the first two. Sending to sessions already running with full access requires an additional opt-in. Desktop DSH retains control of tool and file access. Prompts may incur fees or trigger tools and delegation.
 
-**Remembered devices** on the relay require opt-in on both ends and a macOS or Linux desktop. For 30 days, select the phone on the computer and the computer on the phone to skip the QR scan. Check a fresh six-digit code and approve each new grant. Settings lists the last 200 access events and lets you revoke an active grant or forget a device.
+**Remembered devices** on the relay require opt-in on both ends and a macOS or Linux desktop. For 30 days, select the phone on the computer and the computer on the phone to skip the QR scan. Check a fresh six-digit code and approve each new grant. **Mobile access** lists the last 200 access events and lets you revoke an active grant or forget a device.
 
 Each device signs out after 15 idle minutes by default. If a phone is lost or you notice unexpected activity, choose **Stop all mobile access** on the computer, forget any lost device and check the chat, tasks and schedules. Work already accepted by DSH can continue. See [security and privacy](./SECURITY.md#mobile-access).
 
@@ -293,7 +304,7 @@ Other local AI clients can use [MCP stdio](https://modelcontextprotocol.io/speci
 <summary>Connect a local client, check permissions and explore the available tools</summary>
 
 1. Keep DSH running. The client needs Node.js 22.18 or later on its path.
-2. Open **CoBot → Settings → Read-only MCP** and turn on **Enable local MCP**.
+2. Open **CoBot → Connections and access → Read-only MCP** and turn on **Enable local MCP**.
 3. Grant access to a single project or your personal memory. If a project is unavailable, open it in DSH and check its memory binding and settings.
 4. Select **Copy configuration**. Merge the generated entry into your client's `mcpServers`, or copy its `command`, `args` and `env` into the corresponding fields. Reload the client and ask it to look up a previous project decision.
 
@@ -317,7 +328,7 @@ Each configuration grants access to one scope. Queries leave memory and read cou
 
 #### Turn workflows into skills
 
-Turn on **Enable skill learning** in **Settings → General**, then open **Skills** on desktop.
+Turn on **Enable skill learning** in **Memory settings → Skill learning**, then open **Workspace → Skills** on desktop.
 
 - **Create a skill.** Choose personal skills or a project, click **New skill**, and enter a name, when to use it and the steps. For example, use `release-check` for release reviews and ask the bot to check test results, list open issues and recommend whether to ship. Saving a skill you wrote confirms it.
 - **Learn from a conversation.** Ask the assistant in a project session to turn a completed workflow into a skill. CoBot can also draft suggestions from recurring tasks. Review and approve drafts before use. During the first review, you can remove project-specific details and save a personal skill for reuse across projects.
@@ -327,19 +338,23 @@ Turn on **Enable skill learning** in **Settings → General**, then open **Skill
 
 #### Activity log and troubleshooting
 
-The **Activity log** records how the plugin processes memory, delegates tasks and follows up on work. Even when CoBot sends no notification, you can check which apps it queried, whether each query succeeded and whether the results were truncated.
+Open **Activity and usage → Activity log** to filter model calls by assistant, conversation and date. Expand an activity to inspect individual calls, duration and usage. Choose **Memory and operations** to see how the plugin processes memory, delegates tasks and follows up on work. Even when CoBot sends no notification, you can check which apps it queried, whether each query succeeded and whether the results were truncated.
+
+On the activity log page, open **Log settings** and turn **Log activity** on or off. When recording is off, background tasks and token tracking continue. The log retains entries from today and the previous 29 days, based on local time.
 
 Open a failed memory task to see the known cause, the provider and model attempted, and the retry plan. The log keeps error categories and omits raw provider errors and credentials. Temporary failures such as timeouts retry automatically. Missing provider setup, expired sign-in, insufficient permissions or an unavailable model pause automatic retries for the affected task. After fixing the issue, select **Retry** in the **Memory library**. Changing the memory model or getting a successful reply from the same provider and model can also resume processing.
 
 #### Token usage
 
-The **Token usage** panel breaks down consumption by day, project, purpose and chat turn. It distinguishes memory maintenance, proactive follow-ups and everyday conversations, and lists work delegated to project sessions separately.
+Open **Activity and usage → Token usage** to group usage by assistant, purpose, conversation or task. Select a bar to narrow the time range. Open related activity to keep the same filters in the log.
+
+Overview and Token usage count reported input and output for assistant calls, standalone memory upkeep and delegated project work. System covers group coordination. Replies count towards the assistant that made the call. Calls without reports only affect call counts. The cache rate uses known input tokens, including confirmed zero hits. Earlier aggregates with no reliable owner appear under Unassigned.
 
 <p align="center">
   <a href="./docs/media/readme/en/token-usage.png">
     <img src="./docs/media/readme/en/token-usage.png" width="640" alt="The Token usage panel shows seven days of memory and assistant usage, the input cache hit rate and the share of tokens used for project memory input, maintenance, follow-ups, chat and compaction.">
   </a><br>
-  <sub>Daily token usage and breakdown by purpose over seven days (sample data)</sub>
+  <sub>Project memory estimates and diagnostics (sample data)</sub>
 </p>
 
 The plugin estimates project memory input from character counts. It also estimates the input tokens for the skill catalog, loaded instructions and skill management tools without counting them twice. Automatic skill suggestions reuse the session review request and may add input and output tokens. Delivering skill reminders and answering local MCP queries require no additional model calls.
@@ -415,7 +430,7 @@ Under `cobot/` in the current profile, project skills live in `projects/<project
 
 Each DSH profile has one long-lived CoBot chat. CoBot uses personal memory and information from authorized projects to break down a task. Each project session receives only the instructions relevant to its workspace.
 
-By default, parallel tasks in the same workspace start from the same commit in separate worktrees. If one task depends on another, it can start from the earlier task’s commit. The combined result must include every selected commit. Once you approve the merge, the plugin rechecks the branch and workspace. It fast-forwards the original local branch only to the exact commit covered by the report.
+One assignment can occupy the original directory at a time. Parallel worktrees start from the same commit by default. If one task depends on another, it can start from the earlier task’s commit. The combined result must include every selected commit. Once you approve the merge, the plugin rechecks the branch and workspace. It fast-forwards the original local branch only to the exact commit covered by the report.
 
 **Project events can wake CoBot before the next routine check.** When multiple assignments finish, the model uses authorized project reports to summarize the results in the original chat. The plugin records each report independently, so you can still see results, failures and requests for approval if the model cannot produce a summary.
 
@@ -433,9 +448,9 @@ By default, parallel tasks in the same workspace start from the same commit in s
 ### Data and privacy
 
 - **Local memory** is separate for each DSH profile. The default desktop directory is `~/.dsh/profiles/desktop/cobot/`. Git worktrees share project memory through their common Git directory. After you clone a repository again, the plugin can reconnect it to existing memory if its remote URL matches exactly one project.
-- **Project memory and CoBot access have separate controls.** In workspaces it can access, CoBot can read files, review related chats and automatically delegate tasks. Tasks running in the original checkout can edit files there, subject to DSH sandbox and approval rules.
+- **Project memory and CoBot access have separate controls.** Choose which projects use memory under **Memory settings → Workspace memory**. Grant each assistant workspace access under **Assistant settings → Assistants and access**. In workspaces it can access, CoBot can read files, review related chats and automatically delegate tasks. Tasks running in the original checkout can edit files there, subject to DSH sandbox and approval rules.
 - **MCP has independent grants.** Linked worktrees share project memory. Give configurations only to trusted clients, since they may send query results to their own models.
-- **Memory extraction** uses the original chat’s model by default. In groups, the first responder supplies the model for each owner message, even if several bots reply. Auto-organization covers new, answered text messages while enabled. It skips images, file references, dispatches and scheduled work. You can choose a separate memory model in **Settings → Memory settings**. Unless you authorize cross-provider processing, chats from other providers keep their original model for extraction. Switching CoBot’s chat model leaves extraction for existing chats unchanged.
+- **Memory extraction** uses the original chat’s model by default. In groups, the first responder supplies the model for each owner message, even if several bots reply. Auto-organization covers new, answered text messages while enabled. It skips images, file references, dispatches and scheduled work. You can choose a separate memory model in **Memory settings → Memory service**. Unless you authorize cross-provider processing, chats from other providers keep their original model for extraction. Switching CoBot’s chat model leaves extraction for existing chats unchanged.
 - **Results from connected apps** enter the CoBot chat and go to the selected model. The plugin skips automatic memory extraction for any turn that reads from multiple workspaces or queries an external system.
 - **Forgetting** removes the records managed by the plugin and any skills, drafts and revisions linked to the source. Original DSH logs, exported files, results already saved by external clients and content already sent to models are outside this cleanup. See [Security and privacy](./SECURITY.md).
 

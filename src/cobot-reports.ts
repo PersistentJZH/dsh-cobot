@@ -53,7 +53,14 @@ function assignedAnswer(memory: ProjectMemory, row: Dispatch, agent: Agent) {
   const last = turn.findLast(event => ['assistant/message', 'tool/call', 'tool/result'].includes(event.type))
   if (last?.type !== 'assistant/message' || memory.hidden(row.sessionId, last.seq, row.path)) return
   const text = redact(messageText(last.data.message)).trim()
-  if (text) return { seq: last.seq, text }
+  if (!text) return
+  // The final step belongs to this exact delivery, even if the user has
+  // since continued the session. No additional log scan or tool content.
+  const steps = last.data.step
+  const from = events[start].time
+  const to = events[end].time
+  const seconds = from !== undefined && to !== undefined && to >= from ? Math.round((to - from) / 1000) : undefined
+  return { seq: last.seq, text, ...(steps && { lastTurn: { steps, seconds } }) }
 }
 
 const excerptGap = '\n[…]\n'
@@ -66,11 +73,11 @@ function excerpt(text: string, side: number) {
 
 // Keep both the outcome and the closing checks or caveats in a short receipt.
 export function projectAnswer(memory: ProjectMemory, row: Dispatch, agent: Agent):
-  { seq: number; text: string; truncated?: true } | undefined {
+  { seq: number; text: string; truncated?: true; lastTurn?: { steps: number; seconds?: number } } | undefined {
   const answer = assignedAnswer(memory, row, agent)
   if (!answer) return
   const text = excerpt(answer.text, 600)
-  return text === answer.text ? answer : { seq: answer.seq, truncated: true, text }
+  return text === answer.text ? answer : { ...answer, truncated: true, text }
 }
 
 // A follow-up needs every project ref for integration. Share the preview

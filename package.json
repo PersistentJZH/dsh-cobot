@@ -56,7 +56,7 @@
     "locale/"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.4 || 0.4.0-alpha.1",
+    "dsh": "^0.3.0-rc.4 || 0.4.0-alpha.1 || 0.4.0-alpha.2",
     "node": ">=22.18"
   },
   "dsh": {
@@ -89,8 +89,8 @@
     "verify:install": "node scripts/verify-dsh.mjs --install-smoke"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": "^0.3.0-rc.4 || 0.4.0-alpha.1",
-    "@deepseek-ai/dsh-session-store": "^0.3.0-rc.4 || 0.4.0-alpha.1"
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.4 || 0.4.0-alpha.1 || 0.4.0-alpha.2",
+    "@deepseek-ai/dsh-session-store": "^0.3.0-rc.4 || 0.4.0-alpha.1 || 0.4.0-alpha.2"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-session-store": {

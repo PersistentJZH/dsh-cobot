@@ -22,7 +22,17 @@
 }
 .mb-room-bar .mb-solid { gap: 4px }
 .mb .mb-room-bar button:last-child { width: 32px; padding: 0; background: transparent; color: var(--mb-muted) }
-.mb-room-access-body > p:first-child { color: var(--mb-muted); font-size: 13px; margin: 16px 0 6px }
+.mb-room-access-body > p, .mb-main-workspaces > p { color: var(--mb-muted); font-size: 13px; margin: 4px 0 8px }
+.mb-room-access-body > p:first-child { margin-top: 16px }
+.mb .mb-room-access-body h3 {
+  display: flex; justify-content: space-between; align-items: baseline;
+  font-size: 15px; font-weight: 600; margin-top: 16px
+}
+.mb-main-workspaces { padding-bottom: 14px; border-bottom: 1px solid var(--mb-line) }
+.mb-main-grants { max-height: min(34vh, 300px); overflow-y: auto; scrollbar-width: thin }
+.mb-main-grants .mb-switch-row > svg { color: var(--mb-muted) }
+.mb-main-grants .mb-switch-row :is(span,small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.mb .mb-main-grants .mb-switch-row { padding: 8px 4px; font-size: 14px }
 .mb-room-access-body .mb-switch-row { padding-block: 14px }
 .mb-room-access-body .mb-switch-row + .mb-switch-row { border-top: 1px solid var(--mb-line) }
 .mb .mb-room-access-body [data-memory=connector-settings] {

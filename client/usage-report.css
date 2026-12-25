@@ -1,0 +1,186 @@
+.mb-report {
+  container: report / inline-size; margin-top: 15px; font-variant-numeric: tabular-nums;
+  --report-accent: color-mix(in srgb,#7162dc 76%,var(--mb-text));
+  --report-wash: color-mix(in srgb,var(--report-accent) 7%,var(--mb-paper));
+  --report-rule: color-mix(in srgb,var(--mb-text) 8%,transparent)
+}
+.mb-report-board, .mb-report-list {
+  border: 1px solid var(--mb-line); border-radius: 12px; overflow: hidden; background: var(--mb-paper)
+}
+.mb .mb-report button { background: transparent; font-weight: 500; border-radius: 6px }
+.mb .mb-report button:focus-visible { outline-offset: -2px; outline-color: var(--report-accent) }
+.mb .mb-report button:enabled:hover { background: var(--report-wash) }
+.mb .mb-report small { font-size: 12px; margin: 0 }
+.mb-report-line, .mb-report h3, .mb-report-legend, .mb-report-tabs, .mb-report-name, .mb-report-footer p {
+  display: flex; align-items: center; gap: 9px
+}
+.mb-report-line { justify-content: space-between; flex-wrap: wrap }
+.mb-report h3 { align-items: baseline; flex-wrap: wrap; row-gap: 3px }
+
+.mb-report-metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)) }
+.mb .mb-report-metrics button {
+  flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 4px;
+  text-align: start; border-radius: 0; padding: 13px clamp(12px,2.1cqi,22px); position: relative
+}
+.mb-report-metrics button + button::before {
+  content: ''; position: absolute; width: 1px; left: 0; top: 20px; bottom: 20px; background: var(--mb-line)
+}
+.mb-report-metrics button[aria-pressed=true]::before,
+.mb-report-metrics button[aria-pressed=true] + button::before { display: none }
+.mb .mb-report-metrics button[aria-pressed=true] {
+  background: var(--report-wash); box-shadow: inset 0 -2px var(--report-accent)
+}
+.mb-report-metrics button span { display: flex; align-items: center; gap: 7px; color: var(--mb-muted); font-weight: 550 }
+.mb-report-metrics button[aria-pressed=true] span { color: var(--report-accent) }
+.mb-report-metrics svg { color: color-mix(in srgb,var(--hue) 85%,var(--mb-text)) }
+.mb-report-metrics strong { font-size: clamp(20px,2.6cqi,26px); font-weight: 650; line-height: 1.24; letter-spacing: -.025em }
+.mb .mb-report-metrics small { font-size: 11.7px; line-height: 1.45 }
+
+.mb-report-trend { border-top: 1px solid var(--mb-line); padding: 16px 16px 15px }
+.mb .mb-report-trend h3 { font-size: 15px }
+.mb-report-legend { flex-wrap: wrap; gap: 3px 9px }
+.mb .mb-report-legend button {
+  padding: 3px 2px; min-height: 24px; font-size: 12px; color: var(--mb-muted); gap: 5px;
+  max-width: min(150px,100%); font-weight: 400
+}
+.mb-report-dot { width: 8px; height: 8px; border-radius: 3px; flex: none }
+.mb-report-legend span, .mb-report-name > span:last-child, .mb-report-name small, .mb-report-tip span span {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis
+}
+.mb .mb-report-legend button[aria-pressed=true] { color: var(--report-accent); font-weight: 600 }
+.mb-report-plot {
+  position: relative; display: flex; height: clamp(136px,18vh,197px); margin: 24px 0 27px 47px;
+  isolation: isolate
+}
+.mb-report-grid { position: absolute; width: 100%; border-bottom: 1px dashed var(--mb-line); z-index: -1 }
+.mb-report-grid:first-child { border-bottom-style: solid }
+.mb-report-grid span {
+  position: absolute; right: calc(100% + 11px); transform: translateY(-50%); white-space: nowrap;
+  color: var(--mb-muted); font-size: 11.5px
+}
+.mb .mb-report button.mb-report-bar {
+  flex: 1; padding: 0; align-items: flex-end; font-size: 12px; font-weight: 400; opacity: 1;
+  border-radius: 4px; color: var(--mb-muted)
+}
+.mb-report-stack {
+  display: flex; flex-direction: column-reverse; width: min(41%,61px); height: var(--v);
+  border-radius: 5px 5px 0 0; overflow: hidden
+}
+.mb-report-stack:not(:empty) { min-height: 2px }
+.mb-report-plot[data-dense=true] .mb-report-stack { width: 63%; border-radius: 3px 3px 0 0 }
+.mb-report-bar:is(:hover,:focus-visible) .mb-report-stack { filter: saturate(1.25) }
+.mb-report-bar[data-muted=true]:not(:hover,:focus-visible) .mb-report-stack { opacity: .32 }
+.mb-report-bar[aria-pressed=true] time { color: var(--report-accent); font-weight: 650 }
+.mb-report-bar time, .mb-report-top {
+  position: absolute; left: var(--x); bottom: -25px; transform: translateX(-50%); white-space: nowrap
+}
+.mb-report-plot[data-dense=true] button:first-of-type time { left: 0; transform: none }
+.mb-report-plot[data-dense=true] button:last-of-type time { left: auto; right: 0; transform: none }
+.mb-report-top { bottom: calc(var(--v) + 6px); line-height: 1; font-size: 11.5px; font-weight: 560 }
+.mb-report-tip {
+  --w: min(230px,100%); width: var(--w); left: clamp(0px,calc(var(--x) - var(--w) / 2),calc(100% - var(--w)));
+  display: none; position: absolute; z-index: 1; bottom: 38%; text-align: start; pointer-events: none;
+  padding: 10px 14px; color: var(--mb-text); background: var(--mb-paper); border: 1px solid var(--mb-line);
+  border-radius: 10px; box-shadow: 0 6px 24px #1d13371c; font-size: 12px
+}
+.mb-report-bar:is(:hover,:focus-visible) .mb-report-tip { display: block }
+.mb-report-tip > span { display: flex; align-items: center; gap: 6px; margin-top: 3px }
+.mb-report-tip > span b { margin-left: auto }
+.mb-report-tip > b { display: block; border-top: 1px solid var(--mb-line); margin-top: 5px; padding-top: 4px; text-align: end }
+
+.mb-report-head { margin: 22px 0 12px }
+.mb-report-tabs { gap: 4px; flex-wrap: wrap }
+.mb .mb-report-tabs button { min-height: 31px; padding: 4px 12px; white-space: nowrap; color: var(--mb-muted) }
+.mb .mb-report-tabs button[aria-pressed=true] {
+  color: var(--report-accent); background: color-mix(in srgb,var(--report-accent) 11%,var(--mb-paper)); font-weight: 600
+}
+.mb-report-list { --columns: minmax(155px,1.9fr) .7fr .95fr .9fr 1.1fr 1.52fr 1fr 14px }
+.mb .mb-report .mb-report-row {
+  display: grid; grid-template-columns: var(--columns); align-items: center; gap: 12px; text-align: end;
+  width: 100%; padding: 0 17px; border-radius: 0
+}
+.mb .mb-report .mb-report-cols {
+  min-height: 36px; background: color-mix(in srgb,var(--mb-text) 3%,var(--mb-paper)); color: var(--mb-muted)
+}
+.mb .mb-report-cols button {
+  min-height: 30px; padding: 2px 0; font-size: 12px; justify-self: end; gap: 3px; white-space: nowrap; font-weight: 400
+}
+.mb .mb-report-cols button:first-child { justify-self: start }
+.mb .mb-report-cols button[aria-pressed=true] { color: var(--mb-text); font-weight: 600 }
+.mb .mb-report button.mb-report-row {
+  font-size: 13.5px; font-weight: 400; min-height: 48px; border-top: 1px solid var(--report-rule); padding-block: 8px
+}
+.mb-report-row > svg { color: var(--mb-muted) }
+.mb-report-row > b { font-weight: 620 }
+.mb-report-row:hover > :is(b,svg), .mb-report-row sup { color: var(--report-accent) }
+.mb-report-row sup { font-size: 10px; line-height: 0 }
+.mb-report-name { text-align: start; font-weight: 550 }
+.mb .mb-report-name small { font-size: 11.5px }
+.mb-report-badge {
+  display: grid; place-items: center; border-radius: 8px; width: 27px; height: 27px; flex: none;
+  background: color-mix(in srgb,var(--hue) 12%,var(--mb-paper)); color: color-mix(in srgb,var(--hue) 75%,var(--mb-text))
+}
+.mb-report-part { display: flex; align-items: center; justify-content: flex-end; gap: 8px; font-size: 12px }
+.mb-report-part > span:first-child { flex: 1; height: 6px; background: var(--mb-tint); max-width: 110px; border-radius: 4px }
+.mb-report-part i { display: block; height: 100%; border-radius: 4px }
+.mb-report-part > span:last-child { min-width: 43px }
+.mb-report-empty { text-align: center; padding: 35px 18px; color: var(--mb-muted) }
+.mb-report-empty svg { margin: 0 auto }
+.mb .mb-report-empty h3 { justify-content: center; font-size: 15px; margin: 10px 0 }
+.mb-report-footer { margin: 10px 0 0 }
+.mb-report-footer p { align-items: flex-start; font-size: 12px; color: var(--mb-muted); gap: 7px }
+.mb-report-footer p svg { margin-top: 2px }
+.mb .mb-report-footer button, .mb .mb-report button.mb-report-more, .mb .mb-report-empty button {
+  color: var(--report-accent); font-size: 12.5px; padding: 4px 6px; gap: 5px
+}
+.mb .mb-report button.mb-report-more { width: 100%; min-height: 38px; border-top: 1px solid var(--report-rule) }
+
+@container report (max-width: 850px) {
+  .mb-report-list { --columns: minmax(122px,1.75fr) .73fr .95fr .85fr 1.17fr 1.38fr .94fr 13px }
+  .mb .mb-report .mb-report-row { gap: 8px; padding-inline: 12px }
+  .mb .mb-report button.mb-report-row { font-size: 13px }
+}
+@container report (max-width: 690px) {
+  .mb-report-list { --columns: minmax(125px,1.7fr) .73fr 1fr 1.15fr .94fr 13px }
+  .mb-report-row :is(.mb-report-input,.mb-report-output) { display: none }
+}
+@container report (max-width: 610px) {
+  .mb-report-metrics { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .mb .mb-report-metrics button { padding: 12px 14px; gap: 3px }
+  .mb-report-metrics button:nth-child(n+3) { border-top: 1px solid var(--mb-line) }
+  .mb-report-metrics button:nth-child(3)::before { display: none }
+  .mb-report-trend { padding: 15px 12px }
+  .mb .mb-report-trend h3 { font-size: 14px }
+  .mb-report-legend { gap: 2px 7px }
+  .mb .mb-report-legend button { font-size: 11px }
+  .mb-report-plot { height: 140px; margin: 19px 5px 22px 36px }
+  .mb-report-bar time, .mb-report-grid span { font-size: 10px }
+  .mb-report-grid span { right: calc(100% + 5px) }
+  .mb-report-top { display: none }
+  .mb-report-stack { width: 55% }
+  .mb-report-head { margin-top: 18px }
+  .mb .mb-report-tabs button { font-size: 12px; padding-inline: 8px }
+  .mb-report-name { gap: 6px }
+}
+@container report (max-width: 500px) {
+  .mb-report-list { --columns: minmax(100px,1.4fr) 1fr .9fr .87fr 12px }
+  .mb-report-row .mb-report-calls { display: none }
+  .mb .mb-report .mb-report-row { gap: 6px; padding-inline: 9px }
+  .mb .mb-report-cols button { font-size: 11px }
+  .mb .mb-report button.mb-report-row { font-size: 12px }
+  .mb-report-part > span:first-child { display: none }
+  .mb-report-tabs { gap: 1px }
+  .mb .mb-report-metrics button { padding: 11px }
+  .mb .mb-report-metrics small { font-size: 11px }
+}
+@container report (max-width: 390px) {
+  .mb-report-list { --columns: minmax(90px,1.4fr) .72fr .83fr 12px }
+  .mb-report-row .mb-report-rate { display: none }
+  .mb .mb-report-tabs button { padding-inline: 6px }
+}
+@container report (max-width: 300px) {
+  .mb-report-bar:nth-of-type(even):not(:last-child) time { display: none }
+  .mb-report-metrics strong { font-size: 17px }
+  .mb-report-metrics button span { font-size: 12px; gap: 4px }
+  .mb .mb-report-metrics button { padding: 10px 7px }
+}

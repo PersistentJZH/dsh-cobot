@@ -25,8 +25,6 @@ export type CrewGroup = CrewMetadata & {
   name: string
   goal: string
   members: string[]
-  lead: string
-  mode: 'lead' | 'at' | 'all'
 }
 export type CrewMessage = {
   id: number
@@ -36,6 +34,7 @@ export type CrewMessage = {
   at: number
   taskId?: string
   referenceTaskId?: string
+  referenceSessionId?: string
   replyTo?: number
   imageCount?: number
 }
@@ -46,9 +45,22 @@ const badName = /[@＠\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u
 const roomId = /^[a-f0-9-]{36}$/
 export const noteLimit = 8000
 
-// The caller must still check the owner's current global workspace grants.
+// The same owner message may drive several speakers, retries and a later receipt.
+export const crewUsageRun = (room: string, message: number | string) => 'crew:' + room + ':' + message
+
+// The main assistant's grants live in preferences. Sub-bots own their grants.
+// Callers still check host availability and access for every workspace.
 export function botAllows(bot: CrewBot, workspaceId: string): boolean {
-  return bot.id === 'cobot' || (bot.access === 'work' && Array.isArray(bot.workspaceIds) && bot.workspaceIds.includes(workspaceId))
+  return bot.access === 'work' && Array.isArray(bot.workspaceIds) && bot.workspaceIds.includes(workspaceId)
+}
+
+// A delegated task can outlive the chat that issued it. Re-read the current
+// grant rather than trusting a cached speaker, the task room or a client ID.
+export function botWorkspaces(state: State, botId: string): string[] {
+  const row = state.db.prepare("SELECT data FROM cobot_crew_rooms WHERE kind='bot' AND id=?").get(botId)
+  if (!row) return []
+  const bot: CrewBot = JSON.parse(String(row.data))
+  return bot.access === 'work' && Array.isArray(bot.workspaceIds) ? bot.workspaceIds : []
 }
 
 export function crewModel(value: unknown) {
@@ -70,7 +82,7 @@ function selectedWorkspaces(value: unknown, availableIds: string[]): string[] {
 }
 
 // Apply only the choices edited in this window. Other grants may have
-// changed independently, or be hidden by current global settings.
+// changed independently or belong to temporarily unavailable workspaces.
 export function changeGrants(current: string[], changes: unknown, available: Set<string>, error = 'invalid_input') {
   check(changes && typeof changes === 'object' && !Array.isArray(changes), 'invalid_input')
   const { add, remove } = changes as Record<string, unknown>
@@ -119,6 +131,7 @@ function message(row: Record<string, unknown>): CrewMessage {
     id: Number(row.id), room: String(row.room), sender: String(row.sender), text: String(row.text), at: Number(row.at),
     ...(row.taskId ? { taskId: String(row.taskId) } : {}),
     ...(row.replyTo ? { replyTo: Number(row.replyTo) } : {}),
+    ...(row.referenceSessionId ? { referenceSessionId: String(row.referenceSessionId) } : {}),
     ...(row.imageCount ? { imageCount: Number(row.imageCount) } : {}),
   }
 }
@@ -139,6 +152,8 @@ export class CrewStore {
       CREATE TABLE IF NOT EXISTS cobot_crew_rooms (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, nameKey TEXT UNIQUE NOT NULL, created INTEGER NOT NULL, data TEXT NOT NULL
       );
+      UPDATE cobot_crew_rooms SET data=json_remove(data, '$.lead', '$.mode')
+        WHERE kind='group' AND (json_type(data, '$.lead') IS NOT NULL OR json_type(data, '$.mode') IS NOT NULL);
       CREATE TABLE IF NOT EXISTS cobot_crew_messages (
         id INTEGER PRIMARY KEY AUTOINCREMENT, room TEXT NOT NULL REFERENCES cobot_crew_rooms(id) ON DELETE CASCADE,
         sender TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, taskId TEXT UNIQUE
@@ -157,9 +172,11 @@ export class CrewStore {
       CREATE INDEX IF NOT EXISTS cobot_crew_by_request ON cobot_crew_replies(request, message);
       CREATE TABLE IF NOT EXISTS cobot_crew_references (
         message INTEGER PRIMARY KEY REFERENCES cobot_crew_messages(id) ON DELETE CASCADE,
-        request INTEGER NOT NULL REFERENCES cobot_crew_messages(id) ON DELETE CASCADE
+        request INTEGER NOT NULL REFERENCES cobot_crew_messages(id) ON DELETE CASCADE, sessionId TEXT
       );
     `)
+    if (!state.db.prepare("SELECT 1 FROM pragma_table_info('cobot_crew_references') WHERE name='sessionId'").get())
+      state.db.exec('ALTER TABLE cobot_crew_references ADD COLUMN sessionId TEXT')
   }
 
   private list(kind: 'bot' | 'group') {
@@ -182,8 +199,9 @@ export class CrewStore {
     return row && String(row.name)
   }
 
-  bots(): CrewBot[] {
-    return [{ id: 'cobot', name: this.mainName(), role: '', instructions: '', avatar: 0, access: 'work' }, ...this.list('bot')]
+  bots(mainWorkspaces?: string[]): CrewBot[] {
+    return [{ id: 'cobot', name: this.mainName(), role: '', instructions: '', avatar: 0, access: 'work',
+      ...(mainWorkspaces && { workspaceIds: mainWorkspaces }) }, ...this.list('bot')]
   }
 
   groups(): CrewGroup[] {
@@ -235,9 +253,33 @@ export class CrewStore {
     })
   }
 
-  // Snapshot legacy broad grants once. Even an empty array marks a migrated bot.
-  migrateWorkspaces(ids: string[]) {
+  migrateWorkspaces(ids?: string[]) {
     this.state.write(() => {
+      // A saved bot grant used to be capped by the owner's workspace policy.
+      // Apply that policy once, even before the registry is ready. A temporarily
+      // missing workspace must not cause a saved grant to be discarded.
+      if (!this.state.get('crewIndependentWorkspaces', false)) {
+        const { workspaces, excludedWorkspaces } = this.state.get<{
+          workspaces?: string[]; excludedWorkspaces?: string[]
+        }>('preferences', {})
+        const allowed = workspaces && new Set(workspaces)
+        const excluded = new Set(excludedWorkspaces)
+        const update = this.db.prepare(`UPDATE cobot_crew_rooms
+          SET data=json_set(data, '$.workspaceIds', json(?), '$.access', ?) WHERE id=?`)
+        const bots: CrewBot[] = this.list('bot')
+        for (const bot of bots) {
+          if (!Array.isArray(bot.workspaceIds)) continue
+          const grants = bot.workspaceIds.filter(id =>
+            bot.access === 'work' && (allowed ? allowed.has(id) : !excluded.has(id)))
+          if (grants.length !== bot.workspaceIds.length)
+            update.run(JSON.stringify(grants), grants.length ? 'work' : 'chat', bot.id)
+        }
+        this.state.set('crewIndependentWorkspaces', true)
+      }
+
+      // Older broad grants need the registry snapshot. Only a missing ID list
+      // is pending migration, so a later call can never expand an empty grant.
+      if (ids === undefined) return
       const selected = selectedWorkspaces(ids, ids)
       this.db.prepare(`UPDATE cobot_crew_rooms SET data=json_set(data, '$.workspaceIds', json(?), '$.access', ?)
         WHERE kind='bot' AND json_extract(data, '$.access')='work' AND json_type(data, '$.workspaceIds') IS NULL`)
@@ -283,14 +325,12 @@ export class CrewStore {
   }
 
   saveGroup(input: unknown): CrewGroup {
-    return this.save(input, 'group', ({ members, lead, mode = 'lead', goal = '' }, id, name) => {
+    return this.save(input, 'group', ({ members, goal = '' }, id, name) => {
       check(Array.isArray(members) && members.length >= 2 && members.length <= 6 &&
         new Set(members).size === members.length, 'invalid_input')
       const known = new Set(this.bots().map(bot => bot.id))
-      const owner = lead === undefined ? members[0] : lead
-      check([...members].every(member => known.has(member)) && members.includes(owner) &&
-        (mode === 'lead' || mode === 'at' || mode === 'all'), 'invalid_input')
-      return { id, name, members: [...members], lead: owner, mode, goal: content(goal, 1200).trim() }
+      check([...members].every(member => known.has(member)), 'invalid_input')
+      return { id, name, members: [...members], goal: content(goal, 1200).trim() }
     })
   }
 
@@ -337,7 +377,7 @@ export class CrewStore {
   }
 
   append(room: string, sender: string, text: string, taskId?: string, origins?: string[], images?: ImageBlock[],
-    replyTo?: number): CrewMessage {
+    replyTo?: number, referenceSessionId?: string): CrewMessage {
     const clean = content(text, 24000).trim()
     check(images?.length ? sender === 'user' && !taskId : clean, 'invalid_input')
     return this.state.write(() => {
@@ -367,9 +407,12 @@ export class CrewStore {
         .run(result.id, JSON.stringify(images))
       // A user can quote a task just to ask about it. Only bindFollowUp
       // promotes that message to instructions for the project.
-      if (replyTo !== undefined) this.db.prepare(sender === 'user'
-        ? 'INSERT INTO cobot_crew_references VALUES (?,?)' : 'INSERT INTO cobot_crew_replies VALUES (?,?)').run(result.id, replyTo)
-      return message({ ...result, imageCount: images?.length, replyTo })
+      if (replyTo !== undefined) {
+        if (sender === 'user') this.db.prepare('INSERT INTO cobot_crew_references(message,request,sessionId) VALUES (?,?,?)')
+          .run(result.id, replyTo, referenceSessionId ?? null)
+        else this.db.prepare('INSERT INTO cobot_crew_replies VALUES (?,?)').run(result.id, replyTo)
+      }
+      return message({ ...result, imageCount: images?.length, replyTo, referenceSessionId })
     })
   }
 
@@ -403,7 +446,8 @@ export class CrewStore {
 
   messages(room: string, limit: number, before?: number): CrewMessage[] {
     this.room(room)
-    return this.db.prepare(`SELECT m.*, json_array_length(i.blocks) AS imageCount, u.id AS replyTo FROM cobot_crew_messages m
+    return this.db.prepare(`SELECT m.*, json_array_length(i.blocks) AS imageCount, u.id AS replyTo, q.sessionId AS referenceSessionId
+      FROM cobot_crew_messages m
       LEFT JOIN cobot_crew_replies r ON r.message=m.id
       LEFT JOIN cobot_crew_references q ON q.message=m.id
       LEFT JOIN cobot_crew_messages u ON u.id=coalesce(r.request,q.request) AND u.room=m.room AND u.sender='user'
@@ -430,11 +474,15 @@ export class CrewStore {
     return [...new Set(rows.flatMap(row => JSON.parse(String(row.origins)) as string[]))]
   }
 
-  supplements(room: string, request: number) {
-    return this.db.prepare(`SELECT m.text FROM cobot_crew_replies r JOIN cobot_crew_messages m ON m.id=r.message
+  supplements(room: string, request: number, refs?: Map<string, string>) {
+    return this.db.prepare(`SELECT m.text,q.sessionId FROM cobot_crew_replies r JOIN cobot_crew_messages m ON m.id=r.message
+      LEFT JOIN cobot_crew_references q ON q.message=m.id
       JOIN cobot_crew_messages u ON u.id=r.request AND u.room=m.room AND u.sender='user'
       WHERE r.request=? AND m.room=? AND m.sender='user' ORDER BY m.id`)
-      .all(request, room).map(row => String(row.text))
+      .all(request, room).map(row => {
+        const ref = row.sessionId && refs?.get(String(row.sessionId))
+        return ref ? '[' + ref + '] ' + row.text : String(row.text)
+      })
   }
 
   search(room: string, query: string, before?: number): CrewMessage[] {

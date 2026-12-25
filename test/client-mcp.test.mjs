@@ -52,7 +52,7 @@ test('MCP controls request data only in the visible tab and keep revocation inde
   assert.deepEqual(ui.views, [])
   assert.match(ui.render(), /MCP 只读访问.*会话摘要.*原始对话.*Node.js 22.18.*个人记忆/)
   assert.deepEqual(ui.views, [['mcp', {}, 15000]])
-  assert.equal(ui.controls['tab-mcp']['aria-current'], 'page')
+  assert.equal(ui.controls['tab-mcp'], undefined, 'MCP has no redundant settings tabs')
   assert.deepEqual(ui.grants.map(g => g.disabled), [true, true, false])
   ui.grants[2].onChange({ target: { checked: false } })
   ui.controls.mcpEnabled.onChange({ target: { checked: true } })

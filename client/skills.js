@@ -230,7 +230,7 @@ export function createSkills({ React, h, t, date, Problem, useView, useAction, c
     function content() {
       if (!ready) return h('div', { className: 'mb-empty' },
         icon('skills', 32), h('h3', null, l('paused')), h('p', null, l(enabled ? 'enabledHint' : 'memoryOff')),
-        settingsLink('general'))
+        settingsLink(enabled ? 'learning' : 'models'))
       if (index < 0 || error) return h('div', null, chosen && back(close),
         index < 0 ? h('p', { role: 'alert' }, t('error.project_unavailable')) : h(Problem, { error }))
       if (!data) return h('small', { role: 'status' }, t('loading'))

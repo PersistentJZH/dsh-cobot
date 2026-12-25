@@ -27,6 +27,7 @@ export type Task = {
 type TaskOrigin = {
   session: string
   created: number
+  turn?: number
   botId?: string
   owner?: { seq: number; id?: string }
   receipts: number[]
@@ -192,19 +193,24 @@ export class Ledger {
   }
 
   // Reuse ownership and grant lookups only during one synchronous context assembly.
-  contextAccess(id: string, enabled: boolean, roots: () => string[]) {
+  contextAccess(id: string, enabled: boolean, roots: () => string[],
+    permitted: (row: Pick<Dispatch, 'sessionId' | 'taskId' | 'workspace' | 'path'>) => boolean) {
     // Most sessions are not delegated. Load only the IDs in this request,
     // including negative lookups, without materializing historical tasks.
-    const assignments = new Map<string, Pick<Dispatch, 'taskId' | 'path'> | undefined>()
-    const lookup = this.db.prepare('SELECT taskId, path FROM cobot_dispatch WHERE sessionId=?')
+    type Assignment = Pick<Dispatch, 'sessionId' | 'taskId' | 'workspace' | 'path'> & { allowed?: boolean }
+    const assignments = new Map<string, Assignment | undefined>()
+    const lookup = this.db.prepare('SELECT sessionId, taskId, workspace, path FROM cobot_dispatch WHERE sessionId=?')
     function assignment(session: string) {
-      if (!assignments.has(session))
-        assignments.set(session, lookup.get(session) as Pick<Dispatch, 'taskId' | 'path'> | undefined)
+      if (!assignments.has(session)) assignments.set(session, lookup.get(session) as Assignment | undefined)
       return assignments.get(session)
     }
     let grants: Set<string> | undefined
     let denied: number[] | undefined
-    const allowed = (path: string) => (grants ??= new Set(roots())).has(path)
+    function allowed(path: string, session?: string) {
+      if (session === undefined) return (grants ??= new Set(roots())).has(path)
+      const row = assignment(session)
+      return enabled && !!row && row.path === path && (row.allowed ??= permitted(row))
+    }
     return {
       allowed,
       isCoBot: (session: string) => !!session && session === id,
@@ -288,8 +294,17 @@ export class Ledger {
     return typeof room === 'string' ? room : undefined
   }
 
+  // In a group the room identifies the conversation, not the Bot that
+  // accepted the assignment. Never fall back to the main assistant on loss
+  // of a crew task's ownership record.
+  taskBot(id: string) {
+    const room = this.taskRoom(id)
+    if (!room || room === 'cobot') return room
+    return this.state.get<TaskOrigin | undefined>('cobotTaskOrigin:' + id, undefined)?.botId
+  }
+
   start(source: Task['source'], seq: number, request: string, budget: number,
-    chat?: { session: Session; owner?: HostEvent; room?: string; botId?: string }) {
+    chat?: { session: Session; owner?: HostEvent; turn?: number; room?: string; botId?: string }) {
     return this.state.write(() => {
       const id = randomUUID()
       const inserted = this.db.prepare(`INSERT OR IGNORE INTO cobot_tasks VALUES(?,?,?,?,?,?,'active')`)
@@ -302,6 +317,7 @@ export class Ledger {
           this.db.prepare('INSERT INTO cobot_task_rooms(taskId, room) VALUES(?,?)').run(id, field(room))
         this.state.set('cobotTaskOrigin:' + id, {
           session: session.id, created: session.header.createdAt, receipts: [],
+          ...(chat.turn !== undefined && { turn: chat.turn }),
           ...(chat.botId && { botId: chat.botId }),
           ...(owner && { owner: { seq: owner.seq, id: owner.data.id } }),
         } satisfies TaskOrigin)
@@ -351,6 +367,18 @@ export class Ledger {
     this.state.set('cobotWorktree:' + row.sessionId, tree)
   }
 
+  // A confirmed owner decision changes the result of an open assignment.
+  // Publish it atomically through the same receipt queue as native turns.
+  decideWorktree(row: Dispatch, tree: Worktree & { decision: 'merged' | 'discarded' }) {
+    this.state.write(() => {
+      this.saveWorktree(row, tree)
+      const room = this.taskRoom(row.taskId)
+      if (room && room !== 'cobot' && this.taskBot(row.taskId) === room)
+        this.db.prepare(`UPDATE cobot_dispatch SET pending=pending+1
+          WHERE sessionId=? AND status IN ('complete','failed') AND ${activeTask}`).run(row.sessionId)
+    })
+  }
+
   // A new turn replaces the entire report, never the selection or its requirements.
   saveVerification(row: Dispatch, tree: Worktree,
     verdict: Pick<NonNullable<Worktree['integration']>, 'outcome' | 'verifiedHead' | 'verifiedTurn'> = {}) {
@@ -374,14 +402,9 @@ export class Ledger {
   // at this path. Check it in the same write that acquires the slot. A
   // preparing worktree already has an isolated base, even before DSH creates
   // its directory. A pending stop still owns its slot until DSH confirms it.
-  private checkCheckout(taskId: string, path: string, isolated: boolean) {
+  sourceBusy(path: string) {
     const live = this.db.prepare(`SELECT * FROM cobot_dispatch WHERE path=? AND ${liveDispatch}`).all(path) as Dispatch[]
-    for (const other of live) {
-      const separate = this.worktree(other.sessionId) ?? this.reservation(other)?.base
-      // Siblings must all start in isolated checkouts. Independent tasks
-      // can use separate checkouts alongside a single source assignment.
-      check(other.taskId === taskId ? isolated && separate : isolated || separate, 'already_delegated')
-    }
+    return live.some(row => !this.worktree(row.sessionId) && !this.reservation(row)?.base)
   }
 
   // The main chat uses the owner's sequence. In a private Bot chat, binding
@@ -406,7 +429,7 @@ export class Ledger {
         if (Number(handoff.owner) === owner) return false
         check(Number(handoff.owner) < owner, 'direct_request_required')
       }
-      this.checkCheckout(task.id, row.path, !!this.worktree(row.sessionId))
+      check(this.worktree(row.sessionId) || !this.sourceBusy(row.path), 'already_delegated')
       if (!bindPrivateRequest) this.spend(task, 1)
       const updated = this.db.prepare(`UPDATE cobot_dispatch SET messageId=?, goalId=NULL, status='queued', pending=0
         WHERE sessionId=? AND status IN ('complete','failed')`).run(messageId, row.sessionId)
@@ -490,7 +513,6 @@ export class Ledger {
         this.state.set('cobotWorktree:' + existing.sessionId, undefined)
         this.db.prepare('DELETE FROM cobot_dispatch WHERE sessionId=?').run(existing.sessionId)
       }
-      this.checkCheckout(taskId, path, !!base)
       for (const p of this.projects(taskId)) {
         if (p.status === 'unsent') continue
         // An exact retry returned above. A part key cannot be redirected to another brief or workspace.
@@ -503,6 +525,7 @@ export class Ledger {
         if (base && prior && !base.snapshot && !prior.snapshot && !base.integration && !prior.integration)
           base = { baseCommit: prior.baseCommit, baseBranch: prior.baseBranch }
       }
+      check(base || !this.sourceBusy(path), 'already_delegated')
       this.spend(task, rounds)
       const id = randomUUID()
       if (part) this.state.set('cobotCrewPart:' + id, part)

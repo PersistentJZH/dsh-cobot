@@ -93,14 +93,19 @@ test('only directly addressed members receive the current image, never a consult
   const store = new CrewStore(state)
   const a = store.saveBot({ name: 'Lin' })
   const b = store.saveBot({ name: 'Dev' })
-  const group = store.saveGroup({ name: 'Launch', members: [a.id, b.id], mode: 'lead', lead: a.id })
+  const group = store.saveGroup({ name: 'Launch', members: [a.id, b.id] })
   const calls: Request[] = []
   async function send(text: string, images?: ImageBlock[]) {
     const request = store.append(group.id, 'user', text, undefined, undefined, images)
     return crewReply(store, {
-      room: group.id, members: [a, b].map(b => ({ ...b, model: route })), group, targets: [a.id], signal,
+      room: group.id, members: [a, b].map(b => ({ ...b, model: route })), group, targets: [], signal,
       check() {}, draft() {}, taskStatus: () => undefined,
       async model(request) {
+        if (!(request.input as any).self) {
+          assert.equal(request.images, undefined)
+          assert.equal((request.input as any).imageCount, images?.length)
+          return { text: '{"speakers":["Lin"]}' }
+        }
         calls.push(request)
         if (calls.length === 1) await request.tools!.ask_member.run({ name: b.name, question: 'Check the date' })
         return { text: 'Done' }

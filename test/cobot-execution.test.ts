@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
-import { executionModels, listModels, resolveExecution, selectExecution } from '../src/cobot-execution.ts'
+import { executionModels, listModels, resolveExecution, selectExecution, selectOwnerRequest } from '../src/cobot-execution.ts'
 import type { Agent, Host } from '../src/host.ts'
 import type { ModelRoute } from '../src/model.ts'
 
@@ -17,7 +17,8 @@ function host() {
     },
     resolveModelInfo(provider: string, model: string) {
       if (model === 'stale') throw Error('private')
-      return model === 'fast' ? { reasoning: { efforts: [{ id: 'deep', description: 'private' }] } } : {}
+      return model === 'fast' ? { reasoning: { efforts: [{ id: 'deep', description: 'private' }] },
+        inputModalities: ['text', 'image'] } : {}
     },
     isModelInCatalog: (provider: string, model: string) => provider === route.provider && model === route.model,
     resolveCallConfig(config: ModelRoute) {
@@ -30,12 +31,23 @@ function host() {
   return { get: (key: keyof typeof services) => services[key] } as Host
 }
 
+test('handoff options select only current content and never fall back to excluded content', () => {
+  const owner = { text: 'Private instructions' }
+  const brief = 'Scoped check'
+  assert.deepEqual(selectOwnerRequest({ brief, includeRequest: true }, owner), { ...owner, images: undefined })
+  assert.equal(selectOwnerRequest({ brief, images: ['forged'] }, owner), undefined)
+  assert.throws(() => selectOwnerRequest({ includeImages: true }, owner), /image_unavailable/)
+  assert.throws(() => selectOwnerRequest({ includeImages: 'false' }, owner), /invalid_input/)
+  assert.throws(() => selectOwnerRequest({ includeRequest: 1 }, owner), /invalid_input/)
+  assert.throws(() => selectOwnerRequest({ includeRequest: false, includeImages: false }, owner), /scoped_brief_required/)
+})
+
 test('catalog publishes only available routes and exact effort IDs without adapter options', async () => {
   const ctx = host()
   const choices = await listModels(ctx)
   assert.deepEqual(choices[0], { ...route, name: 'FAST' })
   assert.deepEqual(await executionModels(ctx), [
-    { ...route, name: 'FAST', reasoningEfforts: ['deep'] },
+    { ...route, name: 'FAST', reasoningEfforts: ['deep'], supportsImages: true },
     { provider: 'local', model: 'shared', name: 'SHARED' },
     { provider: 'other', model: 'shared', name: 'SHARED' },
   ])

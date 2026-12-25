@@ -556,9 +556,8 @@
   flex: none; padding: 1px 5px; border-radius: 4px; background: var(--mb-tint);
   color: var(--mb-muted); font-size: 12px; line-height: 17px; font-weight: 500
 }
-.mb-overview-heading strong {
-  flex: 1; min-width: 0; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; overflow: hidden
+.mb-overview-heading [data-memory=crew-overview-detail] > strong {
+  flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis
 }
 .mb-overview-row small, .mb-crew-overview .mb-tree-folder strong,
 .mb-room-heading h2, .mb-room-heading small, .mb-room-row strong, .mb-room-row small {

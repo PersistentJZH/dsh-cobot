@@ -33,7 +33,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
   const requireHost = createRequire(ctx.profileContext.installAnchor)
   const sdk = requireHost('@deepseek-ai/dsh-llm')
   const { LlmAdapter } = sdk
-  let crewTurn
+  let crewTurn, holdContract
   const memory = new ProjectMemory(ctx, ctx.profileContext.dir, async ({ kind, input, tools }) => {
     if (kind === 'clean') return { complete: true, summary: '', edits: {} }
     if (kind === 'chat' && crewTurn) return crewTurn(input, tools)
@@ -66,7 +66,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
   class Offline extends LlmAdapter {
     async resolveModel(provider, id) {
       if (compression) return { provider, id, name: id, context: { contextWindow: 1_048_576 }, defaultMaxTokens: 256_000 }
-      return { provider, id, name: id }
+      return { provider, id, name: id, ...(worktrees && { inputModalities: ['text', 'image'] }) }
     }
     async *stream(req) {
       if (++requests > (worktrees ? 64 : context ? 48 : 30)) throw Error('Exceeded fixture budget')
@@ -129,7 +129,15 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       }
       const recheck = workers.has(req.sessionId) && JSON.stringify(req.messages).includes('Recheck search')
       let reply = recheck ? 'Rechecked.' : 'Checked.'
+      if (holdContract && JSON.stringify(req.messages).includes('Check contract A'))
+        await until(() => !holdContract, 'independent follow-up before A completes')
       if (worktrees && JSON.stringify(req.messages).includes('Recheck both contracts')) reply = 'Contracts match.'
+      if (worktrees && JSON.stringify(req.messages).includes('Compare the screenshot.')) {
+        const input = req.messages.find(m => m.content.some(p => p.text?.includes('Compare the screenshot.')))
+        assert.ok(input.content.some(p => p.type === 'image'))
+        assert.doesNotMatch(JSON.stringify(req.messages), /PRIVATE-OWNER-TEXT|two contracts together/)
+        reply = 'Screenshot received.'
+      }
       if (mobileSessions && JSON.stringify(req.messages).includes('CONTINUE-FROM-PHONE')) {
         assert.match(JSON.stringify(req.messages), /START-ON-DESKTOP/)
         reply = 'Continued here.'
@@ -474,15 +482,26 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       const chat = () => crew({ action: 'chat', room })
       const requests = []
       const replies = []
+      // Hold one native turn until the other has completed a second round.
+      holdContract = true
       crewTurn = async ({ results }, tools) => {
         requests.push(results)
         if (!results) {
           for (const { id, title } of [a, b]) replies.push(await tools.cobot_task.run({
-            action: 'delegate', workspace: id, worktree: true, key: title, title, brief: 'Check contract ' + title,
+            action: 'delegate', workspace: id, worktree: id === b.id, key: title, title, brief: 'Check contract ' + title,
           }))
           return { text: 'Both checks started.' }
         }
-        if (results.some(p => p.answer === 'Contracts match.')) return { text: 'Ready for review.' }
+        if (results.some(p => p.answer === 'Contracts match.')) {
+          if (holdContract) {
+            assert.equal((await tools.cobot_task.run({ action: 'wait' })).waiting, true)
+            holdContract = false
+            return { text: '' }
+          }
+          const reply = 'Ready for review.'
+          assert.ok((await tools.cobot_task.run({ action: 'await_user', reply })).waiting)
+          return { text: reply }
+        }
         replies.push(await tools.cobot_task.run({ action: 'continue', ref: results.find(p => p.title === 'B').ref,
           brief: 'Recheck both contracts' }))
         return { text: 'Checking compatibility.' }
@@ -497,13 +516,63 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       const final = await chat()
       assert.deepEqual(final.messages.map(m => m.text), ['Check the two contracts together.', 'Both checks started.',
         'Checking compatibility.', 'Ready for review.'])
-      assert.equal(requests.length, 3)
-      assert.deepEqual(requests[1].map(p => p.answer), ['Checked.', 'Checked.'])
+      assert.equal(requests.length, 4)
+      assert.deepEqual(requests.slice(1).map(rows => rows.filter(p => p.updated).map(p => p.title)), [['B'], ['B'], ['A']])
+      assert.deepEqual(requests[1].map(p => p.answer), [undefined, 'Checked.'])
+      assert.deepEqual(requests[1].map(p => p.checkout), ['original', 'worktree'])
+      assert.deepEqual(requests[3].map(p => p.answer), ['Checked.', 'Contracts match.'])
       assert.ok(replies.every(r => r.dispatched))
       assert.equal(final.tasks.length, 1)
       assert.equal(final.tasks[0].projects.length, 2)
       assert.equal(final.tasks[0].replyId, final.messages.at(-1).id)
       assert.doesNotMatch(JSON.stringify((await view()).messages), /Contracts match|Checking compatibility|Ready for review/)
+
+      // A chat request opens review. Only the owner's confirmation changes
+      // the original checkout and sends the decision back to the coordinator.
+      const target = final.tasks[0].projects.find(p => p.title === 'B').sessionId
+      const cwd = ctx.workingDirectory.get(ctx.agents.get(target).session)
+      writeFileSync(join(cwd, 'contract.txt'), 'verified')
+      git(cwd, 'add', 'contract.txt')
+      git(cwd, 'commit', '-qm', 'contract')
+      writeFileSync(join(b.path, 'base.txt'), 'committed')
+      crewTurn = async ({ results }, tools) => {
+        const run = tools.cobot_task.run
+        if (!results) {
+          const receipt = (await run({ action: 'results' })).results.find(p => p.title === 'B')
+          assert.equal(receipt.treeState, 'changes')
+          const prompt = await run({ action: 'review', ref: receipt.ref })
+          assert.ok(prompt.canMerge && !prompt.revision && !prompt.diff)
+          return { text: 'Please confirm the changes.' }
+        }
+        const changed = results.filter(p => p.updated)
+        assert.deepEqual(changed.map(p => p.decision), ['merged'])
+        assert.equal(changed[0].mergedHead, git(b.path, 'rev-parse', 'HEAD'))
+        const reply = 'Applied to the original branch.'
+        assert.ok((await run({ action: 'finish', reply })).finished)
+        return { text: reply }
+      }
+      await crew({ action: 'send', room, text: 'Apply the changes from B.' })
+      await until(async () => (await chat()).messages.at(-1)?.text === 'Please confirm the changes.', 'private review')
+      const roomView = () => cobot.call({ op: 'view', room }, signal)
+      assert.equal((await roomView()).taskPrompt.sessionId, target)
+      assert.equal(existsSync(join(b.path, 'contract.txt')), false)
+      const contract = await cobot.call({ op: 'review', room, sessionId: target }, signal)
+      await cobot.call({ op: 'merge', room, sessionId: target, revision: contract.revision, viaChat: true }, signal)
+      await until(async () => (await chat()).messages.at(-1)?.text === 'Applied to the original branch.', 'private delivery')
+      assert.equal((await roomView()).taskPrompt, undefined)
+      assert.equal(readFileSync(join(b.path, 'contract.txt'), 'utf8'), 'verified')
+
+      // Forward the admitted image alongside a scoped brief, keeping the owner's text private.
+      crewTurn = async ({ results }, tools) => {
+        if (results) return { text: results[0].answer }
+        const sent = await tools.cobot_task.run({ action: 'delegate', workspace: a.id, key: 'compare', title: 'Preview',
+          brief: 'Compare the screenshot.', includeImages: true })
+        assert.ok(sent.dispatched, JSON.stringify(sent))
+        return { text: 'Checking preview.' }
+      }
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAKUlEQVR4nO3BAQ0AAAzDoPo3/etYAlRdAAAAAAAAAAAAAAAAAAAAwLIHP8QBADhnLVcAAAAASUVORK5CYII='
+      await crew({ action: 'send', room, text: 'Check this design. PRIVATE-OWNER-TEXT', images: ['data:image/png;base64,' + png] })
+      await until(async () => (await chat()).messages.at(-1)?.text === 'Screenshot received.', 'scoped image handoff')
       await memory.update({ workspaces: [b.id] })
       assert.equal(await brief(sessionId), undefined)
       await assert.rejects(cobot.call({ op: 'review', sessionId: assignments[1].sessionId }, signal))

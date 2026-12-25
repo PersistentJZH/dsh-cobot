@@ -1,5 +1,5 @@
 export function createCrewForms({ React, h, t, label, Face, Problem, useView, useAction, request, enter,
-  openHub, openCoBot, openCrew, crewTargets, tool, icon, portraitIds, RoomMemory }) {
+  openHub, openCoBot, openCrew, tool, icon, portraitIds, RoomMemory }) {
   const { useState, useRef } = React
   const field = (key, control) => h('label', { className: 'mb-crew-field' }, label(key), control)
   const option = (value, text) => h('option', { key: value, value }, text)
@@ -177,11 +177,9 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
     return h(Section, { id: 'workspaces', icon: 'folder', title: label('workspaces'),
       summary: changed ? label('unsaved') : countGrants(ids.length) },
       h('small', null, label(spaces.length ? 'accessHint' : 'accessEmpty')),
-      spaces.length ? h(Options, { items: spaces, render: w =>
+      !!spaces.length && h(Options, { items: spaces, render: w =>
         h('label', { key: w.id, title: w.path || w.title }, checkbox(w, 'workspaceIds', readOnly || action.busy),
-          icon('folder', 16), h('span', { dir: 'auto' }, w.title)) })
-        : !readOnly && h('button', { type: 'button', className: 'mb-access-link',
-          onClick: () => openHub('assistant', { tab: 'workspaces', room: room.id }) }, t('assistantSettings'), icon('right', 14)),
+          icon('folder', 16), h('span', { dir: 'auto' }, w.title)) }),
       !!changes.remove.length && h('small', { role: 'status' }, label('revokeHint')),
       readOnly && h('small', null, t('error.read_only')),
       changed && h(SaveChanges, { id: 'workspaces', action, cancel: reset, disabled: readOnly,
@@ -198,7 +196,7 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
 
   // A connector grant is a single, immediate change. Avoid partial batches
   // and never reflect an app as authorized until the server confirms it.
-  function Apps({ room, Section, readOnly }) {
+  function Apps({ room, Section, readOnly, manageApps }) {
     const { data, error, onExpand } = useAccessView('connectors', room.id)
     const { run, busy, error: failure } = useAction('cobot')
     const locked = readOnly || data?.readOnly
@@ -224,10 +222,11 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
       names.some(item => !item.enabled) && h('small', null, t('connectors.enableFirst')),
       locked ? h('small', null, t('error.read_only')) :
         h('button', { type: 'button', className: 'mb-access-link', disabled: busy, 'data-memory': 'connector-settings',
-          onClick: () => openHub('assistant', { tab: 'apps', room: room.id }) }, t('connectors.manage'), icon('right', 14)))
+          onClick: manageApps || (() => openHub('assistant', { tab: 'apps', room: room.id })) },
+        t('connectors.manage'), icon('right', 14)))
   }
 
-  function Skills({ data, room, Section, readOnly }) {
+  function Skills({ data, room, Section, readOnly, manageSkills }) {
     const { data: catalog, error, onExpand } = useAccessView('skills', room.id)
     const action = useAction('cobot')
     const items = catalog?.skillsEnabled ? catalog.items : []
@@ -244,7 +243,7 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
           h('small', { dir: 'auto' }, item.workspaceTitle || t('skills.personal'))) }),
       locked ? h('small', null, t('error.read_only')) :
         h('button', { type: 'button', className: 'mb-access-link', 'data-memory': 'crew-manage-skills',
-          disabled: changed, onClick: () => openHub('skills') }, label('manageSkills'), icon('right', 14)),
+          disabled: changed, onClick: manageSkills || (() => openHub('skills')) }, label('manageSkills'), icon('right', 14)),
       changed && data.running && h('small', { role: 'status' }, label('accessBusy')),
       changed && h(SaveChanges, { id: 'skills', action, cancel: reset, disabled: locked || data.running,
         payload: { action: 'setSkills', room: room.id, changes } }))
@@ -283,10 +282,10 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
         payload: { action: 'saveNote', room: room.id, version: draft.version, text } }))
   }
 
-  function Access({ data, room, Section }) {
+  function Access({ data, room, Section, manageApps, manageSkills }) {
     const props = { data, room, Section, readOnly: !!data.readOnly || data.enabled === false }
     return h(React.Fragment, null,
-      h(Workspaces, props), h(Apps, props), h(Skills, props))
+      h(Workspaces, props), h(Apps, { ...props, manageApps }), h(Skills, { ...props, manageSkills }))
   }
 
   function Editor({ data, room, kind, include, close, created = enter, addMember }) {
@@ -298,18 +297,14 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
     const [avatar, choose] = useState(room?.avatar || 1)
     const [members, setMembers] = useState(() => room?.members ||
       (include && include !== 'cobot' && data.bots.some(b => b.id === include) ? ['cobot', include] : ['cobot']))
-    const [lead, assign] = useState(room?.lead || members[0])
-    const selected = members.map(id => data.bots.find(b => b.id === id)).filter(Boolean)
-    const invalid = group && (members.length < 2 || members.length > 6 || selected.length !== members.length || !members.includes(lead))
+    const invalid = group && (members.length < 2 || members.length > 6 || members.some(id => !data.bots.some(b => b.id === id)))
     function toggle(id) {
-      const next = members.includes(id) ? members.filter(i => i !== id) : [...members, id]
-      if (!next.includes(lead)) assign(next[0] || '')
-      setMembers(next)
+      setMembers(members.includes(id) ? members.filter(i => i !== id) : [...members, id])
     }
     async function save(form) {
       const identity = { ...(room && { id: room.id }), name: name.trim(), ...(editor.changed && { tags: editor.tags }) }
       const result = group
-        ? await request('saveGroup', { group: { ...identity, members, lead, goal: form.get('goal'), mode: form.get('mode') } })
+        ? await request('saveGroup', { group: { ...identity, members, goal: form.get('goal') } })
         : await request('saveBot', { bot: { ...identity, avatar, role: form.get('role'),
             ...(!room && { workspaceIds: selection.ids }),
             instructions: form.get('instructions') } })
@@ -345,9 +340,6 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
                 disabled: !checked && members.length >= 6 }), h(Face, { bot, size: 26 }),
               h('span', { dir: 'auto' }, bot.name))
           }))),
-        h('div', { className: 'mb-crew-pair' }, field('lead', pick(lead, selected, assign)),
-          field('mode', h('select', { name: 'mode', defaultValue: room?.mode || 'lead' },
-            ['lead', 'at', 'all'].map(mode => option(mode, label('mode.' + mode)))))),
         h('small', null, label('groupPrivacy'))) :
         h(React.Fragment, null,
           field('instructions', h('textarea', { name: 'instructions', rows: 4, maxLength: 2400, dir: 'auto',
@@ -384,7 +376,6 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
     const [recipient, select] = useState('')
     const [text, write] = useState(() => label('from', { name: modal.name, room: room.name }) + '\n' + modal.message.text)
     const target = rooms.find(item => item.id === recipient)
-    const needsMention = target?.members && !crewTargets(text, target, data.bots).length
     const cobot = recipient === 'cobot'
     async function send() {
       if (cobot) return openCoBot(text.trim())
@@ -392,30 +383,29 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
       enter(recipient)
     }
     return h(Form, { close, onSave: send, title: cobot ? label('toCoBot') : t('send'),
-      disabled: !target || !text.trim() || text.length > 24000 || needsMention || data.readOnly },
+      disabled: !target || !text.trim() || text.length > 24000 || data.readOnly },
       field('recipientLabel', pick(recipient, [{ id: '', name: label('pickRoom') }, ...rooms], select)),
       field('copy', h('textarea', { value: text, name: 'copy', dir: 'auto', rows: 7, onChange: e => write(e.target.value) })),
       text.length > 24000 && h('small', { role: 'alert' }, text.length + ' / 24000'),
-      h('small', null, needsMention ? label('noRecipient') : target?.members ? label('relayGroup') : label('relayHint')))
+      h('small', null, target?.members ? label('relayGroup') : label('relayHint')))
   }
 
-  function Confirm({ room, modal, close, data }) {
+  function Confirm({ room, modal, close, data, removed, blocked }) {
     const item = modal.message
     async function remove() {
       await request(modal.kind, { room: room.id, ...(item && { id: item.id }) })
       if (item) close()
+      else if (removed) removed(room.id)
       else openCrew('list')
     }
-    return h(Form, { close, onSave: remove, disabled: data.readOnly || data.running, danger: true, title: label('confirmRemove') },
+    return h(Form, { close, onSave: remove, disabled: data.readOnly || data.running || !!blocked, danger: true, title: label('confirmRemove') },
       item && h('p', { className: 'mb-crew-preview', dir: 'auto' }, item.text),
-      h('p', null, item ? label('removeMessageHint') : label('removeHint', { name: room.name })))
+      h('p', null, item ? label('removeMessageHint') : label('removeHint', { name: room.name })),
+      blocked && h('small', null, blocked))
   }
 
-  function Dialog(props) {
-    const { modal, room, close, data, error } = props
+  function Modal({ title, close, ready, profile, children }) {
     const ref = useRef(null)
-    const creating = modal.kind === 'newbot' || modal.kind === 'newgroup'
-    const ready = !!data && (!creating || (data.enabled && !data.readOnly))
     React.useLayoutEffect(() => {
       const node = ref.current
       node.showModal()
@@ -424,19 +414,26 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
     React.useLayoutEffect(() => {
       if (ready) ref.current.querySelector('input[name=name], input[name=tag], input[name=workspaceIds], textarea, select')?.focus()
     }, [ready])
-    const forms = { bot: Editor, group: Editor, tags: Tags, relay: Relay, note: Note }
-    const title = creating ? modal.kind : { bot: 'editBot', group: 'editGroup', tags: 'editTags',
-      note: room.members ? 'groupNote' : 'botNote', remove: room.members ? 'removeGroup' : 'removeBot' }[modal.kind] || modal.kind
     function dismiss() {
       if (!ref.current.querySelector('[aria-busy=true]')) close()
     }
-    return h('dialog', { ref, className: 'mb mb-crew-modal', 'aria-label': label(title),
+    return h('dialog', { ref, className: 'mb mb-crew-modal', 'aria-label': title,
+      'data-memory': profile ? 'crew-row-profile' : undefined,
       onKeyDown: e => e.stopPropagation(), onCancel: e => { e.stopPropagation(); e.preventDefault(); dismiss() } },
-      h('header', { className: 'mb-crew-line' }, h('h2', null, label(title)),
-        tool('dismiss', 'close', label('close'), dismiss)),
+      h('header', { className: 'mb-crew-line' }, h('h2', { dir: 'auto' }, title),
+        tool('dismiss', 'close', label('close'), dismiss)), children)
+  }
+  function Dialog(props) {
+    const { modal, room, close, data, error } = props
+    const creating = modal.kind === 'newbot' || modal.kind === 'newgroup'
+    const ready = !!data && (!creating || (data.enabled && !data.readOnly))
+    const forms = { bot: Editor, group: Editor, tags: Tags, relay: Relay, note: Note }
+    const title = creating ? modal.kind : { bot: 'editBot', group: 'editGroup', tags: 'editTags',
+      note: room.members ? 'groupNote' : 'botNote', remove: room.members ? 'removeGroup' : 'removeBot' }[modal.kind] || modal.kind
+    return h(Modal, { title: label(title), close, ready },
       !ready ? error ? h(Problem, { error }) : h('small', { role: 'status' }, t(data ? 'error.read_only' : 'loading')) :
         creating ? h(Editor, { ...props, room: undefined, kind: modal.kind === 'newbot' ? 'bot' : 'group', include: modal.include }) :
           h(forms[modal.kind] || Confirm, { ...props, kind: modal.kind }))
   }
-  return { Dialog, Access, Editor, BotNote }
+  return { Modal, Dialog, Access, Editor, BotNote }
 }

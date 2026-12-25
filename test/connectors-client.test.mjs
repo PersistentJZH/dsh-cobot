@@ -8,10 +8,11 @@ function panel(language, items) {
   const dict = JSON.parse(readFileSync(new URL('../locale/' + language + '.json', import.meta.url))).ui
   const settings = { cobotEnabled: true, workspaces: [] }
   const state = []
-  let index
+  let index, request
   const ui = { data: { items, readOnly: false }, requests: [] }
   const Preferences = createHub({
     createLibrary: ({ Preferences }) => Preferences,
+    AssistantPermissions: () => null,
     avatars: { useAvatar: () => ({}), Avatar: () => '' },
     React: {
       useEffect: fn => fn(),
@@ -42,13 +43,13 @@ function panel(language, items) {
     index = 0
     ui.toggles = []
     ui.controls = {}
-    return Preferences({ assistant: true, settings })
+    return Preferences({ assistant: true, settings, request, onSettings: ui.navigate })
   }
-  ui.navigate = tab => ui.controls['tab-' + tab].onClick()
+  ui.navigate = tab => { request = { tab } }
   ui.render()
   assert.equal(ui.source, undefined)
   assert.ok(!ui.controls.attention)
-  assert.equal(ui.controls['tab-general']['aria-current'], 'page')
+  assert.equal(ui.controls['tab-general']['aria-pressed'], true)
   ui.navigate('apps')
   return ui
 }
@@ -101,8 +102,8 @@ test('Allowing a connector only changes its grant and keeps its scope visible', 
   ui.navigate('general')
   ui.render()
   assert.equal(ui.controls['refresh-connectors'], undefined)
-  assert.equal(ui.controls['tab-general']['aria-current'], 'page')
-  assert.ok(ui.controls['tab-apps'])
+  assert.equal(ui.controls['tab-general']['aria-pressed'], true)
+  assert.equal(ui.controls['tab-apps'], undefined, 'Apps are a primary navigation item')
 })
 
 test('Write access is separate, scoped to the selected account and revocable offline', () => {

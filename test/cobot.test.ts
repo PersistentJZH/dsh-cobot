@@ -1410,6 +1410,32 @@ test('click and background tasks link to their own receipts, never an unrelated 
   }
 })
 
+test('main delegation forwards the current request without routing metadata and scopes other workspaces', async t => {
+  const { p, root, log, ledger, agents, goals } = taskEntry(t)
+  const owner = { ...user, data: { ...user.data, content: [
+    { type: 'text', text: '请检查 @Demo/demo.ts' },
+    { type: 'text', text: '\n[CoBot file references]\n[{"workspace":"A","path":"demo.ts"}]' },
+  ] } }
+  log.push(start, owner)
+  const task = await p.manage(root, { action: 'start', key: 'review' }, () => true)
+  const delegate = (workspace: string, options = {}) => p.manage(root, {
+    action: 'delegate', taskId: task.id, workspace, key: workspace, ...options,
+  }, () => true)
+  const panel = ledger.start('user', owner.seq, 'panel', 1, { session: root.session })
+  await assert.rejects(delegate('A', { taskId: panel.id }), /scoped_brief_required/)
+  await assert.rejects(delegate('B', { includeRequest: true }), /scoped_brief_required/)
+  const a = await delegate('A', { goal: true, rounds: 1 })
+  assert.match(goals.get(a.sessionId).objective, /请检查 @Demo\/demo.ts/)
+  assert.doesNotMatch(goals.get(a.sessionId).objective, /CoBot file references/)
+  const b = await delegate('B', { brief: 'Check the public interface' })
+  const input = JSON.stringify(agents.get(b.sessionId)!.inbox!.nextTurn)
+  assert.match(input, /Check the public interface/)
+  assert.doesNotMatch(input, /Demo|demo.ts/)
+  log.push({ ...user, seq: 3 })
+  await assert.rejects(delegate('C'), /scoped_brief_required/)
+  assert.equal(ledger.projects(task.id).length, 2)
+})
+
 test('a direct continuation reuses an idle original checkout but never follows private user work', async t => {
   const { p, root, log, ledger, agents, state, memory } = fixture(t)
   installSessionStore(state, memory)
@@ -2261,6 +2287,59 @@ function isolatedProject(t: TestContext) {
   return { ...f, task, delegate, base, host, binding }
 }
 
+test('usage links each delegation to its actual speaker and owner turn while grants and room membership hold', async t => {
+  const { cobot, p, ledger, root, state, log, workspaces: [a, b] } = streamingChat(t)
+  log.push({ ...start, seq: 0 }, { ...user, seq: 1 })
+  const main = await p.manage(root, { action: 'start', key: 'review' }, () => true)
+  const direct = ledger.reserve(main.id, a.id, a.path, 'main', 1).row
+  ledger.delivered(direct, 'message', 'main')
+  log.push({ type: 'turn/end', seq: 2, data: {} })
+  assert.deepEqual(cobot.usageAssignment(direct.sessionId),
+    { bot: 'cobot', room: 'cobot', task: main.id, run: 'cobot:root:0' })
+  const store = new CrewStore(state)
+  const bot = store.saveBot({ name: 'Writer', workspaceIds: [b.id] }, [b.id]).id
+  const group = store.saveGroup({ name: 'Release', members: ['cobot', bot] })
+  const room = group.id
+  const task = ledger.start('user', 3, 'crew/assignment', 1, { session: root.session, room, botId: bot }).id
+  const request = store.append(room, 'user', 'Review results', task)
+  const row = ledger.reserve(task, b.id, b.path, 'group', 1).row
+  ledger.delivered(row, 'message', 'group')
+  const usage = () => cobot.usageAssignment(row.sessionId)
+  assert.deepEqual(usage(), { bot, room, task, run: 'crew:' + room + ':' + request.id })
+  store.saveBot({ id: bot, workspaceIds: [] })
+  assert.equal(usage(), undefined)
+  store.saveBot({ id: bot, workspaceIds: [b.id] }, [b.id])
+  store.saveGroup({ id: room, members: ['cobot', store.saveBot({ name: 'Reader' }).id] })
+  assert.equal(usage(), undefined)
+  store.saveGroup(group)
+  assert.equal(usage()?.bot, bot)
+  state.set('cobotSession', 'different-owner')
+  assert.equal(usage(), undefined)
+  assert.equal(cobot.usageAssignment(direct.sessionId), undefined)
+})
+
+test('usage recognizes only the delivered assignment or Goal, even after the owner takes over the session', t => {
+  const { cobot, ledger, root, workspaces: [a, b] } = streamingChat(t)
+  const task = ledger.start('user', 1, 'batch', 2, { session: root.session })
+  const first = ledger.reserve(task.id, a.id, a.path, 'docs', 1).row
+  const second = ledger.reserve(task.id, b.id, b.path, 'checks', 1).row
+  const source = { kind: 'cobot', taskId: task.id }
+  const dispatch = { id: 'dispatch', source }
+  assert.equal(cobot.usageActor(first.sessionId, dispatch), false)
+  ledger.delivered(first, 'message', dispatch.id)
+  ledger.delivered(second, 'goal', 'assigned-goal')
+  assert.equal(cobot.usageActor(first.sessionId, dispatch), true)
+  for (const message of [{ source }, { id: 'later', source }, { ...dispatch, source: { ...source, taskId: 'other' } },
+    { ...dispatch, source: { ...source, principal: 'remote' } }, { ...dispatch, role: 'assistant' }])
+    assert.equal(cobot.usageActor(first.sessionId, message), false)
+  assert.equal(cobot.usageActor(second.sessionId, dispatch), false)
+  const goal = (goalId?: string) => cobot.usageActor(second.sessionId, { role: 'user', source: { kind: 'goal', goalId } })
+  assert.equal(goal('assigned-goal'), true)
+  ledger.update(second, 'complete')
+  assert.equal(goal('owner-goal'), false)
+  assert.equal(goal(), false)
+})
+
 test('session badges require delivery and access, and only opening the session reads its assignment', async t => {
   const { p, ledger, workspaces: [workspace], controls, agents, memory, config } = fixture(t)
   const task = ledger.start('user', user.seq, 'assignment', 1)
@@ -2311,7 +2390,7 @@ test('session badges require delivery and access, and only opening the session r
   assert.equal(await p.assignment(sessionId), undefined)
 })
 
-test('delegated replies share CoBot’s style while current and previous task descriptions show only the brief', async t => {
+test('delegated work keeps focused instructions and displays just the brief for current and legacy assignments', async t => {
   for (const isolated of [false, true]) {
     const { p, root, task, agents, goals, memory } = isolatedProject(t)
     const get = memory.ctx.get
@@ -2325,10 +2404,14 @@ test('delegated replies share CoBot’s style while current and previous task de
     }, () => true)
     const goal = { ...goals.get(sessionId) }
     assert.equal(enabled, isolated)
-    assert.ok(goal.objective.includes(replyStyle + '\n'))
+    assert.ok(!goal.objective.includes(replyStyle))
+    const guidance = goal.objective.split('\n').find(line => line.includes('focused checks'))
+    assert.ok(guidance?.includes('outside the checkout'))
     assert.equal(goal.objective.includes('Use the DSH Team board.'), isolated)
     const events = agents.get(sessionId)!.session.snapshotEvents()
     events.push({ type: 'goal/change', seq: events.length, data: { operation: 'create', goal } })
+    assert.equal(await p.assignment(sessionId), brief)
+    goal.objective = goal.objective.replace(guidance, replyStyle)
     assert.equal(await p.assignment(sessionId), brief)
     goal.objective = goal.objective.replace(replyStyle + '\n', '')
     assert.equal(await p.assignment(sessionId), brief)
@@ -2435,7 +2518,9 @@ test('parallel checkouts pin the first base, deduplicate, and stop or set aside 
   assert.equal(ledger.task(task.id).remaining, 1)
   assert.equal(new Ledger(state).worktree(a.sessionId)?.path, binding.get(a.sessionId))
   assert.equal(p.location(a.sessionId, workspaces[0].path, binding.get(b.sessionId)!), false)
-  await assert.rejects(delegate('ordinary', false), /already_delegated/)
+  const original = await delegate('ordinary', false)
+  assert.equal(original.worktree, undefined)
+  await assert.rejects(delegate('second-original', false), /already_delegated/)
   await assert.rejects(delegate('search', false), /dispatch_mode_changed/)
   const action = (op: string) => p.projectAction({ op, sessionId: a.sessionId }, new AbortController().signal)
   await assert.rejects(action('discard'))
@@ -4814,8 +4899,9 @@ function taskEntry(t: TestContext) {
 }
 
 test('a Bot can delegate a full chat message while generated briefs retain their limit', async t => {
-  const { p, ledger, root, agents } = taskEntry(t)
-  const room = 'reviewer'
+  const { p, ledger, root, agents, call, memory } = taskEntry(t)
+  memory.permits = () => true
+  const { id: room } = await call('crew', { action: 'saveBot', bot: { name: 'Reviewer', workspaceIds: ['A'] } })
   const task = ledger.start('user', 1, 'long-chat', 2, { session: root.session, room, botId: room })
   const dispatch = (brief: string, part?: { key: string; title: string }) => p.dispatch(root, task,
     { workspace: 'A', brief, key: 'review', language: 'zh' }, () => true, new AbortController().signal,
@@ -4852,7 +4938,7 @@ test('room integration links use only visible siblings, in input order, without 
   const { call, view, memory, ledger, root, p, workspaces: [a, b] } = taskEntry(t)
   memory.permits = () => true
   const { id: room } = await call('crew', { action: 'saveBot', bot: { name: 'Cafe', workspaceIds: ['A', 'B'] } })
-  const task = ledger.start('user', 1, 'release', 5, { session: root.session, room })
+  const task = ledger.start('user', 1, 'release', 5, { session: root.session, room, botId: room })
   const add = (name: string, owner = task, workspace = a) => {
     const { row } = ledger.reserve(owner.id, workspace.id, workspace.path, name, 1)
     ledger.saveWorktree(row, { branch: name, path: join(workspace.path, name), baseCommit: '0'.repeat(40) })
@@ -4860,7 +4946,7 @@ test('room integration links use only visible siblings, in input order, without 
     return row.sessionId
   }
   const one = add('one'), two = add('two'), otherWorkspace = add('display', task, b)
-  const otherTask = add('old', ledger.start('user', 2, 'old', 1, { session: root.session, room }))
+  const otherTask = add('old', ledger.start('user', 2, 'old', 1, { session: root.session, room, botId: room }))
   const otherRoom = add('main', ledger.start('user', 3, 'main', 1, { session: root.session }))
   const combined = add('combined')
   // Even a stale selection from another scope must not create a link.
@@ -4932,8 +5018,14 @@ test('the task center keeps dispatch, history, counts and actions in the origina
   assert.deepEqual(ids(await view({ room: group })), [team])
   assert.doesNotMatch(JSON.stringify(await view()), new RegExp(team + '|' + dm))
   config.workspaces = []
+  assert.deepEqual(ids(await view({ room: group })), [team])
+  assert.deepEqual(ids(await view({ room: bot })), [dm])
+  await call('crew', { action: 'workspaces', room: bot, workspaceIds: ['A'] })
   assert.deepEqual(ids(await view({ room: group })), [])
+  assert.deepEqual(ids(await view({ room: bot })), [dm])
+  await call('crew', { action: 'saveBot', bot: { id: bot, workspaceIds: [] } })
   assert.deepEqual(ids(await view({ room: bot })), [])
+  assert.equal(ledger.projects(dm)[0].status, 'stopped')
 })
 
 test('crew completion updates the originating card without a main chat receipt, wakeup or pet alert', async t => {
@@ -5184,6 +5276,8 @@ test('a new native workspace draft tracks only its first message and result', as
   const { tasks, messages } = await view()
   assert.deepEqual(tasks.map(item => item.title), ['Check memory usage'])
   assert.equal(ledger.find(sessionId)?.messageId, 'first')
+  const inputs = project.agent.session.snapshotEvents().filter(e => e.type === 'user/message')
+  assert.deepEqual(inputs.filter(e => cobot.usageActor(sessionId, e.data)).map(e => e.data.id), ['first'])
   assert.equal(messages.find(m => m.kind === 'complete')?.summary, 'No leaks found.')
   assert.doesNotMatch(JSON.stringify([tasks, messages]), /Private/)
 })

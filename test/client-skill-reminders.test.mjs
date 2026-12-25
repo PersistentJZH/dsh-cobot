@@ -44,7 +44,7 @@ function panel(language, data) {
   ui.render = () => {
     index = 0
     ui.controls = {}
-    return Page({ settings: data, request: { tab: 'general' } })
+    return Page({ settings: data, request: { tab: 'learning' } })
   }
   return ui
 }

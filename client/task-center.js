@@ -137,6 +137,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
           onClick: () => { fold(collapsed ? [] : [...spaces.keys()]); expand() } }, t(collapsed ? 'worktree.expand' : 'worktree.collapse'))),
       h('ul', { className: 'mb-tree-level' }, Array.from(spaces, ([id, projects]) =>
         h(Worktrees, { key: id, projects, actions, compact, expanded, expand, closed: closed.includes(id),
+          reference: task.canReference && actions.reference && (project => actions.reference(task, { project })),
           fold: () => fold(closed.includes(id) ? closed.filter(key => key !== id) : [...closed, id]) }))))
   }
 
@@ -366,7 +367,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
     const canReference = !extra && !archived && task.canReference && actions.reference
     const reply = canReference && task.phase === 'awaiting_user' && task.question
     if (canReference)
-      add('reference', reply ? t('crew.backToChat') : item.running ? label('supplement') : t('crew.continueTask'),
+      add('reference', t(reply ? 'crew.backToChat' : 'crew.reference'),
         () => actions.reference(task, reply ? { locate: true } : undefined))
     if (!extra && !archived && handlers.follow && task.origin != null) add('follow', label('follow'), () => handlers.follow(task))
     if (!extra && !reply && task.origin != null) add('origin', label('origin'), () => handlers.origin(task), true)
