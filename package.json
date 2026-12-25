@@ -1,6 +1,6 @@
 {
   "name": "dsh-cobot",
-  "version": "2.0.1",
+  "version": "3.0.0",
   "description": "A personal AI assistant for DeepSeek Harness with long-term memory, proactive follow-ups and cross-workspace task coordination",
   "license": "MIT",
   "author": "PersistentJZH",

@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.0.0](https://github.com/PersistentJZH/dsh-cobot/compare/v2.0.1...v3.0.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cobot:** Install dsh-cobot and disable the previous plugin. CoBot starts with an independent data directory. Previous memories, tasks and settings stay in their original location and are not imported.
+
+### Features
+
+* **bond:** show live assistant progress and improve memory job recovery ([#53](https://github.com/PersistentJZH/dsh-cobot/issues/53)) ([8a1e722](https://github.com/PersistentJZH/dsh-cobot/commit/8a1e722e524195234978206bd232217f8b9d8445))
+* **cobot:** launch DSH CoBot with task orchestration, bot teams and mobile access ([#56](https://github.com/PersistentJZH/dsh-cobot/issues/56)) ([13a12a8](https://github.com/PersistentJZH/dsh-cobot/commit/13a12a82b944f360197f5af34d4adc3407ceb8e1))
+
 ## [2.0.1](https://github.com/PersistentJZH/dsh-memory-bond/compare/v2.0.0...v2.0.1) (2026-12-20)
 
 
