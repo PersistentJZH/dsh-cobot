@@ -623,7 +623,7 @@ test('automatic publication still reconciles notes, edits, oversized sessions an
     ['session', 'Current result', 'Owner edit'],
     ['session', '字'.repeat(2500), ''],
     ['session', 'See notes/private.md', ''],
-    ['session', '<!-- bond-provider:marker -->', ''],
+    ['session', '<!-- cobot-provider:marker -->', ''],
   ] as const) {
     const { m, scope, calls } = setup(t)
     if (existing) writeFileSync(join(m.state.directory, 'projects', scope, 'SUMMARY.md'), existing)
@@ -938,42 +938,42 @@ test('a provider with no stored files can erase another provider’s matching co
   assert.deepEqual(recovered.files.view(scope).entries, [])
 })
 
-test('Bond defaults on and remembers an opt-out across restarts', async (t) => {
+test('CoBot defaults on and remembers an opt-out across restarts', async (t) => {
   const { m, open } = setup(t)
-  assert.equal(m.settings().bondEnabled, true)
-  await m.update({ bondEnabled: false })
+  assert.equal(m.settings().cobotEnabled, true)
+  await m.update({ cobotEnabled: false })
   await m.close()
   const reopened = open()
-  assert.equal(reopened.settings().bondEnabled, false)
+  assert.equal(reopened.settings().cobotEnabled, false)
   assert.equal(reopened.settings().enabled, true)
 })
 
-test('disabling Bond defers its new and edited notes without blocking personal publication', async (t) => {
+test('disabling CoBot defers its new and edited notes without blocking personal publication', async (t) => {
   const { m, chat, fixture, calls } = setup(t)
-  m.bond = {
-    isBond: (id: string) => id === 'bond',
+  m.cobot = {
+    isCoBot: (id: string) => id === 'cobot',
     workspace: () => undefined,
     taskId: () => undefined,
     origins: () => [],
     changed: async () => {},
     close: async () => {},
-  } as unknown as ProjectMemory['bond']
-  await m.update({ bondEnabled: true })
-  const bond = chat('bond')
-  const save = async (a: typeof bond, text: string) => {
+  } as unknown as ProjectMemory['cobot']
+  await m.update({ cobotEnabled: true })
+  const cobot = chat('cobot')
+  const save = async (a: typeof cobot, text: string) => {
     a.begin('remember ' + text)
     const saved = await a.tool('memory_note', { action: 'remember', scope: 'global', text })
     assert.equal(saved.status, 'saved')
     a.finish()
   }
-  await save(bond, 'original')
+  await save(cobot, 'original')
   await m.organize('global')
   const before = m.files.view('global')
   const [original] = before.entries
   m.files.edit('global', before.version, original.path, 'restricted edit')
-  await save(bond, 'restricted addition')
+  await save(cobot, 'restricted addition')
   const hidden = m.files.view('global').changed.sort()
-  await m.update({ bondEnabled: false })
+  await m.update({ cobotEnabled: false })
   await save(chat('project'), 'ordinary note')
   fixture.model = async ({ input, tools }) => {
     assert.deepEqual(
@@ -999,10 +999,10 @@ test('disabling Bond defers its new and edited notes without blocking personal p
   assert.equal(calls.length, 2)
   assert.deepEqual(m.snapshots('global'), snapshots)
   assert.deepEqual(m.pipeline.jobs.status('global'), [])
-  await m.update({ bondEnabled: true })
+  await m.update({ cobotEnabled: true })
   fixture.model = async ({ input }) => {
     assert.deepEqual((input as any).changed.map((e: any) => e.path).sort(), hidden)
-    return { summary: 'ordinary note and both Bond notes' }
+    return { summary: 'ordinary note and both CoBot notes' }
   }
   await m.pipeline.organize('global', true)
   assert.deepEqual(m.files.view('global').changed, [])
@@ -1370,8 +1370,8 @@ test('a review can wait on stated evidence, drop a candidate and leave the basel
     time: 1000,
     taskId: 'original',
   }
-  m.bond = {
-    isBond: () => false,
+  m.cobot = {
+    isCoBot: () => false,
     workspace: () => undefined,
     taskId: () => 'original',
     close() {},
@@ -1723,19 +1723,19 @@ test('delegations, schedules and personal sessions cannot originate candidates, 
   const task = chat('task')
   const cwd = task.agent.session.header.cwd
   const personal = chat('personal')
-  m.bond = {
-    isBond: (id: string) => id === 'personal',
+  m.cobot = {
+    isCoBot: (id: string) => id === 'personal',
     taskId: (id: string) => (id === 'task' ? 'same-task' : undefined),
     workspace: (id: string) => (id === 'task' ? cwd : undefined),
     origins: () => [],
     allowed: () => true,
     changed: async () => {},
     close: async () => {},
-  } as unknown as ProjectMemory['bond']
-  await m.update({ bondEnabled: true })
+  } as unknown as ProjectMemory['cobot']
+  await m.update({ cobotEnabled: true })
   const quote = '我使用公制单位'
   fixture.model = async () => ({ summary: '', personal: [{ text: '公制单位', quote, stated: true }] })
-  for (const kind of ['bond', 'schedule']) {
+  for (const kind of ['cobot', 'schedule']) {
     task.emit('turn/start', { turn: 1 })
     task.emit('user/message', { source: { kind }, content: [{ type: 'text', text: quote }] })
     task.emit('assistant/message', {
@@ -1762,16 +1762,16 @@ for (const kind of ['project', 'personal']) {
     const { chat, m, scope: project, fixture } = setup(t)
     const scope = kind === 'project' ? project : 'global'
     if (scope === 'global') {
-      m.bond = {
-        isBond: (id: string) => id === 'writer',
+      m.cobot = {
+        isCoBot: (id: string) => id === 'writer',
         taskId: () => undefined,
         workspace: () => undefined,
         origins: () => [],
         changed: async () => {},
         clearPlan: () => {},
         close: async () => {},
-      } as unknown as ProjectMemory['bond']
-      await m.update({ bondEnabled: true })
+      } as unknown as ProjectMemory['cobot']
+      await m.update({ cobotEnabled: true })
     }
     const writer = chat('writer')
     writer.begin('The release name is Foxtrot.')
@@ -2236,20 +2236,20 @@ test('delivery metadata does not relax the extraction budget or model and origin
   )
 })
 
-test('a Bond workspace attribution between personal turns prevents a merged source', async (t) => {
+test('a CoBot workspace attribution between personal turns prevents a merged source', async (t) => {
   const { chat, m, calls } = setup(t)
   const a = chat('personal')
   const root = a.agent.session.header.cwd!
-  m.bond = {
-    isBond: () => true,
+  m.cobot = {
+    isCoBot: () => true,
     taskId: () => undefined,
     workspace: () => undefined,
     origins: (_id: string, start: number, end: number) => (start <= 4 && end >= 4 ? [root] : []),
     allowed: () => true,
     changed: async () => {},
     close: async () => {},
-  } as unknown as ProjectMemory['bond']
-  await m.update({ bondEnabled: true })
+  } as unknown as ProjectMemory['cobot']
+  await m.update({ cobotEnabled: true })
   a.begin('personal')
   a.finish()
   a.emit('agent/inbox/spliced', {})
@@ -2522,7 +2522,7 @@ test('an incomplete quotation cannot promote a single observation or contaminate
 test('observations require the same conclusion across independent tasks', async (t) => {
   const { m, scope, fixture, calls } = setup(t)
   const taskIds = new Map([['a', 'one'], ['b', 'one'], ['c', 'two']])
-  m.bond = { taskId: (id: string) => taskIds.get(id), workspace: () => undefined, isBond: () => false, close() {} } as never
+  m.cobot = { taskId: (id: string) => taskIds.get(id), workspace: () => undefined, isCoBot: () => false, close() {} } as never
   for (const [sessionId, taskId] of taskIds) {
     const source = { sessionId, taskId, project: scope, start: 0, end: 2, time: 1, origin: 'user' as const }
     m.files.append('global', 'candidate', source, taskId + '\n\n> ' + taskId, false)
@@ -2741,7 +2741,7 @@ test('automatic skills piggyback on extraction and never enter the summary or a 
   assert.match(calls[1].system, /skillHint/)
   assert.match(calls[2].system, /skillHint/)
   assert.doesNotMatch(JSON.stringify(calls[2].input), /memory_skill|private catalog/)
-  assert.deepEqual((calls[2].input as any).skillNames, ['bond-learned-release-check'])
+  assert.deepEqual((calls[2].input as any).skillNames, ['cobot-learned-release-check'])
   const [item] = m.skills.list(scope)
   assert.equal(item.draft?.body, procedure.body)
   assert.deepEqual(item.draft?.sources.map(s => s.sessionId), ['first', 'second'])
@@ -2825,7 +2825,7 @@ test('the native skill catalog prefers this project, bounds automatic entries an
   const lookup = (agent: Agent) => ({ cwd: agent.session.header.cwd, scope: agent })
   const here = lookup(chat('reader').agent)
   const elsewhere = lookup(chat('another', tempDirectory('other-')).agent)
-  const name = 'bond-learned-release'
+  const name = 'cobot-learned-release'
   approve('global', name, 'portable')
   approve(scope, name, 'project')
   const [candidate] = await provider.list(here)
@@ -2880,13 +2880,13 @@ test('skill instructions do not become fresh evidence but execution outcomes do'
   const { m, chat, calls } = setup(t)
   const c = chat('s')
   c.begin('Run the release checks.')
-  c.emit('tool/call', { name: 'skill', callId: '1', arguments: '{"name":"bond-learned-release-check"}' })
+  c.emit('tool/call', { name: 'skill', callId: '1', arguments: '{"name":"cobot-learned-release-check"}' })
   c.emit('tool/result', { message: { toolCallId: '1', content: [{ type: 'text', text: 'private procedure' }] } })
   c.emit('tool/call', { name: 'shell', callId: '2', arguments: '{"command":"npm test"}' })
   c.emit('tool/result', { message: { toolCallId: '2', content: [{ type: 'text', text: '47 tests passed' }] } })
   c.finish()
   await c.extract()
   const input = JSON.stringify(calls[0].input)
-  assert.doesNotMatch(input, /private procedure|bond-learned/)
+  assert.doesNotMatch(input, /private procedure|cobot-learned/)
   assert.match(input, /47 tests passed/)
 })

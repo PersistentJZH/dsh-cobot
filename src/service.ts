@@ -1,9 +1,11 @@
-import type { Bond } from './bond.ts'
+import type { CoBot } from './cobot.ts'
+import type { MobileRuntime } from './mobile/runtime.ts'
 import { ActivityLog } from './activity.ts'
 import { History, ref } from './conversation-search.ts'
 import { Projects } from './domain.ts'
 import { Files, overlaps, type Entry, type Range, type Source } from './files.ts'
 import type { Agent, Host, HostEvent, Session } from './host.ts'
+import { workspaceRegistry } from './host.ts'
 import { errorCode } from './jobs.ts'
 import { byTime, contextPrefix, contextSummary, excerpt, tokens } from './material.ts'
 import { MemoryMcp } from './mcp-server.ts'
@@ -15,15 +17,13 @@ import { SkillStore } from './skill-store.ts'
 
 export type Settings = {
   enabled: boolean
-  bondEnabled: boolean
+  cobotEnabled: boolean
   skillsEnabled: boolean
   mcpEnabled: boolean
   workspaces: string[]
   dailyBudget: number
   taskBudget: number
-  quietStart: string
-  quietEnd: string
-  bond?: ModelRoute
+  cobot?: ModelRoute
   memory?: ModelRoute
   allowCrossProvider: boolean
 }
@@ -32,15 +32,14 @@ export type SettingsUpdate = Partial<Settings> & { workspace?: { id: string; gra
 
 const defaults: Omit<Settings, 'workspaces'> = {
   enabled: true,
-  bondEnabled: true,
+  cobotEnabled: true,
   skillsEnabled: false,
   mcpEnabled: false,
   dailyBudget: 24,
   taskBudget: 12,
-  quietStart: '23:00',
-  quietEnd: '08:00',
   allowCrossProvider: false,
 }
+const preferenceKeys = new Set([...Object.keys(defaults), 'cobot', 'memory', 'workspaces', 'excludedWorkspaces', 'skillSuggestions'])
 
 function noteExcerpts(notes: Entry[]) {
   const items = notes.slice(-10).map(({ body, path }) => {
@@ -64,6 +63,7 @@ function noteExcerpts(notes: Entry[]) {
 
 export class ProjectMemory {
   readonly ctx: Host
+  readonly model: Model
   readonly state: State
   readonly files: Files
   readonly projects: Projects
@@ -74,7 +74,8 @@ export class ProjectMemory {
   readonly mcp = new MemoryMcp(this)
   readonly foreignTurn = new WeakSet<Agent>()
   readonly stop = new AbortController()
-  bond?: Bond
+  cobot?: CoBot
+  mobile?: MobileRuntime
   // Only the model-facing path records provenance. Library previews are read-only.
   trackSources?: (reader: string, scope: string, sources: Source[], taskOnly?: boolean, background?: boolean,
     publication?: Source[]) => void
@@ -82,6 +83,7 @@ export class ProjectMemory {
 
   constructor(ctx: Host, profile: string, model: Model) {
     this.ctx = ctx
+    this.model = model
     this.state = new State(profile)
     this.files = new Files(this.state, (source) => this.sourceAllowed(source))
     this.projects = new Projects(this.state)
@@ -93,7 +95,7 @@ export class ProjectMemory {
 
   warn(error?: unknown, scope = 'global', task = 'context', session = '') {
     if (!this.stop.signal.aborted)
-      this.ctx.logger.warn('Memory Bond ' + JSON.stringify({ task, scope, session, code: errorCode(error) }))
+      this.ctx.logger.warn('CoBot ' + JSON.stringify({ task, scope, session, code: errorCode(error) }))
   }
 
   rememberRoute(scope: string, route: ModelRoute) {
@@ -103,8 +105,15 @@ export class ProjectMemory {
     this.state.set('provider:' + provider, selected)
   }
 
+  // Keep retired settings out of the UI and drop them on the next save.
+  private preferences(): Preferences {
+    const saved = this.state.get<Preferences>('preferences', {})
+    for (const key of Object.keys(saved)) if (!preferenceKeys.has(key)) delete saved[key as keyof Preferences]
+    return saved
+  }
+
   settings(): Settings {
-    const { workspaces, excludedWorkspaces = [], skillSuggestions, ...values } = this.state.get<Preferences>('preferences', {})
+    const { workspaces, excludedWorkspaces = [], skillSuggestions, ...values } = this.preferences()
     const { ctx } = this
     return {
       ...defaults, ...values,
@@ -114,7 +123,7 @@ export class ProjectMemory {
       // Resolve new profiles lazily so unrelated settings never enumerate workspaces.
       get workspaces() {
         if (workspaces !== undefined) return workspaces
-        const rows: { id: string }[] = ctx.get('workspaceRegistry')?.list() ?? []
+        const rows: { id: string }[] = workspaceRegistry(ctx)?.list() ?? []
         return rows.map(row => row.id).filter(id => !excludedWorkspaces.includes(id))
       },
     }
@@ -122,7 +131,7 @@ export class ProjectMemory {
   async update({ workspace, ...changes }: SettingsUpdate) {
     // Persist only overrides. Saving a snapshot of the registry would exclude future workspaces.
     this.state.write(() => {
-      const saved = this.state.get<Preferences>('preferences', {})
+      const saved = this.preferences()
       if ('skillsEnabled' in changes) delete saved.skillSuggestions
       if (workspace) {
         const explicit = saved.workspaces !== undefined
@@ -134,16 +143,18 @@ export class ProjectMemory {
       }
       this.state.set('preferences', { ...saved, ...changes })
     })
+    this.mobile?.reconcile()
     if ('enabled' in changes || 'mcpEnabled' in changes) this.mcp.sync()
     this.skills.changed?.()
     if ('memory' in changes || 'allowCrossProvider' in changes || changes.enabled) this.pipeline.retry()
-    await this.bond?.changed()
+    await this.cobot?.changed()
   }
 
-  route(target: 'bond' | 'memory', source?: ModelRoute): ModelRoute | undefined {
-    const settings = this.settings()
-    let selected = settings[target] ?? source ?? this.ctx.get('agentDefaultModel')?.currentSelection?.()
-    if (target === 'memory' && source && !settings.allowCrossProvider && selected?.provider !== source.provider)
+  route(target: 'cobot' | 'memory' | 'default', source?: ModelRoute): ModelRoute | undefined {
+    const settings = target === 'default' ? undefined : this.settings()
+    const override = target === 'default' ? undefined : settings?.[target]
+    let selected = override ?? source ?? this.ctx.get('agentDefaultModel')?.currentSelection?.()
+    if (target === 'memory' && source && !settings?.allowCrossProvider && selected?.provider !== source.provider)
       selected = source
     if (!selected?.provider || !selected?.model) return
     const { provider, model, reasoningEffort } = selected
@@ -159,8 +170,17 @@ export class ProjectMemory {
   enable(scope: string, enabled: boolean) {
     if (scope === 'global') throw Error('use_profile_setting')
     this.state.set('enabled:' + scope, enabled)
+    this.mobile?.reconcile()
     this.skills.changed?.()
     if (enabled) this.pipeline.retry(scope)
+  }
+
+  autoOrganize() {
+    const { jobs } = this.pipeline
+    return { paused: jobs.autoOrganizePaused, running: jobs.working().some(kind => kind !== 'clean') }
+  }
+  setAutoOrganize(enabled: boolean) {
+    this.pipeline.setAutoOrganize(enabled)
   }
 
   permits(sessionId?: string) {
@@ -191,39 +211,39 @@ export class ProjectMemory {
     return this.permits() && this.settings().enabled && (scope === 'global' || this.enabled(scope))
   }
 
-  sourceAllowed({ sessionId, taskId, bond, start, end }: Pick<Source, 'sessionId' | 'taskId' | 'bond' | 'start' | 'end'>,
-    step?: ReturnType<Bond['contextAccess']>) {
+  sourceAllowed({ sessionId, taskId, cobot, start, end }: Pick<Source, 'sessionId' | 'taskId' | 'cobot' | 'start' | 'end'>,
+    step?: ReturnType<CoBot['contextAccess']>) {
     if (!this.permits(sessionId)) return false
-    // A missing local Bond ledger cannot prove access to a portable file.
-    const access = step ?? this.bond
-    if (!access) return !taskId && !bond
+    // A missing local CoBot ledger cannot prove access to a portable file.
+    const access = step ?? this.cobot
+    if (!access) return !taskId && !cobot
     if (taskId && access.taskId(sessionId) !== taskId) return false
     const workspace = access.workspace(sessionId)
     if (workspace && !access.allowed(workspace)) return false
-    if (!access.isBond(sessionId)) return !bond
+    if (!access.isCoBot(sessionId)) return !cobot
     return 'allowsRange' in access
       ? access.allowsRange(start, end)
-      : this.settings().bondEnabled && access.origins(sessionId, start, end).every((root) => access.allowed(root))
+      : this.settings().cobotEnabled && access.origins(sessionId, start, end).every((root) => access.allowed(root))
   }
 
-  // Bond access follows the DSH workspace ID, independent of the portable project ID.
+  // CoBot access follows the DSH workspace ID, independent of the portable project ID.
   scope(agent: Agent, workspaceId?: string) {
     if (!this.permissions(agent)) return
     const settings = this.settings()
     if (!settings.enabled) return
-    if (this.bond?.isBond(agent.id)) {
-      if (!settings.bondEnabled) return
+    if (this.cobot?.isCoBot(agent.id)) {
+      if (!settings.cobotEnabled) return
       if (!workspaceId) return 'global'
       if (!settings.workspaces.includes(workspaceId)) return
-      const root = this.ctx.get('workspaceRegistry')?.get(workspaceId)?.path
-      if (!root || !this.bond.allowed(root)) return
+      const root = workspaceRegistry(this.ctx)?.get(workspaceId)?.path
+      if (!root || !this.cobot.allowed(root)) return
       const project = this.project(root)
       return project && this.enabled(project.id) ? project.id : undefined
     }
     if (workspaceId) return
     const cwd = this.ctx.workingDirectory.get(agent.session)
-    const grant = this.bond?.workspace(agent.id)
-    if (grant && (!this.bond!.allowed(grant) || !(this.bond!.location?.(agent.id, grant, cwd) ?? grant === cwd))) return
+    const grant = this.cobot?.workspace(agent.id)
+    if (grant && (!this.cobot!.allowed(grant) || !(this.cobot!.location?.(agent.id, grant, cwd) ?? grant === cwd))) return
     const project = this.project(cwd)
     return project && this.enabled(project.id) && this.history.belongs(agent.session, project.id)
       ? project.id
@@ -264,10 +284,10 @@ export class ProjectMemory {
   }
 
   // Keep each synchronous read and its source proof on the same side of
-  // any erasure. Share Bond ownership lookups only for this transaction.
+  // any erasure. Share CoBot ownership lookups only for this transaction.
   readMemory<T>(read: (allowed: (source: Source) => boolean) => T): T {
     return this.state.write(() => {
-      const step = this.bond?.contextAccess?.()
+      const step = this.cobot?.contextAccess?.()
       return read(source => this.sourceAllowed(source, step))
     })
   }
@@ -303,7 +323,7 @@ export class ProjectMemory {
           const listed = new Set<string>()
           for (const segment of this.history.list(scope, true)) {
             const id = segment.source.sessionId
-            if (segment.source.bond || listed.has(id) || id === agent.id || !this.history.authorized(segment)) continue
+            if (segment.source.cobot || listed.has(id) || id === agent.id || !this.history.authorized(segment)) continue
             recent.push({ source: segment.source, time: segment.source.time, sessionRef: ref(scope, id) })
             listed.add(id)
             if (listed.size >= 8) break
@@ -346,8 +366,9 @@ export class ProjectMemory {
 
   async close() {
     this.stop.abort()
+    await this.mobile?.close()
     this.mcp.close()
-    await Promise.all([this.pipeline.close(), this.bond?.close()])
+    await Promise.all([this.pipeline.close(), this.cobot?.close()])
     this.state.close()
   }
 }

@@ -6,10 +6,10 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { crc32, deflateRawSync } from 'node:zlib'
 import { MAX_ZIP, actions, parseAvatar, readAvatar, readAvatarFiles, states, unzipAvatar, zipAvatar }
-  from '../skills/bond-avatar-creator/scripts/pack.mjs'
+  from '../skills/cobot-avatar-creator/scripts/pack.mjs'
 import { tempDirectory } from './temp-directory.ts'
 
-const cli = fileURLToPath(new URL('../skills/bond-avatar-creator/scripts/pack.mjs', import.meta.url))
+const cli = fileURLToPath(new URL('../skills/cobot-avatar-creator/scripts/pack.mjs', import.meta.url))
 // Same tiny 64 × 64 RGBA fixture encoded as PNG and lossless WebP.
 const still = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAKUlEQVR4nO3BAQ0AAAzDoPo3/etYAlRdAAAAAAAAAAAAAAAAAAAAwLIHP8QBADhnLVcAAAAASUVORK5CYII=', 'base64')
 const webp = Buffer.from('UklGRiIAAABXRUJQVlA4TBYAAAAvP8APEA8QEfMfQkiQ4P/1toj+Z+4D', 'base64')
@@ -62,7 +62,7 @@ test('Create from named artwork and preview an escaped, offline pack without ove
 
 test('Skill and runtime round-trip a standalone, deterministic pack with no implicit installation', () => {
   const folder = tempDirectory('art-')
-  const output = join(tempDirectory('zip-'), 'kit.bond-avatar.zip')
+  const output = join(tempDirectory('zip-'), 'kit.cobot-avatar.zip')
   const files = pack({
     portrait: { ...art, actions: { petted: 'happy.webp' } },
     pet: { ...art, states: { working: 'states/busy.webp' } },

@@ -1,0 +1,122 @@
+.mb :is(.mb-auto-panel,.mb-connector-panel) {
+  --mb-primary: var(--mb-accent);
+  width: min(562px, 100vw - 28px); max-width: none; max-height: none; margin: auto;
+  padding: 0; border: 1px solid var(--mb-line); border-radius: 16px; overflow: hidden;
+  background: var(--mb-paper); color: var(--mb-text); box-shadow: 0 16px 60px #1019362b;
+  font: inherit; -webkit-app-region: no-drag
+}
+:is(.mb-auto-panel,.mb-connector-panel)::backdrop { background: #1416223d }
+.mb-automations, .mb-room-access { display: flex; flex-direction: column; max-height: calc(100dvh - 40px) }
+.mb-auto-scroll, .mb-room-access-body {
+  min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 0 20px
+}
+.mb-auto-scroll > :is(p,small) { margin: 16px 0 }
+.mb-room-bar, .mb-auto-actions, .mb-auto-line, .mb-automations .mb-tools { display: flex; align-items: center; gap: 8px }
+.mb-room-bar { padding: 16px 16px 16px 22px; border-bottom: 1px solid var(--mb-line) }
+.mb .mb-room-bar h2 {
+  display: flex; align-items: center; gap: 12px; flex: 1; white-space: nowrap; font-size: 18px; line-height: 1.35
+}
+.mb-room-bar h2 span {
+  overflow: hidden; text-overflow: ellipsis; font-size: 14px; color: var(--mb-muted);
+  font-weight: 400; padding-left: 12px; border-left: 1px solid var(--mb-line)
+}
+.mb-room-bar .mb-solid { gap: 4px }
+.mb .mb-room-bar button:last-child { width: 32px; padding: 0; background: transparent; color: var(--mb-muted) }
+.mb-room-access-body > p:first-child { color: var(--mb-muted); font-size: 13px; margin: 16px 0 6px }
+.mb-room-access-body .mb-switch-row { padding-block: 14px }
+.mb-room-access-body .mb-switch-row + .mb-switch-row { border-top: 1px solid var(--mb-line) }
+.mb .mb-room-access-body [data-memory=connector-settings] {
+  color: var(--mb-accent); background: transparent; gap: 4px; padding-inline: 0; margin-block: 4px 14px
+}
+.mb-room-access-body > small { margin-bottom: 14px }
+.mb-automations article + article { border-top: 1px solid var(--mb-line) }
+.mb-auto-line { gap: 12px; padding-block: 10px }
+.mb button.mb-auto-entry {
+  flex: 1; gap: 8px; padding: 7px 4px; text-align: start; justify-content: flex-start; background: transparent
+}
+.mb-auto-entry > svg { color: var(--mb-muted) }
+.mb-auto-panel .mb-auto-entry[aria-expanded=true] > svg { transform: rotate(90deg) }
+.mb-auto-entry strong { display: block; font-size: 15px; font-weight: 600 }
+.mb-auto-entry small { font-variant-numeric: tabular-nums }
+.mb-auto-entry .mb-auto-live { color: color-mix(in srgb, #168c7b 78%, var(--mb-text)) }
+.mb-auto-entry [data-last-status=failed] { color: color-mix(in srgb, #d43c32 78%, var(--mb-text)) }
+.mb-auto-actions { justify-content: flex-end; flex-wrap: wrap }
+.mb .mb-auto-actions button { background: transparent; border: 1px solid var(--mb-line); border-radius: 8px }
+.mb .mb-auto-actions [data-memory=auto-resume] { color: var(--mb-accent) }
+.mb .mb-automations .mb-danger { color: color-mix(in srgb, #d43c32 78%, var(--mb-text)); background: transparent }
+.mb .mb-automations .mb-danger:enabled:hover { background: color-mix(in srgb, #e2473c 10%, transparent) }
+.mb-auto-detail {
+  background: var(--mb-tint); padding: 14px 16px; border-radius: 10px; margin-bottom: 16px;
+  font-size: 13px; user-select: text
+}
+.mb-auto-detail p { white-space: pre-wrap }
+.mb-auto-apps { margin-block: 12px }
+.mb-auto-apps .mb-switch-row { padding-block: 6px }
+.mb-auto-detail small { margin-top: 10px }
+.mb-auto-detail ol { list-style: none; padding: 0; margin: 6px 0 0 }
+.mb-auto-detail li { display: flex; gap: 5px 12px; flex-wrap: wrap; margin-block: 3px }
+.mb-auto-detail time { color: var(--mb-muted) }
+.mb-automations .mb-tools { flex-wrap: wrap; justify-content: flex-end; margin-top: 14px }
+.mb-automations .mb-tools button { gap: 5px }
+.mb-auto-form { padding: 18px 2px 20px; user-select: text }
+.mb-auto-form fieldset { padding: 0; margin: 0; display: grid; gap: 14px; border: 0 }
+.mb-auto-form label { display: grid; font-size: 13px; font-weight: 500; gap: 5px }
+.mb-auto-form :is(input,select,textarea) {
+  width: 100%; background: var(--mb-paper); color: var(--mb-text); padding: 7px 10px;
+  border: 1px solid var(--mb-line); border-radius: 8px; font-size: 14px; font-weight: 400
+}
+.mb-auto-form textarea { resize: vertical; min-height: 82px }
+.mb-auto-form small { margin-top: -8px }
+.mb-auto-form .mb-tools { margin-top: 20px }
+.mb-auto-form [role=alert] { margin-top: 12px }
+.mb-auto-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px }
+.mb-auto-pair label:only-child { grid-column: 1 / -1 }
+@media (max-width: 510px) {
+  .mb-room-bar { padding: 12px }
+  .mb-auto-scroll, .mb-room-access-body { padding: 0 12px }
+  .mb-auto-pair { grid-template-columns: minmax(0,1fr) }
+  .mb-auto-actions { max-width: 104px }
+}
+
+/* The private bot sidebar owns the scroll area and the disclosure. */
+.mb-auto-inline { max-height: none; align-items: stretch; font-size: 13px; --mb-accent: var(--mb-text) }
+.mb-auto-inline article { padding: 1px 0 5px }
+.mb-auto-inline article + article { margin-top: 3px; padding-top: 8px }
+.mb-auto-inline .mb-auto-line { align-items: flex-start; gap: 1px; padding: 0 }
+.mb .mb-auto-inline .mb-auto-entry {
+  padding: 3px 5px; margin-inline-start: -5px; min-height: 44px; border-radius: 6px; align-items: flex-start
+}
+.mb-auto-inline .mb-auto-entry > svg { margin-top: 3px }
+.mb-auto-inline .mb-auto-entry > span { flex: 1; min-width: 0 }
+.mb-auto-inline .mb-auto-entry strong {
+  font-size: 13.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap
+}
+.mb-auto-inline .mb-auto-entry small { font-size: 12px; line-height: 1.6; margin-top: 1px }
+.mb-auto-inline .mb-auto-actions { gap: 0; flex: none; margin-inline-end: -5px }
+.mb .mb-auto-inline .mb-auto-actions button {
+  color: var(--mb-muted); border: 0; border-radius: 6px; padding: 0; width: 28px; min-height: 28px
+}
+.mb .mb-auto-inline .mb-auto-actions button:enabled:hover { color: var(--mb-text); background: var(--mb-hover) }
+.mb .mb-auto-inline :is(.mb-auto-live,[data-last-status=failed],.mb-danger) { color: var(--mb-text) }
+.mb .mb-auto-inline .mb-danger:enabled:hover { background: var(--mb-hover) }
+.mb-auto-inline .mb-auto-detail { margin: 3px 0; padding: 8px 10px; font-size: 12.5px }
+.mb-auto-inline .mb-auto-detail small:first-child { margin: 0 0 3px }
+.mb-auto-inline .mb-auto-detail ol { max-height: 140px; overflow-y: auto; scrollbar-width: thin }
+.mb .mb-auto-inline [data-memory=auto-new] {
+  align-self: flex-start; margin: 4px 0 0 -6px; gap: 4px; padding: 3px 5px; min-height: 28px;
+  background: transparent; font-size: 12.5px; border-radius: 6px
+}
+.mb .mb-auto-inline [data-memory=auto-new]:hover { background: var(--mb-hover) }
+.mb-auto-inline .mb-auto-form { padding: 3px 0 0 }
+.mb-auto-inline .mb-auto-form fieldset { gap: 8px; margin-top: 7px }
+.mb-auto-inline .mb-auto-form label { gap: 3px; font-size: 12.5px; font-weight: 450 }
+.mb-auto-inline .mb-auto-form :is(input,select,textarea) {
+  min-height: 33px; font-size: 13px; padding: 6px 8px; border-radius: 6px; line-height: 1.5
+}
+.mb-auto-inline .mb-auto-form textarea { min-height: 81px }
+.mb-auto-inline .mb-auto-form small { margin-top: -4px; font-size: 12px }
+.mb-auto-inline .mb-auto-pair { grid-template-columns: repeat(auto-fit,minmax(min(110px,100%),1fr)); gap: 8px }
+.mb-auto-inline .mb-auto-pair:has([name=at]) label,
+.mb-auto-inline .mb-auto-pair:has([name=day]) label:first-child { grid-column: 1 / -1 }
+.mb-auto-inline .mb-tools { gap: 6px; margin-top: 10px }
+.mb .mb-auto-inline .mb-tools button { min-height: 28px; padding: 3px 10px; border-radius: 7px; font-size: 12.5px }

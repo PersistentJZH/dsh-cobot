@@ -75,7 +75,7 @@ test('observation never participates in business transactions or changes configu
   assert.equal((await call('view')).total, 1)
   assert.equal(state.get('completed', false), true)
   assert.deepEqual(memory.settings(), before)
-  assert.equal(state.get('bondSession', ''), '')
+  assert.equal(state.get('cobotSession', ''), '')
   assert.equal(state.db.prepare('SELECT COUNT(*) AS n FROM memory_jobs').get()!.n, 0)
   assert.equal(state.db.prepare('SELECT COUNT(*) AS n FROM segments').get()!.n, 0)
 })
@@ -133,7 +133,7 @@ test('authorized counts, pagination and jumps recheck the original session, work
     kind: 'extract', scope, started: now, sources: [source], turns: 1, summaries: 1,
   }))
   const page = await call('view', { days: 7, source: 'memory' })
-  assert.deepEqual(page.counts, { all: 23, memory: 23, bond: 0 })
+  assert.deepEqual(page.counts, { all: 23, memory: 23, cobot: 0 })
   assert.equal(page.rows.length, page.limit)
   const older = await call('view', { offset: page.limit })
   assert.equal(new Set([...page.rows, ...older.rows].map(row => row.id)).size, 23)
@@ -156,26 +156,65 @@ test('authorized counts, pagination and jumps recheck the original session, work
   await assert.rejects(target(), /unavailable/)
 })
 
+test('room organization uses the current visible room name and rechecks access before opening its memory', async t => {
+  const { memory, call } = fixture(t)
+  const room = '12345678-1234-1234-1234-123456789012'
+  let name: string | undefined = 'Design team'
+  memory.state.set('preferences', { cobotEnabled: true })
+  memory.cobot = {
+    crewName: id => id === room ? name : undefined,
+    close: async () => {},
+  } as typeof memory.cobot
+  const event = { kind: 'organize' as const, scope: 'crew:' + room, started: Date.now(), turns: 3 }
+  memory.activity.record(() => ({ ...event, changed: true }))
+  memory.activity.record(() => ({ ...event, status: 'failed', code: 'model_unavailable' }))
+  const page = await call('view', { source: 'memory', query: 'design' })
+  assert.deepEqual(page.counts, { all: 2, memory: 2, cobot: 0 })
+  const [failed, saved] = page.rows
+  assert.equal(failed.code, 'model_unavailable')
+  assert.equal(failed.library, false)
+  assert.equal(saved.crew, name)
+  assert.equal(saved.turns, 3)
+  assert.equal(saved.project, undefined)
+  assert.equal(saved.personal, undefined)
+  assert.ok(!JSON.stringify(page).includes(room))
+  assert.doesNotMatch(JSON.stringify(memory.state.db.prepare('SELECT data FROM activity_log').all()), /Design team/)
+  const target = () => call('target', { id: saved.id })
+  assert.deepEqual(await target(), { room })
+  await assert.rejects(call('target', { id: failed.id }), /unavailable/)
+  name = '小研'
+  assert.equal((await call('view', { query: '整理记忆 · 小研' })).total, 2)
+  for (const query of ['design', room, '总摘要', '项目记忆', '个人记忆'])
+    assert.equal((await call('view', { query })).total, 0)
+  memory.state.set('preferences', { cobotEnabled: false })
+  assert.equal((await call('view')).total, 0)
+  await assert.rejects(target(), /unavailable/)
+  memory.state.set('preferences', { cobotEnabled: true })
+  name = undefined
+  assert.equal((await call('view')).total, 0)
+  await assert.rejects(target(), /unavailable/)
+})
+
 test('external reads retain only known operations, are deduplicated and disappear on grant or notice revocation', async t => {
   const { memory, call, ws } = fixture(t)
   const session = 'assistant'
   const privateOrigin = 'connector:PRIVATE-grant'
   let allowed = true
   let origins = [ws.path, privateOrigin]
-  memory.state.set('preferences', { bondEnabled: true })
-  memory.bond = {
-    isBond: id => id === session,
+  memory.state.set('preferences', { cobotEnabled: true })
+  memory.cobot = {
+    isCoBot: id => id === session,
     activityAccess: () => ({ origins, notice: seq => allowed && seq === 8 }),
     close: async () => {},
-  } as typeof memory.bond
+  } as typeof memory.cobot
   const now = Date.now()
   const read = { app: 'feishu' as const, at: now, status: 'ok' as const, operation: 'messages', text: 'PRIVATE response' }
   for (let i = 0; i < 2; i++) memory.activity.record(() => ({
     kind: 'followup', session, start: 1, end: 10, origins, started: now, notice: 8,
     reads: [read, { ...read, operation: 'PRIVATE query' }],
   }))
-  const first = await call('view', { source: 'bond' })
-  assert.deepEqual(first.counts, { all: 1, memory: 0, bond: 1 })
+  const first = await call('view', { source: 'cobot' })
+  assert.deepEqual(first.counts, { all: 1, memory: 0, cobot: 1 })
   assert.equal(first.rows[0].reads.length, 1)
   assert.equal(first.rows[0].notified, true)
   const dbRows = JSON.stringify(memory.state.db.prepare('SELECT * FROM activity_log').all())
@@ -192,12 +231,12 @@ test('search uses localized connector actions and grouped titles after validatin
   const { memory, call } = fixture(t)
   const session = 'internal-session-name'
   const origins = ['connector:internal-grant']
-  memory.state.set('preferences', { bondEnabled: true })
-  memory.bond = {
-    isBond: id => id === session,
+  memory.state.set('preferences', { cobotEnabled: true })
+  memory.cobot = {
+    isCoBot: id => id === session,
     activityAccess: () => ({ origins, notice: () => false }),
     close: async () => {},
-  } as typeof memory.bond
+  } as typeof memory.cobot
   const now = Date.now()
   const add = (start: number, app: 'feishu' | 'github', operations: string[]) =>
     memory.activity.record(() => ({
@@ -205,9 +244,9 @@ test('search uses localized connector actions and grouped titles after validatin
       reads: operations.map(operation => ({ app, at: now, status: 'ok' as const, operation })),
     }))
   add(1, 'github', ['prs', 'reviews'])
-  add(3, 'github', ['pr', 'issues', 'issue', 'diff', 'file', 'runs', 'run', 'logs', 'releases', 'release'])
+  add(3, 'github', ['repos', 'pr', 'issues', 'issue', 'diff', 'file', 'runs', 'run', 'logs', 'releases', 'release'])
   add(5, 'feishu', ['messages', 'doc', 'chats', 'message', 'thread', 'wiki'])
-  const search = (query: string) => call('view', { query, source: 'bond' })
+  const search = (query: string) => call('view', { query, source: 'cobot' })
   for (const lang of ['zh', 'en']) {
     const { ui } = JSON.parse(readFileSync(new URL('../locale/' + lang + '.json', import.meta.url), 'utf8'))
     for (const [key, label] of Object.entries<string>(ui)) {

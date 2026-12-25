@@ -10,7 +10,7 @@ import { tempDirectory } from './temp-directory.ts'
 
 test('the observer separates summary delivery, pointers and successful session reads', () => {
   const message = (summary) => ({
-    source: { kind: 'bond-memory-context' },
+    source: { kind: 'cobot-memory-context' },
     content: [
       { type: 'text', text: 'Background\n' + JSON.stringify([{ summary, recent: [{ path: 'sessions/a.md' }] }]) },
     ],
@@ -37,7 +37,7 @@ test('synthetic evidence matches only actual memory bodies, including returned e
   })
   const check = (...messages) => exposure({ messages }, new Set(), tools, markers)
   const context = (notes) => ({
-    source: { kind: 'bond-memory-context' },
+    source: { kind: 'cobot-memory-context' },
     content: [{ type: 'text', text: JSON.stringify([{ summary: 'Unrelated', pendingNotes: notes, recent: [{ path: markers.current }] }]) }],
   })
   const unrelated = check(context([]), result('search', { records: [{ path: markers.current }] }),
@@ -56,7 +56,7 @@ test('synthetic evidence matches only actual memory bodies, including returned e
   assert.equal(summary.writtenFileRead, false)
 })
 
-const cases = fileURLToPath(new URL('../docs/benchmarks/bond-memory/', import.meta.url))
+const cases = fileURLToPath(new URL('../docs/benchmarks/cobot-memory/', import.meta.url))
 const json = (path) => JSON.parse(readFileSync(path, 'utf8'))
 const manifest = json(join(cases, 'provenance.json'))
 const input = json(join(cases, 'public-input.json'))
@@ -95,7 +95,7 @@ test('cross-session cases keep the answer key separate and vary context under id
 })
 
 test('offline paired scoring separates correct answers, file kinds, delivery, usage and query latency', (t) => {
-  const dir = tempDirectory('bond-score-')
+  const dir = tempDirectory('cobot-score-')
   const write = (file, value) => writeFileSync(join(dir, file), JSON.stringify(value))
   write('run.json', { sample: manifest.filesSha256 })
   for (const [i, row] of input.entries()) {

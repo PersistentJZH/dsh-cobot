@@ -83,7 +83,7 @@ File.open(ARGV[1], "wx", 0600) { |f| f.write(JSON.generate({"version"=>1,"record
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("sample", type=Path, help="docs/benchmarks/bond-memory or output of fetch-prefeval.py")
+    parser.add_argument("sample", type=Path, help="docs/benchmarks/cobot-memory or output of fetch-prefeval.py")
     parser.add_argument("output", type=Path, help="Fresh result directory, or resume the same run")
     parser.add_argument("--limit", type=int, required=True, metavar="N")
     parser.add_argument("--jobs", type=int, default=2, choices=range(1, 9))

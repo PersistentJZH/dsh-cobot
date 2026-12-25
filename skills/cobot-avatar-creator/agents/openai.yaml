@@ -1,0 +1,4 @@
+interface:
+  display_name: "CoBot Avatar Creator"
+  short_description: "Create a CoBot chat portrait and matching desktop pet"
+  default_prompt: "Use $cobot-avatar-creator to create and preview a matching chat portrait and desktop pet for CoBot."

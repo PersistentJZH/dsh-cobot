@@ -19,13 +19,18 @@
 .mb-composer textarea:focus-visible { outline: none }
 .mb-compose-bar, .mb-compose-actions { display: flex; align-items: center; gap: 6px }
 .mb-compose-bar { position: relative; margin-top: 11px }
-.mb-compose-menu { display: flex }
-.mb-compose-menu:first-child { flex: none }
+.mb-compose-menu { display: flex; min-width: 0 }
+.mb-compose-menu:has(> :is([data-memory=chat-add],[data-memory=crew-add])) { flex: none }
 .mb-compose-menu > button {
   min-height: 32px; max-width: 100%; padding: 0 7px 0 9px; gap: 5px; font-weight: 450; background: transparent;
   color: color-mix(in srgb, var(--mb-muted) 88%, var(--mb-text)); white-space: nowrap
 }
-.mb-compose-menu > [data-memory=chat-add] { width: 32px; padding: 0; border-radius: 50%; background: var(--mb-tint) }
+.mb-compose-menu > :is([data-memory=chat-add],[data-memory=crew-add]) {
+  width: 32px; padding: 0; border-radius: 50%; background: var(--mb-tint)
+}
+.mb-compose-menu:has(> :is([data-memory=cobotModel],[data-memory=crew-model])) { margin-inline-start: auto }
+.mb-compose-menu .mb-effort-value { flex: none; max-width: min(140px, 28cqi); color: var(--mb-muted) }
+.mb-effort-value::before { content: '·'; margin-inline-end: 5px }
 .mb-compose-menu > button:is(:enabled:hover, [aria-expanded=true]) {
   background: var(--mb-hover); color: var(--mb-text)
 }
@@ -37,10 +42,13 @@
   width: min(100%, 190px); padding: 5px; background: var(--mb-paper);
   border: 1px solid var(--mb-line); border-radius: 13px; box-shadow: 0 5px 22px #00000014, 0 2px 6px #0000000a
 }
-.mb-compose-menu [data-memory=bondModel] + [role=menu] {
-  inset-inline-start: min(38px, max(0px, 100% - 320px)); width: min(100%, 320px);
-  max-height: min(380px, 50vh); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin
+.mb-compose-menu :is([data-memory=cobotModel],[data-memory=crew-model]) + [role=menu] {
+  inset-inline-start: auto; inset-inline-end: min(40px, max(0px, 100% - 320px)); width: min(100%, 320px);
+  display: flex; flex-direction: column; max-height: min(480px, 53vh)
 }
+.mb-model-list, .mb-effort-list { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin }
+.mb-effort-list { border-top: 1px solid var(--mb-line); margin-top: 5px; padding-top: 4px; flex-shrink: 0; max-height: 27vh }
+.mb-effort-hint { padding: 5px 10px; color: var(--mb-muted); font-size: 12px }
 .mb-compose-menu [role=menu] button {
   width: 100%; min-height: 35px; padding: 6px 10px; gap: 9px; justify-content: flex-start;
   background: transparent; font-size: 13.5px; font-weight: 430; text-align: start
@@ -49,12 +57,13 @@
 .mb-compose-menu [role=menu] button span { margin-inline-end: auto }
 .mb-compose-menu [role=menu] button[aria-checked=true] { color: var(--mb-blue) }
 .mb-compose-menu [role=menu] button small { flex: none; max-width: 38%; margin: 0; font-size: 12px }
-.mb-compose-menu [data-memory=chat-files] svg:last-child { color: var(--mb-muted) }
+.mb-compose-menu [role=menu] button .mb-model-inherited { max-width: 55% }
+.mb-compose-menu :is([data-memory=chat-files],[data-memory=crew-at]) svg:last-child { color: var(--mb-muted) }
 .mb-model-heading, .mb-compose-menu [role=status] { padding: 6px 10px; font-size: 12px; color: var(--mb-muted) }
 .mb-model-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1px 8px; font-weight: 550 }
 .mb-model-heading small { margin: 0; font-size: inherit }
-.mb-compose-actions { flex: none; margin-inline-start: auto; gap: 10px }
-.mb-compose-actions > span { display: none; color: var(--mb-muted); font-size: 11.5px; letter-spacing: .01em }
+.mb-compose-actions { flex: none; gap: 10px }
+.mb-compose-hint { display: none; color: var(--mb-muted); font-size: 11.5px; white-space: nowrap }
 .mb-compose-actions button {
   padding: 0; width: 34px; height: 34px; border-radius: 50%; color: var(--mb-paper); background: var(--mb-text)
 }
@@ -100,10 +109,10 @@
 .mb-mentions b { font-weight: 515; margin-inline-end: auto }
 .mb-mentions small { margin: 0; max-width: 42%; flex: none }
 .mb-mentions [role=status] { color: var(--mb-muted); font-size: 13px; padding: 5px 9px 8px }
-@container bond-chat (min-width: 560px) {
-  .mb-composer:focus-within .mb-compose-actions > span { display: inline }
+@container cobot-chat (min-width: 560px) {
+  .mb-composer:focus-within .mb-compose-hint { display: inline }
 }
-@container bond-chat (max-width: 440px) {
+@container cobot-chat (max-width: 440px) {
   .mb-mentions-heading span + span { display: none }
 }
 @media (hover: none) {

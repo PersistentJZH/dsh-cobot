@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { createChat } from '../client/chat.js'
+import { createChat, createReplyText } from '../client/chat.js'
+import { createTaskCenter } from '../client/task-center.js'
 import { createHub } from '../client/settings.js'
 import { createTimeline } from '../client/timeline.js'
 
@@ -11,6 +12,7 @@ function panel(language, data) {
   const hooks = []
   let index
   const props = {
+    createReplyText,
     ctx: {}, React: {
       useState(initial) {
         const key = index++
@@ -27,7 +29,7 @@ function panel(language, data) {
       return children.flat(Infinity).filter(Boolean).join(' ')
     },
     Problem: () => '', date: () => '', Markdown: () => assert.fail('Suggestions must be plain text'),
-    createTimeline, createComposer: () => () => '', createLibrary: ({ Preferences }) => Preferences,
+    createTaskCenter, createTimeline, createComposer: () => () => '', createLibrary: ({ Preferences }) => Preferences,
     avatars: { useAvatar: () => ({}), useMood: () => ({}), Avatar: () => '' },
     useView: () => ({ data }),
     useAction: () => ({ busy: false, run: (method, args) =>
@@ -47,8 +49,8 @@ function panel(language, data) {
   return ui
 }
 
-test('Bond reviews a versioned plain-text suggestion and dismisses it from activity without creating a task', async () => {
-  const skill = { id: '1', version: 'v1', name: 'bond-learned-review', workspaceTitle: 'App',
+test('CoBot reviews a versioned plain-text suggestion and dismisses it from activity without creating a task', async () => {
+  const skill = { id: '1', version: 'v1', name: 'cobot-learned-review', workspaceTitle: 'App',
     description: '[Review](test) <b>changes</b>', update: false }
   const message = { role: 'notification', id: 'notice', at: Date.now(), text: 'preview only', skill }
   const data = { enabled: true, readOnly: true, tasks: [], messages: [message], skillSuggestions: [skill] }
@@ -70,14 +72,14 @@ test('Bond reviews a versioned plain-text suggestion and dismisses it from activ
   assert.match(ui.render(), /待审核的技能建议.*建议更新「App」的技能.*暂无任务/)
   await ui.controls['skill-dismiss'].onClick()
   assert.deepEqual(ui.calls, ['review', 'dismiss'].map(action =>
-    ['bond', { op: 'skillSuggestion', action, id: skill.id, version: skill.version }]))
+    ['cobot', { op: 'skillSuggestion', room: 'cobot', action, id: skill.id, version: skill.version }]))
   data.skillSuggestions = []
   assert.doesNotMatch(ui.render(), /待审核的技能建议/)
   assert.equal(ui.controls['skill-review'], undefined)
 })
 
 test('English chat speaks to the user while activity keeps compact labels', () => {
-  const skill = { id: 's', version: 'v', name: 'bond-learned-checks', workspaceTitle: 'Web',
+  const skill = { id: 's', version: 'v', name: 'cobot-learned-checks', workspaceTitle: 'Web',
     description: 'Check access.', update: false }
   const message = { role: 'notification', id: 'n', at: Date.now(), text: 'preview', skill }
   const data = { enabled: true, tasks: [], messages: [message], skillSuggestions: [skill] }
@@ -91,15 +93,16 @@ test('English chat speaks to the user while activity keeps compact labels', () =
 })
 
 test('One skill learning switch controls drafts, reminders and use', () => {
-  const settings = { enabled: true, skillsEnabled: true, bondEnabled: true, readOnly: false }
+  const settings = { enabled: true, skillsEnabled: true, cobotEnabled: true, readOnly: false }
   const ui = panel('en', settings)
-  assert.match(ui.render(), /Enable skill learning.*quiet hours/)
+  assert.match(ui.render(), /Enable skill learning.*remind you to review it.*Only approved skills/)
+  assert.ok(!Object.values(ui.controls).some(control => control.type === 'time'))
   assert.deepEqual(Object.keys(ui.controls).filter(key => key.startsWith('skill')), ['skillsEnabled'])
   assert.ok(ui.controls.skillsEnabled.checked && !ui.controls.skillsEnabled.disabled)
   ui.controls.skillsEnabled.onChange({ target: { checked: false } })
   assert.deepEqual(ui.calls, [['configure', { setting: 'skillsEnabled', value: false }]])
   settings.skillsEnabled = false
-  settings.bondEnabled = false
+  settings.cobotEnabled = false
   ui.render()
   assert.ok(!ui.controls.skillsEnabled.disabled)
   for (const key of ['enabled', 'readOnly']) {

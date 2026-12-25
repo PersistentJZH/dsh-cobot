@@ -1,7 +1,7 @@
 // This module is bundled into the offline DSH client. The server resolves every
 // workspace, session and entry again, including on edits and restores.
 export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem, Status, Preferences, createUsage, createActivity,
-  call, avatars, useView, useAction, openBond, getRequest, consume, createDashboard, createSkills, memoryIssue }) {
+  call, avatars, mobile, useView, useAction, openCoBot, getRequest, consume, createDashboard, createSkills, memoryIssue, crewIcon }) {
   const { useState, useEffect } = React
   const paths = {
     skills: 'M4 5a2 2 0 1 1 4 0 2 2 0 1 1-4 0ZM4 19a2 2 0 1 1 4 0 2 2 0 1 1-4 0ZM16 12a2 2 0 1 1 4 0 2 2 0 1 1-4 0ZM6 7v10m2-12h3c4 0 2 7 5 7-3 0-1 7-5 7H8',
@@ -35,6 +35,7 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
     skipped: 'M12 8v5m0 3v.1M2.5 12a9.5 9.5 0 1 1 19 0 9.5 9.5 0 0 1-19 0Z',
   }
   function icon(name, size = 16) {
+    if (name === 'bot' || name === 'group') return crewIcon(name, size)
     return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
       strokeWidth: name === 'more' ? 3 : 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
       h('path', { d: paths[name] }))
@@ -127,20 +128,23 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
     const [body, write] = useState(initial)
     const { busy, error, run } = useAction()
     const summary = entry === 'SUMMARY.md'
+    const room = target.room
     const changed = version !== target.version
-    const cannotSave = busy || disabled || changed || body === initial || (!summary && !body.trim())
+    const cannotSave = busy || disabled || changed || body === initial || (!summary && !room && !body.trim())
     async function save() {
       if (cannotSave) return
-      if (await run('library', { ...target, version, op: 'edit', entry, body })) done()
+      const saved = room ? await run('cobot', { op: 'crew', action: 'saveNote', room, text: body, version }) :
+        await run('library', { ...target, version, op: 'edit', entry, body })
+      if (saved) done()
     }
     return h('div', { className: 'mb-editor' },
       h('header', { className: 'mb-toolbar' }, info,
         button('cancel', done, { disabled: busy }),
         button('save', save, { className: 'mb-solid', disabled: cannotSave })),
       h('div', { className: 'mb-page-body' }, notices,
-        changed ? h('p', { role: 'alert' }, t('staleDraft')) : h(Problem, { error }),
-        h('textarea', { 'aria-label': t(summary ? 'summary' : 'note'), autoFocus: true, value: body,
-          maxLength: summary ? undefined : 4000, readOnly: busy || disabled, rows: summary ? 14 : 7,
+        changed ? h('p', { role: 'alert' }, t(room ? 'crew.noteConflict' : 'staleDraft')) : h(Problem, { error }),
+        h('textarea', { 'aria-label': t(room ? 'crew.noteText' : summary ? 'summary' : 'note'), autoFocus: true, value: body,
+          maxLength: room ? 8000 : summary ? undefined : 4000, readOnly: busy || disabled, rows: summary || room ? 14 : 7,
           onKeyDown: event => {
             if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && !event.nativeEvent.isComposing) {
               event.preventDefault()
@@ -148,7 +152,7 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
             }
           },
           onChange: event => write(event.target.value) }),
-        h('small', null, t(summary ? 'editSummaryHint' : 'editNoteHint'))))
+        h('small', null, room ? t('crew.noteHint') + ' · ' + body.length + ' / 8000' : t(summary ? 'editSummaryHint' : 'editNoteHint'))))
   }
 
   function Confirm({ op, input, disabled, done }) {
@@ -209,11 +213,11 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
           h(Learning, { target, open, count: data.counts.candidate })))
   }
 
-  function Source({ sessionId, isBond }) {
+  function Source({ sessionId, isCoBot }) {
     const [failed, fail] = useState(false)
     const open = async () => {
       try {
-        if (isBond) openBond()
+        if (isCoBot) openCoBot()
         else await ctx.uiWorkspace.openSession(sessionId)
       }
       catch { fail(true) }
@@ -227,14 +231,15 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
     const time = timeOnly ? new Date(item.time).toLocaleTimeString(t('language'), { timeStyle: 'short' }) : date(item.time)
     return h('small', null, [time, project, type].filter(Boolean).join(' · '))
   }
-  function bondBadge(item) {
-    return item.isBond && h('span', { className: 'mb-bond-origin' }, t('bondTitle'))
+  function cobotBadge(item) {
+    return item.isCoBot && h('span', { className: 'mb-cobot-origin' }, t('cobotTitle'))
   }
   function status(item) {
     const state = item.archived ? 'archived' : item.kind === 'candidate' ? 'learning' : item.pending ? 'unprocessed' : 'processed'
     return h('span', { className: 'mb-state', 'data-state': state }, t(state))
   }
   function relativePath(scope, file) {
+    if (scope === 'crew') return 'crew/' + file.slice(0, 4) + '…' + file.slice(-7)
     const short = scope === 'global' ? scope : 'projects/' + scope.slice(0, 4) + '…' + scope.slice(-4)
     return short + '/' + file
   }
@@ -247,7 +252,7 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
       const timer = setTimeout(() => mark(false), 1800)
       return () => clearTimeout(timer)
     }, [copied])
-    const relative = 'memory-bond/' + relativePath(scope, file)
+    const relative = 'cobot/' + relativePath(scope, file)
     async function copy() {
       try {
         await navigator.clipboard.writeText(path)
@@ -260,6 +265,26 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
       button('copy-path', copy, { title: t(copied ? 'copied' : 'copyPath'), 'aria-label': t(copied ? 'copied' : 'copyPath') },
         icon(copied ? 'check' : 'copy', 15)),
       full && h('code', { className: 'mb-full-path' }, path))
+  }
+  function CrewFile({ room, directory, render }) {
+    const [draft, setDraft] = useState()
+    const { data, error } = useView('cobot', { op: 'crew', action: 'memory', room }, 10000)
+    if (!data) return h('div', { className: 'mb-page-body' }, wait(error))
+    const { note, name, group, readOnly, running } = data
+    const info = h(FileInfo, { directory, scope: 'crew', file: room + '.md' })
+    const notices = h('div', { className: 'mb-meta' },
+      icon(group ? 'group' : 'bot'), h('strong', null, name), t(group ? 'crew.groupNote' : 'crew.botNote'),
+      readOnly ? t('error.read_only') : running && t('crew.replying'))
+    const disabled = readOnly || running
+    if (draft) return h(Editor, { ...draft, target: { room, version: note.version }, info, notices, disabled,
+      done: () => setDraft(null) })
+    return h('article', { className: 'mb-detail' },
+      h('header', { className: 'mb-toolbar' }, info,
+        edit(() => setDraft({ initial: note.text, version: note.version }), disabled)),
+      h('div', { className: 'mb-page-body' }, notices,
+        note.text ? h(Text, { body: note.text, render }) :
+          h('div', { className: 'mb-empty' }, h('h3', null, t('crew.noNote')),
+            h('p', null, t(group ? 'crew.groupPrivacy' : 'crew.botPrivacy')))))
   }
   function Detail({ target, entry, render, disabled, close, directory, locate, context, notices }) {
     const [draft, setDraft] = useState()
@@ -275,11 +300,11 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
         data.kind === 'note' ? edit(() => setDraft({ initial: data.body, version: data.version }), disabled) :
           h('small', { className: 'mb-read-only' }, t('lib.readOnly')),
         h(More, null, context,
-          data.sessionId && h(Source, { sessionId: data.sessionId, isBond: data.isBond }),
+          data.sessionId && h(Source, { sessionId: data.sessionId, isCoBot: data.isCoBot }),
           locate && button('locate', locate, {}, icon('book'), t('locate')),
           h(Confirm, { op, input, disabled, done: close }))),
       h('div', { className: 'mb-page-body' }, notices,
-        h('div', { className: 'mb-meta' }, h('strong', null, t(data.kind)), bondBadge(data), metadata(data), status(data)),
+        h('div', { className: 'mb-meta' }, h('strong', null, t(data.kind)), cobotBadge(data), metadata(data), status(data)),
         h(Text, { body: data.body, render }),
         data.evidence && h('div', { className: 'mb-evidence' },
           h('small', null, t('evidence')), h('blockquote', null, data.evidence))))
@@ -291,7 +316,7 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
     return button('entry', () => open(path), { 'data-kind': kind },
       h('span', { className: 'mb-symbol' }, icon(symbol, 16)),
       h('span', { className: 'mb-caption' },
-        h('span', { className: 'mb-meta' }, t(kind), bondBadge(item), metadata(item, true), status(item)),
+        h('span', { className: 'mb-meta' }, t(kind), cobotBadge(item), metadata(item, true), status(item)),
         h('strong', null, title || t(kind)),
         excerpt && h('span', { className: 'mb-excerpt' }, excerpt)), icon('next', 14))
   }
@@ -356,7 +381,7 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
             onChange: event => selectOrigin(event.target.value) },
             h('option', { value: 'all' }, t('allOrigins')),
             h('option', { value: 'chat' }, t('regularChat')),
-            h('option', { value: 'bond' }, t('bondTitle'))))),
+            h('option', { value: 'cobot' }, t('cobotTitle'))))),
       h('small', { className: 'mb-status-hint' }, t(kind === 'archive' ? 'archiveHint' : 'recordsHint')),
       matches && button('found-summary', overview, { className: 'mb-quiet' }, icon('file'), 'SUMMARY.md', icon('next')),
       h(Listing, { key: origin + '/' + kind + '/' + query, mode: 'records', target, open, kind, origin, query }))
@@ -468,9 +493,10 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
 
   const Usage = createUsage({ React, h, t, Problem, useView, icon })
   const Skills = createSkills({ React, h, t, date, Problem, useView, useAction, call, icon, Source, Text })
-  const Activity = createActivity({ React, h, t, Problem, useView, useAction, icon, call, avatars, openBond, memoryIssue })
+  const Activity = createActivity({ React, h, t, Problem, useView, useAction, icon, call, avatars, openCoBot, memoryIssue })
   const { Header, Overview } = createDashboard({ React, h, t, Mark, Problem, useView, avatars, icon, Usage, Activity })
   function destination(target, settings) {
+    if (target?.room) return { room: target.room }
     return {
       id: target ? target.workspaceId || (target.sessionId ? 'current' : 'global') : settings.currentWorkspace || 'global',
       path: target?.workspacePath, sessionId: target?.sessionId, scopeId: target?.scopeId,
@@ -484,7 +510,8 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
     const first = assistant ? 'settings' : journal ? 'activity' : request?.tab === 'manage' ? 'library' :
       request?.tab === 'skills' ? 'skills' : 'overview'
     // Keep drafts and navigation local to each page when switching modes.
-    const [view, visit] = useState({ active: first, [first]: journal ? { source: 'bond' } : {} })
+    const [view, visit] = useState({ active: first,
+      [first]: journal ? { source: 'cobot' } : (assistant && request.destination) || {} })
     const prefs = view.active === 'settings'
     const library = view.active === 'library'
     const [drawer, display] = useState(false)
@@ -505,20 +532,34 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
       return true
     }
     const onSettings = tab => navigate('settings', { tab })
+    useEffect(() => mobile ? mobile.subscribe(() => { if (canLeave()) onSettings('mobile') }) : undefined, [view])
     const routes = { navigate, settings, onSettings, openLibrary }
     return h('div', { className: 'mb-shelf', 'data-drawer': drawer, ref: shelf },
       h(Header, { ...routes, active: view.active, drawer, display, canLeave, assistant, journal, pending: counts?.total,
         editingSkill: () => !!shelf.current?.querySelector('[data-memory=skill-editor]'),
-        back: request?.back && (assistant ? openBond : request.back) }),
+        back: request?.back && (assistant && !request.destination?.room ? openCoBot : request.back) }),
       view.active === 'overview' && h(Overview, routes),
       view.library && h(Bookcase, { settings, session, initial, render, place, move, display, hidden: !library }),
       view.skills && h(Skills, { settings, session, render, counts, onSettings, active: view.active === 'skills',
         initial: first === 'skills' ? request.destination : undefined }),
-      view.activity && h(Activity, { active: view.active === 'activity', initialSource: journal ? 'bond' : 'all',
-        openLibrary, canLeave, bondEnabled: settings.bondEnabled, request: view.activity, onSettings }),
+      view.activity && h(Activity, { active: view.active === 'activity', initialSource: journal ? 'cobot' : 'all',
+        openLibrary, canLeave, cobotEnabled: settings.cobotEnabled, request: view.activity, onSettings }),
       view.usage && h(Usage, { active: view.active === 'usage', request: view.usage }),
       view.settings && h('section', { className: 'mb-prefs-scroll', 'aria-label': t('settings'), hidden: !prefs },
         h(Preferences, { settings, sessionId: session?.id, assistant, active: prefs, request: view.settings })))
+  }
+
+  function CrewFiles({ room, query, select }) {
+    const { data, error } = useView('cobot', { op: 'crew', action: 'memories', query }, 10000)
+    if (!data) return wait(error)
+    const { rows } = data
+    return h('div', { className: 'mb-children' },
+      !rows.length && h('small', null, t(query ? 'crew.empty' : 'lib.noRooms')),
+      rows.map(item => button('crew-memory', () => select(item.id), { key: item.id,
+        title: item.name + ' · ' + t(item.group ? 'crew.groupNote' : 'crew.botNote'),
+        'aria-current': room === item.id ? 'page' : undefined },
+        icon(item.group ? 'group' : 'bot'), h('span', null, item.name),
+        !item.saved && h('small', null, t(item.unavailable ? 'prefs.unavailable' : 'lib.empty')))))
   }
 
   function Bookcase({ settings, session, initial, render, place, move, display, hidden }) {
@@ -529,6 +570,7 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
     const [mode, show] = useState('library')
     const [blocked, warn] = useState(false)
     const [projects, reveal] = useState(true)
+    const [crewOpen, showCrew] = useState(!!place.room)
     const [expanded, expand] = useState({ [place.id]: true })
     const paper = React.useRef()
     const scroll = React.useRef(0)
@@ -542,10 +584,11 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
     ]
     const selected = scopes.find(s => s.id === place.id)
     const location = selected?.location || { workspaceId: place.id, path: place.path }
-    const { data, error } = useView('library', { ...location, op: 'overview' }, 10000)
+    const room = place.room
+    const { data, error } = useView(!room && 'library', { ...location, op: 'overview' }, 10000)
     const missing = !selected || (place.path && place.path !== location.path) ||
       (place.scopeId && data && place.scopeId !== data.scope)
-    const name = selected?.label || t('current')
+    const searchTitle = room ? t('lib.crewSearch') : t('searchScope', { name: selected?.label || t('current') })
     const personal = place.id === 'global'
     const preview = mode === 'context'
     const current = settings.workspaces.find(w => w.id === settings.currentWorkspace)
@@ -588,7 +631,7 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
         root.scrollTop = beforePreview.current
         beforePreview.current = 0
       } else if (!entry) root.scrollTop = scroll.current
-    }, [mode, place.id, records, entry, data?.scope])
+    }, [mode, place.id, room, records, entry, data?.scope])
     function page(next) {
       if (next === 'context') {
         beforePreview.current = paper.current.scrollTop
@@ -613,6 +656,7 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
       previous.current = initial
       show('library')
       navigate()
+      if (room) return showCrew(true)
       expand(prev => ({ ...prev, [place.id]: true }))
       reveal(true)
       if (initial?.entry && initial.entry !== 'SUMMARY.md') {
@@ -620,6 +664,12 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
         setEntry(initial.entry)
       }
     }, [initial])
+    function selectRoom(id) {
+      if (!canNavigate()) return
+      page('library')
+      navigate()
+      move({ room: id })
+    }
     function select(id, path, scopeId, all = false) {
       if (!canNavigate()) return
       const workspace = settings.workspaces.find(w => w.id === id)
@@ -649,6 +699,7 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
       if (!canNavigate()) return
       beforePreview.current = 0
       write(value)
+      if (room) return showCrew(true)
       if (mode !== 'library') show('library')
       setEntry(undefined)
       list(!!value.trim())
@@ -660,8 +711,8 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
     return h('section', { className: 'mb-bookcase', 'aria-label': t('manageMemory'), hidden },
       h('aside', { className: 'mb-explorer' },
         h('label', { className: 'mb-search' }, icon('search', 16),
-          h('input', { type: 'search', value: search, maxLength: 512, placeholder: t('search'),
-            title: t('searchScope', { name }), 'aria-label': t('searchScope', { name }),
+          h('input', { type: 'search', value: search, maxLength: 512, placeholder: room ? searchTitle : t('search'),
+            title: searchTitle, 'aria-label': searchTitle,
             onChange: event => searchFor(event.target.value),
             onKeyDown: event => {
               if (event.key === 'Enter' && !event.nativeEvent.isComposing) display(false)
@@ -669,6 +720,9 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
             } })),
         h('nav', { className: 'mb-folders', 'aria-label': t('scope') },
           branch(scopes[0]),
+          settings.cobotEnabled && button('crew-folder', () => showCrew(!crewOpen), { 'aria-expanded': crewOpen },
+            icon('next', 14), icon('context', 17), t('lib.crew'), h('small', null, 'crew/')),
+          settings.cobotEnabled && crewOpen && h(CrewFiles, { room, query: room ? query : '', select: selectRoom }),
           scopes.length > 1 && button('projects', () => reveal(!projects), { 'aria-expanded': projects },
             icon('next', 14), icon('projects', 17), t('projectMemory'), h('small', null, 'projects/')),
           projects && h('div', { className: 'mb-children' }, scopes.slice(1).map(branch)))),
@@ -682,6 +736,7 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
           preview && h('div', { className: 'mb-page-body' },
             session ? h(Context, { session, settings, render, follow: select }) : h('p', null, t('noSession'))),
           h('div', { hidden: !fromLibrary },
+            room && settings.cobotEnabled ? h(CrewFile, { key: room, room, directory: settings.directory + '/crew', render }) :
             missing || !data ? h('div', { className: 'mb-page-body' },
               missing ? h('small', { role: 'alert' }, t('sourceMissing')) : wait(error)) :
             h(Document, { key: data.scope, data, context, location, entry, records, query, render, navigate, open,

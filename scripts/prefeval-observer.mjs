@@ -1,8 +1,8 @@
 import { createRequire } from 'node:module'
 const sideRequests = new Map([
-  ['bond-extract', 'extract'],
-  ['bond-organize', 'organize'],
-  ['bond-clean', 'clean'],
+  ['cobot-extract', 'extract'],
+  ['cobot-organize', 'organize'],
+  ['cobot-clean', 'clean'],
 ])
 const queryTools = new Map([
   ['conversation_search', 'searchCalled'],
@@ -53,7 +53,7 @@ export function exposure(request, targets, toolCalls, markers) {
     for (const name of Object.keys(evidence)) evidence[name][source] ||= text.includes(markers[name])
   }
   for (const message of request.messages) {
-    if (message.source?.kind === 'bond-memory-context') {
+    if (message.source?.kind === 'cobot-memory-context') {
       let sections
       try {
         sections = JSON.parse(textOf(message).split('\n').at(-1))

@@ -1,6 +1,6 @@
 import { digest } from './domain.ts'
 import type { Agent, Host, Message } from './host.ts'
-import type { Experiments } from './bond-context.ts'
+import type { Experiments } from './cobot-context.ts'
 import { learnedSkillFrame } from './learned-skills.ts'
 import { tokens } from './material.ts'
 import { instructions } from './prompts.ts'
@@ -49,11 +49,11 @@ type Prefix = { at: number; route: string; parts: Part[] }
 // Only the rows actually sent to the model count. Shared catalog instructions
 // and other providers' rows are outside the learned skills estimate.
 function catalogTokens(text: string, entries: NonNullable<Message['source']>['entries']) {
-  if (!Array.isArray(entries) || !text.includes('bond-learned-')) return 0
+  if (!Array.isArray(entries) || !text.includes('cobot-learned-')) return 0
   const names = new Set(entries.map(entry => entry?.name))
   let total = 0
   for (const line of text.split('\n')) {
-    const name = /^- `(bond-learned-[a-z0-9-]+)`: /.exec(line)?.[1]
+    const name = /^- `(cobot-learned-[a-z0-9-]+)`: /.exec(line)?.[1]
     if (name && names.delete(name)) total += tokens(line + '\n')
   }
   return total
@@ -149,7 +149,7 @@ export function measure(request: StreamRequest, previous: Prefix | undefined, at
     for (const block of message.content) {
       const text = block.type === 'text' ? block.text ?? '' : JSON.stringify(block)
       if (message.role === 'system' || origin === 'system-prompt') system(text)
-      else if (origin === 'bond-memory-context') estimates.context += append('memory', text)
+      else if (origin === 'cobot-memory-context') estimates.context += append('memory', text)
       else if (lookup === 'memory_skill') skills.skillTools += append('skill', text)
       else if (lookup && tools.has(lookup)) estimates.retrieval += append('retrieval', text)
       else if (origin === 'skill-catalog' && message.role === 'user') {

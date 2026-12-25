@@ -5,7 +5,7 @@ import { createHub } from '../client/settings.js'
 
 function panel(language) {
   const dict = JSON.parse(readFileSync(new URL('../locale/' + language + '.json', import.meta.url))).ui
-  const settings = { enabled: true, mcpEnabled: false, bondEnabled: false, readOnly: false }
+  const settings = { enabled: true, mcpEnabled: false, cobotEnabled: false, readOnly: false }
   const data = { enabled: false, ready: false, readOnly: false, targets: [
     { available: true, granted: false },
     { workspaceId: 'app', title: 'App', path: '/app', available: true, granted: false },

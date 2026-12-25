@@ -90,7 +90,7 @@ export function library(
     }
     return labels.get(id)
   }
-  const isBond = (sessionId: string) => !!memory.bond?.isBond(sessionId)
+  const isCoBot = (sessionId: string) => !!memory.cobot?.isCoBot(sessionId)
   const describe = (entry: Entry, text: string, changed: Set<string>) => {
     const { path, kind, stated, source } = entry
     const { time, sessionId, project } = source
@@ -101,7 +101,7 @@ export function library(
       stated,
       time,
       sessionId,
-      isBond: isBond(sessionId),
+      isCoBot: isCoBot(sessionId),
       project: scope === 'global' && project ? (projectLabel(project) ?? '') : undefined,
       title: title(text),
       pending: kind !== 'candidate' && changed.has(path),
@@ -160,7 +160,7 @@ export function library(
         snapshots: files.snapshots(scope),
         version: view?.version ?? '',
         summary,
-        summaryReadOnly: !!view?.summary.includes('<!-- bond-provider:'),
+        summaryReadOnly: !!view?.summary.includes('<!-- cobot-provider:'),
         updatedAt: pending ? undefined : files.updatedAt(scope),
         counts,
         pendingCounts,
@@ -181,7 +181,7 @@ export function library(
     if (
       typeof kind !== 'string' ||
       !kinds.includes(kind) ||
-      (origin !== 'all' && (op !== 'records' || (origin !== 'chat' && origin !== 'bond'))) ||
+      (origin !== 'all' && (op !== 'records' || (origin !== 'chat' && origin !== 'cobot'))) ||
       typeof query !== 'string' ||
       query.length > 512 ||
       typeof offset !== 'number' ||
@@ -203,7 +203,7 @@ export function library(
         (e) =>
           matchesKind(e) &&
           memory.sourceAllowed(e.source) &&
-          (origin === 'all' || isBond(e.source.sessionId) === (origin === 'bond')) &&
+          (origin === 'all' || isCoBot(e.source.sessionId) === (origin === 'cobot')) &&
           (!needle || redact(e.body).toLowerCase().includes(needle))
       )
       .sort(newestFirst)

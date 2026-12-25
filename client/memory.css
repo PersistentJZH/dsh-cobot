@@ -57,22 +57,104 @@
 }
 
 /* The slot wraps the original new-chat action and retains its narrow mode. */
-.mb-launch { display: flex; flex: 1 1 auto; flex-direction: column }
-.mb-launch-label {
-  margin-top: 7px; padding-inline: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px) - 2px);
-  color: var(--dsw-alias-label-tertiary, var(--mb-muted)); padding-block: 8px; line-height: 20px;
+.mb-launch { --mb-room-height: 39px; display: flex; flex: 1 1 auto; flex-direction: column }
+.mb-launch > div { display: flex; align-items: center; gap: 6px }
+.mb-launch .mb-launch-label {
+  margin-top: 7px; padding-inline: 4px; min-height: 36px; gap: 2px;
+  color: var(--dsw-alias-label-tertiary, var(--mb-muted)); line-height: 20px;
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis; user-select: none
 }
-.mb-launch > div { display: flex; align-items: center; gap: 6px }
-.mb-launch > button { position: relative; justify-content: flex-start; gap: 5px; min-height: 34px; padding: 4px 6px; background: transparent; font-weight: 400; font-size: 14px }
-.mb-launch > button[data-recent=true] { gap: 9px; padding: 7px 9px; min-height: 54px; overflow: hidden }
+.mb-launch-label > button { background: transparent; padding: 3px 4px; gap: 5px; font-weight: 400; min-height: 28px }
+.mb-launch-label > button:first-child { flex: 0 1 auto; margin-inline-end: auto; font-size: 13px }
+.mb-launch-label > button:first-child[aria-expanded=true] svg { transform: rotate(90deg) }
+.mb-launch-label > button span:first-child { overflow: hidden; text-overflow: ellipsis }
+.mb-launch-label > button[data-memory] { width: 28px; color: var(--mb-muted) }
+.mb-launch-label > button:has(+ :popover-open) { color: var(--mb-text); background: var(--mb-hover) }
+.mb-crew-create-menu {
+  position: fixed; inset: auto; position-area: bottom span-left; justify-self: end; position-try-fallbacks: flip-block, flip-inline;
+  width: max-content; min-width: 158px; margin: 4px 0; padding: 5px; border: 1px solid var(--mb-line);
+  background: var(--mb-paper); color: var(--mb-text); border-radius: 13px; box-shadow: 0 5px 22px #14182c24
+}
+.mb-crew-create-menu button {
+  display: flex; width: 100%; min-height: 35px; justify-content: flex-start; gap: 10px;
+  padding-inline: 10px; font-size: 13.5px; background: transparent
+}
+.mb-crew-create-menu svg { color: var(--mb-muted) }
+.mb-launch .mb-launch-tags {
+  gap: 3px; flex: none; padding: 0 4px 4px; overflow-x: auto; scrollbar-width: none;
+  overscroll-behavior-x: contain; scroll-padding-inline: 4px
+}
+.mb-launch-tags button {
+  display: block; background: transparent; color: var(--mb-muted); font-size: 12px;
+  padding: 2px 9px; min-height: 24px; border-radius: 12px; max-width: 80%;
+  white-space: nowrap; text-overflow: ellipsis; overflow: hidden
+}
+.mb-launch-tags button[aria-pressed=true], .mb-bot-tag[data-active] {
+  color: var(--mb-text); background: color-mix(in srgb, currentColor 8%, transparent); font-weight: 550
+}
+.mb-launch .mb button[aria-current] { background: var(--mb-hover) }
+.mb-launch button[data-recent][aria-current] { background: color-mix(in srgb, var(--mb-text) 7%, transparent) }
+.mb-launch .mb button:focus-visible { outline-offset: -2px }
+.mb-launch > button, .mb-launch-room > button[data-recent] {
+  position: relative; justify-content: flex-start; gap: 5px; min-height: 34px; padding: 4px 6px;
+  background: transparent; font-weight: 400; font-size: 14px
+}
+.mb-launch button[data-recent=true] {
+  gap: 8px; padding: 3px 9px; min-height: var(--mb-room-height); overflow: hidden
+}
+.mb-launch > button[data-recent=true] { min-height: 42px }
+/* The primary assistant stays above the scroll area. Fade only edges with more rooms. */
+.mb-launch-rooms {
+  --rows: 6; --fade-top: 0px; --fade-bottom: 0px;
+  display: flex; flex-direction: column; max-height: calc(var(--rows) * var(--mb-room-height));
+  overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin;
+  mask-image: linear-gradient(transparent, black var(--fade-top), black calc(100% - var(--fade-bottom)), transparent)
+}
+.mb-launch-rooms[data-above] { --fade-top: 5px }
+.mb-launch-rooms[data-below] { --fade-bottom: 5px }
+.mb-launch-room { position: relative; display: flex; flex: none }
+.mb-launch-room > button[data-recent] { width: 100% }
+.mb-launch-room .mb-launch-pin {
+  position: absolute; inset-inline-end: 4px; top: 2px; display: grid; place-items: center;
+  min-height: 24px; width: 24px; padding: 0; background: transparent; color: var(--mb-muted)
+}
+.mb-launch-room[data-pinned=true] .mb-launch-pin { color: var(--mb-accent); background: transparent }
+.mb-launch-room[data-pinned=true] time, .mb-launch-room:has(.mb-launch-pin):is(:hover,:focus-within) time { margin-inline-end: 22px }
+@media (hover: hover) {
+  .mb-launch-room[data-pinned=false]:not(:hover,:focus-within) .mb-launch-pin { opacity: 0; pointer-events: none }
+}
+@media (hover: none) {
+  .mb-launch-room:has(.mb-launch-pin) time { margin-inline-end: 22px }
+}
+@media (height >= 940px) { .mb-launch-rooms { --rows: 7 } }
+@media (height < 800px) { .mb-launch-rooms { --rows: 5 } }
+@media (height < 680px) { .mb-launch-rooms { --rows: 4 } }
+@media (height < 600px) { .mb-launch-rooms { --rows: 3 } }
 .mb-launch .mb-chat-preview {
-  display: grid; flex: 1; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 6px;
-  text-align: start; line-height: 19px; font-weight: 500
+  display: grid; flex: 1; min-width: 0; grid-template-columns: minmax(0, 1fr) auto; column-gap: 6px;
+  text-align: start; line-height: 17px; font-weight: 500
 }
 .mb-chat-name, .mb-chat-preview > * { white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
+.mb-chat-name { font-weight: 530 }
+.mb-bot-title { display: flex; align-items: center; gap: 6px; min-width: 0 }
+.mb-main-badge {
+  flex: none; padding-inline: 5px; border-radius: 4px; background: var(--mb-text); color: var(--mb-paper);
+  font-size: 10px; font-weight: 550; line-height: 15px; letter-spacing: .3px
+}
+.mb-bot-tags {
+  position: relative; display: flex; align-items: center; gap: 3px; flex: 1 1 0; overflow: hidden;
+  height: 15px; font-size: 10px; line-height: 15px; font-weight: 400
+}
+.mb-bot-tags > span { width: max-content; flex: none }
+.mb-bot-tag {
+  max-width: 74px; overflow: hidden; text-overflow: ellipsis; padding-inline: 5px; border-radius: 4px;
+  color: var(--mb-muted); background: var(--mb-tint)
+}
+.mb-bot-more { color: var(--mb-muted); padding-inline: 3px; font-size: 11px; font-variant-numeric: tabular-nums }
+.mb-bot-tags [data-folded] { position: absolute; inset-inline-start: 0; visibility: hidden }
 .mb-chat-preview time { color: var(--mb-muted); font-size: 11px; font-weight: 400 }
-.mb-chat-snippet { grid-column: 1 / -1; font-size: 12px; font-weight: 400; color: var(--mb-muted); line-height: 17px }
+.mb-chat-snippet { grid-column: 1 / -1; font-size: 12px; font-weight: 400; color: var(--mb-muted); line-height: 16px }
+.mb-chat-snippet[data-attention] { color: var(--mb-accent); font-weight: 550 }
 .mb-launch > button [role=status] { flex: none; width: 7px; height: 7px; margin-left: auto; background: var(--mb-accent); border-radius: 50% }
 .mb-launch[data-wide=false] { flex: none; width: 36px; gap: 8px }
 .mb-launch[data-wide=false] > div { flex-direction: column }
@@ -82,9 +164,13 @@
 .mb-plain { white-space: pre-wrap }
 
 /* Keep the host's title, status dot, time and hover actions intact. */
-.mb-assignment-badge {
-  display: flex; flex: none; align-items: center; color: var(--dsw-alias-accent, #5965cf)
+.mb-assignment-badge, .mb-assignment-source { display: flex; align-items: center }
+.mb-assignment-badge { flex: none; color: var(--dsw-alias-label-secondary, GrayText) }
+.mb-assignment-source {
+  gap: 6px; font-size: 12px; line-height: 18px; overflow-wrap: anywhere;
+  color: var(--dsw-alias-hovercard-label-secondary, currentColor)
 }
+.mb-assignment-source > svg { flex: none }
 .mb-assignment-label {
   display: inline-flex; flex: none; align-items: center; gap: 5px; white-space: nowrap;
   color: var(--dsw-alias-accent, #5965cf); font-size: 12px; line-height: 20px; font-weight: 550
@@ -117,7 +203,7 @@
   max-height: min(26vh, 240px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin
 }
 
-/* DSH's turn tail and Bond both use this inline disclosure. */
+/* DSH's turn tail and CoBot both use this inline disclosure. */
 .mb-receipt { max-width: min(100%, 36rem); margin-block: 4px; text-align: start; font-size: 13px; line-height: 1.55 }
 .mb-receipt button {
   background: transparent; color: var(--mb-muted); gap: 7px; padding: 2px 4px; border-radius: 4px;

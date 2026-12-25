@@ -1,12 +1,12 @@
 .mb-chat {
   position: relative; display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; height: 100%; width: 100%;
-  overflow: hidden; background: var(--mb-paper); container: bond-chat / inline-size
+  overflow: hidden; background: var(--mb-paper); container: cobot-chat / inline-size
 }
-.mb-chat header {
+.mb-chat-main header {
   display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   flex: none; align-items: center; gap: 10px; min-height: 63px; padding: 6px 0; border-bottom: 1px solid var(--mb-tint); -webkit-app-region: drag
 }
-.mb-chat header h2 {
+.mb-chat-main header h2 {
   margin-left: max(23px, var(--dsh-frame-leading-clearance, 0px)); font-size: 17px; line-height: 1.25;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis
 }
@@ -14,12 +14,11 @@
 .mb-chat-actions button { gap: 7px; padding: 0 10px; height: 33px; background: transparent; color: var(--mb-muted) }
 .mb-chat-actions button:hover, .mb-chat-actions [aria-expanded=true] { color: var(--mb-text) }
 .mb-chat-actions [data-memory=chat-activity] { color: var(--mb-text); background: var(--mb-tint) }
-.mb-chat-actions [data-memory=chat-settings] { width: 34px; padding: 0 }
+.mb-chat-actions button:not([data-memory=chat-activity]) { width: 34px; padding: 0 }
 .mb-thread { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; scrollbar-width: thin }
 /* While reading history, anchor to the conversation, not a moving batch. */
 .mb-thread[data-away] { overflow-anchor: auto }
-.mb-message[data-worktrees] { overflow-anchor: none }
-.mb-chat :is(.mb-log,footer) { width: min(100% - 64px, 752px); margin-inline: auto }
+.mb-chat-main :is(.mb-log,footer) { width: min(100% - 64px, 752px); margin-inline: auto }
 .mb-welcome {
   display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 9px;
   margin-inline: auto; padding: 20px 22px 42px; min-height: 96%; text-align: center; max-width: 704px
@@ -95,7 +94,7 @@
 .mb-progress-list .mb-progress-name { flex: 1; color: var(--mb-text) }
 .mb-progress-list [data-state=done] svg { color: color-mix(in srgb, #20966b 80%, var(--mb-text)) }
 .mb-progress-failed, .mb-progress-list [data-state=failed] { color: color-mix(in srgb, #dd4b35 76%, var(--mb-text)) }
-@container bond-chat (max-width: 460px) {
+@container cobot-chat (max-width: 460px) {
   .mb-progress button.mb-progress-head { position: relative; padding-inline-end: 22px; gap: 2px 9px; text-align: start }
   .mb-progress-head svg:last-child { position: absolute; inset-inline-end: 4px; top: 6px }
   .mb-progress-head span + span::before { content: none }
@@ -104,7 +103,7 @@
   .mb-progress-list li { gap: 5px }
   .mb-progress-list li > :last-child { width: 57px }
 }
-@container bond-chat (max-width: 380px) {
+@container cobot-chat (max-width: 380px) {
   .mb-progress-list li[data-tool] { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; row-gap: 0 }
   .mb-progress-list .mb-progress-name { grid-area: 1 / 2; font-weight: 500 }
   .mb-progress-list li[data-tool] span:first-of-type:not(.mb-progress-name) { grid-area: 2 / 2 }
@@ -140,12 +139,15 @@
 .mb-skill-suggestion > div { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px }
 .mb-skill-suggestion [data-memory=skill-dismiss] { color: var(--mb-muted); background: transparent }
 
-.mb-task-line { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; margin-top: 12px }
+.mb-result-name { display: block; font-size: 12.5px; line-height: 20px; font-weight: 500; color: var(--mb-muted); overflow-wrap: anywhere }
+.mb-task-line { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; margin-top: 5px }
 .mb-project { line-height: 1.5; max-width: 100% }
 .mb-project button {
   max-width: 100%; min-height: 33px; padding: 4px 10px; gap: 7px; color: var(--mb-muted);
   background: transparent; border: 1px solid var(--mb-line); text-align: start
 }
+.mb-task-line .mb-project button { border: 0; padding: 2px 0; min-height: 26px; font-size: 12.5px }
+.mb-task-line .mb-project-title { color: inherit }
 .mb-project-title { color: var(--mb-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .mb-project-status { flex: none; max-width: 50%; font-size: 12px; font-weight: 450 }
 .mb-chat [data-memory=chat-details] {
@@ -165,68 +167,28 @@
 }
 @keyframes mb-project-spin { to { transform: rotate(360deg) } }
 
-.mb-worktrees {
-  margin-top: 12px; padding: 0 14px; border-radius: 13px; border: 1px solid var(--mb-line);
-  font-size: 13px; line-height: 1.5
-}
-.mb-message-body:empty + .mb-worktrees { margin-top: 0 }
-.mb-chat .mb-tree-receipt {
-  gap: 6px; max-width: 100%; padding: 3px 9px; color: var(--mb-muted); font-size: 12px; text-align: start
-}
-.mb-worktrees:focus-visible { outline: 2px solid var(--mb-accent); outline-offset: 2px }
 .mb-tree-result { margin-top: 4px; line-height: 1.65 }
 .mb-tree-result summary { padding: 3px 0; font-size: 12px; color: var(--mb-muted) }
 .mb-tree-result[open] { margin-bottom: 2px; padding: 5px 10px 10px; border-radius: 8px; background: var(--mb-tint) }
 .mb-tree-result[open] summary { margin-bottom: 4px }
-.mb-worktrees > .mb-line { color: var(--mb-muted); font-size: 12px; font-variant-numeric: tabular-nums }
-.mb-worktrees > .mb-line > :is(button,span) { flex: none }
-.mb-worktrees [data-memory=tree-refresh] {
-  margin-inline-start: auto; min-height: 26px; padding: 1px 6px; font-size: 12px; background: transparent
-}
-.mb-worktrees > .mb-branch { margin: -3px 0 8px }
-.mb-worktrees strong { font-size: 13px; font-weight: 550; color: var(--mb-text) }
-.mb-worktrees .mb-project { border-top: 1px solid var(--mb-line); padding-block: 7px 10px }
-.mb-worktrees .mb-tree-dirty { margin: 0 0 9px; font-size: 12px }
-.mb-tree-integrate {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-block: 12px; border-top: 1px solid var(--mb-line)
-}
-.mb-tree-integrate small { flex: 1 1 205px; margin: 0; font-size: 12px }
-.mb-tree-integrate button { margin-inline-start: auto }
-.mb-chat .mb-project[data-tree] { width: 100% }
-.mb-chat .mb-project[data-tree] > button {
-  width: 100%; background: transparent; border: none; padding-inline: 2px; justify-content: flex-start
-}
-.mb-project[data-tree] .mb-project-title { white-space: normal }
-.mb-project[data-tree] .mb-project-status { margin-inline-start: auto }
-.mb-project .mb-tree-outcome { margin: 0 0 4px; font-size: 12px }
+.mb-project .mb-tree-outcome { margin: 0 10px 4px; font-size: 12px }
 .mb-branch-line, .mb-branch, .mb-tree-controls, .mb-tree-actions { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap }
 .mb-branch-line { justify-content: space-between }
 .mb-branch { color: var(--mb-muted); gap: 2px 6px; font-size: 12px; user-select: text }
 .mb-branch code { font: 12px/1.5 ui-monospace, monospace }
 .mb-tree-actions { margin-inline-start: auto }
-.mb-tree-actions label {
-  display: inline-flex; align-items: center; gap: 5px; min-height: 28px; font-size: 12px; cursor: pointer; user-select: none
-}
-.mb-tree-actions input { accent-color: var(--mb-accent); cursor: inherit }
-.mb-chat .mb-branch-line button { min-height: 28px; padding: 3px 8px; font-size: 12px; background: transparent; border: none }
-.mb-chat .mb-branch-line :is([data-memory=tree-review],[data-memory=tree-report]) {
+:is(.mb-chat,.mb-crew) .mb-branch-line button { min-height: 28px; padding: 3px 8px; font-size: 12px; background: transparent; border: none }
+:is(.mb-chat,.mb-crew) .mb-branch-line :is([data-memory=tree-review],[data-memory=tree-report]) {
   color: color-mix(in srgb, var(--mb-accent) 80%, var(--mb-text))
 }
-.mb-chat .mb-branch-line button.mb-solid {
-  padding-inline: 12px; min-height: 32px; color: var(--mb-paper); background: var(--mb-text)
-}
-.mb-tree-confirm { margin-top: 6px; padding: 10px; text-align: end; background: var(--mb-tint); border-radius: 9px }
-.mb-tree-confirm small { margin: 0 0 8px; text-align: start; font-size: 12px }
-.mb-tree-confirm button { min-height: 28px; font-size: 12px }
-.mb-tree-confirm [data-memory=tree-cleanConfirm] { margin-inline-start: 8px; color: var(--mb-text) }
-.mb-chat .mb-tree-review {
+:is(.mb-chat,.mb-crew) .mb-tree-review {
   width: min(980px, 96%); max-width: 96%; max-height: 92dvh; margin: auto; padding: 10px 18px 18px;
   color: var(--mb-text); background: var(--mb-paper); border: none; border-radius: 16px;
   box-shadow: 0 10px 50px #10193627; overscroll-behavior: contain;
   --mb-add: color-mix(in srgb, #10a064 68%, var(--mb-text));
   --mb-del: color-mix(in srgb, #ec4552 74%, var(--mb-text))
 }
-.mb-chat .mb-tree-review[open] { display: flex; flex-direction: column }
+:is(.mb-chat,.mb-crew) .mb-tree-review[open] { display: flex; flex-direction: column }
 .mb-tree-review > :not(.mb-diff-list, pre) { flex: none }
 .mb-tree-review::backdrop { background: #17192d3f }
 .mb-tree-review .mb-line button { width: 32px; padding: 0; background: transparent }
@@ -280,7 +242,7 @@
 .mb-diff-line[data-change=add] span { background: #23bc691a; color: var(--mb-add) }
 .mb-diff-line[data-change=del] span { background: #f550601a; color: var(--mb-del) }
 @media (max-width: 560px) {
-  .mb-chat .mb-tree-review { padding: 6px 10px 12px }
+  :is(.mb-chat,.mb-crew) .mb-tree-review { padding: 6px 10px 12px }
   .mb-tree-review .mb-tree-controls button { padding-inline: 8px }
   .mb-diff-tools { gap: 8px }
   .mb-diff-mode button { padding-inline: 8px }
@@ -292,59 +254,26 @@
 .mb-tree-controls { justify-content: flex-end; padding-top: 14px }
 .mb-tree-controls [data-memory=tree-discard] { margin-inline-end: auto; background: transparent; color: var(--mb-muted) }
 
-.mb-activity-layer {
-  position: absolute; z-index: 4; inset: 0; display: flex; justify-content: flex-end; background: #141a321f
-}
-.mb-activity {
-  display: flex; flex-direction: column; width: min(384px, 100%); background: var(--mb-paper);
-  border-inline-start: 1px solid var(--mb-line); box-shadow: -8px 0 28px #1820380f
-}
-@media (prefers-reduced-motion: no-preference) {
-  .mb-activity { animation: mb-drawer .18s ease-out }
-}
-@keyframes mb-drawer { from { opacity: 0; transform: translateX(24px) } }
-.mb-activity-heading {
-  display: flex; align-items: center; justify-content: space-between; padding: 0 18px 0 22px;
-  min-height: 63px; border-bottom: 1px solid var(--mb-line)
-}
-.mb-activity-heading button { background: transparent; color: var(--mb-muted); padding: 0; width: 32px }
-.mb-activity-body { overflow-y: auto; overscroll-behavior: contain; padding: 20px 22px; scrollbar-width: thin }
-.mb-activity [data-memory=chat-journal] {
-  gap: 8px; width: 100%; min-height: 39px; margin-bottom: 20px;
-  color: color-mix(in srgb, var(--mb-accent) 80%, var(--mb-text))
-}
-.mb-activity [data-memory=chat-journal] svg:last-child { margin-inline-start: auto }
-.mb-activity h3 { color: var(--mb-muted); font-size: 13px; margin: 0 0 9px }
-.mb-activity article {
-  padding: 12px; margin-bottom: 10px; border: 1px solid var(--mb-line); border-radius: 13px; line-height: 1.5
-}
-.mb-activity article > .mb-line { padding-block: 0 }
-.mb-activity article > .mb-line button {
-  color: var(--mb-muted); padding: 3px 8px; min-height: 28px; font-size: 12px
-}
-.mb-activity .mb-project { margin-top: 9px }
-.mb-activity .mb-project button { background: var(--mb-tint); border: none }
-.mb-activity article strong { font-weight: 550 }
-.mb-activity article small { font-size: 12px }
-.mb-activity details { margin-top: 24px }
-.mb-chat footer { position: relative; padding-block: 12px 24px }
+.mb-chat-main footer { position: relative; padding-block: 12px 24px }
 .mb-chat [data-memory=chat-latest] {
   position: absolute; bottom: calc(100% + 4px); inset-inline-start: 50%; transform: translateX(-50%);
   gap: 5px; border: 1px solid var(--mb-line); border-radius: 18px; background: var(--mb-paper);
   box-shadow: 0 2px 12px #18203812; font-size: 12.5px; white-space: nowrap
 }
 .mb-chat [data-memory=chat-latest]:enabled:hover { background: color-mix(in srgb, var(--mb-accent) 8%, var(--mb-paper)) }
-@container bond-chat (max-width: 640px) {
-  .mb-chat :is(.mb-log,footer) { width: calc(100% - 32px) }
-  .mb-chat footer { padding-block: 8px 14px }
-  .mb-log { padding-block: 18px 24px; gap: 16px }
+@container cobot-chat (max-width: 740px) {
+  .mb-chat-actions { gap: 2px; margin-right: 12px }
   .mb-chat-actions button { padding-inline: 8px }
 }
-@container bond-chat (max-width: 570px) {
-  .mb-chat header { gap: 6px }
-  .mb-chat header h2 { font-size: 16px }
-  .mb-chat-actions { gap: 2px; margin-right: 12px }
+@container cobot-chat (max-width: 640px) {
+  .mb-chat-main :is(.mb-log,footer) { width: calc(100% - 32px) }
+  .mb-chat-main footer { padding-block: 8px 14px }
+  .mb-log { padding-block: 18px 24px; gap: 16px }
   .mb-chat-actions button span { display: none }
+}
+@container cobot-chat (max-width: 570px) {
+  .mb-chat-main header { gap: 6px }
+  .mb-chat-main header h2 { font-size: 16px }
   .mb-welcome { padding: 12px 16px 24px }
   .mb-welcome h2 { font-size: 23px }
   .mb-hero-mark svg { width: 54px; height: 54px }
@@ -352,12 +281,22 @@
   .mb-welcome .mb-feature { padding: 12px; gap: 10px }
   .mb-welcome .mb-feature small { margin-top: 1px }
 }
-@container bond-chat (max-width: 320px) {
-  .mb-chat header { gap: 4px }
-  .mb-chat-actions { margin-right: 8px }
-  .mb-chat-actions button { padding-inline: 6px }
+@container cobot-chat (max-width: 510px) {
+  .mb-chat-actions button:not([data-memory=chat-activity]) { width: 28px }
+  .mb-chat-actions button { gap: 3px; padding-inline: 3px }
+}
+@container cobot-chat (max-width: 440px) {
+  .mb-chat-actions [data-memory=chat-activity] { position: relative }
+  .mb-chat-actions [data-memory=chat-activity] [data-badge] { position: absolute; inset: -8px -6px auto auto }
+}
+@container cobot-chat (max-width: 380px) {
+  .mb-chat-actions { gap: 0; margin-right: 6px }
+  .mb-chat-actions button:not([data-memory=chat-activity]) { width: 25px }
+}
+@container cobot-chat (max-width: 320px) {
+  .mb-chat-main header { gap: 4px }
   .mb-chat .mb-line { flex-wrap: wrap }
-  .mb-chat :is(.mb-log,footer) { width: calc(100% - 16px) }
+  .mb-chat-main :is(.mb-log,footer) { width: calc(100% - 16px) }
 }
 .mb-change {
   display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
@@ -374,3 +313,28 @@
   margin-block: 4px; border-inline-start: 3px solid var(--mb-line); padding-inline-start: 9px;
   color: var(--mb-muted); font-size: 13px; unicode-bidi: isolate
 }
+
+.mb-chat .mb-chat-approval {
+  padding: 10px 0; border-top: 1px solid var(--mb-line); font-size: 13px; overflow-wrap: anywhere
+}
+.mb-chat-approval small { display: block; margin: 6px 0; color: var(--mb-muted) }
+.mb-chat-approval > div { display: flex; gap: 8px; margin-top: 6px }
+.mb-chat-approval button { padding: 4px 10px; font-size: 13px }
+.mb-chat-approval button:last-child { color: var(--mb-accent) }
+.mb-chat [data-memory=chat-review] {
+  color: var(--mb-accent); background: transparent; padding: 2px 0; font-size: 12.5px; min-height: 26px; gap: 4px
+}
+
+.mb-task-event {
+  display: flex; align-items: center; gap: 2px 6px; flex-wrap: wrap;
+  font-size: 12.5px; line-height: 1.6; color: var(--mb-muted); overflow-wrap: anywhere
+}
+.mb-task-event + .mb-task-event { margin-top: -8px }
+.mb-task-event > svg { color: var(--mb-accent) }
+.mb-task-event button {
+  min-width: 0; max-width: min(100%, 32ch); color: var(--mb-accent); background: transparent;
+  padding: 1px 0; display: inline-flex; gap: 4px; align-items: center; font-size: inherit
+}
+.mb-task-event button:hover { text-decoration: underline }
+.mb-task-event button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.mb-task-event button svg { flex: none }

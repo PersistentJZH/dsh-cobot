@@ -1,0 +1,52 @@
+services:
+  relay:
+    image: ${COBOT_RELAY_IMAGE:-${COMPOSE_PROJECT_NAME}-relay}
+    pull_policy: never
+    build:
+      context: .
+      args:
+        NODE_IMAGE: ${COBOT_NODE_IMAGE:-node:24-alpine}
+    restart: unless-stopped
+    environment:
+      COBOT_DOMAIN: ${COBOT_DOMAIN:?Set COBOT_DOMAIN in .env}
+      COBOT_RELAY_TOKEN: ${COBOT_RELAY_TOKEN:?Set COBOT_RELAY_TOKEN in .env}
+      COBOT_WEB_ORIGIN: ${COBOT_WEB_ORIGIN:-}
+    networks: [private]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/healthz').then(r=>process.exit(r.ok?0:1))"]
+      interval: 20s
+      timeout: 4s
+      start_period: 5s
+      retries: 3
+
+  caddy:
+    image: ${COBOT_CADDY_IMAGE:-caddy:2-alpine}
+    restart: unless-stopped
+    depends_on:
+      relay:
+        condition: service_healthy
+    environment:
+      COBOT_DOMAIN: ${COBOT_DOMAIN:?Set COBOT_DOMAIN in .env}
+      COBOT_TLS_MODE: ${COBOT_TLS_MODE:-domain}
+    ports:
+      - "80:80"
+      - "443:443"
+    networks: [default, private]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./tls:/etc/caddy/tls:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+networks:
+  private:
+    internal: true
+
+# TLS certificates and Caddy configuration only. The relay has no volume.
+volumes:
+  caddy_data:
+  caddy_config:

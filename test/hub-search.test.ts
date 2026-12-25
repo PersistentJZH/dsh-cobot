@@ -62,7 +62,7 @@ test('library search returns safe file destinations from personal and visible bo
   files.append('global', 'candidate', source, 'Orion guess\n\n> unreviewedQuote', false)
   const session = files.append(scope, 'session', source, '# Orion report token=sensitiveValue\n\nbodyOnly')
   const note = files.append(scope, 'note', source, 'Follow-up\n\nOrion')
-  files.publish(files.view(scope), '<!-- bond-provider:abcde12345abcde1 -->\nProject status')
+  files.publish(files.view(scope), '<!-- cobot-provider:abcde12345abcde1 -->\nProject status')
   const before = memory.settings()
   const projectNames = () => readdirSync(join(state.directory, 'projects')).sort()
   const folders = projectNames()
@@ -157,7 +157,7 @@ test('activity query, status and attention filters apply before paging and ID lo
   const options = { query: '  ORion ', status: 'attention', source: 'memory' }
   const latest = await view(options)
   assert.equal(latest.readOnly, true)
-  assert.deepEqual(latest.counts, { all: 24, memory: 24, bond: 0 })
+  assert.deepEqual(latest.counts, { all: 24, memory: 24, cobot: 0 })
   assert.equal(latest.attention, 24)
   assert.equal(latest.rows.length, latest.limit)
   const older = await view({ ...options, offset: latest.limit })
@@ -169,7 +169,7 @@ test('activity query, status and attention filters apply before paging and ID lo
   assert.deepEqual((await view({ id })).rows, older.rows.slice(-1))
   assert.equal((await view({ id, status: 'complete' })).total, 0)
   assert.equal((await view({ id, query: 'clean' })).total, 0)
-  assert.equal((await view({ id, source: 'bond' })).total, 0)
+  assert.equal((await view({ id, source: 'cobot' })).total, 0)
   assert.equal((await view({ query: '会话摘要', status: 'partial' })).total, 12)
   assert.equal((await view({ query: 'extract', status: 'failed' })).total, 12)
   assert.equal((await view({ status: 'complete' })).total, 24)
@@ -196,19 +196,19 @@ test('assistant searches match authorized displayed operations, not raw origins 
   const { memory, view } = fixture(t)
   const session = 'private-assistant-session'
   let origins = ['connector:private-grant']
-  memory.state.set('preferences', { bondEnabled: true })
-  memory.bond = {
-    isBond: id => id === session,
+  memory.state.set('preferences', { cobotEnabled: true })
+  memory.cobot = {
+    isCoBot: id => id === session,
     activityAccess: () => ({ origins, notice: () => true }),
     close: async () => {},
-  } as typeof memory.bond
+  } as typeof memory.cobot
   const started = Date.now()
   memory.activity.record(() => ({
     kind: 'followup', session, start: 1, end: 2, started, origins, status: 'partial',
     reads: [{ app: 'github', operation: 'issues', at: started, status: 'ok' }],
   }))
-  const result = await view({ source: 'bond', query: 'GiTHuB', status: 'attention' })
-  assert.deepEqual(result.counts, { all: 1, memory: 0, bond: 1 })
+  const result = await view({ source: 'cobot', query: 'GiTHuB', status: 'attention' })
+  assert.deepEqual(result.counts, { all: 1, memory: 0, cobot: 1 })
   const id = result.rows[0].id
   assert.equal((await view({ query: 'issues', id })).total, 1)
   for (const query of [session, origins[0]]) assert.equal((await view({ query })).total, 0)

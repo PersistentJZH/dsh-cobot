@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { createSkills } from '../client/skills.js'
 
-const name = 'bond-learned-review'
+const name = 'cobot-learned-review'
 const source = { time: 1, sessionId: 'chat', start: 2, end: 7 }
 const revision = { name, description: 'Review a patch', body: 'Check the tests.', time: 2, sources: [source] }
 const target = { workspaceId: 'a', path: '/project' }
@@ -63,6 +63,52 @@ function panel(language, item, initial) {
   return ui
 }
 
+test('The skill editor creates a skill in the selected scope and keeps preview and mode local until save', async () => {
+  const ui = panel('zh', { draft: revision })
+  ui.click('create')
+  assert.equal(ui.controls.scope.disabled, true)
+  assert.equal(ui.controls.save.disabled, true)
+  ui.change('description', '发布前')
+  ui.change('body', '检查构建产物')
+  ui.change('name', 'not valid')
+  assert.equal(ui.controls.save.disabled, true)
+  assert.match(ui.change('name', 'review'), /同名/)
+  assert.equal(ui.controls.save.disabled, true)
+  ui.change('name', 'release-check')
+  assert.match(ui.change('mode', 'manual'), /\/cobot-learned-release-check/)
+  assert.match(ui.click('preview'), /发布前.*检查构建产物/)
+  assert.equal(ui.controls.save.disabled, false)
+  assert.deepEqual(ui.calls, [])
+  await ui.controls.save.onClick()
+  assert.deepEqual(ui.calls, [['skills', { ...target, scope: 'project', op: 'create', mode: 'manual',
+    name: 'cobot-learned-release-check', description: '发布前', body: '检查构建产物' }]])
+  assert.match(ui.render(), /技能已保存/)
+})
+
+test('Personal skill creation works in an empty list and stops if access changes', async () => {
+  const ui = panel('en')
+  ui.data.scope = 'global'
+  ui.data.items = []
+  ui.change('scope', 0)
+  ui.click('create')
+  ui.change('name', name)
+  ui.change('description', revision.description)
+  ui.change('body', revision.body)
+  ui.data.readOnly = true
+  ui.render()
+  assert.ok(ui.controls.save.disabled && ui.controls.name.readOnly)
+  await ui.controls.save.onClick()
+  assert.deepEqual(ui.calls, [])
+  ui.data.readOnly = false
+  ui.render()
+  await ui.controls.save.onClick()
+  assert.deepEqual(ui.calls, [['skills', { scope: 'global', op: 'create', mode: 'auto', name,
+    description: revision.description, body: revision.body }]])
+  ui.data.readOnly = true
+  ui.render()
+  assert.equal(ui.controls.create.disabled, true)
+})
+
 test('Approval is explicit, versioned and can promote a reviewed project draft to a personal skill', async () => {
   const ui = panel('zh', { canPromote: true, draft: { ...revision, automatic: true } })
   assert.deepEqual(ui.view, { ...target, op: 'list' })
@@ -72,7 +118,7 @@ test('Approval is explicit, versioned and can promote a reviewed project draft t
   ui.click('edit')
   ui.change('body', '新的步骤')
   assert.match(ui.click('preview'), /新的步骤/)
-  assert.match(ui.change('mode', 'manual'), /首行输入 \/bond-learned-review/)
+  assert.match(ui.change('mode', 'manual'), /首行输入 \/cobot-learned-review/)
   ui.change('personal', true)
   assert.deepEqual(ui.calls, [])
   await ui.controls.approve.onClick()
@@ -119,7 +165,7 @@ test('A usage receipt opens the approved version, rechecks export and respects d
   assert.equal(ui.tab, 'general')
 })
 
-test('A Bond suggestion can only open the reviewed draft version, even when a skill name is reused', () => {
+test('A CoBot suggestion can only open the reviewed draft version, even when a skill name is reused', () => {
   const destination = { ...receipt, proposal: true, version: 'v1' }
   const ui = panel('zh', { version: 'v2', draft: revision }, destination)
   assert.match(ui.render(), /草稿已变更/)

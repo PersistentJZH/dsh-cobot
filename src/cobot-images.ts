@@ -1,0 +1,66 @@
+import { check } from './cobot-ledger.ts'
+import type { Host } from './host.ts'
+import type { ModelRoute } from './model.ts'
+import { modelErrorCode } from './model-errors.ts'
+
+export type ImageBlock = {
+  type: 'image'
+  attachment: { attachmentId: string; mediaType: string; bytes: number; width: number; height: number }
+}
+
+// Accept uploads only. A client-provided attachment ID could reference a
+// different conversation. DSH validates, normalizes and stores the whole batch.
+export async function admitImages(ctx: Host, images: unknown, signal: AbortSignal,
+  routes: ModelRoute[] = []): Promise<ImageBlock[]> {
+  if (images === undefined) return []
+  check(Array.isArray(images), 'image_invalid')
+  if (!images.length) return []
+  check(images.length <= 4, 'image_limit')
+  let bytes = 0
+  const parts = images.map(url => {
+    check(typeof url === 'string', 'image_invalid')
+    const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,/.exec(url)
+    check(match && url.length > match[0].length, 'image_invalid')
+    const data = url.slice(match[0].length)
+    bytes += Buffer.byteLength(data, 'base64')
+    check(bytes <= 8 * 1024 * 1024, 'image_limit')
+    return { type: 'image', mediaType: match[1], data }
+  })
+  const attachments = ctx.get('attachments')
+  check(attachments?.admitPromptContent, 'image_unavailable')
+  const llm = ctx.get('llm')
+  for (const { provider, model } of routes) {
+    signal.throwIfAborted()
+    let info
+    try { info = await llm?.resolveModelInfo?.(provider, model, signal) }
+    catch (error) { throw Error(modelErrorCode(error)) }
+    check(!info?.inputModalities || info.inputModalities.includes('image'), 'model_image_unsupported')
+  }
+  signal.throwIfAborted()
+  try {
+    const blocks = await attachments.admitPromptContent(parts)
+    signal.throwIfAborted()
+    return blocks
+  } catch (error: any) {
+    signal.throwIfAborted()
+    if (['IMAGE_TOO_LARGE', 'IMAGES_TOO_LARGE', 'IMAGE_TOO_MANY_PIXELS', 'IMAGE_DIMENSION_TOO_LARGE',
+      'TOO_MANY_IMAGES'].includes(error?.code)) throw Error('image_limit')
+    if (['INVALID_IMAGE_BASE64', 'UNSUPPORTED_IMAGE_TYPE', 'INVALID_IMAGE', 'IMAGE_TYPE_MISMATCH'].includes(error?.code))
+      throw Error('image_invalid')
+    throw Error('image_unavailable')
+  }
+}
+
+// Resolve only references belonging to the requested message, on demand.
+export async function readImages(ctx: Host, images: ImageBlock[], signal: AbortSignal): Promise<string[]> {
+  const attachments = ctx.get('attachments')
+  try {
+    return await Promise.all(images.map(async ({ attachment }) => {
+      const { data } = await attachments.readImage(attachment, signal)
+      return 'data:' + attachment.mediaType + ';base64,' + Buffer.from(data).toString('base64')
+    }))
+  } catch {
+    signal.throwIfAborted()
+    throw Error('image_unavailable')
+  }
+}

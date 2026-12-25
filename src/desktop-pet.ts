@@ -2,15 +2,15 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import type { avatars } from './avatars.ts'
-import { check } from './bond-ledger.ts'
-import type { Bond } from './bond.ts'
+import { check } from './cobot-ledger.ts'
+import type { CoBot } from './cobot.ts'
 import type { PetAssistant } from './pet-assistant.ts'
 import { changePetOptions, petOptions } from './pet-options.ts'
 import { petPanel } from './pet-panel.ts'
 import { launchPet } from './pet-runtime.ts'
 import type { State } from './state.ts'
 
-type Status = ReturnType<Bond['status']>
+type Status = ReturnType<CoBot['status']>
 type Input = Record<string, unknown>
 type Child = ChildProcessWithoutNullStreams
 type Point = { x: number; y: number }
@@ -20,26 +20,31 @@ const effects = {
   delegated: 'delegated', complete: 'success', failed: 'error', attention: undefined, progress: undefined,
   reminder: 'greeting', briefing: 'greeting', skill: 'greeting',
 }
+type PetFrame = Pick<Status, 'mood' | 'activity'> & {
+  type: 'status'; kind?: keyof typeof effects; action?: string; bubble?: string
+}
 
 // A status projection can be sampled while the renderer is minimized. Never
-// replay an old receipt after startup, profile changes or quiet hours.
-export function petFrame(before: Status | undefined, status: Status, copy: Record<string, string>) {
-  const { mood, notification, delegated, reminder } = status
+// replay an old receipt after startup or profile changes.
+export function petFrame(before: Status | undefined, status: Status, copy: Record<string, string>): PetFrame | undefined {
+  const { mood, activity, notification, delegated, reminder } = status
+  const frame: PetFrame = { type: 'status', mood, ...(activity && { activity }) }
   const after = before?.sessionId && before.sessionId === status.sessionId ? before.latest : undefined
-  const kind = after === undefined || status.quiet || status.enabled === false ? undefined :
+  const kind = after === undefined || status.enabled === false ? undefined :
     reminder && reminder.at > Math.max(after, notification?.at ?? 0, delegated ?? 0) ? reminder.kind :
     notification && notification.at > Math.max(after, delegated ?? 0) ? notification.kind :
     delegated && delegated > after ? 'delegated' : undefined
   if (kind && Object.hasOwn(effects, kind)) {
-    return { type: 'status', mood, kind, action: effects[kind], bubble: copy['pet.' + kind] }
+    return { ...frame, kind, action: effects[kind], bubble: copy['pet.' + kind] }
   }
-  if (before?.mood !== mood || before?.activeCount !== status.activeCount)
-    return { type: 'status', mood, action: !before && mood === 'idle' ? 'greeting' : undefined }
+  // Looking up a file and searching the web share the same animation.
+  if (before?.mood !== mood || before?.activity !== activity || before?.activeCount !== status.activeCount)
+    return { ...frame, action: !before && mood === 'idle' ? 'greeting' : undefined }
 }
 
-export function desktopPet(state: State, status: Bond['status'], avatar: ReturnType<typeof avatars>,
+export function desktopPet(state: State, status: CoBot['status'], avatar: ReturnType<typeof avatars>,
   allowed: () => boolean, launch = launchPet, assistant?: Pick<PetAssistant, 'view' | 'command'>,
-  enabled = () => true, preview?: Bond['petPreview']) {
+  enabled = () => true, preview?: CoBot['petPreview']) {
   let child: Child | undefined
   let controller: AbortController | undefined
   let starting: Promise<void> | undefined
@@ -48,7 +53,7 @@ export function desktopPet(state: State, status: Bond['status'], avatar: ReturnT
   let language: Language = 'en'
   let theme: 'light' | 'dark' | undefined
   let pendingOpen = 0
-  let target = 'bond'
+  let target = 'cobot'
   let dirty = false
   let unread = false
   let readThrough = 0
@@ -173,7 +178,7 @@ export function desktopPet(state: State, status: Bond['status'], avatar: ReturnT
         } else if (type === 'position' && Number.isFinite(x) && Number.isFinite(y)) {
           state.set('petPosition', { x, y })
         } else if (type === 'open') {
-          target = ['library', 'settings'].includes(event.target) ? event.target : 'bond'
+          target = ['library', 'settings'].includes(event.target) ? event.target : 'cobot'
           pendingOpen = Date.now() + 15000
           acknowledge()
           wake()
@@ -214,11 +219,11 @@ export function desktopPet(state: State, status: Bond['status'], avatar: ReturnT
         const current = status()
         const now = new Date()
         const t = copy[language]
-        const silent = current.quiet || options.quiet || current.enabled === false || panel?.visible()
+        const silent = options.quiet || current.enabled === false || panel?.visible()
         // The main window can mark the message read before our next tick.
         const frame = petFrame(previous && readThrough > (previous.latest ?? 0)
           ? { ...previous, latest: readThrough } : previous, current, t)
-        const info = { type: 'status', mood: current.mood, activeCount: current.activeCount ?? 0 }
+        const info = { type: 'status', mood: current.mood, activity: current.activity, activeCount: current.activeCount ?? 0 }
         previous = current
         // Only ask for private text after selecting a fresh, unread alert.
         // Keep monitoring that exact alert while a bubble may still be open.
@@ -306,7 +311,7 @@ export function desktopPet(state: State, status: Bond['status'], avatar: ReturnT
         send({ type: 'reset' })
       } else if (op === 'options') configure(value)
       else if (op === 'read') {
-        const latest = state.get<number>('bondLatest', 0)
+        const latest = state.get<number>('cobotLatest', 0)
         readThrough = Math.max(readThrough, typeof value === 'number' && Number.isSafeInteger(value)
           ? Math.min(value, latest) : latest)
         if (unread && readThrough >= latest) acknowledge()

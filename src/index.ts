@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'
 import { registerAvatarSkill } from './avatar-skill.ts'
-import { registerBond } from './bond.ts'
-import { checkReferences, projectTools, pruneTools, shouldMoveContext, type Experiments } from './bond-context.ts'
+import { registerCoBot } from './cobot.ts'
+import { checkReferences, projectTools, pruneTools, shouldMoveContext, type Experiments } from './cobot-context.ts'
 import { contextSafety } from './context-safety.ts'
 import type { StreamRequest } from './usage-metrics.ts'
 import { contextKind } from './conversation-search.ts'
@@ -10,6 +10,8 @@ import {
   type Agent, type Host, type HostEvent, type Message, type Session,
 } from './host.ts'
 import { registerMemoryTools } from './memory-tools.ts'
+import { MobileRuntime } from './mobile/runtime.ts'
+import { MobileService } from './mobile/service.ts'
 import { registerLearnedSkills, trackSkillCatalog } from './learned-skills.ts'
 import { hostModel, type Sdk } from './model.ts'
 import { instructions } from './prompts.ts'
@@ -17,7 +19,7 @@ import { ProjectMemory } from './service.ts'
 import { registerUI } from './ui.ts'
 import { registerUsage } from './usage.ts'
 
-export const name = 'dsh-memory-bond'
+export const name = 'dsh-cobot'
 export const inject = ['agents', 'workingDirectory', 'tools', 'systemPrompt', 'llm']
 
 export function registerContext(ctx: Host, memory: ProjectMemory, sdk: Sdk, experiments: Experiments = {}) {
@@ -25,7 +27,7 @@ export function registerContext(ctx: Host, memory: ProjectMemory, sdk: Sdk, expe
   const admission = new WeakSet<Agent>()
   const { foreignTurn } = memory
   ctx.systemPrompt.section({
-    name: 'bond-memory:instructions',
+    name: 'cobot-memory:instructions',
     order: 20,
     interpolate: false,
     text: ({ agent }: { agent?: Agent } = {}) => {
@@ -38,7 +40,7 @@ export function registerContext(ctx: Host, memory: ProjectMemory, sdk: Sdk, expe
   })
   // A marker respects the host's runtime-context switch. No memory content
   // enters DSH's append-only runtime snapshots or system-prompt deltas.
-  ctx.systemPrompt.context({ name: contextKind, order: 20, interpolate: false, text: () => 'Memory Bond' })
+  ctx.systemPrompt.context({ name: contextKind, order: 20, interpolate: false, text: () => 'CoBot' })
   ctx.on('system-prompt/assemble', async (_assembly, { agent }, next) => {
     const result = await next()
     if (agent && result.contexts.some((item: { name: string }) => item.name === contextKind)) admission.add(agent)
@@ -74,8 +76,8 @@ export function registerContext(ctx: Host, memory: ProjectMemory, sdk: Sdk, expe
     if (!prior && !text) return
     if (prior && messageText(prior.data) === text) return
     const message = sdk.createUserMessage({
-      source: { kind: text ? contextKind : 'bond-withdrawn' },
-      content: [{ type: 'text', text: text || 'Previous Memory Bond context withdrawn.' }],
+      source: { kind: text ? contextKind : 'cobot-withdrawn' },
+      content: [{ type: 'text', text: text || 'Previous CoBot context withdrawn.' }],
     })
     if (!prior) return message
     // Refresh in place before compaction, even for a rejected or empty step.
@@ -105,18 +107,30 @@ export function registerContext(ctx: Host, memory: ProjectMemory, sdk: Sdk, expe
       return allowed
     }
     const before = prepare(messages, step === 1)
+    const history = memory.cobot?.isCoBot(agent.id) ? memory.cobot.followUpHistory : undefined
+    history?.before(agent.session, step === 1, messages, modelSelection)
     refresh(agent, before, false)
     if (experiments.prune === true) pruneTools(memory, agent.session)
     const decision = await next()
     if (decision.kind !== 'enter' || signal?.aborted || (step === 1 && !decision.messages.length)) return decision
     const after = prepare(decision.messages)
+    if (history?.active(agent.session) && safety.cobotAccess(agent)) history.after(agent.session, decision.messages)
     await trackSkillCatalog(memory, agent, decision.messages)
     projectTools(memory, agent.session, experiments)
     const message = refresh(agent, after, true)
     return message ? { ...decision, messages: [message, ...decision.messages] } : decision
   }, { prepend: true })
 
+  // Put the authorized original back while a turn is still open. A failed
+  // turn may skip turn-stopping, so the first pre-step also repairs its view.
+  function restoreHistory(agent?: Agent) {
+    if (!agent || !memory.cobot?.isCoBot(agent.id) || !memory.cobot.followUpHistory?.active(agent.session)) return
+    safety.prepare(agent, admission.has(agent), agent.model?.current()?.provider, foreignTurn.has(agent))
+    if (safety.cobotAccess(agent)) memory.cobot.followUpHistory.restore(agent.session)
+  }
+  ctx.on('agent/turn-stopping', ({ agent }) => restoreHistory(agent))
   ctx.on('agent/request-error', async ({ agent }, next) => {
+    restoreHistory(agent)
     const decision = await next()
     if (agent && decision?.kind === 'retry') {
       safety.prepare(agent, admission.has(agent))
@@ -129,7 +143,13 @@ export function registerContext(ctx: Host, memory: ProjectMemory, sdk: Sdk, expe
     if (!request.sessionId && !request.messages.some(m => m.source?.kind === contextKind)) return next()
     return (async function* () {
       const confirm = safety.check(request)
-      if (request.sessionId && memory.bond?.isBond(request.sessionId)) checkReferences(request.messages)
+      if (request.sessionId && memory.cobot?.isCoBot(request.sessionId)) {
+        if (request.purpose === 'compaction') {
+          const agent = ctx.agents.get(request.sessionId)
+          if (agent) memory.cobot.followUpHistory?.checkCompaction(agent.session, request.messages)
+        }
+        checkReferences(request.messages)
+      }
       yield* next()
       // Abort the summarizer before it can persist a stale checkpoint.
       if (request.purpose === 'compaction') {
@@ -146,11 +166,15 @@ export function apply(ctx: Host, config: { experiments?: Experiments } = {}) {
   const memory = new ProjectMemory(ctx, profile.dir, hostModel(ctx, sdk))
   const experiments = config.experiments ?? {}
   registerContext(ctx, memory, sdk, experiments)
-  memory.bond = registerBond(ctx, memory, experiments)
+  memory.cobot = registerCoBot(ctx, memory, experiments)
+  memory.mobile = new MobileRuntime(new MobileService(memory.cobot, memory), {
+    directory: memory.state.directory,
+    warn: code => ctx.logger.warn('CoBot mobile: ' + code),
+  })
   registerMemoryTools(memory)
   registerAvatarSkill(ctx)
   registerLearnedSkills(ctx, memory)
-  registerUI(ctx, memory, memory.bond, registerUsage(memory, experiments))
+  registerUI(ctx, memory, memory.cobot, registerUsage(memory, experiments))
   memory.mcp.sync()
   ctx.on('session/event', (session, event) => memory.capture(session, event))
   ctx.effect(() => () => memory.close())

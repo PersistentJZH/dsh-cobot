@@ -13,7 +13,7 @@ import { tempDirectory } from './temp-directory.ts'
 
 const idle = { mood: 'idle', latest: 4, sessionId: 'private', notification: undefined, delegated: undefined } as const
 const copy = { 'pet.complete': 'Done', 'pet.delegated': 'Sent' }
-test('Pet reactions require a fresh authorized report; restarting and leaving quiet hours never replay it', () => {
+test('Pet reactions require a fresh authorized report; restarting never replays it', () => {
   const receipt = { at: 5, kind: 'complete' as const, text: 'confidential', title: 'private' }
   const done = { ...idle, latest: 5, notification: receipt }
   assert.deepEqual(petFrame(undefined, done, copy), { type: 'status', mood: 'idle', action: 'greeting' })
@@ -27,13 +27,22 @@ test('Pet reactions require a fresh authorized report; restarting and leaving qu
     { type: 'status', mood: 'speaking', action: undefined })
 })
 
-test('A new skill reminder gets one generic bubble outside quiet hours', () => {
+test('the caption changes within one animation without replaying alerts or exposing tool input', () => {
+  const file = { ...idle, mood: 'working', activity: 'file' } as const
+  const search = { ...file, activity: 'search', query: 'private' } as const
+  assert.deepEqual(petFrame(file, search, copy), { type: 'status', mood: 'working', activity: 'search', action: undefined })
+  assert.equal(petFrame(search, search, copy), undefined)
+  assert.deepEqual(petFrame(search, { ...idle, activity: 'idle' }, copy),
+    { type: 'status', mood: 'idle', activity: 'idle', action: undefined })
+})
+
+test('A new skill reminder gets one generic bubble', () => {
   const card = { ...idle, latest: 5, reminder: { at: 5, kind: 'skill' as const } }
-  const labels = { 'pet.skill': 'Review a skill in Bond' }
+  const labels = { 'pet.skill': 'Review a skill in CoBot' }
   assert.deepEqual(petFrame(idle, card, labels),
     { type: 'status', mood: 'idle', kind: 'skill', action: 'greeting', bubble: labels['pet.skill'] })
   assert.equal(petFrame(card, card, labels), undefined)
-  assert.equal(petFrame(idle, { ...card, quiet: true }, labels), undefined)
+  assert.equal(petFrame(idle, { ...card, enabled: false }, labels), undefined)
 })
 
 function fixture(t: TestContext, status: Parameters<typeof desktopPet>[1] = () => idle,
@@ -99,7 +108,7 @@ test('only fresh visible model alerts get previews, revocation clears the bubble
   await call('sync')
   const tick = (at: number, kind: 'briefing' | 'reminder' | 'skill' = 'briefing') => {
     current = { ...idle, latest: at, reminder: { at, kind } }
-    state.set('bondLatest', at)
+    state.set('cobotLatest', at)
     t.mock.timers.tick(900)
   }
   tick(5)
@@ -121,7 +130,7 @@ test('only fresh visible model alerts get previews, revocation clears the bubble
   tick(9)
   assert.equal(frames.at(-1).bubble, undefined)
   await call('options', { quiet: false })
-  state.set('bondLatest', 10)
+  state.set('cobotLatest', 10)
   await call('read', 10)
   tick(10)
   assert.deepEqual(calls, [5, 5])
@@ -130,7 +139,7 @@ test('only fresh visible model alerts get previews, revocation clears the bubble
   assert.equal(frames.at(-1).kind, 'progress')
   assert.equal(frames.at(-1).hasPreview, true)
   assert.equal(calls.at(-1), 11)
-  current = { ...current, quiet: true }
+  await call('options', { quiet: true })
   t.mock.timers.tick(900)
   assert.equal(frames.at(-1).clearBubble, true)
   assert.equal(frames.filter(frame => frame.hasPreview).length, 2)
@@ -268,7 +277,7 @@ test('Pet permission checks, cancelled watches and child failure do not grant or
   assert.equal(state.get('petPosition', null), null)
 })
 
-test('Native preference patches are validated atomically and only a fixed style reaches Bond', async t => {
+test('Native preference patches are validated atomically and only a fixed style reaches CoBot', async t => {
   const { call, state, emit, frames } = fixture(t)
   await call('set', true)
   const options = { size: 120, nickname: 'test instruction', style: 'gentle', frequency: 'off', clickThrough: true }
@@ -294,7 +303,7 @@ test('Native preference patches are validated atomically and only a fixed style 
   assert.equal(frames.at(-1).options.follow, false)
 })
 
-test('A reminder is generic, snoozes for ten minutes across restart and respects quiet hours', async t => {
+test('A reminder is generic, snoozes for ten minutes across restart and respects muted bubbles', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: Date.now() })
   let current: ReturnType<Parameters<typeof desktopPet>[1]> = idle
   const { call, emit, frames, state } = fixture(t, () => current)
@@ -314,16 +323,16 @@ test('A reminder is generic, snoozes for ten minutes across restart and respects
   t.mock.timers.tick(599400)
   const bubbles = () => frames.filter(row => row.bubble)
   assert.equal(bubbles().length, 1)
-  current = { ...current, quiet: true }
+  await call('options', { quiet: true })
   t.mock.timers.tick(1800)
   assert.equal(bubbles().length, 1)
-  current = { ...current, quiet: false }
+  await call('options', { quiet: false })
   t.mock.timers.tick(1800)
   assert.equal(bubbles().length, 2)
   assert.equal(state.get('petSnooze', 0), 0)
   await call('read')
   assert.equal(frames.at(-1).unread, false)
-  state.set('bondLatest', 6)
+  state.set('cobotLatest', 6)
   current = { ...idle, latest: 6, reminder: { at: 6, kind: 'briefing' } }
   await call('read', 6)
   t.mock.timers.tick(900)

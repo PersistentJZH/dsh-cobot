@@ -5,8 +5,8 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import type { Host, HostEvent, Session } from '../src/host.ts'
 import { contextKind, passages, ref } from '../src/conversation-search.ts'
-import { registerBond } from '../src/bond.ts'
-import { Ledger } from '../src/bond-ledger.ts'
+import { registerCoBot } from '../src/cobot.ts'
+import { Ledger } from '../src/cobot-ledger.ts'
 import { invoke } from '../src/memory-tools.ts'
 import { ProjectMemory } from '../src/service.ts'
 import { tempDirectory } from './temp-directory.ts'
@@ -187,12 +187,12 @@ test('userOnly matches only direct human messages and keeps privacy and scope ch
   await assert.rejects(search({ sessionRef }), /unavailable/)
 })
 
-test('Bond listings and project evidence do not leak back into history or extraction', async (t) => {
+test('CoBot listings and project evidence do not leak back into history or extraction', async (t) => {
   const { m, session, scope, events, emit, turn } = fixture(t)
   const end = turn('a personal note', () => {
-    emit('tool/call', { name: 'bond_task', arguments: '{ "action": "list" }', callId: 'list' })
+    emit('tool/call', { name: 'cobot_task', arguments: '{ "action": "list" }', callId: 'list' })
     for (const action of ['status', 'resume', 'list']) {
-      const name = action === 'list' ? 'bond_schedule' : 'bond_task'
+      const name = action === 'list' ? 'cobot_schedule' : 'cobot_task'
       const callId = name + action
       emit('tool/call', { name, arguments: JSON.stringify({ action }), callId })
       emit('tool/result', { message: { toolCallId: callId, content: [{ type: 'text', text: 'confidential-copy' }] } })
@@ -205,13 +205,13 @@ test('Bond listings and project evidence do not leak back into history or extrac
   })
   const source = m.history.capture(session, end)!.source
   for (const record of [passages(events, source), await m.history.search(scope, 'personal')]) {
-    assert.doesNotMatch(JSON.stringify(record), /bond_task|bond_schedule|confidential/)
+    assert.doesNotMatch(JSON.stringify(record), /cobot_task|cobot_schedule|confidential/)
     assert.match(JSON.stringify(record), /progress/)
   }
   assert.deepEqual((await m.history.search(scope, 'confidential')).records, [])
 })
 
-function bondFixture(t: TestContext) {
+function cobotFixture(t: TestContext) {
   const { m, session, cwd, scope, emit, events } = fixture(t)
   const b = tempDirectory('workspace-b-')
   const agent = { id: session.id, session }
@@ -235,10 +235,10 @@ function bondFixture(t: TestContext) {
   host.inject = () => {}
   host.tools = { include() {}, guard() {} }
   host.systemPrompt = { section() {}, context() {} }
-  m.state.set('bondSession', session.id)
-  m.state.set('preferences', { bondEnabled: true, workspaces: ['a', 'b'] })
-  const bond = registerBond(host, m)
-  m.bond = bond
+  m.state.set('cobotSession', session.id)
+  m.state.set('preferences', { cobotEnabled: true, workspaces: ['a', 'b'] })
+  const cobot = registerCoBot(host, m)
+  m.cobot = cobot
   const begin = (text: string) => {
     emit('turn/start')
     emit('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text }] })
@@ -247,15 +247,15 @@ function bondFixture(t: TestContext) {
     emit('assistant/message', { message: { content: [{ type: 'text', text }] } })
     return m.history.capture(session, emit('turn/end'))!
   }
-  return { m, session, cwd, scope, emit, events, b, agent, reader, bond, begin, finish }
+  return { m, session, cwd, scope, emit, events, b, agent, reader, cobot, begin, finish }
 }
 
-test('Bond cannot replay or save earlier workspace answers as personal facts or another project after a follow-up', async (t) => {
-  const { m, session, cwd, scope, emit, events, b, agent, bond, begin, finish } = bondFixture(t)
+test('CoBot cannot replay or save earlier workspace answers as personal facts or another project after a follow-up', async (t) => {
+  const { m, session, cwd, scope, emit, events, b, agent, cobot, begin, finish } = cobotFixture(t)
   const search = (scope: string, query: string) => m.history.search(scope, query, undefined, 0, agent.id)
   const code = 'A-Quasar-477'
   begin('check A')
-  bond.track(agent, cwd)
+  cobot.track(agent, cwd)
   const first = finish(code)
   assert.equal(first.scope, scope)
   assert.equal((await search(scope, code)).records.length, 1)
@@ -290,18 +290,18 @@ test('Bond cannot replay or save earlier workspace answers as personal facts or 
   assert.deepEqual((await search(scope, code)).records, [])
   assert.deepEqual((await search('global', code)).records, [])
   assert.equal((await search('global', 'Luna')).records.length, 1)
-  emit('user/message', { source: { kind: 'bond-revoked' } })
+  emit('user/message', { source: { kind: 'cobot-revoked' } })
   begin('fresh personal context')
   const fresh = finish('independent response')
   assert.equal(m.history.passages(events, fresh).length, 2)
   assert.deepEqual((await search('global', code)).records, [])
 })
 
-test('only Bond can replay its own raw turns, including user follow-ups without project tools', async (t) => {
-  const { m, agent, reader, bond, cwd, b, begin, finish } = bondFixture(t)
+test('only CoBot can replay its own raw turns, including user follow-ups without project tools', async (t) => {
+  const { m, agent, reader, cobot, cwd, b, begin, finish } = cobotFixture(t)
   const project = m.project(b)!.id
   begin('Check project A')
-  bond.track(agent, cwd)
+  cobot.track(agent, cwd)
   finish('A-Quartz-918')
   begin('A-Quartz-918 ships Friday. My name is Luna.')
   const followup = finish('Noted')
@@ -309,7 +309,7 @@ test('only Bond can replay its own raw turns, including user follow-ups without 
   m.files.append('global', 'session', followup.source, 'Name: Luna')
   m.files.publish(m.files.view('global'), 'Name: Luna')
   begin('Check B')
-  bond.track(agent, b)
+  cobot.track(agent, b)
   finish('OK')
   const query = { scope: 'global', query: 'A-Quartz-918' }
   const hits = await invoke(m, agent, 'conversation_search', query)
@@ -331,13 +331,13 @@ test('only Bond can replay its own raw turns, including user follow-ups without 
 })
 
 test('checking a workspace or missing a lookup never assigns an origin, successful reads do', async (t) => {
-  const { m, agent, scope, bond, cwd, begin, finish } = bondFixture(t)
+  const { m, agent, scope, cobot, cwd, begin, finish } = cobotFixture(t)
   begin('Remember Luna')
   assert.equal(m.scope(agent, 'a'), scope)
   await invoke(m, agent, 'memory_read', { workspace: 'a', path: 'sessions/missing.md' })
   await invoke(m, agent, 'memory_search', { workspace: 'a', query: 'unseen' })
   await invoke(m, agent, 'conversation_search', { workspace: 'a', query: 'unseen' })
-  assert.deepEqual(bond.origins(agent.id, 0, 100), [])
+  assert.deepEqual(cobot.origins(agent.id, 0, 100), [])
   assert.deepEqual(await invoke(m, agent, 'memory_note', { action: 'remember', scope: 'global', text: 'Name: Luna' }), {
     status: 'saved',
   })
@@ -345,12 +345,12 @@ test('checking a workspace or missing a lookup never assigns an origin, successf
   m.files.publish(m.files.view(scope), 'Workspace facts')
   begin('Look up A')
   await invoke(m, agent, 'memory_read', { workspace: 'a', path: 'SUMMARY.md' })
-  assert.deepEqual(bond.origins(agent.id, 0, 100), [cwd])
+  assert.deepEqual(cobot.origins(agent.id, 0, 100), [cwd])
   assert.equal(finish('OK').scope, scope)
 })
 
 test('context shares ownership checks within one step and rechecks session and workspace grants next step', async (t) => {
-  const { m, agent, reader, bond, cwd, b, begin, finish } = bondFixture(t)
+  const { m, agent, reader, cobot, cwd, b, begin, finish } = cobotFixture(t)
   const scope = m.project(b)!.id
   const ledger = new Ledger(m.state)
   const task = ledger.start('user', 1, 'sample', 1)
@@ -358,17 +358,17 @@ test('context shares ownership checks within one step and rechecks session and w
   const source = { start: 0, end: 3, time: 100, origin: 'user' as const }
   m.files.append(scope, 'session', { ...source, sessionId: delegated.sessionId, taskId: task.id }, 'Delegated')
   begin('Review A')
-  bond.track(agent, cwd)
+  cobot.track(agent, cwd)
   const first = finish('OK')
-  m.files.append('global', 'session', first.source, 'Bond')
+  m.files.append('global', 'session', first.source, 'CoBot')
   for (let n = 0; n < 30; n++) m.files.append(scope, 'session', { ...source, sessionId: 'ordinary' + n }, '# Session')
   m.files.publish(m.files.view(scope), 'Project summary')
   m.files.publish(m.files.view('global'), 'Personal summary')
   assert.match(m.context(reader), /Project summary/)
-  const workspace = t.mock.method(bond, 'workspace')
-  const isBond = t.mock.method(bond, 'isBond')
+  const workspace = t.mock.method(cobot, 'workspace')
+  const isCoBot = t.mock.method(cobot, 'isCoBot')
   assert.match(m.context(reader), /Personal summary/)
-  assert.ok(workspace.mock.callCount() <= 1 && isBond.mock.callCount() <= 1)
+  assert.ok(workspace.mock.callCount() <= 1 && isCoBot.mock.callCount() <= 1)
   await m.update({ workspaces: ['b'] })
   assert.doesNotMatch(m.context(reader), /Personal summary/)
   assert.match(m.context(reader), /Project summary/)
@@ -384,19 +384,19 @@ test('context shares ownership checks within one step and rechecks session and w
 })
 
 test('pending corrections follow source chronology even when file names sort differently', (t) => {
-  const { m, reader } = bondFixture(t)
+  const { m, reader } = cobotFixture(t)
   const source = { sessionId: 'personal', start: 0, end: 3, origin: 'user' as const }
   m.files.append('global', 'note', { ...source, time: 1000 }, 'Correction: Luna')
   m.files.append('global', 'note', { ...source, time: 900 }, 'Mina')
   assert.deepEqual(m.contextSections(reader)[0].pendingNotes, ['Mina', 'Correction: Luna'])
 })
 
-test('unverified or mixed Bond deliveries cannot become personal history during capture or replay', async (t) => {
+test('unverified or mixed CoBot deliveries cannot become personal history during capture or replay', async (t) => {
   const { m, session, cwd, emit } = fixture(t)
   let known = false
   let origins: string[] = []
-  m.bond = {
-    isBond: (id: string) => id === session.id,
+  m.cobot = {
+    isCoBot: (id: string) => id === session.id,
     workspace: () => undefined,
     taskId: () => undefined,
     origins: () => origins,
@@ -404,8 +404,8 @@ test('unverified or mixed Bond deliveries cannot become personal history during 
     allowed: () => true,
     changed: async () => {},
     close: async () => {},
-  } as unknown as ProjectMemory['bond']
-  await m.update({ bondEnabled: true })
+  } as unknown as ProjectMemory['cobot']
+  await m.update({ cobotEnabled: true })
   emit('turn/start')
   emit('user/message', { id: 'delivery', source: { kind: 'schedule' }, content: [{ type: 'text', text: 'alarm' }] })
   const end = emit('turn/end')
@@ -425,23 +425,23 @@ test('unverified or mixed Bond deliveries cannot become personal history during 
 
 test('a later human turn in a delegated session has user provenance', async (t) => {
   const { m, session, cwd, scope, emit, turn } = fixture(t)
-  m.bond = {
-    isBond: () => false,
+  m.cobot = {
+    isCoBot: () => false,
     allowed: () => true,
     workspace: () => cwd,
     taskId: () => 'work',
     close: async () => {},
-  } as unknown as ProjectMemory['bond']
+  } as unknown as ProjectMemory['cobot']
   emit('turn/start')
-  emit('user/message', { source: { kind: 'bond' } })
+  emit('user/message', { source: { kind: 'cobot' } })
   const delegated = m.history.capture(session, emit('turn/end'))!
   const direct = m.history.capture(session, turn('Use pnpm'))!
-  assert.equal(delegated.source.origin, 'bond')
+  assert.equal(delegated.source.origin, 'cobot')
   assert.equal(direct.source.origin, 'user')
   assert.equal(direct.source.taskId, 'work')
   m.files.append(scope, 'session', direct.source, 'delegated work')
   m.files.publish(m.files.view(scope), 'delegated work')
-  m.bond = undefined
+  m.cobot = undefined
   assert.equal(m.files.context(scope).summary, '')
   assert.equal(m.sourceAllowed(direct.source), false)
 })

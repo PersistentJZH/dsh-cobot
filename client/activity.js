@@ -1,6 +1,6 @@
 // Render only the server's permission-filtered activity fields. The journal
 // never needs to load chat messages, tool arguments or memory text.
-export function createActivity({ React, h, t, Problem, useView, useAction, icon, call, avatars, openBond, memoryIssue }) {
+export function createActivity({ React, h, t, Problem, useView, useAction, icon, call, avatars, openCoBot, memoryIssue }) {
   const { useState, useRef, useEffect } = React
   const l = (name, args) => t('journal.' + name, args)
   const log = (name, args) => t('log.' + name, args)
@@ -8,13 +8,13 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
     type: 'button', 'data-memory': 'activity-' + key, ...props,
   }, ...content)
   const count = (key, n) => l(key, { count: n.toLocaleString(t('language')) })
-  const sourceLabel = id => id === 'memory' ? l('memory') : t(id === 'bond' ? 'bondTitle' : 'all')
+  const sourceLabel = id => id === 'memory' ? l('memory') : t(id === 'cobot' ? 'cobotTitle' : 'all')
   const mark = (source, avatar, size) => source === 'memory' ? icon('projects', size)
     : h(avatars.Avatar, { avatar, size, still: true })
   const sameSecond = (a, b) => Math.floor(a / 1000) === Math.floor(b / 1000)
   const categories = {
     chats: 'chats', messages: 'messages', message: 'messages', thread: 'messages', doc: 'doc', wiki: 'wiki',
-    prs: 'prs', pr: 'prs', issues: 'issues', issue: 'issues', diff: 'diff', reviews: 'reviews', file: 'file',
+    repos: 'repos', prs: 'prs', pr: 'prs', issues: 'issues', issue: 'issues', diff: 'diff', reviews: 'reviews', file: 'file',
     runs: 'ci', run: 'ci', logs: 'ci', release: 'releases', releases: 'releases',
   }
   function calendar({ today, timeZone }, days) {
@@ -44,7 +44,7 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
 
   function describe(row) {
     const { kind, source, project, personal, status, changed, notified, report, reads = [] } = row
-    const scope = project || t(personal ? 'personalMemory' : 'projectMemory')
+    const scope = row.crew || project || t(personal ? 'personalMemory' : 'projectMemory')
     const apps = [...new Set(reads.map(read => read.app))]
     const appName = id => t('connectors.' + id)
     const type = l('kind.' + kind)
@@ -61,7 +61,8 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
         if (kind === 'extract') {
           const saved = [row.summaries && count('saved', row.summaries), row.candidates && count('newCandidates', row.candidates)]
           outcome = saved.filter(Boolean).join(' · ') || l('noNew')
-        } else if (kind === 'organize' && changed != null) outcome = l(changed ? 'updated' : 'unchanged')
+        } else if (row.crew && changed != null) outcome = changed ? t('receiptSaved') : l('noNew')
+        else if (kind === 'organize' && changed != null) outcome = l(changed ? 'updated' : 'unchanged')
         else if (kind === 'clean') outcome = l('cleaned')
       }
     } else {
@@ -93,7 +94,7 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
       if (!canLeave()) return set('editing')
       if (!openLibrary) {
         close()
-        return openBond()
+        return openCoBot()
       }
       const { signal } = pending.current = new AbortController()
       set('loading')
@@ -112,17 +113,17 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
       openLibrary ? l('library') : t('goChat'), icon('source', 14))
   }
 
-  function Detail({ item, dates, avatar, openLibrary, canLeave, bondEnabled, onSettings, close }) {
+  function Detail({ item, dates, avatar, openLibrary, canLeave, cobotEnabled, onSettings, close }) {
     const { source, kind, type, action, outcome, started, ended, status, reads, notified, issues } = item
     const memory = source === 'memory', warning = status !== 'complete'
     const retry = at => at > 0 && h('p', null, l('retry', { date: dates.retry.format(at) }))
     const step = (key, at, title, note, warn = false) =>
       h('li', { key, 'data-warn': warn }, dates.stamp(at, dates.second),
         h('div', null, title, note && h('small', null, note)))
-    const metrics = kind === 'extract' ? ['turns'] : kind === 'organize' ? ['summaries', 'notes', 'candidates', 'adopted'] : []
+    const metrics = item.crew || kind === 'extract' ? ['turns'] : kind === 'organize' ? ['summaries', 'notes', 'candidates', 'adopted'] : []
     const input = metrics.filter(k => item[k] > 0 || (k === 'adopted' && item.candidates && item[k] === 0))
       .map(k => count(k, item[k]))
-    if (kind === 'organize' && status === 'partial' && item.changed) input.push(l('updated'))
+    if (kind === 'organize' && status === 'partial' && item.changed) input.push(item.crew ? t('receiptSaved') : l('updated'))
     const external = reads.map(({ app, operation, at, from, to, status, empty }, index) => {
       const label = Object.hasOwn(categories, operation) ? l('op.' + operation) : l('read')
       const window = from != null && to != null ? dates.period(from, to) : ''
@@ -131,7 +132,7 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
     })
     const delivery = notified == null ? '' : l(notified ? 'sent' : 'quiet')
     const note = reads.length ? 'external' : kind === 'clean' ? 'erasure' : memory ? 'privacy' : 'chatNote'
-    const tab = reads.length ? 'apps' : issues || item.project ? 'workspaces' : 'general'
+    const tab = reads.length ? 'apps' : !item.crew && (issues || item.project) ? 'workspaces' : 'general'
     const showSteps = !issues || !sameSecond(started, ended)
     return h('article', { className: 'mb-journal-detail', 'data-memory': 'activity-detail', 'data-source': source,
       'aria-label': l('details') },
@@ -162,7 +163,7 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
         onSettings && button('go-settings', { onClick: () => { close(); onSettings(tab) } },
           icon(issues ? 'projects' : 'settings', 15), log(tab === 'general' ? 'settings' : tab)),
         item.library && h(Destination, { id: item.id, openLibrary, canLeave, close }),
-        bondEnabled && source === 'bond' && notified && h(Destination, { canLeave, close })))
+        cobotEnabled && source === 'cobot' && notified && h(Destination, { canLeave, close })))
   }
 
   // A shortcut can point outside the current page. Resolve it independently
@@ -200,7 +201,7 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
         button('entry', { 'data-id': id, 'data-source': source, 'data-kind': kind, className: 'mb-journal-entry',
           'aria-haspopup': 'dialog', onClick: () => select(id) },
         dates.stamp(started),
-        h('span', { className: 'mb-journal-node' }, mark(source, avatar, source === 'bond' ? 28 : 17)),
+        h('span', { className: 'mb-journal-node' }, mark(source, avatar, source === 'cobot' ? 28 : 17)),
         h('span', { className: 'mb-journal-action' }, h('strong', null, action), h('span', null, outcome)),
         h('span', { className: 'mb-journal-owner' }, sourceLabel(source)),
         h('span', { className: 'mb-journal-status', 'data-status': status },
@@ -216,7 +217,7 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
 
   const defaults = (source = 'all', status = 'all') => ({ days: 7, source, status, offset: 0, query: '' })
 
-  function Activity({ active, initialSource, request, onSettings, openLibrary, canLeave, bondEnabled }) {
+  function Activity({ active, initialSource, request, onSettings, openLibrary, canLeave, cobotEnabled }) {
     const [query, set] = useState(defaults(request?.source ?? initialSource, request?.status))
     const [text, type] = useState('')
     const [selected, select] = useState()
@@ -279,11 +280,11 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
         h('p', { className: 'mb-journal-intro' }, log('intro')),
         help && h('div', { className: 'mb-journal-help' },
           h('p', null, h('strong', null, l('memory')), ' ', l('aboutMemory')),
-          h('p', null, h('strong', null, t('bondTitle')), ' ', l('aboutBond')),
+          h('p', null, h('strong', null, t('cobotTitle')), ' ', l('aboutCoBot')),
           h('p', null, l('aboutLog'))),
         data && !data.enabled && h('p', { className: 'mb-journal-help', role: 'status' }, l('off')),
         h('div', { className: 'mb-journal-filters' },
-          filter('source', l('source'), [['all', log('allSources')], ['memory', l('memory')], ['bond', t('bondTitle')]], 'projects'),
+          filter('source', l('source'), [['all', log('allSources')], ['memory', l('memory')], ['cobot', t('cobotTitle')]], 'projects'),
           filter('status', log('status'), [['all', log('allStatus')], ['attention', log('attention')],
             ...['complete', 'partial', 'failed'].map(s => [s, l(s)])], 'check'),
           filter('days', t('usage.period'), [1, 7, 30].map(n => [n, t('usage.days' + n)]), 'calendar'),
@@ -308,7 +309,7 @@ export function createActivity({ React, h, t, Problem, useView, useAction, icon,
               t('page', { page: Math.floor(offset / data.limit) + 1, total: pages }),
               button('next', { disabled: offset + data.limit >= data.total, 'aria-label': t('nextPage'),
                 onClick: () => change({ offset: offset + data.limit }) }, icon('next'))))),
-        !!selected && h(Drawer, { key: selected, id: selected, avatar, openLibrary, canLeave, bondEnabled, onSettings,
+        !!selected && h(Drawer, { key: selected, id: selected, avatar, openLibrary, canLeave, cobotEnabled, onSettings,
           close: () => select(undefined) })))
   }
 

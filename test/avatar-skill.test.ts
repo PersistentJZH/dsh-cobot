@@ -18,11 +18,11 @@ test('The optional DSH skills provider advertises and loads the bundled creator 
   const [candidate] = candidates
   assert.equal(candidate.provider, provider.name)
   assert.equal(candidate.source, 'bundled')
-  assert.equal(candidate.name, 'bond-avatar-creator')
+  assert.equal(candidate.name, 'cobot-avatar-creator')
   assert.equal(candidate.rank, 600)
   assert.deepEqual(candidate.invocation, { modelInvocable: true, userInvocable: true })
   const skill = await provider.get(candidate)
-  const dir = fileURLToPath(new URL('../skills/bond-avatar-creator/', import.meta.url))
+  const dir = fileURLToPath(new URL('../skills/cobot-avatar-creator/', import.meta.url))
   assert.equal(skill.resourceBase.kind, 'directory')
   assert.equal(join(skill.resourceBase.path, 'SKILL.md'), join(dir, 'SKILL.md'))
   const source = readFileSync(join(dir, 'SKILL.md'), 'utf8')

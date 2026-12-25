@@ -2,7 +2,7 @@
 import { readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
-import { readAvatar } from '../skills/bond-avatar-creator/scripts/pack.mjs'
+import { readAvatar } from '../skills/cobot-avatar-creator/scripts/pack.mjs'
 
 const root = fileURLToPath(new URL('../avatars/', import.meta.url))
 const count = art => Object.keys(art.states).length + Object.keys(art.actions).length

@@ -6,8 +6,9 @@ import { runInNewContext } from 'node:vm'
 import { createReceipts } from '../client/receipts.js'
 import { registerAssignments } from '../client/assignments.js'
 import { createMentions } from '../client/mentions.js'
-import { hasFileMention } from '../src/bond-mentions.ts'
+import { hasFileMention } from '../src/cobot-mentions.ts'
 import { loadMemoryClient } from '../client/index.js'
+import { createCrew } from '../client/crew.js'
 import { createHub } from '../client/settings.js'
 import { ProjectMemory } from '../src/service.ts'
 import { registerUI, uiDispatcher } from '../src/ui.ts'
@@ -120,7 +121,7 @@ test('the browser bundle loads offline with matching English and Chinese diction
       },
     },
   })
-  assert.equal(plugin.id, 'dsh-memory-bond')
+  assert.equal(plugin.id, 'dsh-cobot')
   const english = JSON.parse(read('locale/en.json')).ui
   const chinese = JSON.parse(read('locale/zh.json')).ui
   assert.deepEqual(Object.keys(english).sort(), Object.keys(chinese).sort())
@@ -130,7 +131,7 @@ test('the browser bundle loads offline with matching English and Chinese diction
   }
 })
 
-test('Memory Bond owns a native panel between automation and review, separate from Bond chat', () => {
+test('CoBot owns a native panel between automation and review, separate from CoBot chat', () => {
   let plugin
   runInNewContext(readFileSync(new URL('../dist/client.js', import.meta.url), 'utf8'), {
     window: { __ModuleLoader__: { load: value => { plugin = value } } }, EventTarget,
@@ -149,15 +150,16 @@ test('Memory Bond owns a native panel between automation and review, separate fr
   }
   plugin.factory(() => ({
     createElement: (type, props, ...children) => ({ type, props, children }),
-    memo: component => component,
+    memo: component => component, createContext: () => ({}),
   })).apply(ctx)
-  const panel = slots.get('sidebar.panellist/dsh-memory-bond/hub')
+  const panel = slots.get('sidebar.panellist/dsh-cobot/hub')
   assert.ok(panel.order > 10 && panel.order < 20)
   assert.ok(slots.has('main/' + panel.id))
-  assert.ok(slots.has('sidebar.session.action/dsh-memory-bond/bond'))
+  assert.ok(slots.has('sidebar.session.action/dsh-cobot/cobot'))
   for (const slot of ['sidebar.session.row.trailing', 'sidebar.session.row.hover', 'conversation.input.dock'])
-    assert.ok(slots.has(slot + '/dsh-memory-bond/assignment'))
-  assert.ok(slots.has('main/dsh-memory-bond/bond'))
+    assert.ok(slots.has(slot + '/dsh-cobot/assignment'))
+  assert.ok(!slots.has('sidebar.session.row.leading/dsh-cobot/assignment'))
+  assert.ok(slots.has('main/dsh-cobot/cobot'))
   assert.ok(!Array.from(slots.values()).some(entry => entry.name.startsWith('settings.section')))
   const action = slots.get('plugins.detail.actions/' + panel.id).component
   assert.equal(action({ subject: { kind: 'bundle', pkg: { name: 'another-plugin' } } }), null)
@@ -171,16 +173,16 @@ test('The sidebar and chat follow saved pet nicknames without sharing other pet 
   for (const nickname of [' JZH ', '小蓝', '   ', '']) {
     await call('pet', { op: 'options', value: { nickname, size: 128 } })
     for (const op of ['status', 'view']) {
-      const data = await call('bond', { op })
+      const data = await call('cobot', { op })
       assert.equal(data.nickname, nickname.trim())
       assert.equal(data.options, undefined)
       assert.equal(data.size, undefined)
     }
-    assert.equal((await call('bond', { op: 'assignments', sessionIds: [] })).nickname, undefined)
+    assert.equal((await call('cobot', { op: 'assignments', sessionIds: [] })).nickname, undefined)
   }
 })
 
-test('Bond alerts only once in the background, use generic copy and return to the chat', () => {
+test('CoBot alerts only once in the background, use generic copy and return to the chat', () => {
   let plugin, Launcher, selected, focused = false, generation = 1
   const alerts = []
   class Notification {
@@ -195,7 +197,8 @@ test('Bond alerts only once in the background, use generic copy and return to th
     focus() { focused = true; window.dispatchEvent(new Event('focus')) },
   })
   const document = Object.assign(new EventTarget(), { hasFocus: () => focused })
-  runInNewContext('(' + loadMemoryClient + ')({}, "", () => ({}), () => {}, null, () => {}, () => {}, null, null, () => ({}))', {
+  runInNewContext('(' + loadMemoryClient + ')({}, "", () => ({}), () => {}, null, () => {}, () => {}, null, null, ' +
+    '() => ({}), ...Array(12), () => ({}), null, null, () => {})', {
     window, document, EventTarget, CSS: { escape: s => s },
   })
   const ctx = {
@@ -214,6 +217,7 @@ test('Bond alerts only once in the background, use generic copy and return to th
   plugin.factory(() => ({
     createElement: (type, props, ...children) => ({ type, props, children }),
     useRef: () => refs[index++] ??= {},
+    useSyncExternalStore: (_, read) => read(),
     useState: initial => typeof initial === 'object'
       ? [{ key: '{"op":"status"}', data }] : [seen, value => { seen = value }],
     useEffect(run, deps) { if (deps.includes(data)) cleanup = run() },
@@ -223,7 +227,8 @@ test('Bond alerts only once in the background, use generic copy and return to th
     data = { sessionId: 'private', nickname: 'private name', enabled: true, latest,
       notification: kind && { at: latest, kind, text: 'secret' } }
     index = 0
-    return Launcher({ usePanelInfo: () => selected }).children.at(-1).children.at(-1)
+    return Launcher({ usePanelInfo: () => selected }).children
+      .find(row => row?.props?.['data-memory'] === 'cobot-launch').children.at(-1)
   }
   update(1)
   generation++
@@ -239,7 +244,7 @@ test('Bond alerts only once in the background, use generic copy and return to th
   assert.equal(alerts[0].body, 'notice.attention')
   assert.doesNotMatch(JSON.stringify(alerts), /private|secret/)
   alerts[0].onclick()
-  assert.equal(selected, 'dsh-memory-bond/bond')
+  assert.equal(selected, 'dsh-cobot/cobot')
   assert.ok(focused && alerts[0].closed)
   update(4)
   assert.equal(seen, 4)
@@ -261,6 +266,157 @@ test('Bond alerts only once in the background, use generic copy and return to th
   cleanup?.()
 })
 
+function sidebar(language) {
+  let plugin, Launcher, index, wide
+  const dict = language ? JSON.parse(readFileSync(new URL('../locale/' + language + '.json', import.meta.url), 'utf8')).ui
+    : { language: 'zh' }
+  const buttons = [], calls = [], hooks = []
+  const bot = { id: 'qa', name: 'Reviewer' }
+  const recent = [
+    { room: 'team', group: { name: 'Team', members: ['qa'] }, bots: [bot], tags: ['QA', '研发'], pinned: true },
+    { room: 'qa', bots: [bot], tags: ['ｑａ'] },
+    { room: 'writer', bots: [{ name: 'Writer' }] },
+  ]
+  const data = { enabled: true, crew: { count: 4, recent } }
+  runInNewContext('(' + loadMemoryClient + ')({}, "", () => ({}), () => {}, null, () => {}, () => {}, () => ({}), null, ' +
+    '() => ({ Sidebar: "avatar" }), null, null, () => ({}), ...Array(9), createCrew, () => ({}), null, () => {}, {}, () => ({}))', {
+    window: { __ModuleLoader__: { load: value => { plugin = value } } }, EventTarget, Event, CustomEvent, createCrew,
+  })
+  const ctx = {
+    effect() {}, inject: (_, mount) => mount(ctx),
+    connection: { rpc: { call: async (_, method, args) => {
+      calls.push([method, args.op, args.action, args.room, args.pinned])
+      return { ok: true }
+    } } },
+    locale: { bind: () => key => dict[key] ?? key },
+    slots: {
+      inject: (_, mount) => mount(),
+      register({ name }, component) { if (name === 'sidebar.session.action') Launcher = component },
+    },
+  }
+  plugin.factory(() => ({
+    memo: component => component, createContext: () => ({}),
+    createElement(type, props, ...children) {
+      if (typeof type === 'function') return type(props)
+      const node = { type, ...props, children: children.flat() }
+      if (type === 'button') buttons.push(node)
+      return node
+    },
+    useRef: current => ({ current }), useId: () => 'create-menu', useLayoutEffect() {}, useSyncExternalStore: (_, read) => read(),
+    useEffect(run, deps) { if (typeof deps[0] === 'boolean') run() },
+    useState(initial) {
+      if (typeof initial === 'object') return [{ key: JSON.stringify({ op: 'status', crew: wide || undefined }), data }]
+      const i = index++
+      if (!(i in hooks)) hooks[i] = initial
+      return [hooks[i], value => { hooks[i] = value }]
+    },
+  })).apply(ctx)
+  function render(full = true) {
+    index = buttons.length = 0
+    wide = full
+    Launcher({ wide, usePanelInfo: () => null })
+  }
+  const all = action => buttons.filter(b => b['data-memory'] === action)
+  return { all, render, data, recent, calls, buttons }
+}
+
+test('the wide sidebar identifies the main assistant without changing its name and cleans all room previews', () => {
+  function find(row, className) {
+    const nodes = [row]
+    for (const node of nodes) {
+      if (node?.className?.split(' ').includes(className)) return node
+      if (node?.children) nodes.push(...node.children)
+    }
+  }
+  const text = '## 标题 **粗体** `code` #123 C# foo_bar'
+  const plain = '标题 粗体 code #123 C# foo_bar'
+  for (const [language, badge] of [['zh', '主助手'], ['en', 'Main']]) {
+    const { all, render, data, recent } = sidebar(language)
+    data.nickname = 'Blue'
+    data.preview = { at: Date.now(), text }
+    recent[0].author = 'Reviewer'
+    recent[0].text = recent[1].text = text
+    render()
+    const main = all('cobot-launch')[0]
+    assert.equal(main.title, 'Blue')
+    assert.equal(main['aria-label'], 'Blue')
+    assert.ok(main['aria-description'].includes(badge))
+    assert.ok(main['aria-description'].includes(plain))
+    assert.deepEqual(find(main, 'mb-main-badge').children, [badge])
+    assert.deepEqual(find(main, 'mb-chat-snippet').children, [plain])
+    assert.equal(main.children[0].size, 32)
+    for (const row of all('crew-launch').slice(0, 2)) {
+      const summary = row['data-room'] === 'team' ? 'Reviewer · ' + plain : plain
+      assert.deepEqual(find(row, 'mb-chat-snippet').children, [summary])
+      assert.ok(row['aria-description'].includes(summary))
+      assert.equal(find(row, 'mb-main-badge'), undefined)
+      assert.equal(row.children[0].style.width, 32)
+    }
+    assert.equal(data.preview.text, text)
+    assert.equal(recent[1].text, text)
+    delete data.preview
+    render()
+    assert.deepEqual(find(all('cobot-launch')[0], 'mb-main-badge').children, [badge])
+    render(false)
+    assert.equal(find(all('cobot-launch')[0], 'mb-main-badge'), undefined)
+    assert.equal(all('crew-launch').length, 0)
+  }
+})
+
+test('sidebar filters bots and groups by tag and pins rooms without switching chats', async () => {
+  const { all, render, data, recent, calls, buttons } = sidebar()
+  const rooms = () => all('crew-launch').map(b => b['data-room'])
+  render()
+  assert.deepEqual(all('crew-launch').map(b => b.title), ['Team', 'Reviewer · ｑａ', 'Writer'])
+  const reviewer = all('crew-launch')[1]
+  assert.equal(reviewer['aria-label'], 'Reviewer')
+  assert.match(reviewer['aria-description'], /ｑａ/)
+  recent[1].attentionCount = 1
+  recent[1].text = 'Previous answer'
+  render()
+  assert.match(all('crew-launch')[1]['aria-description'], /ｑａ.*center.attentionCount/)
+  delete recent[1].attentionCount
+  render()
+  assert.match(all('crew-launch')[1]['aria-description'], /ｑａ.*Previous answer/)
+  assert.deepEqual(all('crew-tag').map(b => b['data-tag']).sort(), ['', 'QA', '研发'])
+  all('crew-tag').find(b => b['data-tag'] === 'QA').onClick()
+  render()
+  assert.deepEqual(rooms(), ['team', 'qa'])
+  assert.equal(all('cobot-launch').length, 1)
+  assert.equal(all('crew-list').length, 1)
+  all('crew-tag').find(b => b['aria-pressed']).onClick()
+  render()
+  assert.deepEqual(rooms(), ['team', 'qa', 'writer'])
+  all('crew-tag').find(b => b['data-tag'] === 'QA').onClick()
+  render()
+  for (const pin of all('crew-pin')) await pin.onClick()
+  assert.deepEqual(calls, [
+    ['cobot/cobot', 'crew', 'pin', 'team', false],
+    ['cobot/cobot', 'crew', 'pin', 'qa', true],
+  ])
+  data.readOnly = true
+  recent[0].tags = ['研发']
+  recent[1].tags = []
+  render()
+  assert.equal(all('crew-pin').length, 0)
+  assert.equal(all('crew-tag')[0]['aria-pressed'], true)
+  assert.deepEqual(rooms(), ['team', 'qa', 'writer'])
+  recent[1].tags = ['QA']
+  render()
+  assert.equal(all('crew-tag')[0]['aria-pressed'], true)
+  buttons.find(b => b['aria-expanded']).onClick()
+  render()
+  assert.equal(all('crew-tag').length, 0)
+  assert.equal(all('cobot-launch').length, 0)
+  buttons.find(b => b['aria-expanded'] === false).onClick()
+  render(false)
+  assert.equal(all('crew-tag').length, 0)
+  recent[0].tags = recent[1].tags = []
+  render()
+  assert.equal(all('crew-tag').length, 0)
+  assert.equal(rooms().length, 3)
+})
+
 test('the sidebar batches visible sessions and retries only a pending delivery without reading task text', async () => {
   const calls = []
   let Badge, load
@@ -271,7 +427,8 @@ test('the sidebar batches visible sessions and retries only a pending delivery w
     useView(method) { load = method; return {} },
     async call(method, args) {
       calls.push([method, args])
-      return calls.length === 1 ? { sessionIds: ['assigned'], pending: ['early', 'hidden'] } : { sessionIds: ['early'] }
+      return calls.length === 1 ? { sessionIds: ['assigned'], pending: ['early', 'hidden'],
+        sources: { assigned: '小研', ordinary: 'unavailable' } } : { sessionIds: ['early'] }
     },
   })
   assert.equal(Badge({ sessionId: 'assigned' }), null)
@@ -279,16 +436,60 @@ test('the sidebar batches visible sessions and retries only a pending delivery w
   const hidden = new AbortController()
   const early = load({ sessionId: 'early' }, active)
   const closing = load({ sessionId: 'hidden' }, hidden.signal)
+  const delegated = { archived: false, source: '小研' }
   assert.deepEqual(await Promise.all([
     load({ sessionId: 'assigned' }, active), load({ sessionId: 'ordinary' }, active),
     load({ sessionId: 'gone' }, AbortSignal.abort()), load({ sessionId: 'assigned' }, active),
-  ]), [true, false, false, true])
+  ]), [delegated, false, false, delegated])
   hidden.abort()
-  assert.deepEqual(await Promise.all([early, closing]), [true, false])
+  assert.deepEqual(await Promise.all([early, closing]), [{ archived: false, source: undefined }, false])
   assert.deepEqual(calls, [
-    ['bond', { op: 'assignments', sessionIds: ['early', 'hidden', 'assigned', 'ordinary'] }],
-    ['bond', { op: 'assignments', sessionIds: ['early'] }],
+    ['cobot', { op: 'assignments', sessionIds: ['early', 'hidden', 'assigned', 'ordinary'] }],
+    ['cobot', { op: 'assignments', sessionIds: ['early'] }],
   ])
+})
+
+test('sidebar hides only archived assignments and drops the style on restore or lookup failure', async t => {
+  const css = globalThis.CSS
+  globalThis.CSS = { escape: value => value.replaceAll('"', '\\"') }
+  t.after(() => { if (css) globalThis.CSS = css; else delete globalThis.CSS })
+  let Badge, Hover, data
+  const id = 'delegated"row'
+  let result = { sessionIds: [id], archived: [id, 'other'] }
+  const lookup = registerAssignments({
+    ctx: { slots: { inject: (_, mount) => mount(), register({ name }, component) {
+      if (name === 'sidebar.session.row.trailing') Badge = component
+      if (name === 'sidebar.session.row.hover') Hover = component
+    } } },
+    h: (type, props, ...children) => ({ type, props, children }),
+    t: (key, args) => args ? key + ' ' + args.name : key, icon: (name, size) => ({ name, size }),
+    useView: () => ({ data }),
+    async call() { if (!result) throw Error('unavailable'); return result },
+  })
+  const signal = new AbortController().signal
+  async function render(sessionId) {
+    data = await lookup({ sessionId }, signal)
+    return Badge({ sessionId })
+  }
+  const suppressed = await render(id)
+  assert.equal(suppressed.type, 'style')
+  assert.ok(suppressed.children[0].includes('session:delegated\\"row'))
+  assert.match(suppressed.children[0], /:not\(\[aria-selected="true"\]\)/)
+  assert.equal(Hover({ sessionId: id }), null)
+  assert.equal(await render('other'), null)
+  result = { sessionIds: [id], archived: [] }
+  const badge = await render(id)
+  assert.equal(badge.props['data-memory'], 'assignment-badge')
+  assert.equal(badge.props['aria-label'], 'assignment')
+  assert.deepEqual(badge.children, [{ name: 'tree', size: 16 }])
+  result.sources = { [id]: '研发群' }
+  const named = await render(id)
+  assert.equal(named.props.title, 'assignmentFrom 研发群')
+  assert.equal(named.props['aria-label'], named.props.title)
+  assert.equal(Hover({ sessionId: id }).children[1].children[0], named.props.title)
+  result = null
+  assert.equal(await render(id), null)
+  assert.equal(Hover({ sessionId: id }), null)
 })
 
 test('the turn tail batches completed turns including automatic context and drops unmounted replies', async () => {
@@ -367,7 +568,7 @@ test('note lookups count as reads in both the receipt title and source list', ()
 })
 
 test('a loaded skill opens the approved version after rechecking the receipt', async () => {
-  const skill = { scope: 'project', scopeId: 'p', kind: 'skill', entry: 'bond-learned-test', read: true }
+  const skill = { scope: 'project', scopeId: 'p', kind: 'skill', entry: 'cobot-learned-test', read: true }
   const data = [skill, { scopeId: 'global', kind: 'note', entry: 'notes/a.md', read: true }]
   let open
   const targets = []
@@ -385,7 +586,7 @@ test('a loaded skill opens the approved version after rechecking the receipt', a
   })
   const text = Receipt({ sessionId: 'A', seq: 3 })
   assert.match(text, /skillLoadedOne1 · lookupOne1/)
-  assert.match(text, /bond-learned-test.*receiptSkill/)
+  assert.match(text, /cobot-learned-test.*receiptSkill/)
   await open()
   assert.equal(targets[0].entry, skill.entry)
   assert.equal(targets[0].sessionId, 'A')
@@ -402,7 +603,7 @@ test('skill review rechecks workspace, session, scope, read-only access and the 
   ctx.workingDirectory = { get: session => session.header.cwd }
   const target = { workspaceId: ws.id, path: ws.path }
   const scope = memory.project(ws.path).id
-  const name = 'bond-learned-release'
+  const name = 'cobot-learned-release'
   await call('configure', { setting: 'skillsEnabled', value: true })
   memory.skills.propose(scope, { name, description: 'Release', body: 'Run checks.' },
     { sessionId, start: 1, end: 4, time: 7, origin: 'user' }, false)
@@ -435,7 +636,7 @@ test('model routes require explicit cross-provider consent and never return adap
   await call('configure', { setting: 'memory' })
   assert.equal(memory.settings().allowCrossProvider, false)
   await assert.rejects(call('configure', { setting: 'memory', allowCrossProvider: true }))
-  await assert.rejects(call('configure', { setting: 'bond', ...route, allowCrossProvider: true }))
+  await assert.rejects(call('configure', { setting: 'cobot', ...route, allowCrossProvider: true }))
   await assert.rejects(call('configure', { setting: 'memory', ...route, model: 'other' }))
   services.llm.resolveCallConfig = () => {
     services.remoteAccess = { allows: () => false }
@@ -444,26 +645,54 @@ test('model routes require explicit cross-provider consent and never return adap
   assert.equal(memory.settings().allowCrossProvider, false)
 })
 
-test('the Bond composer follows DSH or a saved override independently of memory', async t => {
+test('the CoBot composer follows DSH or a saved override independently of memory', async t => {
   const { call, services, memory } = example(t)
   const host = { provider: 'primary', model: 'large' }
   const small = { provider: 'other', model: 'small' }
   services.agentDefaultModel = { currentSelection: () => ({ ...host, token: 'private' }) }
-  const view = async () => (await call('bond', { op: 'view' })).bondModel
-  assert.equal((await call('bond', { op: 'status' })).bondModel, undefined)
+  const view = async () => (await call('cobot', { op: 'view' })).cobotModel
+  assert.equal((await call('cobot', { op: 'status' })).cobotModel, undefined)
   assert.deepEqual(await view(), { ...host, isDefault: true })
-  await call('configure', { setting: 'bond', ...small })
+  await call('configure', { setting: 'cobot', ...small })
   assert.deepEqual(await view(), { ...small, isDefault: false })
-  assert.deepEqual(memory.route('bond'), small)
+  assert.deepEqual(memory.route('cobot'), small)
   assert.deepEqual(memory.route('memory'), host)
-  await assert.rejects(call('configure', { setting: 'bond', ...small, model: 'missing' }), { code: 'model_unavailable' })
+  await assert.rejects(call('configure', { setting: 'cobot', ...small, model: 'missing' }), { code: 'model_unavailable' })
   assert.deepEqual(await view(), { ...small, isDefault: false })
-  await call('configure', { setting: 'bond' })
+  await call('configure', { setting: 'cobot' })
   host.model = 'updated'
   assert.deepEqual(await view(), { ...host, isDefault: true })
-  assert.deepEqual(memory.route('bond'), host)
-  await call('configure', { setting: 'bondEnabled', value: false })
+  assert.deepEqual(memory.route('cobot'), host)
+  await call('configure', { setting: 'cobotEnabled', value: false })
   assert.equal(await view(), undefined)
+})
+
+test('the main composer shows the host effort, validates changes and discards provider metadata', async t => {
+  const { call, memory, services } = example(t)
+  const route = { provider: 'other', model: 'small' }
+  services.agentDefaultModel = { currentSelection: () => ({ ...route, reasoningEffort: 'low', private: 'hidden' }) }
+  services.llm.resolveModelInfo = (provider, model) => {
+    assert.deepEqual({ provider, model }, route)
+    return { reasoning: { defaultEffort: 'low', efforts: [{ id: 'high', name: 'High', private: 'hidden' },
+      { id: 'low' }] }, private: 'hidden' }
+  }
+  services.llm.resolveCallConfig = config => {
+    if (config.reasoningEffort === 'bad') throw { code: 'UNSUPPORTED_REASONING_EFFORT' }
+    return { ...config, reasoningEffort: config.reasoningEffort || 'low', private: 'hidden' }
+  }
+  const view = async () => (await call('cobot', { op: 'view' })).cobotModel
+  assert.deepEqual(await view(), { ...route, reasoningEffort: 'low', isDefault: true })
+  assert.deepEqual(await call('modelEfforts', route), {
+    defaultEffort: 'low', efforts: [{ id: 'high', name: 'High' }, { id: 'low', name: 'low' }],
+  })
+  await call('configure', { setting: 'cobot', ...route, reasoningEffort: 'high' })
+  assert.deepEqual(await view(), { ...route, reasoningEffort: 'high', isDefault: false })
+  await assert.rejects(call('configure', { setting: 'cobot', ...route, reasoningEffort: 'bad' }),
+    { code: 'unsupported_reasoning_effort' })
+  assert.equal(memory.route('cobot').reasoningEffort, 'high')
+  await call('configure', { setting: 'cobot', ...route })
+  assert.deepEqual(await view(), { ...route, isDefault: false })
+  await assert.rejects(call('configure', { setting: 'memory', ...route, reasoningEffort: 'high' }))
 })
 
 test('scope diagnostics list only a bounded set of invalid filenames, including during cleanup', async (t) => {
@@ -572,12 +801,20 @@ test('the settings panel localizes job status, filenames and the retry action in
     render()
     assert.equal(retry.disabled, true)
     const models = (memory, allowCrossProvider = false) =>
-      Page({ tab: 'models' }, { enabled: true, bondEnabled: false, memory, allowCrossProvider })
+      Page({ tab: 'models' }, { enabled: true, cobotEnabled: false, memory, allowCrossProvider })
     const chosen = { provider: 'studio', model: 'mini' }
     assert.ok(models().includes(dict.memoryFollowChat))
     assert.ok(models(chosen).includes(dict.memorySameProvider))
     assert.ok(!models(chosen, true).includes(dict.memorySameProvider))
     assert.ok(models(chosen, true).includes(dict.crossHint))
+    assert.ok(!Page({ tab: 'models' }, { enabled: true, cobotEnabled: true }).includes(dict.dailyBudget))
+    const limits = Page({ tab: 'limits' }, { enabled: false, cobotEnabled: true })
+    assert.ok(limits.includes(dict.budgetHint))
+    assert.ok(limits.includes(translate('dailyBudgetHint', { count: 24 })))
+    assert.ok(limits.includes(translate('taskBudgetHint', { count: 12 })))
+    assert.ok(!limits.includes(dict.memoryModel))
+    assert.ok(Page({ tab: 'limits' }, { cobotEnabled: false }).includes(dict['prefs.enableLimits']))
+    assert.ok(Page({ tab: 'models' }, { enabled: false, cobotEnabled: true }).includes(dict.enableForModels))
   }
 })
 
@@ -586,7 +823,7 @@ async function workspaceGrants(call) {
   return Object.fromEntries(workspaces.map(({ id, granted }) => [id, granted]))
 }
 
-test('Bond grants current and future workspaces by default and remembers individual exclusions by ID', async t => {
+test('CoBot grants current and future workspaces by default and remembers individual exclusions by ID', async t => {
   const { call, memory, open, ws, workspaces } = example(t)
   assert.deepEqual(await workspaceGrants(call), { workspace: true })
   await call('configure', { setting: 'memory', provider: 'other', model: 'small' })
@@ -601,11 +838,11 @@ test('Bond grants current and future workspaces by default and remembers individ
   assert.deepEqual(await workspaceGrants(reopened.call), { workspace: false, second: true, third: true })
 })
 
-test('existing Bond workspace lists stay explicit, including an empty list', async t => {
+test('existing CoBot workspace lists stay explicit, including an empty list', async t => {
   for (const ids of [[], ['workspace']]) {
     const { call, memory, ws, workspaces } = example(t)
     memory.state.set('preferences', { workspaces: ids })
-    await call('configure', { setting: 'bondEnabled', value: true })
+    await call('configure', { setting: 'cobotEnabled', value: true })
     workspaces.push({ id: 'new', path: tempDirectory('new-'), title: 'New' })
     assert.deepEqual(await workspaceGrants(call), { workspace: ids.includes('workspace'), new: false })
     const value = !ids.includes(ws.id)
@@ -614,7 +851,7 @@ test('existing Bond workspace lists stay explicit, including an empty list', asy
   }
 })
 
-test('project checkboxes preview visible workspaces without creating bindings or changing Bond grants', async (t) => {
+test('project checkboxes preview visible workspaces without creating bindings or changing CoBot grants', async (t) => {
   const { call, memory, services, ws, workspaces } = example(t)
   const other = { id: 'other', path: tempDirectory('other-'), title: ws.title }
   const missing = { id: 'missing', path: join(ws.path, 'missing'), title: 'Missing' }
@@ -691,21 +928,23 @@ test('project, snapshot and delegation controls validate the live workspace inde
 
 test('limits and permissions fail closed for mutations', async (t) => {
   const { call, services } = example(t)
-  const limits = { setting: 'limits', dailyBudget: 23, taskBudget: 4, quietStart: '23:00', quietEnd: '07:30' }
-  assert.equal((await call('configure', limits)).taskBudget, 4)
-  for (const invalid of [{ dailyBudget: 0 }, { taskBudget: 257 }, { taskBudget: 2.5 }, { quietStart: '24:00' }])
+  const limits = { setting: 'limits', dailyBudget: 23, taskBudget: 4 }
+  const saved = await call('configure', limits)
+  assert.equal(saved.dailyBudget, 23)
+  assert.equal(saved.taskBudget, 4)
+  for (const invalid of [{ dailyBudget: 0 }, { dailyBudget: 1001 }, { taskBudget: 257 }, { taskBudget: 2.5 }])
     await assert.rejects(call('configure', { ...limits, ...invalid }))
   services.sandboxPolicy = { resolve: () => ({ mode: 'read-only' }) }
   assert.equal((await call('settings')).readOnly, true)
-  for (const op of ['assignments', 'assignment']) assert.equal((await call('bond', { op })).readOnly, true)
+  for (const op of ['assignments', 'assignment']) assert.equal((await call('cobot', { op })).readOnly, true)
   await assert.rejects(call('configure', limits))
-  await assert.rejects(call('bond', { op: 'send' }))
-  await assert.rejects(call('bond', { op: 'cancelTask' }))
+  await assert.rejects(call('cobot', { op: 'send' }))
+  await assert.rejects(call('cobot', { op: 'cancelTask' }))
   await assert.rejects(call('settings', {}, AbortSignal.abort()))
 })
 
 test('only owner devices may use the interactive DSH RPC', async (t) => {
-  const { ctx, memory } = example(t)
+  const { ctx, memory, services } = example(t)
   const routes = new Map()
   const principal = { kind: 'owner' }
   ctx.inject = (_, apply) => apply(ctx)
@@ -715,24 +954,35 @@ test('only owner devices may use the interactive DSH RPC', async (t) => {
   }
   ctx.deviceHub = { lookup: () => undefined }
   registerUI(ctx, memory, {})
-  assert.ok(routes.has('/api/memory-bond/retry'))
-  const request = (method = 'memory-bond/settings', path = 'settings', payload = {}) =>
-    routes.get('/api/memory-bond/' + path)(
+  assert.ok(routes.has('/api/cobot/retry'))
+  const request = (method = 'cobot/settings', path = 'settings', payload = {}) =>
+    routes.get('/api/cobot/' + path)(
       new Request('http://example', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ type: 'client-request', method, rpcId: 'request', payload }),
       })
     )
-  const readLibrary = () => request('memory-bond/library', 'library', { op: 'overview', scope: 'global' })
-  const readReceipts = () => request('memory-bond/receipts', 'receipts', { sessionId: 'owner', sequences: [1] })
+  const readLibrary = () => request('cobot/library', 'library', { op: 'overview', scope: 'global' })
+  const readReceipts = () => request('cobot/receipts', 'receipts', { sessionId: 'owner', sequences: [1] })
+  const manage = () => request('cobot/mobile', 'mobile', { op: 'status' })
+  memory.mobile = { manage: () => ({ lan: { state: 'off' } }), close() {} }
+  assert.equal((await manage()).status, 403)
+  services.desktopFrameReceiver = {}
+  assert.equal((await (await manage()).json()).result.value.lan.state, 'off')
+  for (const kind of ['desktop', 'browser', 'phone']) {
+    ctx.deviceHub.lookup = () => ({ kind })
+    assert.equal((await manage()).status, 403)
+  }
+  ctx.deviceHub.lookup = () => undefined
+  delete services.desktopFrameReceiver
   assert.equal((await request()).status, 403)
   assert.equal((await readLibrary()).status, 403)
   assert.equal((await readReceipts()).status, 403)
   ctx.deviceHub.lookup = () => ({ kind: 'browser' })
-  assert.equal((await request('memory-bond/pet', 'pet', { op: 'set', value: true, lang: 'en' })).status, 403)
+  assert.equal((await request('cobot/pet', 'pet', { op: 'set', value: true, lang: 'en' })).status, 403)
   assert.equal((await (await readLibrary()).json()).result.value.scope, 'global')
-  assert.equal((await request('memory-bond/configure')).status, 400)
+  assert.equal((await request('cobot/configure')).status, 400)
   const response = await request()
   assert.equal(response.headers.get('cache-control'), 'no-store')
   assert.equal((await response.json()).result.ok, true)

@@ -1,9 +1,11 @@
-import type { Bond } from './bond.ts'
+import { listModels } from './cobot-execution.ts'
+import type { CoBot } from './cobot.ts'
 import { avatars } from './avatars.ts'
 import { desktopPet } from './desktop-pet.ts'
 import { PetAssistant } from './pet-assistant.ts'
 import { petOptions } from './pet-options.ts'
 import type { Host } from './host.ts'
+import { workspaceRegistry } from './host.ts'
 import { library, libraryCounts, searchLibrary } from './library.ts'
 import { receipts } from './receipts.ts'
 import type { ProjectMemory, SettingsUpdate } from './service.ts'
@@ -41,46 +43,29 @@ function limit(value: unknown, max: number): number {
   return value
 }
 
-function clock(value: unknown): string {
-  check(typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value))
-  return value
-}
-
-// Return only identifiers and labels. A model adapter can hold credentials and private options.
-async function catalog(host: Host) {
-  const llm = host.get('llm')
-  const providers: { id: string }[] = llm.listProviders()
-  return (
-    await Promise.all(
-      providers.map(async ({ id: provider }) => {
-        try {
-          const models: { id: string; name?: string }[] = await llm.listModels(provider)
-          return models.map(({ id: model, name }) => ({ provider, model, name }))
-        } catch {
-          return []
-        }
-      })
-    )
-  ).flat()
-}
-
-async function modelChoice(host: Host, target: 'memory' | 'bond', input: Input, signal: AbortSignal) {
+async function modelChoice(host: Host, target: 'memory' | 'cobot', input: Input, signal: AbortSignal) {
+  check(input.reasoningEffort === undefined || (target === 'cobot' && input.model !== undefined))
   const route =
     input.provider === undefined && input.model === undefined
       ? undefined
-      : { provider: field(input.provider), model: field(input.model) }
+      : { provider: field(input.provider), model: field(input.model),
+        ...(input.reasoningEffort !== undefined && { reasoningEffort: field(input.reasoningEffort) }) }
   const allow = input.allowCrossProvider
   check(allow === undefined || typeof allow === 'boolean')
   check(!allow || (route && target === 'memory'))
   if (route) {
     const llm = host.get('llm')
     check(await llm.isModelInCatalog(route.provider, route.model), 'model_unavailable')
-    await llm.resolveCallConfig(route, signal)
+    try { await llm.resolveCallConfig({ ...route }, signal) }
+    catch (error: any) {
+      check(error?.code !== 'UNSUPPORTED_REASONING_EFFORT', 'unsupported_reasoning_effort')
+      throw error
+    }
   }
-  return target === 'memory' ? { memory: route, allowCrossProvider: !!allow } : { bond: route }
+  return target === 'memory' ? { memory: route, allowCrossProvider: !!allow } : { cobot: route }
 }
 
-export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usage?: Usage) {
+export function uiDispatcher(host: Host, memory: ProjectMemory, cobot: CoBot, usage?: Usage) {
   const avatar = avatars(memory.state)
   const allowed = (kind: string, id?: string) => host.get('remoteAccess')?.allows({ kind, id }) !== false
   const readOnly = (session?: object) =>
@@ -90,13 +75,13 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
   host.effect?.(() => () => pet?.dispose())
   const workspace = (input: Input): Workspace => {
     const id = field(input.workspaceId)
-    const current = host.get('workspaceRegistry')?.get(id)
-    check(current && allowed('workspace', id) && current.path === input.path, 'project_unavailable')
+    const current = workspaceRegistry(host)?.get(id)
+    check(current?.path && allowed('workspace', id) && current.path === input.path, 'project_unavailable')
     return current
   }
 
   function workspaces() {
-    const rows: Workspace[] = host.get('workspaceRegistry')?.list() ?? []
+    const rows: Workspace[] = workspaceRegistry(host)?.list() ?? []
     return rows.filter((w) => allowed('workspace', w.id))
   }
 
@@ -121,7 +106,7 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
       case 'enabled':
       case 'skillsEnabled':
       case 'mcpEnabled':
-      case 'bondEnabled':
+      case 'cobotEnabled':
         check(typeof input.value === 'boolean')
         changes = { [input.setting]: input.value }
         break
@@ -129,8 +114,6 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
         changes = {
           dailyBudget: limit(input.dailyBudget, 1000),
           taskBudget: limit(input.taskBudget, 256),
-          quietStart: clock(input.quietStart),
-          quietEnd: clock(input.quietEnd),
         }
         break
       case 'workspace': {
@@ -148,17 +131,17 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
         return
       }
       case 'memory':
-      case 'bond':
+      case 'cobot':
         changes = await modelChoice(host, input.setting, input, signal)
         break
       default:
         throw Object.assign(new Error('invalid_input'), { code: 'invalid_input' })
     }
     check(!signal.aborted && allowed('global') && !readOnly(), 'unavailable')
-    if (changes.bondEnabled && (input.language === 'zh' || input.language === 'en'))
-      memory.state.set('bondLanguage', input.language)
+    if (changes.cobotEnabled && (input.language === 'zh' || input.language === 'en'))
+      memory.state.set('cobotLanguage', input.language)
     await memory.update(changes)
-    if (input.setting === 'bondEnabled' && !input.value) pet?.suspend()
+    if (input.setting === 'cobotEnabled' && !input.value) pet?.suspend()
   }
 
   // The client can only name a host workspace or a live session. Never accept
@@ -185,7 +168,7 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
       locked ||= readOnly(agent.session)
       cwd = host.workingDirectory.get(agent.session)
       if (method === 'skills') {
-        const registered = host.get('workspaceRegistry')?.list().find((w: Workspace) => w.path === cwd)
+        const registered = workspaceRegistry(host)?.list().find((w: Workspace) => w.path === cwd)
         if (registered) check(allowed('workspace', registered.id), 'project_unavailable')
       }
     } else if (input.workspaceId !== undefined) {
@@ -276,35 +259,41 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
     check(input && typeof input === 'object' && !Array.isArray(input))
     check(!signal.aborted && allowed('global'), 'unavailable')
     let result: unknown
-    if (method === 'pet') {
+    if (method === 'mobile') {
+      check(memory.mobile && host.get('desktopFrameReceiver') != null, 'unavailable')
+      result = await memory.mobile.manage(input)
+    } else if (method === 'pet') {
       if (['darwin', 'win32', 'linux'].includes(process.platform) && host.get('desktopFrameReceiver') !== undefined)
-        pet ??= desktopPet(memory.state, bond.status, avatar, () => allowed('global') && !readOnly(),
-          undefined, new PetAssistant(bond), () => memory.settings().bondEnabled, bond.petPreview)
+        pet ??= desktopPet(memory.state, cobot.status, avatar, () => allowed('global') && !readOnly(),
+          undefined, new PetAssistant(cobot), () => memory.settings().cobotEnabled, cobot.petPreview)
       result = pet ? await pet.call(input, signal) : { available: false }
     } else if (method === 'avatars') {
       result = avatar(input, readOnly())
       if (['select', 'motion', 'remove', 'import'].includes(String(input.op))) pet?.artwork()
-    } else if (method === 'bond') {
+    } else if (method === 'cobot') {
       if (!(input.op === 'skillSuggestion' && input.action === 'review') &&
-        (typeof input.op !== 'string' || !['status', 'view', 'assignments', 'assignment'].includes(input.op)))
+        !(input.op === 'automations' && (input.action === 'list' || input.action === 'history')) &&
+        !(input.op === 'crew' && typeof input.action === 'string' &&
+          ['list', 'chat', 'memories', 'memory', 'connectors', 'skills', 'images'].includes(input.action)) &&
+        (typeof input.op !== 'string' || !['status', 'view', 'taskHistory', 'assignments', 'assignment'].includes(input.op)))
         check(!readOnly(), 'read_only')
-      const view = await bond.call(input, signal)
+      const view = await cobot.call(input, signal)
       // The client retains the last full view's name and model across text patches.
-      const { bondEnabled, bond: selected } = memory.settings()
+      const { cobotEnabled, cobot: selected } = memory.settings()
       const chat = input.op === 'view' && !view.patch
-      const route = chat && bondEnabled && (selected ?? host.get('agentDefaultModel')?.currentSelection?.())
+      const route = chat && cobotEnabled ? memory.route('cobot') : undefined
       result = {
         ...(view && typeof view === 'object' ? view : {}),
         ...((chat || input.op === 'status') && { nickname: petOptions(memory.state).nickname.trim() }),
-        ...(route?.model && { bondModel: { provider: route.provider, model: route.model, isDefault: !selected } }),
-        enabled: bondEnabled,
+        ...(route && { cobotModel: { ...route, isDefault: !selected } }),
+        enabled: cobotEnabled,
         readOnly: readOnly(),
       }
     } else if (method === 'activity') {
       if (input.op === 'set') {
         check(typeof input.enabled === 'boolean')
         check(!readOnly(), 'read_only')
-        // Keep the observer independent of memory settings and Bond reconciliation.
+        // Keep the observer independent of memory settings and CoBot reconciliation.
         memory.activity.setEnabled(input.enabled)
         result = { enabled: input.enabled }
       } else if (input.op === 'target') {
@@ -315,7 +304,7 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
         check(input.op === 'view')
         const { days, source, offset, status, query } = input
         check(days === undefined || days === 1 || days === 7 || days === 30)
-        check(source === undefined || source === 'all' || source === 'memory' || source === 'bond')
+        check(source === undefined || source === 'all' || source === 'memory' || source === 'cobot')
         check(offset === undefined || (typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0))
         check(status === undefined || status === 'all' || status === 'attention' || status === 'complete' ||
           status === 'partial' || status === 'failed')
@@ -359,7 +348,14 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
       result = await receipts(memory, agent, sequences, signal)
       check(memory.permissions(agent), 'unavailable')
     } else if (method === 'models') {
-      result = await catalog(host)
+      result = await listModels(host)
+    } else if (method === 'modelEfforts') {
+      // Only look up the active model. Keep provider-specific settings on the host.
+      const provider = field(input.provider), model = field(input.model)
+      const info = await host.get('llm')?.resolveModelInfo?.(provider, model, signal)
+      const efforts: { id: string; name?: string }[] = info?.reasoning?.efforts ?? []
+      result = { efforts: efforts.map(({ id, name }) => ({ id, name: name || id })),
+        defaultEffort: info?.reasoning?.defaultEffort }
     } else if (method === 'library' && input.op === 'search') {
       const query = field(input.query).trim()
       check(query && query.length <= 256)
@@ -385,17 +381,19 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, bond: Bond, usag
   }
 }
 
-export function registerUI(ctx: Host, memory: ProjectMemory, bond: Bond, usage?: Usage) {
+export function registerUI(ctx: Host, memory: ProjectMemory, cobot: CoBot, usage?: Usage) {
   ctx.inject(['connection', 'connection.authentication', 'deviceHub'], (host: UIHost) => {
-    const dispatch = uiDispatcher(host, memory, bond, usage)
-    const endpoint = 'memory-bond/'
+    const dispatch = uiDispatcher(host, memory, cobot, usage)
+    const endpoint = 'cobot/'
     for (const method of [
       'pet',
+      'mobile',
       'avatars',
-      'bond',
+      'cobot',
       'settings',
       'configure',
       'models',
+      'modelEfforts',
       'scope',
       'library',
       'receipts',
@@ -420,8 +418,9 @@ export function registerUI(ctx: Host, memory: ProjectMemory, bond: Bond, usage?:
             ? ['browser', 'desktop', 'phone'].includes(device.kind)
             : host.get('desktopFrameReceiver') !== undefined
           if (!interactive || peer?.principal.kind !== 'owner') return new Response(null, { status: 403 })
-          // Only the local desktop's private renderer may control a native window.
-          if (method === 'pet' && device) return new Response(null, { status: 403 })
+          // Only the private desktop renderer can manage windows or grant
+          // mobile access. A paired owner (including Desktop) has a device row.
+          if ((method === 'pet' || method === 'mobile') && device) return new Response(null, { status: 403 })
           if (request.headers.get('content-type')?.split(';')[0] !== 'application/json')
             return new Response(null, { status: 415 })
           const envelope = await request.json().catch(() => null)

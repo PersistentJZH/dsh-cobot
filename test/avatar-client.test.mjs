@@ -63,7 +63,7 @@ test('Only new project receipts play effects, without replay on reconnect, scrol
     assert.equal(reaction(before, change('complete')), undefined)
 })
 
-test('Desktop clicks open Bond even when the sidebar is hidden and stop watching on hide', async t => {
+test('Desktop clicks open CoBot even when the sidebar is hidden and stop watching on hide', async t => {
   const { runInNewContext } = await import('node:vm')
   const factory = runInNewContext('(' + createAvatars + ')', {
     window: { dshDesktop: {} }, AbortController, clearTimeout, setTimeout,

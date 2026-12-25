@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
-import { checkReferences, projectTools } from '../src/bond-context.ts'
+import { checkReferences, projectTools } from '../src/cobot-context.ts'
 import { contextSafety } from '../src/context-safety.ts'
 import { contextKind } from '../src/conversation-search.ts'
 import { digest } from '../src/domain.ts'
@@ -124,7 +124,7 @@ async function contextSteps(t: TestContext) {
   const publish = (text: string) => memory.files.publish(memory.files.view(scope), text)
   memory.files.append(scope, 'session', source, 'source')
   publish('FIRST-VERSION')
-  await step(1, [{ source: { kind: 'bond' }, content: content('Keep working') }])
+  await step(1, [{ source: { kind: 'cobot' }, content: content('Keep working') }])
   add('assistant/message', { message: { role: 'assistant', content: [{ type: 'tool-call' }] } })
   add('tool/result', { message: { role: 'tool', toolCallId: 'read', content: content('文'.repeat(9000)) } })
   return { ...f, step, retry, current, backgrounds, publish }
@@ -146,7 +146,7 @@ test('a long tool continuation keeps its prefix on subsequent memory edits and o
   assert.deepEqual(nodes.slice(2, -1), original.slice(2))
   assert.equal(visible()[1].message?.source?.kind, movedContextKind)
   assert.equal(current().length, before.length)
-  assert.equal(current()[1].source?.kind, 'bond')
+  assert.equal(current()[1].source?.kind, 'cobot')
   assert.equal(current().at(-1)?.source?.kind, contextKind)
   const moved = current()
   memory.files.append(scope, 'note', source, 'Correction: updated during tool use')
@@ -273,10 +273,10 @@ test('legacy checkpoint provenance and in-turn privacy receipt survive without r
 
 test('tool projections respect new input, versions, full reads, and final request ordering', t => {
   const { memory, add, agent, visible } = fixture(t)
-  memory.bond = { isBond: () => true, close: async () => {} } as unknown as ProjectMemory['bond']
+  memory.cobot = { isCoBot: () => true, close: async () => {} } as unknown as ProjectMemory['cobot']
   const file = 'a'.repeat(1024)
   const read = (callId: string, text: string, full = false) => {
-    const seq = add('tool/call', { name: 'bond_workspace', callId,
+    const seq = add('tool/call', { name: 'cobot_workspace', callId,
       arguments: JSON.stringify({ workspace: 'w', path: 'file', full }) }, undefined, false)
     add('tool/result', { message: { toolCallId: callId, content: content(JSON.stringify({ text })) } }, [seq])
   }
@@ -417,9 +417,9 @@ test('a valid old project proof migrates without withdrawing the active task', t
   assert.doesNotMatch(JSON.stringify(visible()), /current task/)
 })
 
-test('a standalone export outside Bond does not withdraw a chat after restart', t => {
+test('a standalone export outside CoBot does not withdraw a chat after restart', t => {
   const { safety, agent, add, visible } = fixture(t)
-  const name = 'bond-learned-exported'
+  const name = 'cobot-learned-exported'
   add('user/message', { source: { kind: 'skill-catalog', entries: [{ name, description: 'Release' }] } })
   add('tool/call', { name: 'skill', arguments: JSON.stringify({ name }) })
   add('tool/result', { message: { content: content('Instructions from a workspace file.') } })
@@ -430,7 +430,7 @@ test('a standalone export outside Bond does not withdraw a chat after restart', 
 test('a skill catalog and loaded instructions are withdrawn on source revocation or feature disable', async t => {
   for (const revoke of [true, false]) {
     const { memory, add, agent, visible, denied, source, safety, request, scope } = fixture(t)
-    const name = 'bond-learned-release'
+    const name = 'cobot-learned-release'
     const description = 'Check release'
     await memory.update({ skillsEnabled: true })
     memory.skills.propose(scope, { name, description, body: 'Check the package.' }, source, false)

@@ -46,9 +46,9 @@ jobs:
         run: |
           mkdir -p dist
           node scripts/build-pet.mjs
-          codesign --verify dist/BondPet
+          codesign --verify dist/CoBotPet
           clang -fobjc-arc -framework Cocoa -framework ImageIO -framework CoreGraphics test/desktop-pet.m -o "$RUNNER_TEMP/pet"
-          clang -fobjc-arc -framework Cocoa test/bond-chat.m -o "$RUNNER_TEMP/chat"
+          clang -fobjc-arc -framework Cocoa test/cobot-chat.m -o "$RUNNER_TEMP/chat"
 
   install:
     strategy:
@@ -77,21 +77,23 @@ jobs:
           echo "DSH_INSTALL_DIR=$root" >> "$GITHUB_ENV"
           echo "DSH_EXPECT_VERSION=$version" >> "$GITHUB_ENV"
       - name: Verify a fresh DSH profile from the tarball
-        run: npm run verify:install -- "$RUNNER_TEMP"/dsh-memory-bond-*.tgz
+        run: npm run verify:install -- "$RUNNER_TEMP"/dsh-cobot-*.tgz
       - name: Check Markdown memory across projects and sessions
         run: npm run verify:dsh
       - name: Exercise Goal delegation and schedule delivery with native tools
-        run: npm run verify:bond
-      - name: Verify Bond's scoped tools on a PTC host
-        run: npm run verify:bond -- --ptc
+        run: npm run verify:cobot
+      - name: Verify CoBot's scoped tools on a PTC host
+        run: npm run verify:cobot -- --ptc
       - name: Verify connector follow-ups and revocation with offline CLI fixtures
-        run: npm run verify:bond -- --connectors
+        run: npm run verify:cobot -- --connectors
+      - name: Check routine input size, tool stability and historical evidence recovery
+        run: npm run verify:cobot -- --followup
       - name: Verify parallel worktrees, integration and cleanup
-        run: npm run verify:bond -- --worktrees
+        run: npm run verify:cobot -- --worktrees
       - name: Check erasure and tool references across real compaction
-        run: npm run verify:bond -- --context
-      - name: Check the settings and Bond in a browser
-        run: CHROME_BIN="$(command -v google-chrome)" npm run verify:web -- "$RUNNER_TEMP"/dsh-memory-bond-*.tgz
+        run: npm run verify:cobot -- --context
+      - name: Check the settings and CoBot in a browser
+        run: CHROME_BIN="$(command -v google-chrome)" npm run verify:web -- "$RUNNER_TEMP"/dsh-cobot-*.tgz
 
   report:
     needs: install

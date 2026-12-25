@@ -1,7 +1,7 @@
-import { connectorOrigin } from './bond-ledger.ts'
+import { connectorOrigin } from './cobot-ledger.ts'
 import { exposed, human, sourceRef } from './conversation-search.ts'
 import { overlaps } from './files.ts'
-import { messageText, registerConditionalTool, type Agent, type Execution } from './host.ts'
+import { workspaceRegistry, messageText, registerConditionalTool, type Agent, type Execution } from './host.ts'
 import { skillRequest } from './learned-skills.ts'
 import { unmarkedSummary } from './material.ts'
 import { redact } from './redact.ts'
@@ -10,7 +10,7 @@ import type { ProjectMemory } from './service.ts'
 const string = { type: 'string' }
 const number = { type: 'integer', minimum: 0 }
 const scope = { type: 'string', enum: ['project', 'global'] }
-const workspace = { type: 'string', description: 'Bond only. Currently granted workspace ID.' }
+const workspace = { type: 'string', description: 'CoBot only. Currently granted workspace ID.' }
 type Args = Record<string, unknown>
 
 function input(value: unknown, max = 2048) {
@@ -42,8 +42,8 @@ async function note(
   if (turn[0]?.type !== 'turn/start' || !request) throw Error('direct_user_required')
   const { source, route } = memory.history.provenance(agent.id, turn)
   const mixed = (start: number) =>
-    source.bond &&
-    memory.bond!.origins(agent.id, start, source.end).some((root) => connectorOrigin(root) || memory.project(root)?.id !== project)
+    source.cobot &&
+    memory.cobot!.origins(agent.id, start, source.end).some((root) => connectorOrigin(root) || memory.project(root)?.id !== project)
   if (args.action === 'private' || args.action === 'forget') {
     const range = { sessionId: agent.id, start: source.start, end: Number.MAX_SAFE_INTEGER, openAt: source.start }
     const count = position(args.previousTurns ?? 0)
@@ -107,7 +107,7 @@ async function note(
   }
   if (args.action !== 'remember' && args.action !== 'correct') throw Error('invalid_action')
   const text = input(args.text, 4000)
-  if (source.bond) {
+  if (source.cobot) {
     if (project !== target || mixed(source.start)) throw Error('mixed_sources')
     // A later turn can paraphrase an earlier workspace read without calling any tools.
     if (exposed(memory, agent.id, events, target, source.end)) {
@@ -139,9 +139,9 @@ export async function invoke(memory: ProjectMemory, agent: Agent, name: string, 
   // Checking a grant or missing a lookup must not assign the turn to a project.
   const track = () => {
     if (!workspaceId || target === 'global') return
-    const root = memory.ctx.get('workspaceRegistry')?.get(workspaceId)?.path
-    if (!root || !memory.bond) throw Error('access_changed')
-    memory.bond.track(agent, root)
+    const root = workspaceRegistry(memory.ctx)?.get(workspaceId)?.path
+    if (!root || !memory.cobot) throw Error('access_changed')
+    memory.cobot.track(agent, root)
   }
   if (name === 'memory_note') return note(memory, agent, current, target, args, track)
   if (name === 'memory_skill') {
@@ -177,7 +177,7 @@ export async function invoke(memory: ProjectMemory, agent: Agent, name: string, 
       const text = redact(body)
       const sourceOffset = position(args.sourceOffset ?? 0)
       const locators = view?.summary && offset === 0 ? Object.entries(view.sources ?? {})
-        .filter(([path, s]) => path.startsWith('sessions/') && (!s.bond || s.sessionId === agent.id) && !view.isHeartbeat?.(path))
+        .filter(([path, s]) => path.startsWith('sessions/') && (!s.cobot || s.sessionId === agent.id) && !view.isHeartbeat?.(path))
         .sort(([, a], [, b]) => b.time - a.time) : []
       const sources = locators.slice(sourceOffset, sourceOffset + 8)
         .map(([, s]) => ({ sourceRef: sourceRef(target, s), at: s.time }))
@@ -190,7 +190,7 @@ export async function invoke(memory: ProjectMemory, agent: Agent, name: string, 
         path,
         ...(sources.length && { sources }),
         ...(sourceOffset + 8 < locators.length && { nextSourceOffset: sourceOffset + 8 }),
-        ...(entry?.kind === 'session' && (!entry.source.bond || entry.source.sessionId === agent.id)
+        ...(entry?.kind === 'session' && (!entry.source.cobot || entry.source.sessionId === agent.id)
           && { sourceRef: sourceRef(target, entry.source) }),
         content: sourceOffset ? '' : text.slice(offset, offset + 24000),
         nextOffset: text.length > offset + 24000 ? offset + 24000 : undefined,
@@ -208,7 +208,7 @@ export async function invoke(memory: ProjectMemory, agent: Agent, name: string, 
     return {
       records: page.map(hit => ({
         path: hit.path,
-        ...(hit.kind === 'session' && (!hit.source.bond || hit.source.sessionId === agent.id)
+        ...(hit.kind === 'session' && (!hit.source.cobot || hit.source.sessionId === agent.id)
           && { sourceRef: sourceRef(target, hit.source) }),
         time: hit.time,
         excerpt: hit.excerpt,

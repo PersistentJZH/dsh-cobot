@@ -8,13 +8,13 @@ export function fixtureAdapter(Adapter) {
       const first = messages[0],
         kind = first.source.kind
       let text = 'Done.'
-      if (kind === 'bond-extract') {
+      if (kind === 'cobot-extract') {
         const { turns } = JSON.parse(first.content[0].text)
         const message = turns[0].messages[0].text
         const quote = 'Across projects, use pnpm test.'
         const personal = message.includes(quote) ? [{ text: 'Default to pnpm test.', quote, stated: true }] : []
         text = JSON.stringify({ summary: '# Commands\n' + message, private: [], forget: [], personal })
-      } else if (kind === 'bond-organize') {
+      } else if (kind === 'cobot-organize') {
         const { changed, candidates } = JSON.parse(first.content[0].text)
         if (candidates) {
           if (changed.length || candidates.length !== 1 || !candidates[0].stated) throw Error('missing candidate')
@@ -43,7 +43,7 @@ export function fixtureAdapter(Adapter) {
           text = JSON.stringify({ summary: '# Verified\n' + result.body })
         }
       } else if (
-        messages.some((m) => m.source.kind === 'bond-memory-context' && m.content[0].text.includes('pnpm test'))
+        messages.some((m) => m.source.kind === 'cobot-memory-context' && m.content[0].text.includes('pnpm test'))
       )
         text = '<choice>A</choice>'
       yield { type: 'block-start', index: 0, blockType: 'text' }

@@ -1,0 +1,19 @@
+# Compose >= 2.24.4. Isolate functional tests from the public network.
+services:
+  caddy:
+    ports: !reset []
+    networks: !override
+      private:
+        aliases: [relay.cobot.internal]
+    environment:
+      COBOT_DOMAIN: relay.cobot.internal
+      COBOT_TLS_MODE: internal
+    volumes: !override
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./tls:/etc/caddy/tls:ro
+      - internal_data:/data
+      - internal_config:/config
+
+volumes:
+  internal_data:
+  internal_config:

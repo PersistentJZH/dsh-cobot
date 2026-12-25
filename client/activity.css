@@ -1,12 +1,12 @@
 .mb-journal {
   width: min(100%,1160px); margin-inline: auto; padding: 36px var(--mb-pad) 50px;
   --mb-primary: var(--dsw-alias-accent, #2f60f5); --hue: var(--mb-blue);
-  --journal-bond: color-mix(in srgb, #168c7b 75%, var(--mb-text));
+  --journal-cobot: color-mix(in srgb, #168c7b 75%, var(--mb-text));
   --journal-warn: color-mix(in srgb, #c4751a 72%, var(--mb-text));
   font-variant-numeric: tabular-nums; container: journal / inline-size
 }
 .mb-journal [data-source=memory] { --hue: color-mix(in srgb, #746ee1 80%, var(--mb-text)) }
-.mb-journal [data-source=bond] { --hue: var(--journal-bond) }
+.mb-journal [data-source=cobot] { --hue: var(--journal-cobot) }
 .mb-journal :is([data-warn=true],[data-status=partial]) { color: var(--journal-warn); --hue: var(--journal-warn) }
 .mb-journal [data-status=failed] { color: color-mix(in srgb,#d64340 80%,var(--mb-text)) }
 .mb-journal :is(ol,li) { list-style: none; margin: 0; padding: 0 }
@@ -60,7 +60,7 @@
 .mb-journal-status, .mb-journal-meta > span, .mb-journal-pages, .mb-journal-footer > span {
   display: flex; align-items: center; gap: 6px
 }
-.mb-journal-status { color: var(--journal-bond); font-size: 13px }
+.mb-journal-status { color: var(--journal-cobot); font-size: 13px }
 .mb-journal-footer { margin-top: 16px; justify-content: space-between; color: var(--mb-muted); font-size: 12px }
 .mb .mb-journal-pages button { width: 30px; border: 1px solid var(--mb-line); padding-inline: 0; background: none }
 .mb-journal .mb-journal-empty { padding: 55px 0; color: var(--mb-muted); text-align: center }
@@ -75,7 +75,7 @@
   border-bottom: 1px solid var(--mb-line); padding: 14px 0; margin-bottom: 24px; font-size: 16px
 }
 .mb .mb-journal-top button { font-size: 21px; line-height: 1; width: 32px; padding: 0; background: none }
-.mb-journal-meta { justify-content: space-between; gap: 6px; color: var(--journal-bond); font-weight: 500; font-size: 13px }
+.mb-journal-meta { justify-content: space-between; gap: 6px; color: var(--journal-cobot); font-weight: 500; font-size: 13px }
 .mb-journal-meta > span:first-child { color: var(--hue); font-weight: 570 }
 .mb-journal-meta span span { color: var(--mb-muted); font-weight: 400 }
 .mb .mb-journal-detail h3 { margin: 20px 0 5px; font-size: 21px; letter-spacing: -.3px }

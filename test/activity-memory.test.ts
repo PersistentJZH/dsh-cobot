@@ -114,7 +114,7 @@ test('an unconfigured model pauses one batch, preserves evidence and resumes aft
   } as Sdk
   const { m, scope, turn, rows, denied } = fixture(t, hostModel({ get: () => llm } as unknown as Host, sdk))
   // Neither the chat selection nor a disallowed cross-provider preference was dispatched.
-  await m.update({ bond: { ...route, model: 'PRIVATE-chat' },
+  await m.update({ cobot: { ...route, model: 'PRIVATE-chat' },
     memory: { provider: 'other', model: 'PRIVATE-preference' }, allowCrossProvider: false })
   turn('PRIVATE conversation')
   const extract = () => m.pipeline.extract(scope, 'writer', true)

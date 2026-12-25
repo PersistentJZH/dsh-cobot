@@ -100,7 +100,7 @@ test('injected summaries get a distinct link only while still verifiable, with e
   const summary = '报名名单导出要带活动日期'
   const path = 'SUMMARY.md'
   memory.files.edit(scope, memory.files.view(scope).version, path, summary)
-  const inject = () => emit('user/message', { source: { kind: 'bond-memory-context' },
+  const inject = () => emit('user/message', { source: { kind: 'cobot-memory-context' },
     content: [{ type: 'text', text: memory.context(agent) }] })
   begin()
   inject()
@@ -117,7 +117,7 @@ test('injected summaries get a distinct link only while still verifiable, with e
   assert.deepEqual((await read(explicit))[explicit].map(e => [e.read, e.automatic]), [[true, undefined]])
   begin()
   inject()
-  emit('user/message', { source: { kind: 'bond-withdrawn' } })
+  emit('user/message', { source: { kind: 'cobot-withdrawn' } })
   assert.deepEqual(await read(end()), {})
   denied.add('ws')
   assert.deepEqual(await read(seq), {})
@@ -141,7 +141,7 @@ test('DSH and MCP find manual summary edits, and receipts recheck the visible pu
   end()
 
   files.append(scope, 'session', source, 'Export settings')
-  files.publish(files.view(scope), '<!-- bond-provider:0123456789abcdef -->\n报名名单 password=private-value')
+  files.publish(files.view(scope), '<!-- cobot-provider:0123456789abcdef -->\n报名名单 password=private-value')
   const track = t.mock.fn()
   memory.trackSources = track
   begin()
@@ -149,7 +149,7 @@ test('DSH and MCP find manual summary edits, and receipts recheck the visible pu
   assert.equal(updated.excerpt.trim(), '报名名单 password=[REDACTED]')
   assert.equal(updated.sourceRef, undefined)
   assert.deepEqual(track.mock.calls[0].arguments[5], [source])
-  for (const query of ['bond-provider', 'private-value', '活动日期'])
+  for (const query of ['cobot-provider', 'private-value', '活动日期'])
     assert.deepEqual((await tool('memory_search', { query })).records, [])
   const reply = end()
   const [receipt] = (await read(reply))[reply]
@@ -199,10 +199,10 @@ test('summary matches paginate after precise session references without duplicat
 test('native skill receipts recheck the approved body and origin without recording a second load', async (t) => {
   const { memory, scope, source, chat, denied, ws } = fixture(t)
   await memory.update({ skillsEnabled: true })
-  const name = 'bond-learned-release'
+  const name = 'cobot-learned-release'
   const body = 'PRIVATE instructions'
   const rendered = ['<skill_content name="' + name + '">', '<skill_resources>',
-    'Resources for this skill are managed by provider "dsh-memory-bond-learned".',
+    'Resources for this skill are managed by provider "dsh-cobot-learned".',
     'Load referenced resources only as needed.', '</skill_resources>', '',
     '<skill_instructions>', body, '</skill_instructions>', '</skill_content>'].join('\n')
   const { begin, end, read, call } = chat('owner')
@@ -216,7 +216,7 @@ test('native skill receipts recheck the approved body and origin without recordi
   memory.skills.change(scope, { name, op: 'approve', version: memory.skills.list(scope)[0].version })
   begin()
   load(rendered, true)
-  load(rendered.replace('dsh-memory-bond-learned', 'another-provider'))
+  load(rendered.replace('dsh-cobot-learned', 'another-provider'))
   load(rendered.replace(body, 'stale body'))
   const invalid = end()
   const actual = await read(reply, invalid)
@@ -265,7 +265,7 @@ test('active lookups are scoped to the final reply, deduplicated and leave read 
       workspacePath: ws.path,
       project: ws.title,
       sessionId: 'original',
-      isBond: false,
+      isCoBot: false,
       kind: 'session',
       title: 'Product review',
       time: 120,
@@ -383,7 +383,7 @@ test('a confirmed correction links the exact personal note, independent of autom
   begin()
   const args = { action: 'correct', scope: 'global', text: 'Use a table. token=redactme' }
   await tool('memory_note', args)
-  emit('user/message', { source: { kind: 'bond-memory-context' }, content: [{ type: 'text', text: 'pending notes' }] })
+  emit('user/message', { source: { kind: 'cobot-memory-context' }, content: [{ type: 'text', text: 'pending notes' }] })
   const seq = answer()
   emit('step/end', { turn: 1 })
   emit('workspace/changes', { turn: 1 })
@@ -571,14 +571,14 @@ test('original conversation hits are reduced to one verified link per session, i
   assert.deepEqual(await read(seq), {})
 })
 
-test('Bond project lookups respect current grants without claiming a new origin', async (t) => {
+test('CoBot project lookups respect current grants without claiming a new origin', async (t) => {
   const { memory, scope, ws, chat } = fixture(t)
   memory.files.publish(memory.files.view(scope), 'Original')
-  await memory.update({ bondEnabled: true, workspaces: [ws.id] })
-  const { begin, end, call, read } = chat('bond')
+  await memory.update({ cobotEnabled: true, workspaces: [ws.id] })
+  const { begin, end, call, read } = chat('cobot')
   let granted = true
-  memory.bond = {
-    isBond: (id: string) => id === 'bond',
+  memory.cobot = {
+    isCoBot: (id: string) => id === 'cobot',
     origins: () => [ws.path],
     allowed: () => granted,
     track: () => assert.fail('no origin changes'),

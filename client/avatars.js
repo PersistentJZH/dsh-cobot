@@ -125,9 +125,9 @@ export function createAvatars({ React, h, t, Problem, useView, useAction, ctx, c
     const { data } = useView(staticPortrait)
     return h(Avatar, { avatar: data, size, still: true, fallback })
   }
-  function Sidebar({ large }) {
+  function Sidebar({ size }) {
     const avatar = useAvatar()
-    return h(Avatar, { avatar, size: large ? 40 : 25 })
+    return h(Avatar, { avatar, size })
   }
 
   function petTheme(snapshot = ctx.get?.('theme')?.getTheme?.()) {
@@ -139,7 +139,7 @@ export function createAvatars({ React, h, t, Problem, useView, useAction, ctx, c
   // The sidebar may be unmounted while DSH is minimized. Listen for clicks
   // at the layout level. There is no outstanding watch while the pet is off.
   let syncPet
-  function connectPet(openBond, refresh, openHub) {
+  function connectPet(openCoBot, refresh, openHub) {
     if (!('dshDesktop' in window)) return () => {}
     const generation = ctx.connection.generation
     let pending, retry, updateTheme
@@ -173,7 +173,7 @@ export function createAvatars({ React, h, t, Problem, useView, useAction, ctx, c
           if (state.open) {
             if (state.target === 'library') openHub('manage')
             else if (state.target === 'settings') openHub('assistant')
-            else openBond()
+            else openCoBot()
           }
           if (!state.enabled || state.refresh) refresh()
         }
@@ -231,7 +231,7 @@ export function createAvatars({ React, h, t, Problem, useView, useAction, ctx, c
     expanded && h('div', { className: 'mb-pet-details' },
       h('small', null, t(mac ? 'petHint' : 'petQtHint')),
       h('label', { className: 'mb-line' }, t('pet.nickname'),
-        h('input', { type: 'text', disabled, maxLength: 24, placeholder: 'Bond', 'data-memory': 'pet-nickname',
+        h('input', { type: 'text', disabled, maxLength: 24, placeholder: 'CoBot', 'data-memory': 'pet-nickname',
           value: options.nickname, onChange: event => edit('nickname', event.target.value) })),
       select('style', ['auto', 'gentle', 'concise', 'playful']),
       scale('opacity', 40, 100, '%'),

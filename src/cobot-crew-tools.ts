@@ -1,0 +1,393 @@
+import { cliHelp } from './cobot-cli.ts'
+import type { connectors } from './cobot-connectors.ts'
+import type { ActiveTask, CrewSkill } from './cobot-crew-chat.ts'
+import type { crewProjects } from './cobot-crew-projects.ts'
+import { botAllows, type CrewBot, type CrewStore } from './cobot-crew-store.ts'
+import { check, field } from './cobot-ledger.ts'
+import { executionCapabilities, executionFields, executionGuide, listModels, modelProvider } from './cobot-execution.ts'
+import type { Args } from './cobot-schedule.ts'
+import type { crewAutomations } from './crew-automations.ts'
+import { tokens } from './material.ts'
+import { chatReply, type Tool } from './model.ts'
+import { bounded } from './redact.ts'
+import type { ProjectMemory } from './service.ts'
+
+type Turn = {
+  room: string
+  bot: CrewBot
+  request: { id?: number; text: string; taskId?: string }
+  direct: boolean
+  groupDelegate?: boolean
+  files?: { workspace: string; path: string }[]
+  onMutation?: () => void
+  signal: AbortSignal
+  validate: () => void
+  report: () => Promise<void>
+  access: ReturnType<ReturnType<typeof connectors>['scoped']>
+  projects: ReturnType<typeof crewProjects>
+  automations: ReturnType<typeof crewAutomations>
+}
+
+const string = { type: 'string' }
+const flag = { type: 'boolean' }
+const object = { type: 'object' }
+
+const privateTasks = ' Use results with a task ref for its projects and reports. ' +
+  'Without a ref it reads the selected task or latest delivery. ' +
+  'Use read with a project ref from results and optional offset to inspect the report if truncated. ' +
+  'Use supplement with an active task ref to save an update for follow-up. Sessions already running keep their instructions. ' +
+  'Use continue with a project ref marked canContinue and a self-contained brief when the owner requests more work. ' +
+  'Never dispatch for a status or results question.'
+
+const delegation = ' For an owner assignment, delegate a self-contained brief with workspace, stable key and short title. ' +
+  'Multiple delegates share a task. Use worktree:true for parallel edits in one repository. DSH creates branches. ' +
+  'For combined work, ask each part to commit locally. Set requireTests:true for required integration tests. ' +
+  'Choose integration after reading the results. If the owner wants a choice, start only the first stage and request options. ' +
+  'Only the owner can confirm a merge back. ' + executionGuide
+
+// Keep the same assignment contract in the original turn and after a receipt.
+// Which workspaces can be used is determined by the caller, never the tool payload.
+export const assignmentFields = { workspace: string, key: string, title: string, worktree: flag }
+export function assignmentPart(args: Args) {
+  check(args.requireTests === undefined || typeof args.requireTests === 'boolean', 'invalid_input')
+  return { key: field(args.key), brief: field(args.brief, 16000),
+    title: args.title === undefined ? undefined : field(args.title, 128), requireTests: args.requireTests }
+}
+
+export async function executionOptions(memory: ProjectMemory, bot: CrewBot, args: Args) {
+  check(args.team === undefined || typeof args.team === 'boolean', 'invalid_input')
+  const model = args.model === undefined ? undefined : field(args.model)
+  const provider = args.provider === undefined ? model && await modelProvider(memory.ctx, model, bot.model?.provider)
+    : field(args.provider)
+  return { model, provider, team: args.team,
+    reasoningEffort: args.reasoningEffort === undefined ? undefined : field(args.reasoningEffort) }
+}
+
+// Resolve the same approved choices for the owner picker and the current speaker.
+// Looking up a skill must never bind a new project.
+type Workspace = { id: string; path: string; title: string }
+export function crewSkills(memory: ProjectMemory, workspaces: Workspace[]) {
+  const scopes = new Map<string, Workspace | undefined>([['global', undefined]])
+  for (const workspace of workspaces) {
+    const scope = memory.projects.boundId(workspace.path)
+    if (scope && !scopes.has(scope)) scopes.set(scope, workspace)
+  }
+  return [...scopes].flatMap(([scope, workspace]) => memory.skills.list(scope, true).flatMap(item =>
+    item.active && item.mode === 'auto' ? [{ scope, workspace, id: item.id, name: item.name,
+      description: item.active.description, version: item.version }] : []))
+}
+
+// Bind the actual speaker and destination here. The model never supplies
+// an owner, a recipient, an account, or a permission setting.
+export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
+  const { bot, room, request, direct, signal, validate, access, projects, automations } = turn
+  const tools: Record<string, Tool> = {}
+  let taskId: string | undefined
+  const activeTasks: ActiveTask[] = []
+  let bound = false
+  const origins = new Set<string>()
+  const allowed = access.origins()
+  const privateChat = room === bot.id
+  function tool(name: string, description: string, fields: string[], properties: Record<string, object>,
+    run: (args: Args) => unknown) {
+    tools[name] = { description, fields, properties, async run(args) {
+      validate()
+      try {
+        const result = await run(args)
+        validate()
+        return result
+      } catch (error) {
+        validate()
+        const reason = error instanceof Error ? error.message : ''
+        // A checkout may have accepted the message before its flush failed.
+        // Do not reuse that same owner turn for a different assignment.
+        if (name === 'cobot_task' && reason === 'delivery_uncertain') bound = true
+        return { error: /^[a-z_]+$/.test(reason) ? reason : 'unavailable' }
+      }
+    } }
+  }
+
+  const apps = access.enabled()
+  if (apps.length) tool('cobot_connector',
+    'Read-only. Available apps: ' + apps.join(', ') + '. Use operation list or app, operation and params. ' + cliHelp,
+    ['operation'], { app: { type: 'string', enum: apps }, params: object }, args => {
+      if (args.operation === 'list') return { apps }
+      return access.read(args, signal, source => { validate(); origins.add(source) })
+    })
+
+  const workspaces = () => projects.workspaces().filter(w => botAllows(bot, w.id))
+  const group = !privateChat && room !== 'cobot'
+  const files = turn.files ?? []
+  const initial = (!group || turn.groupDelegate || files.length) && bot.access === 'work' ? workspaces() : []
+  const readable = initial.filter(w => !group || files.some(f => f.workspace === w.id))
+  const skills: CrewSkill[] = []
+  if (memory.settings().skillsEnabled && memory.active('global')) {
+    const main = bot.id === 'cobot'
+    // CoBot keeps its personal skills. Project skills follow the same scope as
+    // files in this chat, including the narrower group and consultation rules.
+    const choices = () => {
+      const selected = new Set(store.skillIds(bot.id))
+      if (!main && !selected.size) return []
+      return crewSkills(memory, main || room === 'cobot' ? [] : readable).filter(row => main || selected.has(row.id))
+    }
+    const rows = choices()
+    // Put literal matches first, even when only part of the catalog fits.
+    const query = request.text.toLowerCase()
+    const words = new Set(query.match(/[a-z0-9-]+/g))
+    const matches = rows.filter(({ name, description }) => {
+      const trigger = description.toLowerCase()
+      return words.has(name) || words.has(name.replace(/^cobot-learned-/, '')) ||
+        (trigger.length >= 2 && (/^[a-z0-9-]+$/.test(trigger) ? words.has(trigger) : query.includes(trigger)))
+    })
+    const catalog = new Map<string, typeof rows[number]>()
+    let budget = 500
+    for (const row of new Set([...matches, ...rows])) {
+      const name = catalog.has(row.name) ? row.name + '#' + (catalog.size + 1) : row.name
+      const summary = { name, description: bounded(row.description, 48),
+        ...(row.workspace && { workspace: bounded(row.workspace.title, 32) }) }
+      const size = tokens(JSON.stringify(summary))
+      if (size > budget) continue
+      budget -= size
+      catalog.set(name, row)
+      skills.push(summary)
+      if (row.workspace) origins.add(row.workspace.path)
+    }
+    if (skills.length) {
+      function read(name: string) {
+        const row = catalog.get(name)
+        check(row && (main || store.skillIds(bot.id).includes(row.id)))
+        if (row.workspace) check(memory.projects.boundId(row.workspace.path) === row.scope)
+        const current = memory.skills.list(row.scope, true).find(item => item.id === row.id)
+        check(current?.active && current.mode === 'auto' && current.version === row.version)
+        memory.skills.used(row.scope, row.name)
+        return { name, body: current.active.body }
+      }
+      // An unambiguous literal match can skip the extra tool turn. Leave
+      // paraphrases and ambiguous requests to the existing chat model.
+      if (matches.length === 1 && catalog.get(skills[0].name) === matches[0]) skills[0].body = read(skills[0].name).body
+      tool('memory_skill', 'Read the matching procedure by its exact name from skills before doing the work. Skip if its body is already provided.',
+        ['action'], { action: { type: 'string', enum: ['list', 'read'] }, name: string }, args => {
+          if (args.action === 'list') {
+            const current = new Set(choices().map(item => item.version))
+            return skills.flatMap(({ name, description, workspace }) =>
+              current.has(catalog.get(name)!.version) ? [{ name, description, workspace }] : [])
+          }
+          check(args.action === 'read', 'invalid_input')
+          return read(field(args.name))
+        })
+    }
+  }
+  if (initial.length) {
+    allowed.push(...readable.map(w => w.path))
+    function target(id: unknown) {
+      const workspace = workspaces().find(w => w.id === id)
+      check(workspace, 'workspace_unavailable')
+      return workspace
+    }
+    if (!group || files.length) {
+      tool('cobot_workspace', group ? 'Read only a file in this message’s files using its exact workspace and path. Continue with nextOffset.'
+        : 'Use workspace ID and a relative path to read a file or directory (. for root). Continue with nextOffset.',
+        ['workspace', 'path'], {}, args => {
+          target(args.workspace)
+          if (group) check(files.some(f => f.workspace === args.workspace && f.path === args.path), 'file_unavailable')
+          return projects.read(args, path => origins.add(path), bot)
+        })
+      tools.cobot_workspace.page = true
+    }
+    if (!group || turn.groupDelegate) {
+      const selected = direct && privateChat ? request.taskId : undefined
+      const assignments = new Map<string, { taskId: string; requestId: number }>()
+      type Row = Parameters<typeof projects.continueDelivery>[3]
+      const receipts = new Map<string, { row: Row; canContinue: boolean }>()
+
+      // References are local to this turn. A second list/results lookup must
+      // never redirect a previously offered ref to another task or checkout.
+      function expose(task: NonNullable<ReturnType<typeof projects.reference>>, query?: string): ActiveTask[] {
+        const { taskId, requestId, origins: sources, goal, phase, projects: items } = task
+        if (sources.some(path => !allowed.includes(path))) return []
+        for (const path of sources) origins.add(path)
+        const ref = [...assignments].find(([, entry]) => entry.taskId === taskId)?.[0] ?? 't' + (assignments.size + 1)
+        assignments.set(ref, { taskId, requestId })
+        const preview = items.slice(0, 4)
+        if (query && items.length > preview.length) {
+          const match = items.find(p => p.title?.toLowerCase().includes(query))
+          if (match && !preview.includes(match)) preview[preview.length - 1] = match
+        }
+        const projects = preview.map(item => ({ ...item, workspaceTitle: bounded(item.workspaceTitle, 32),
+          ...(item.title && { title: bounded(item.title, 48) }) }))
+        const moreProjects = items.length - projects.length
+        return [{ ref, goal, phase, projects, ...(moreProjects && { moreProjects }), ...(selected === taskId && { selected: true }) }]
+      }
+      function assignment(ref: unknown) {
+        const key = ref === undefined && selected ? activeTasks[0]?.ref : field(ref)
+        const task = key && assignments.get(key)
+        check(task && (!selected || task.taskId === selected), 'task_unavailable')
+        return task
+      }
+      if (direct && privateChat && request.id) {
+        if (selected) {
+          const task = projects.reference(store, bot, selected)
+          check(task, 'task_unavailable')
+          activeTasks.push(...expose(task))
+          check(activeTasks.length, 'task_unavailable')
+        } else {
+          const recent = projects.activeAssignments(store, bot, request.id)
+          activeTasks.push(...recent.slice(0, 10).flatMap(task => expose(task)))
+        }
+      }
+      const canDelegate = direct && !selected
+      const canListTasks = privateChat && !selected
+      const scopes = ['workspaces', ...(canListTasks ? ['tasks'] : []), ...(canDelegate ? ['models'] : [])]
+      const lookup = 'Use list for authorized workspaces' + (canListTasks ? ' and tasks in this chat' : '') +
+        (canDelegate ? '. Use list with scope=models for execution options' : '') +
+        '. Filter with scope and query. To page, repeat with offset set to nextOffset.'
+      const guide = lookup + (direct && privateChat ? privateTasks : '') +
+        (selected ? ' The owner selected one task. Stay on that task.' : direct ? delegation : '') +
+        (direct ? ' Work runs in the background and reports here. Include one short reply on the last successful action, ' +
+          'without repeating earlier updates or UI details. Do not poll.' : '')
+      let catalog: ReturnType<typeof listModels> | undefined
+      const actions = ['list']
+      if (direct && privateChat) actions.push('results', 'read', 'supplement', 'continue')
+      if (canDelegate) actions.push('delegate')
+      tool('cobot_task', guide, ['action'], {
+        action: { type: 'string', enum: actions }, scope: { type: 'string', enum: scopes }, query: string,
+        ...(direct && privateChat && { ref: string }),
+        ...(direct && { brief: string, requireTests: flag,
+          reply: { type: 'string', description: 'Short update in the owner’s language, sent on success.' } }),
+        ...(canDelegate && { ...assignmentFields, ...executionFields }),
+        ...(canDelegate && privateChat && { relatedWorkspaces: { type: 'array', items: string, minItems: 1, maxItems: 12,
+          description: 'On delegate, list other workspace IDs the owner authorizes for this task if needed later. ' +
+            'Use for conditional work. Do not start those projects until the evidence warrants it.' } }),
+      }, async args => {
+        const offset = args.offset ?? 0
+        check(typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0, 'invalid_input')
+        if (args.action === 'list') {
+          const { scope } = args
+          check(scope === undefined || typeof scope === 'string' && scopes.includes(scope), 'invalid_input')
+          const query = args.query === undefined ? undefined : field(args.query, 160).toLowerCase()
+          const match = (text: string) => !query || text.toLowerCase().includes(query)
+          const start = offset * 24
+          const end = start + 24
+          if (scope === 'models') {
+            const provider = bot.model?.provider
+            const choices = await (catalog ??= listModels(memory.ctx, provider))
+            const models = choices.filter(m => match(m.provider) || match(m.model) || match(m.name ?? ''))
+            return { ...await executionCapabilities(memory.ctx, signal, provider, models.slice(start, end)),
+              worktreeAvailable: !!memory.ctx.get('worktrees')?.create, ...(models.length > end && { nextOffset: offset + 1 }) }
+          }
+          const visible = scope === 'tasks' ? undefined : workspaces().filter(w => match(w.title) || match(w.id))
+          const list = visible?.slice(start, end).map(({ id, title, path }) => {
+            origins.add(path)
+            return { id, title: bounded(title, 64) }
+          })
+          const page = canListTasks && scope !== 'workspaces' ? projects.taskPage(store, bot, offset, query) : undefined
+          const tasks = page?.tasks.flatMap(task => expose(task, query))
+          const more = (visible?.length ?? 0) > end || page?.nextPage !== undefined
+          return { ...(list && { workspaces: list }), ...(tasks && { tasks }), ...(more && { nextOffset: offset + 1 }) }
+        }
+        if (args.action === 'results' && direct && privateChat) {
+          const id = args.ref === undefined && !selected ? undefined : assignment(args.ref).taskId
+          return projects.latestResults(store, bot, path => origins.add(path), (row, canContinue) => {
+            const ref = 'p' + (receipts.size + 1)
+            receipts.set(ref, { row, canContinue })
+            return ref
+          }, id, offset)
+        }
+        if (args.action === 'read' && direct && privateChat) {
+          const entry = receipts.get(field(args.ref))
+          check(entry, 'task_unavailable')
+          origins.add(entry.row.path)
+          return projects.readResult(store, bot, entry.row, offset)
+        }
+        if (args.action === 'supplement' && direct && privateChat && request.id) {
+          const target = assignment(args.ref)
+          check(target.requestId && !taskId && !bound, 'task_unavailable')
+          const reply = args.reply === undefined ? undefined : field(args.reply, 4000)
+          projects.supplement(store, bot, target.taskId, target.requestId, request.id)
+          bound = true
+          turn.onMutation?.()
+          return { supplemented: true, ...(reply && { [chatReply]: reply }) }
+        }
+        if (args.action === 'continue' && direct && privateChat && request.id) {
+          const entry = receipts.get(field(args.ref))
+          check(entry?.canContinue && !taskId && !bound && (!selected || selected === entry.row.taskId), 'task_unavailable')
+          const { row } = entry
+          const reply = args.reply === undefined ? undefined : field(args.reply, 4000)
+          const brief = field(args.brief, 16000)
+          turn.onMutation?.()
+          try {
+            const result = await projects.continueDelivery(store, bot, request.id, row, brief,
+              () => { validate(); return !signal.aborted }, args.requireTests)
+            taskId = row.taskId
+            bound = true
+            return { dispatched: true, status: result.status, ...(reply && { [chatReply]: reply }) }
+          } finally {
+            await turn.report()
+          }
+        }
+        check(canDelegate && request.id && !bound && args.action === 'delegate', 'direct_request_required')
+        const workspace = target(args.workspace)
+        const reply = args.reply === undefined ? undefined : field(args.reply, 4000)
+        const selection = await executionOptions(memory, bot, args)
+        validate()
+        const related = args.relatedWorkspaces
+        check(!related || (privateChat && Array.isArray(related) && related.length <= 12), 'invalid_input')
+        const part = args.key === undefined && args.title === undefined && args.brief === undefined && !related && !args.requireTests
+          ? undefined : { ...assignmentPart(args), relatedWorkspaces: Array.isArray(related) ? related.map(id => target(id).id) : undefined }
+        const valid = () => { validate(); return true }
+        try {
+          turn.onMutation?.()
+          const result = await projects.dispatch({ bot, room, workspaceId: workspace.id,
+            text: field(request.text, 24000), part, ...selection, worktree: args.worktree === true,
+            requestId: 'message/' + request.id, messageId: request.id }, signal, valid, store)
+          validate()
+          taskId = result.taskId
+          origins.add(workspace.path)
+          return { dispatched: true, ...(part && { key: part.key, status: result.status }),
+            ...(reply && ['queued', 'running', 'complete'].includes(result.status) && { [chatReply]: reply }) }
+        } finally {
+          await turn.report()
+        }
+      })
+      tools.cobot_task.page = true
+    }
+  }
+
+  if (direct && privateChat) {
+    const initial = store.note(room)
+    tool('memory_note', 'When the owner explicitly asks to remember something, append their exact words to this chat’s durable note.',
+      ['text'], {}, args => {
+        const text = field(args.text, 4000)
+        check(request.text.includes(text), 'owner_quote_required')
+        if (!initial.text.includes(text)) {
+          store.saveNote(room, [initial.text, text].filter(Boolean).join('\n'), initial.version)
+          turn.onMutation?.()
+        }
+        return { saved: true }
+      })
+    const root = memory.state.get('cobotSession', '')
+    const writable = () => !signal.aborted && !!root && root === memory.state.get('cobotSession', '') &&
+      memory.permits(root) && memory.writable(memory.ctx.agents.get(root)?.session)
+    if (memory.ctx.get('schedule') && writable()) {
+      tool('cobot_schedule', 'Manage this chat’s DSH schedules on direct owner request. Use type briefing to read authorized apps and workspaces and report here. Briefings cannot dispatch project work. Use reminder for verbatim text. Create with title, text (self-contained instructions), type and timing. Ask for missing time. Examples {"kind":"after","after_seconds":600}, {"kind":"every","every_seconds":3600}, {"kind":"at","at":"ISO instant"}, {"kind":"daily","daily":{"time":"09:00:00","time_zone":"Asia/Shanghai"}}, weekly uses weekly with time, time_zone, weekdays (1=Mon). For other actions list first and use the returned id.',
+        ['action'], { action: { type: 'string', enum: ['list', 'create', 'update', 'pause', 'resume', 'cancel'] },
+          type: { type: 'string', enum: ['reminder', 'briefing'] }, title: string, text: string, timing: object, id: string },
+        async args => {
+          check(writable(), 'read_only')
+          if (args.action === 'list') return { rows: await automations.list(room) }
+          turn.onMutation?.()
+          if (args.action === 'create') return automations.manage({ ...args, owner: room }, writable)
+          const row = (await automations.list(room)).find(r => r.id === args.id)
+          validate()
+          check(row && ['update', 'pause', 'resume', 'cancel'].includes(field(args.action)), 'unavailable')
+          const action = args.action === 'cancel' ? 'delete' : args.action
+          await automations.manage({ title: row.title, text: row.text, ...args, action, owner: room,
+            id: row.id, type: row.type, updatedAt: row.updatedAt }, writable)
+          return { success: true }
+        })
+    }
+  }
+  return { tools, allowed, origins, skills, activeTasks, linkReply(id: number) {
+    if (taskId) memory.state.set('cobotCrewReply:' + taskId, id)
+  } }
+}

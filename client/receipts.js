@@ -1,6 +1,6 @@
 // The host verifies tool calls and memory context against current access.
 // Only links and labels are needed here.
-export function createReceipts({ ctx, React, h, section, t, date, Mark, call, useView, openLibrary, openSkills, openBond }) {
+export function createReceipts({ ctx, React, h, section, t, date, Mark, call, useView, openLibrary, openSkills, openCoBot }) {
   const pending = new Map()
   // DSH mounts a page of historical replies together. Resolve them in one
   // request per session, and release the batch immediately after dispatch.
@@ -63,7 +63,7 @@ export function createReceipts({ ctx, React, h, section, t, date, Mark, call, us
           source.kind === item.kind && source.entry === item.entry && source.sessionId === item.sessionId)
         if (!current) return fail(true)
         if (current.kind === 'conversation') {
-          if (current.isBond) return openBond()
+          if (current.isCoBot) return openCoBot()
           await ctx.uiWorkspace.openSession(current.sessionId)
           return
         }

@@ -29,11 +29,64 @@ export function createSkills({ React, h, t, date, Problem, useView, useAction, c
     return h('div', { className: 'mb-skill-revision' },
       h('p', null, description),
       h(Text, { body, render }),
+      !sources ? null : !sources.length ? h('small', null, l('createdByYou'), ' · ', date(time)) :
       h('details', null, h('summary', null, l('sources', { count: sources.length }), ' · ', date(time)),
-        sources.map(({ time, start, end, sessionId, bond }, i) =>
+        sources.map(({ time, start, end, sessionId, cobot }, i) =>
           h('div', { key: i, className: 'mb-line' },
             h('small', null, date(time), ' · ', l('events', { start, end })),
-            h(Source, { sessionId, isBond: bond })))))
+            h(Source, { sessionId, isCoBot: cobot })))))
+  }
+
+  function Editor({ edit, write, locked, busy, cancel, revision, render, stale, children }) {
+    const [preview, show] = useState(false)
+    const field = (id, limit) => h('label', null, l(id),
+      h(id === 'body' ? 'textarea' : 'input', { 'data-memory': 'skill-' + id, value: edit[id],
+        maxLength: limit, readOnly: locked, dir: 'auto', onChange: e => write({ ...edit, [id]: e.target.value }) }),
+      h('small', null, edit[id].length + ' / ' + limit))
+    return h('div', { 'data-memory': 'skill-editor', className: 'mb-skill-editor' },
+      h('div', { className: 'mb-line' },
+        button('preview', () => show(!preview), { 'aria-pressed': preview }, preview ? t('edit') : l('preview')),
+        button('cancel', cancel, { disabled: busy }, t('cancel'))),
+      children,
+      preview ? h(Revision, { revision: { ...revision, ...edit }, render }) :
+        h(React.Fragment, null, field('description', 512), field('body', 8000)),
+      stale && h('p', { role: 'alert' }, l('stale')))
+  }
+
+  function Mode({ name, selected, disabled, proposal, onChange }) {
+    return h(React.Fragment, null,
+      h('label', null, l(proposal ? 'whenApproved' : 'mode'),
+        h('select', { 'data-memory': 'skill-mode', value: selected, disabled, onChange: e => onChange(e.target.value) },
+          ['auto', 'manual', 'off'].map(key => h('option', { key, value: key }, l(key))))),
+      name && h('small', null, l(selected + 'Hint', { name })))
+  }
+
+  function Create({ location, data, render, close }) {
+    const { busy, run, error } = useAction('skills')
+    const [slug, setSlug] = useState('')
+    const [edit, write] = useState({ description: '', body: '' })
+    const [mode, select] = useState('auto')
+    const name = 'cobot-learned-' + slug.trim().replace(/^cobot-learned-/, '')
+    const valid = name.length <= 64 && /^cobot-learned-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)
+    const duplicate = data.items.some(item => item.name === name)
+    const locked = busy || data.readOnly
+    const disabled = locked || !valid || duplicate || !edit.description.trim() || !edit.body.trim()
+    async function save() {
+      if (!disabled && await run('skills', { ...location, scope: data.scope, op: 'create', name, ...edit, mode }))
+        close(l('approveDone'))
+    }
+    return h('article', { className: 'mb-skill-detail' },
+      h('h3', null, l('create')),
+      h(Editor, { edit, write, locked, busy, cancel: () => close(), render },
+        h('label', null, l('name'),
+          h('input', { 'data-memory': 'skill-name', value: slug, maxLength: 64, placeholder: 'release-check',
+            readOnly: locked, onChange: e => setSlug(e.target.value) })),
+        h('small', { role: duplicate || (slug && !valid) ? 'alert' : undefined },
+          l(duplicate ? 'duplicate' : 'nameHint'))),
+      h('div', { className: 'mb-skill-policy' },
+        h(Mode, { name: valid && name, selected: mode, disabled: locked, onChange: select })),
+      h('div', { className: 'mb-tools' }, button('save', save, { className: 'mb-solid', disabled }, t('save'))),
+      h(Problem, { error }))
   }
 
   function History({ item, render, confirm, disabled }) {
@@ -56,7 +109,6 @@ export function createSkills({ React, h, t, date, Problem, useView, useAction, c
     const { busy, run, error } = useAction('skills')
     const [opened] = useState(version)
     const [edit, write] = useState()
-    const [preview, show] = useState(false)
     const [personal, share] = useState(false)
     const [mode, select] = useState()
     const [request, ask] = useState()
@@ -68,7 +120,7 @@ export function createSkills({ React, h, t, date, Problem, useView, useAction, c
     const changed = edit && (edit.body !== revision.body || edit.description !== revision.description)
     const invalid = edit && (!edit.body.trim() || !edit.description.trim())
     const promote = proposal && item.canPromote
-    // A Bond reminder points to a specific draft. Preserve any edits already
+    // A CoBot reminder points to a specific draft. Preserve any edits already
     // in progress if a later refresh replaces it.
     if (!edit && expectedVersion != null && expectedVersion !== version)
       return h('div', null, back(close), h('p', { role: 'alert' }, l('reopen')))
@@ -82,10 +134,6 @@ export function createSkills({ React, h, t, date, Problem, useView, useAction, c
       })
     }
     const confirm = (op, index) => ask({ op, index, version })
-    const field = (id, limit) => h('label', null, l(id),
-      h(id === 'body' ? 'textarea' : 'input', { 'data-memory': 'skill-' + id, value: edit[id],
-        maxLength: limit, readOnly: locked, dir: 'auto', onChange: e => write({ ...edit, [id]: e.target.value }) }),
-      h('small', null, edit[id].length + ' / ' + limit))
     return h('article', { className: 'mb-skill-detail' },
       h('div', { className: 'mb-line' }, back(close, busy || !!edit),
         h('span', { className: 'mb-skill-tag' }, l(status(item, proposal)))),
@@ -96,21 +144,12 @@ export function createSkills({ React, h, t, date, Problem, useView, useAction, c
       proposal && active && h('details', { className: 'mb-skill-before' },
         h('summary', null, l('current')), h(Revision, { revision: active, render })),
       !proposal && draft && h('small', null, l('reviewUpdate')),
-      edit ? h('div', { 'data-memory': 'skill-editor', className: 'mb-skill-editor' },
-        h('div', { className: 'mb-line' },
-          button('preview', () => show(!preview), { 'aria-pressed': preview }, preview ? t('edit') : l('preview')),
-          button('cancel', () => write(null), { disabled: busy }, t('cancel'))),
-        preview ? h(Revision, { revision: { ...revision, ...edit }, render }) :
-          h(React.Fragment, null, field('description', 512), field('body', 8000)),
-        stale && h('p', { role: 'alert' }, l('stale'))) :
+      edit ? h(Editor, { edit, write, locked, busy, cancel: () => write(null), revision, render, stale }) :
         h(Revision, { revision, render }),
       !edit && stale && h('p', { role: 'alert' }, l('reopen')),
       h('div', { className: 'mb-skill-policy' },
-        h('label', null, l(proposal ? 'whenApproved' : 'mode'),
-          h('select', { 'data-memory': 'skill-mode', value: selected, disabled: locked || (!proposal && !!edit),
-            onChange: e => proposal ? select(e.target.value) : submit('mode', { mode: e.target.value }) },
-            ['auto', 'manual', 'off'].map(key => h('option', { key, value: key }, l(key))))),
-        h('small', null, l(selected + 'Hint', { name })),
+        h(Mode, { name, selected, proposal, disabled: locked || (!proposal && !!edit),
+          onChange: mode => proposal ? select(mode) : submit('mode', { mode }) }),
         promote && h('label', null,
           h('input', { type: 'checkbox', 'data-memory': 'skill-personal', checked: personal,
             disabled: locked, onChange: e => share(e.target.checked) }), l('promote')),
@@ -120,7 +159,6 @@ export function createSkills({ React, h, t, date, Problem, useView, useAction, c
           { className: proposal ? 'mb-quiet' : 'mb-danger', disabled: locked }, l(proposal ? 'dismiss' : 'remove')),
         !proposal && !edit && button('export', () => run(download, target), { disabled: busy }, l('export')),
         !edit && (proposal || !draft) && button('edit', () => {
-          show(false)
           write({ description: revision.description, body: revision.body, version })
         }, { disabled: locked }, icon('edit'), t('edit')),
         (proposal || edit) && button('approve', approve, {
@@ -198,6 +236,7 @@ export function createSkills({ React, h, t, date, Problem, useView, useAction, c
       if (!data) return h('small', { role: 'status' }, t('loading'))
       if (!data.enabled) return h('div', { className: 'mb-line' },
         chosen && back(close), t('memoryOff'), settingsLink('workspaces'))
+      if (chosen?.create && chosen.scope === data.scope) return h(Create, { location, data, render, close })
       const item = chosen && (!chosen.scope || chosen.scope === data.scope) &&
         data.items.find(item => item.name === chosen.name)
       const proposal = chosen?.proposal ?? !!item?.draft
@@ -209,7 +248,10 @@ export function createSkills({ React, h, t, date, Problem, useView, useAction, c
         item ? h(Skill, { key: data.scope + '/' + item.name, item, proposal, expectedVersion: chosen.version,
           location, data, render, close }) :
           h(React.Fragment, null,
-            h('p', { className: 'mb-skill-intro' }, l('intro')),
+            h('div', { className: 'mb-line' },
+              h('p', { className: 'mb-skill-intro' }, l('intro')),
+              button('create', () => choose({ create: true, scope: data.scope }),
+                { className: 'mb-solid', disabled: data.readOnly }, l('create'))),
             message && h('p', { role: 'status', className: 'mb-skill-notice' }, message),
             h(List, { items: data.items, choose: next => { notify(null); choose({ ...next, scope: data.scope }) } })))
     }

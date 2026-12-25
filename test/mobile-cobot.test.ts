@@ -1,0 +1,736 @@
+import { strict as assert } from 'node:assert'
+import { randomUUID } from 'node:crypto'
+import { readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { Ledger } from '../src/cobot-ledger.ts'
+import { registerCoBot } from '../src/cobot.ts'
+import { check, parse } from '../src/mobile/contracts.ts'
+import { parseScopes, permissions } from '../src/mobile/scopes.ts'
+import { MobileService } from '../src/mobile/service.ts'
+import { ProjectMemory } from '../src/service.ts'
+import { registerUsage } from '../src/usage.ts'
+import { tempDirectory } from './temp-directory.ts'
+
+const inspectOnly = { cobot: false, sendCoBot: false, sendSession: false, cancelReply: false, cancelTask: false }
+const cobotControl = { role: 'control', scopes: { cobot: true, sendCoBot: true, sendSession: false, cancelReply: true, cancelTask: true } }
+const projectAccess = { role: 'control', shareStats: false, shareWorkspaces: true, shareSessions: true }
+
+function fixture(t: TestContext) {
+  const log = []
+  const listeners = new Map()
+  const readonly = new Set()
+  const denied = new Set()
+  const agents = new Map()
+  const prompts = []
+  const workspaces = ['A', 'B'].map(id => ({ id, title: id + ' project', path: tempDirectory(id), sessionIds: [] }))
+  const services = {
+    agentPresets: { presetForSession: session => session.id === 'private-session' ? 'cobot' : 'default' },
+    sessionController: { prompt(input) { prompts.push(input); return { accepted: true } } },
+    remoteAccess: { allows: ({ id }) => !denied.has(id) },
+    sandboxPolicy: { resolve: ({ session }) => ({ mode: readonly.has(session?.id) ? 'read-only' : 'workspace-write' }) },
+    workspaceRegistry: { list: () => workspaces, get: id => workspaces.find(w => w.id === id) },
+    sessions: { flush: async () => true },
+  }
+  const ctx = {
+    get: name => services[name], agents, on: (name, callback) => listeners.set(name, callback),
+    workingDirectory: { get: session => session.header.cwd },
+    tools: { guard() {}, include() {} }, logger: { warn() {} }, inject() {}, systemPrompt: { section() {} },
+  }
+  const memory = new ProjectMemory(ctx, tempDirectory('mobile-'), async () => assert.fail('unexpected model request'))
+  t.after(() => memory.close())
+  const root = {
+    id: 'private-session', status: 'idle', cancelled: 0, cancel() { this.cancelled++; this.status = 'idle' },
+    session: {
+      id: 'private-session', header: { createdAt: 1 }, get seq() { return log.length },
+      eventAt: i => log[i], snapshotEvents: () => log,
+    },
+  }
+  agents.set(root.id, root)
+  memory.state.set('cobotSession', root.id)
+  const cobot = memory.cobot = registerCoBot(ctx, memory)
+  const service = new MobileService(cobot, memory)
+  const ledger = new Ledger(memory.state)
+  const device = { ...cobotControl }
+  const guard = () => {}
+  const signal = new AbortController().signal
+  const view = (cursor?, who = device, wait = false, current = guard) =>
+    service.view({ cursor, wait }, current, signal, who)
+  const write = (op, who = device, current = guard) =>
+    service.write({ ...op, requestId: randomUUID() }, current, signal, who)
+  const event = (type, data = {}) => log.push({ seq: log.length, type, data })
+  function user(text: string) {
+    root.status = 'running'
+    event('turn/start')
+    event('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text }] })
+  }
+  const stream = (chunk?) => listeners.get('agent/assistant-stream')({ agent: root,
+    frame: { type: chunk ? 'chunk' : 'start', attemptId: 'attempt', chunk } })
+  const delta = text => stream({ type: 'text-delta', index: 0, text })
+  function task() {
+    const task = ledger.start('user', 1, randomUUID(), 6)
+    for (const w of workspaces) {
+      const { row } = ledger.reserve(task.id, w.id, w.path, 'request', 1)
+      ledger.delivered(row, 'message', 'mail')
+      const id = row.sessionId
+      agents.set(id, { id, session: { id, header: { cwd: w.path }, snapshotEvents: () => [] }, status: 'idle',
+        inbox: { nextTurn: [], nextStep: [] } })
+      w.sessionIds.push(id)
+    }
+    return task
+  }
+  return { memory, service, ledger, root, event, user, view, stream, delta, write, prompts,
+    readonly, denied, agents, workspaces, task, device, services, listeners }
+}
+
+test('a mobile binding needs a mounted owner session and tracks grants, privacy and session identity', t => {
+  const { memory, service, agents, root, denied, readonly } = fixture(t)
+  const initial = service.binding()
+  assert.equal(initial.workspaces, 2)
+  assert.equal(initial.control, true)
+  readonly.add(root.id)
+  assert.equal(service.binding().control, false)
+  denied.add('A')
+  assert.equal(service.binding().workspaces, 1)
+  assert.notEqual(service.binding().version, initial.version)
+  denied.clear()
+  const github = { identity: 'owner', origin: 'connector:grant' }
+  memory.state.set('cobotConnectors', { github })
+  const connected = service.binding()
+  assert.deepEqual(connected.apps, ['github'])
+  assert.notEqual(connected.version, initial.version)
+  memory.state.set('cobotConnectors', { github: { ...github, write: randomUUID() } })
+  const expanded = service.binding()
+  assert.notEqual(expanded.version, connected.version)
+  memory.state.set('erasure:global', 1)
+  const forgotten = service.binding()
+  assert.notEqual(forgotten.version, expanded.version)
+  agents.set(root.id, { ...root, session: { ...root.session } })
+  assert.notEqual(service.binding().version, forgotten.version)
+  agents.delete(root.id)
+  assert.equal(service.binding(), undefined)
+  assert.equal(agents.size, 0)
+})
+
+test('polls are read-only and an authorized project’s first empty library preserves the binding', async t => {
+  const { memory, service, view, workspaces, task } = fixture(t)
+  const first = service.binding()
+  workspaces.reverse()
+  assert.equal(service.binding().version, first.version)
+  const scope = memory.project(workspaces[0].path).id
+  const dir = join(memory.state.directory, 'projects', scope)
+  const before = readdirSync(dir)
+  task()
+  const changes = () => memory.state.db.prepare('SELECT total_changes() AS n').get().n
+  const initial = changes()
+  assert.equal(service.binding().version, first.version)
+  await view()
+  assert.equal(service.binding().version, first.version)
+  assert.deepEqual(readdirSync(dir), before)
+  assert.equal(changes(), initial)
+  memory.state.set('erasure:' + scope, 1)
+  assert.notEqual(service.binding().version, first.version)
+})
+
+test('each phone sees only the opted-in workspace count and daily totals on full snapshots', async t => {
+  const { memory, view, denied } = fixture(t)
+  const approved = { shareStats: true }
+  assert.equal('stats' in await view(), false)
+  assert.deepEqual((await view(undefined, approved)).stats, { workspaces: 2 })
+  registerUsage(memory)
+  denied.add('B')
+  const changes = () => memory.state.db.prepare('SELECT total_changes() AS n').get().n
+  const before = changes()
+  const page = await view(undefined, approved)
+  assert.deepEqual(Object.keys(page.stats).sort(), ['days', 'workspaces'])
+  assert.equal(page.stats.workspaces, 1)
+  assert.equal(page.stats.days.length, 7)
+  assert.doesNotMatch(JSON.stringify(page.stats), /private|project|workspace-|session|scope|version|apps/)
+  assert.equal('stats' in await view(page.cursor, approved), false)
+  assert.equal('stats' in await view(undefined, { shareStats: false }), false)
+  assert.equal(changes(), before)
+})
+
+test('a compact mobile snapshot exposes foreground text only and redacts whole drafts before diffing', async t => {
+  const { user, event, stream, delta, view } = fixture(t)
+  for (let i = 0; i < 30; i++) {
+    user('message ' + i)
+    event('turn/end')
+  }
+  user('test\u202e /private/path')
+  event('tool/call', { arguments: 'private-tool' })
+  event('assistant/message', { message: { content: [{ type: 'text', text: 'password=private-token' },
+    { type: 'thinking', text: 'private-reasoning' }] } })
+  event('plugin:cobot/notification', { keys: [], workspaces: [], text: 'private-notice' })
+  stream()
+  delta('reply')
+  const first = await view()
+  assert.equal(first.messages.length, 24)
+  assert.deepEqual(first.messages.at(-1), { role: 'assistant', text: 'password=[REDACTED]', at: 1 })
+  assert.ok(first.replyId)
+  assert.equal(first.draft, 'reply')
+  assert.doesNotMatch(JSON.stringify(first), /private|\u202e|grants|revision|progress|offset/)
+  const waiting = view(first.cursor, undefined, true)
+  delta(' sk-12345')
+  const next = await waiting
+  assert.equal(next.append, ' sk-12345')
+  delta('678901234')
+  const reset = await view(next.cursor)
+  assert.equal(reset.draft, 'reply [REDACTED]')
+  assert.equal(reset.replyId, first.replyId)
+  assert.ok((await view(reset.cursor, {})).messages)
+  stream({ type: 'tool-call-delta', index: 1, text: 'private arguments' })
+  const working = await view(reset.cursor)
+  assert.equal(working.running, true)
+  assert.equal(working.draft, '')
+  assert.doesNotMatch(JSON.stringify(working), /private/)
+})
+
+test('authority is rechecked after a wait and immediately before dispatch to the bound session', async t => {
+  const { user, stream, delta, view, write, readonly, prompts, root } = fixture(t)
+  user('question')
+  stream()
+  const first = await view()
+  let allowed = true
+  const waiting = view(first.cursor, undefined, true, () => check(allowed, 401, 'revoked'))
+  allowed = false
+  delta('response')
+  await assert.rejects(waiting, { status: 401 })
+  const op = { action: 'send', text: 'from phone @A/private.txt' }
+  let count = 0
+  await assert.rejects(write(op, undefined, () => check(++count < 2, 401, 'revoked')), { status: 401 })
+  readonly.add(root.id)
+  await assert.rejects(write(op), { status: 403 })
+  assert.equal(prompts.length, 0)
+  readonly.clear()
+  assert.equal((await write(op)).status, 'accepted')
+  assert.equal(prompts[0].mode, 'steer')
+  assert.equal(prompts[0].sessionId, root.id)
+  assert.deepEqual(prompts[0].content, [{ type: 'text', text: op.text }])
+})
+
+test('reply cancellation requires this device’s visible foreground turn, never a heartbeat', async t => {
+  const { root, user, view, write, event } = fixture(t)
+  user('first')
+  const first = { action: 'cancelReply', replyId: (await view()).replyId }
+  await assert.rejects(write(first, { ...cobotControl }), { status: 409 })
+  event('turn/end')
+  user('second')
+  await assert.rejects(write(first), { status: 409 })
+  assert.equal(root.cancelled, 0)
+  const second = { action: 'cancelReply', replyId: (await view()).replyId }
+  assert.equal((await write(second)).status, 'stopped')
+  assert.equal(root.cancelled, 1)
+  event('turn/end')
+  event('turn/start')
+  event('user/message', { source: { kind: 'schedule' }, content: [{ type: 'text', text: 'heartbeat' }] })
+  root.status = 'running'
+  await assert.rejects(write(second), { status: 409 })
+  assert.equal((await view()).running, false)
+  assert.equal(root.cancelled, 1)
+})
+
+test('task cancellation checks every project at commit and preserves actual stop status', async t => {
+  const { task, view, write, denied, readonly, workspaces, ledger, agents, root } = fixture(t)
+  const job = task()
+  const [visible] = (await view()).tasks
+  const op = { action: 'cancelTask', taskId: visible.id }
+  assert.notEqual(visible.id, job.id)
+  assert.equal(visible.cancellable, true)
+  denied.add('B')
+  await assert.rejects(write(op), { status: 409 })
+  assert.equal((await view()).tasks[0].cancellable, false)
+  denied.clear()
+  const target = workspaces[1].sessionIds[0]
+  readonly.add(target)
+  await assert.rejects(write(op), { status: 409 })
+  assert.equal(ledger.task(job.id).status, 'active')
+  readonly.clear()
+  agents.get(target).session.header.cwd = workspaces[0].path
+  await assert.rejects(write(op), { status: 409 })
+  agents.get(target).session.header.cwd = workspaces[1].path
+  agents.get(target).status = 'running'
+  assert.equal(ledger.stopPoint(job.id), undefined)
+  assert.equal((await write(op)).status, 'stopping')
+  assert.equal(ledger.task(job.id).status, 'cancelled')
+  assert.equal(ledger.stopPoint(job.id)?.session, root.id)
+  await assert.rejects(write(op), { status: 409 })
+})
+
+test('workspace listing, task links and sending require a separate device grant and a current project', async t => {
+  const { task, view, write, denied, prompts, workspaces } = fixture(t)
+  task()
+  const statsOnly = { ...cobotControl, shareStats: true }
+  const other = { ...cobotControl, shareWorkspaces: true }
+  const phone = { ...cobotControl, shareWorkspaces: true }
+  const restricted = await view(undefined, statsOnly)
+  assert.equal(restricted.stats.workspaces, 2)
+  assert.equal(restricted.workspaces, undefined)
+  assert.equal(restricted.tasks[0].workspaceIds, undefined)
+  assert.equal(restricted.tasks[0].workspaceStatuses, undefined)
+  const first = await view(undefined, phone)
+  assert.equal(first.stats, undefined)
+  assert.deepEqual(first.workspaces.map(w => w.name), ['A project', 'B project'])
+  assert.deepEqual(first.tasks[0].workspaceIds, first.workspaces.map(w => w.id))
+  assert.deepEqual(Object.keys(first.tasks[0].workspaceStatuses), first.tasks[0].workspaceIds)
+  assert.deepEqual((await view(undefined, phone)).workspaces, first.workspaces)
+  assert.notDeepEqual((await view(undefined, other)).workspaces, first.workspaces)
+  for (const w of workspaces) assert.ok(!JSON.stringify(first).includes(w.path))
+  const context = { workspaceId: first.workspaces[0].id, threadId: randomUUID() }
+  const op = { action: 'send', text: 'question', context }
+  await assert.rejects(write(op, statsOnly), { status: 403 })
+  await assert.rejects(write(op, other), { status: 409 })
+  denied.add('A')
+  await assert.rejects(write(op, phone), { status: 409 })
+  assert.equal(prompts.length, 0)
+})
+
+test('only shared workspaces expand the default task window to include previous desktop tasks', async t => {
+  const { task, view, ledger } = fixture(t)
+  for (let i = 0; i < 31; i++) {
+    const job = task()
+    for (const row of ledger.projects(job.id)) ledger.update(row, 'complete')
+    ledger.closeTask(job.id, 'ended')
+  }
+  assert.equal((await view()).tasks.length, 30)
+  assert.equal((await view(undefined, { shareWorkspaces: true })).tasks.length, 31)
+})
+
+test('one global task can show independent progress for each workspace', async t => {
+  const { memory, view } = fixture(t)
+  const api = memory.cobot.mobile
+  const snapshot = api.snapshot
+  t.mock.method(api, 'snapshot', share => ({
+    ...snapshot(share),
+    tasks: [{ id: 'job', status: 'active', title: '同步文档', projects: [
+      { workspace: 'A', status: 'complete' }, { workspace: 'A', status: 'running' },
+      { workspace: 'B', status: 'waiting' },
+    ] }],
+  }))
+  const page = await view(undefined, { shareWorkspaces: true })
+  const [a, b] = page.workspaces
+  assert.equal(page.tasks.length, 1)
+  assert.equal(page.tasks[0].status, 'waiting')
+  assert.deepEqual(page.tasks[0].workspaceIds, [a.id, b.id])
+  assert.deepEqual(page.tasks[0].workspaceStatuses, { [a.id]: 'running', [b.id]: 'waiting' })
+})
+
+test('mobile topic follows the foreground user, streamed response and completed reply in the owner session', async t => {
+  const { view, write, root, prompts, event, stream, delta, user } = fixture(t)
+  const phone = { ...cobotControl, shareWorkspaces: true }
+  const first = await view(undefined, phone)
+  const context = { workspaceId: first.workspaces[0].id, threadId: randomUUID() }
+  const text = 'Question about this project'
+  assert.equal((await write({ action: 'send', text, context }, phone)).status, 'accepted')
+  const { requestId, sessionId, content } = prompts[0]
+  assert.equal(sessionId, root.id)
+  assert.deepEqual(content[0], { type: 'text', text })
+  assert.match(content[1].text, /"workspaceId":"A"/)
+  root.status = 'running'
+  event('turn/start')
+  event('user/message', { source: { kind: 'user', rpcId: requestId }, content })
+  stream()
+  delta('Answer')
+  const running = await view(first.cursor, phone)
+  assert.equal(running.activeWorkspaceId, context.workspaceId)
+  assert.equal(running.activeThreadId, context.threadId)
+  assert.equal(running.draft, 'Answer')
+  event('assistant/message', { message: { content: [{ type: 'text', text: 'Answer' }] } })
+  event('turn/end')
+  user('unrelated')
+  const page = await view(undefined, phone)
+  assert.deepEqual(page.messages, [
+    { role: 'user', text, at: 1, ...context },
+    { role: 'assistant', text: 'Answer', at: 1, ...context },
+    { role: 'user', text: 'unrelated', at: 1 },
+  ])
+  assert.equal(page.activeThreadId, undefined)
+  const limited = await view()
+  assert.ok(limited.messages.every(m => !m.workspaceId && !m.threadId))
+  for (const snapshot of [page, limited]) assert.doesNotMatch(JSON.stringify(snapshot), /private-session|CoBot mobile topic|cobot\/mobile\//)
+})
+
+test('request schema accepts only opaque workspace and thread identifiers', () => {
+  const requestId = randomUUID(), threadId = randomUUID()
+  const send = context => parse('send', { requestId, text: 'question', context })
+  assert.deepEqual(send({ threadId }).context, { threadId })
+  for (const context of [{ threadId, path: '/private' }, { workspaceId: 'a', threadId },
+    { threadId: 'bad id' }, { threadId, sessionId: randomUUID() }, null]) {
+    assert.throws(() => send(context), { status: 400 })
+  }
+})
+
+test('changing desktop artwork invalidates a phone cursor without changing the binding', async t => {
+  const { view, memory, service } = fixture(t)
+  const version = service.binding().version
+  const first = await view()
+  memory.state.set('avatarId', 'inkdot')
+  const updated = await view(first.cursor)
+  assert.equal(service.binding().version, version)
+  assert.ok(updated.avatar?.uri?.startsWith('data:image/png;base64,'))
+  assert.ok(updated.avatar.uri !== first.avatar?.uri)
+  assert.equal((await view(updated.cursor)).append, '')
+})
+
+async function desktopSession(t: TestContext) {
+  const f = fixture(t)
+  const w = f.workspaces[0], id = 'ordinary-host-id'
+  const events = []
+  const add = (type, data = {}, extra = {}) => events.push({ type, seq: events.length, time: events.length + 1, data, ...extra })
+  const ask = text => {
+    add('turn/start')
+    add('user/message', { source: { kind: 'user' }, id: randomUUID(), content: [{ type: 'text', text }] })
+  }
+  const reply = text => {
+    add('assistant/message', { message: { content: [{ type: 'thinking', text: 'private-reasoning' }, { type: 'text', text }] } })
+    add('turn/end')
+  }
+  ask('original request')
+  add('developer/message', { content: [{ type: 'text', text: 'private-developer' }] })
+  add('tool/result', { message: { content: [{ type: 'text', text: 'private-tool' }] } })
+  reply('reply /private/path')
+  add('session/title', { title: 'Project discussion' })
+  const session = { id, header: { id, cwd: w.path, createdAt: 1 }, inheritedEventCount: 0, snapshotEvents: () => events }
+  const agent = { id, session, status: 'idle' }
+  f.agents.set(id, agent)
+  w.sessionIds.push(id)
+  const phone = { ...projectAccess, scopes: { ...cobotControl.scopes, sendSession: true } }
+  const page = await f.view(undefined, phone)
+  assert.equal(page.sessionsEnabled, true)
+  const [workspace, other] = page.workspaces
+  const read = (input, who = phone) =>
+    f.service.readSession({ workspaceId: workspace.id, ...input }, () => {}, new AbortController().signal, who)
+  const list = () => read({ action: 'sessions' }).then(result => result.sessions)
+  const send = (sessionId, current?) => f.write({ action: 'sendSession', sessionId, workspaceId: workspace.id, text: 'continue' },
+    phone, current)
+  const frame = (chunk?) => f.listeners.get('agent/assistant-stream')({ agent, frame: {
+    type: chunk ? 'chunk' : 'start', chunk, attemptId: 'attempt',
+  } })
+  return { ...f, phone, other, read, list, send, frame, agent, session, events, add, ask, reply }
+}
+
+test('ordinary DSH conversation stays in its workspace and original agent, including streamed text', async t => {
+  const { read, list, send, frame, agent, prompts, add, ask, reply, view, phone } = await desktopSession(t)
+  const [row] = await list()
+  assert.equal(row.title, 'Project discussion')
+  assert.notEqual(row.id, agent.id)
+  const op = { action: 'session', sessionId: row.id }
+  const page = await read(op)
+  assert.deepEqual(page.messages.map(m => m.role), ['user', 'assistant'])
+  assert.equal(page.messages[0].text, 'original request')
+  assert.doesNotMatch(JSON.stringify(page), /private|ordinary-host-id/)
+  assert.equal(page.writable, true)
+  assert.equal((await send(row.id)).status, 'accepted')
+  assert.equal(prompts[0].sessionId, agent.id)
+  assert.deepEqual(prompts[0].content, [{ type: 'text', text: 'continue' }])
+  assert.equal(prompts[0].mode, 'queue')
+  agent.status = 'running'
+  ask('continue')
+  frame()
+  frame({ type: 'thinking-delta', index: 0, text: 'private' })
+  frame({ type: 'text-delta', index: 1, text: 'draft /private/path' })
+  const running = await read(op)
+  assert.equal(running.running, true)
+  assert.match(running.draft, /^draft/)
+  assert.doesNotMatch(running.draft, /private/)
+  assert.equal((await view(undefined, phone)).draft, '')
+  await send(row.id)
+  assert.equal(prompts[1].mode, 'steer')
+  frame({ type: 'tool-call-delta', index: 2, text: 'private' })
+  assert.equal((await read(op)).draft, '')
+  reply('done')
+  add('turn/start')
+  add('user/message', { source: { kind: 'schedule' }, content: [{ type: 'text', text: 'private' }] })
+  reply('private-background')
+  agent.status = 'idle'
+  const end = await read(op)
+  assert.equal(end.messages.at(-1).text, 'done')
+  assert.doesNotMatch(JSON.stringify(end), /private/)
+  assert.equal((await list())[0].id, row.id)
+})
+
+test('ordinary session selection is scoped to the workspace, device, grant and sandbox', async t => {
+  const { read, list, send, agent, prompts, phone, readonly, view, other } = await desktopSession(t)
+  const [row] = await list()
+  const op = { action: 'session', sessionId: row.id }
+  await assert.rejects(read({ ...op, workspaceId: other.id }), { status: 409 })
+  const device = { ...phone }
+  const second = await view(undefined, device)
+  await assert.rejects(read({ ...op, workspaceId: second.workspaces[0].id }, device), { status: 409 })
+  phone.shareSessions = false
+  await assert.rejects(list(), { status: 403 })
+  await assert.rejects(send(row.id), { status: 403 })
+  phone.shareSessions = true
+  phone.role = 'view'
+  assert.equal((await read(op)).writable, false)
+  await assert.rejects(send(row.id), { status: 403 })
+  phone.role = 'control'
+  readonly.add(agent.id)
+  assert.equal((await read(op)).writable, false)
+  await assert.rejects(send(row.id), { status: 403 })
+  assert.deepEqual(prompts, [])
+})
+
+test('ordinary session reads and writes recheck identity, workspace and privacy', async t => {
+  const { read, list, send, agent, session, prompts, denied, services, memory } = await desktopSession(t)
+  const [row] = await list()
+  const op = { action: 'session', sessionId: row.id }
+  for (const id of [agent.id, 'A']) {
+    denied.add(id)
+    await assert.rejects(read(op), { status: 409 })
+    await assert.rejects(send(row.id), { status: 409 })
+    denied.clear()
+  }
+  services.workspaceRegistry.archivedSessionIds = [agent.id]
+  await assert.rejects(send(row.id), { status: 409 })
+  services.workspaceRegistry.archivedSessionIds = []
+  session.header.createdAt++
+  await assert.rejects(send(row.id), { status: 409 })
+  session.header.createdAt--
+  const scope = memory.project(session.header.cwd).id
+  const observed = memory.files.observedRanges.bind(memory.files)
+  memory.files.observedRanges = key => key === scope ? [{ sessionId: agent.id, start: 1, end: 1 }] : observed(key)
+  await assert.rejects(read(op), { status: 409 })
+  await assert.rejects(send(row.id), { status: 409 })
+  assert.deepEqual(await list(), [])
+  assert.deepEqual(prompts, [])
+})
+
+test('ordinary session listing rejects inherited, foreign, mixed-directory, assigned and special sessions', async t => {
+  const { list, session, add, task, workspaces, agents, root, events } = await desktopSession(t)
+  task()
+  workspaces[0].sessionIds.push(root.id)
+  for (const id of workspaces[0].sessionIds.slice(1, -1)) agents.get(id).session = { ...session, id }
+  for (const h of [{ origin: 'subagent' }, { parentSession: 'fork' }, { isSeeded: true },
+    { agentPreset: 'cobot' }, { cwd: workspaces[1].path }]) {
+    const id = randomUUID()
+    agents.set(id, { id, session: { ...session, id, header: { ...session.header, ...h, id } } })
+    workspaces[0].sessionIds.push(id)
+  }
+  session.inheritedEventCount = 1
+  assert.deepEqual(await list(), [])
+  session.inheritedEventCount = 0
+  add('user/message', { source: { kind: 'user', principal: 'another' } })
+  assert.deepEqual(await list(), [])
+  events.pop()
+  add('workspace-root/change', { cwd: workspaces[1].path })
+  assert.deepEqual(await list(), [])
+})
+
+test('cold conversation reads stay passive, and a resume cannot retarget the prompt or bypass revocation', async t => {
+  const { agents, agent, list, read, events, session, services, send, prompts, denied } = await desktopSession(t)
+  agents.delete(agent.id)
+  let resumes = 0
+  services.sessionQuery = { readSession: () => ({ session: session.header, events }) }
+  services.sessionController.resolveAgent = id => {
+    assert.equal(id, agent.id)
+    agents.set(id, agent)
+    if (++resumes === 1) denied.add(id)
+    return { agent }
+  }
+  const [row] = await list()
+  const page = await read({ action: 'session', sessionId: row.id })
+  assert.equal(page.messages[0].text, 'original request')
+  assert.equal(page.writable, true)
+  assert.equal(resumes, 0)
+  await assert.rejects(send(row.id), { status: 409 })
+  assert.equal(prompts.length, 0)
+  denied.clear()
+  agents.delete(agent.id)
+  assert.equal((await send(row.id)).status, 'accepted')
+  assert.equal(resumes, 2)
+  assert.equal(prompts[0].sessionId, agent.id)
+})
+
+test('desktop grants reject invalid, ambiguous or contradictory permission selections', () => {
+  const id = 'a'.repeat(64)
+  const selected = { ...inspectOnly, projects: [id], sessions: [id] }
+  assert.equal(parseScopes(undefined, projectAccess), undefined)
+  assert.deepEqual(permissions(projectAccess), { ...inspectOnly, cobot: true, fullAccess: false })
+  const parsed = parseScopes(selected, projectAccess)
+  selected.projects.length = 0
+  assert.deepEqual(parsed.projects, [id])
+  assert.deepEqual(parseScopes(selected, projectAccess).projects, [])
+  for (const invalid of [null, [], {}, { ...inspectOnly, active: true }, { ...inspectOnly, sendSession: 'true' },
+    { ...inspectOnly, projects: null }, { ...inspectOnly, projects: ['private-path'] }, { ...inspectOnly, sessions: [id, id] },
+    { ...inspectOnly, projects: [], cobot: true }, { ...inspectOnly, sessions: [], cobot: true },
+    { ...inspectOnly, sendCoBot: true }, { ...inspectOnly, cancelReply: true }, { ...inspectOnly, cancelTask: true },
+    { ...inspectOnly, fullAccess: true }]) {
+    assert.throws(() => parseScopes(invalid, projectAccess), { status: 400 })
+  }
+  for (const denied of [{ shareWorkspaces: false }, { shareSessions: false }, { shareStats: true }, { role: 'view' }])
+    assert.throws(() => parseScopes({ ...selected, sendSession: true }, { ...projectAccess, ...denied }), { status: 400 })
+  const scoped = { ...projectAccess, scopes: parseScopes({ ...selected, sendSession: true, fullAccess: true }, projectAccess) }
+  assert.equal(permissions(scoped).sendSession, true)
+  assert.deepEqual(permissions({ ...scoped, role: 'view' }), { ...inspectOnly, fullAccess: false })
+})
+
+test('project-only grant omits global text, streamed replies and cross-project tasks', async t => {
+  const { service, user, stream, delta, view, write, task, ledger, workspaces, prompts } = fixture(t)
+  const { projects } = await service.choices()
+  assert.deepEqual(projects.map(row => row.name), ['A project', 'B project'])
+  assert.ok(projects.every(row => /^[a-f0-9]{64}$/.test(row.id)))
+  assert.ok(workspaces.every(w => !JSON.stringify(projects).includes(w.path)))
+  user('private-cobot-message')
+  stream()
+  delta('private-draft')
+  const job = task()
+  ledger.update(ledger.projects(job.id).find(row => row.workspace === 'A')!, 'complete')
+  const single = ledger.start('user', 1, randomUUID(), 6)
+  const { row } = ledger.reserve(single.id, 'A', workspaces[0].path, 'single', 1)
+  ledger.delivered(row, 'message', 'mail')
+  const limited = { ...projectAccess, scopes: { ...inspectOnly, projects: [projects[0].id] } }
+  const page = await view(undefined, limited)
+  assert.deepEqual(page.workspaces.map(row => row.name), ['A project'])
+  assert.deepEqual(page.messages, [])
+  assert.equal(page.avatar, undefined)
+  assert.equal(page.stats, undefined)
+  assert.equal(page.replyId, undefined)
+  assert.equal(page.running, false)
+  assert.equal(page.draft, '')
+  assert.equal(page.tasks.length, 1)
+  assert.equal(page.tasks[0].title, 'A project')
+  assert.equal(page.tasks[0].cancellable, false)
+  assert.equal(page.tasks[0].summary, undefined)
+  assert.deepEqual(page.tasks[0].workspaceIds, [page.workspaces[0].id])
+  assert.doesNotMatch(JSON.stringify(page), /private-|B project/)
+  assert.ok(projects.every(row => !JSON.stringify(page).includes(row.id)))
+  delta('another private-message')
+  assert.equal((await view(page.cursor, limited)).append, '')
+  const unrestricted = await view()
+  assert.equal(unrestricted.messages[0].text, 'private-cobot-message')
+  for (const op of [{ action: 'send', text: 'chat' }, { action: 'cancelReply', replyId: unrestricted.replyId },
+    { action: 'cancelTask', taskId: page.tasks[0].id }]) await assert.rejects(write(op, limited), { status: 403 })
+  assert.equal(ledger.task(job.id).status, 'active')
+  assert.equal(ledger.task(single.id).status, 'active')
+  assert.deepEqual(prompts, [])
+  const none = await view(undefined, { ...limited, scopes: { ...inspectOnly, projects: [] } })
+  assert.deepEqual(none.workspaces, [])
+  assert.deepEqual(none.tasks, [])
+})
+
+test('per-phone session selection filters enumeration and independently controls ordinary DSH chat', async t => {
+  const { service, ask, reply, view, read, write, agent, agents, workspaces, session, prompts } = await desktopSession(t)
+  const selected = (await service.choices()).projects[0]
+  const { sessions } = await service.choices(selected.id)
+  assert.equal(sessions.length, 1)
+  assert.equal(sessions[0].title, 'Project discussion')
+  assert.notEqual(sessions[0].id, agent.id)
+  const other = 'extra-private-session'
+  const otherSession = { ...session, id: other, header: { ...session.header, id: other } }
+  agents.set(other, { id: other, session: otherSession, status: 'idle' })
+  workspaces[0].sessionIds.unshift(other)
+  assert.equal((await service.choices(selected.id)).sessions.length, 2)
+  const scopes = { ...inspectOnly, projects: [selected.id], sessions: [sessions[0].id] }
+  const limited = { ...projectAccess, scopes }
+  const writer = { ...projectAccess, scopes: { ...scopes, sendSession: true } }
+  const [project] = (await view(undefined, limited)).workspaces
+  const list = (workspaceId, device) => read({ action: 'sessions', workspaceId }, device).then(r => r.sessions)
+  const rows = await list(project.id, limited)
+  assert.equal(rows.length, 1)
+  const target = { workspaceId: project.id, sessionId: rows[0].id }
+  assert.equal((await read({ action: 'session', ...target }, limited)).writable, false)
+  await assert.rejects(write({ action: 'sendSession', ...target, text: 'continue' }, limited), { status: 403 })
+  const [otherProject] = (await view(undefined, writer)).workspaces
+  const [row] = await list(otherProject.id, writer)
+  assert.notEqual(row.id, rows[0].id)
+  const own = { workspaceId: otherProject.id, sessionId: row.id }
+  assert.equal((await read({ action: 'session', ...own }, writer)).writable, true)
+  await assert.rejects(read({ action: 'session', ...target }, writer), { status: 409 })
+  await assert.rejects(write({ action: 'send', text: 'message' }, writer), { status: 403 })
+  const op = { action: 'sendSession', ...own, text: 'continue' }
+  assert.equal((await write(op, writer)).status, 'accepted')
+  assert.equal(prompts[0].sessionId, agent.id)
+  ask('another message')
+  reply('another response')
+  assert.equal((await list(otherProject.id, writer))[0].id, row.id)
+  session.header.createdAt++
+  await assert.rejects(read({ action: 'session', ...own }, writer), { status: 409 })
+  await assert.rejects(write(op, writer), { status: 409 })
+  assert.deepEqual(await list(otherProject.id, writer), [])
+  assert.equal(prompts.length, 1)
+})
+
+test('CoBot sending does not grant task or reply cancellation and each cancellation can be approved separately', async t => {
+  const { task, user, view, write, root, ledger } = fixture(t)
+  const job = task()
+  user('request')
+  const phone = extra => ({ role: 'control', scopes: { ...inspectOnly, cobot: true, ...extra } })
+  const writer = phone({ sendCoBot: true })
+  const sending = await view(undefined, writer)
+  assert.equal(sending.permissions.sendCoBot, true)
+  assert.equal(sending.tasks[0].cancellable, false)
+  assert.equal(sending.replyId, undefined)
+  assert.equal((await write({ action: 'send', text: 'follow-up' }, writer)).status, 'accepted')
+  const stopReply = phone({ cancelReply: true }), stopTask = phone({ cancelTask: true })
+  const reply = { action: 'cancelReply', replyId: (await view(undefined, stopReply)).replyId }
+  const cancel = { action: 'cancelTask', taskId: (await view(undefined, stopTask)).tasks[0].id }
+  await assert.rejects(write(reply, writer), { status: 403 })
+  await assert.rejects(write(cancel, writer), { status: 403 })
+  await assert.rejects(write(reply, stopTask), { status: 403 })
+  await assert.rejects(write(cancel, stopReply), { status: 403 })
+  assert.equal((await write(reply, stopReply)).status, 'stopped')
+  assert.equal(root.cancelled, 1)
+  await write(cancel, stopTask)
+  assert.equal(ledger.task(job.id).status, 'cancelled')
+})
+
+test('mobile prompts fail closed for unknown sandbox modes and full access requires explicit consent', async t => {
+  const { services, prompts, write, view, list, read, send, phone } = await desktopSession(t)
+  const [row] = await list()
+  const op = { action: 'session', sessionId: row.id }
+  const cobot = { action: 'send', text: 'chat' }
+  const restricted = { ...inspectOnly, cobot: true, sendSession: true, sendCoBot: true }
+  const full = { ...restricted, fullAccess: true }
+  for (const mode of ['danger-full-access', 'read-only', 'unrecognized', undefined]) {
+    services.sandboxPolicy.resolve = ({ session }) => ({ mode: session ? mode : 'workspace-write' })
+    phone.scopes = mode === 'danger-full-access' ? restricted : full
+    assert.equal((await read(op)).writable, false)
+    assert.equal((await view(undefined, phone)).permissions.sendCoBot, false)
+    await assert.rejects(send(row.id), { status: 403 })
+    await assert.rejects(write(cobot, phone), { status: 403 })
+  }
+  services.sandboxPolicy = undefined
+  await assert.rejects(write(cobot, phone), { status: 403 })
+  await assert.rejects(send(row.id), { status: 403 })
+  services.sandboxPolicy = { resolve: ({ session }) => ({ mode: session ? 'workspace-write' : 'danger-full-access' }) }
+  phone.scopes = restricted
+  await assert.rejects(write(cobot, phone), { status: 403 })
+  await assert.rejects(send(row.id), { status: 403 })
+  assert.deepEqual(prompts, [])
+  phone.scopes = full
+  assert.equal((await read(op)).writable, true)
+  assert.equal((await view(undefined, phone)).permissions.sendCoBot, true)
+  assert.equal((await send(row.id)).status, 'accepted')
+  assert.equal((await write(cobot, phone)).status, 'accepted')
+  assert.equal(prompts.length, 2)
+})
+
+test('a cold DSH prompt checks the saved sandbox before loading and the effective mode after loading', async t => {
+  const { agents, agent, list, read, send, events, session, services, prompts, add, phone } = await desktopSession(t)
+  agents.delete(agent.id)
+  services.sessionQuery = { readSession: () => ({ session: session.header, events }) }
+  let loads = 0
+  services.sessionController.resolveAgent = id => {
+    loads++
+    agents.set(id, agent)
+    return { agent }
+  }
+  services.sandboxPolicy.resolve = ({ session }) => ({
+    mode: session?.id === agent.id ? 'danger-full-access' : 'workspace-write',
+  })
+  add('sandbox/mode', { mode: 'danger-full-access' })
+  const [row] = await list()
+  const op = { action: 'session', sessionId: row.id }
+  assert.equal((await read(op)).writable, false)
+  await assert.rejects(send(row.id), { status: 403 })
+  assert.equal(loads, 0)
+  add('sandbox/mode', { mode: 'workspace-write' })
+  assert.equal((await read(op)).writable, true)
+  await assert.rejects(send(row.id), { status: 403 })
+  assert.equal(loads, 1)
+  assert.deepEqual(prompts, [])
+  assert.equal((await read(op)).writable, false)
+  phone.scopes = { ...phone.scopes, fullAccess: true }
+  assert.equal((await send(row.id)).status, 'accepted')
+})

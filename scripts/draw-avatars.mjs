@@ -193,13 +193,13 @@ function generateSet(folder, variant, temp) {
 
 const id = 'inkdot'
 if (process.argv[2] && process.argv[2] !== id) throw new Error('Unknown avatar')
-const temp = mkdtempSync(join(tmpdir(), 'bond-avatars-'))
+const temp = mkdtempSync(join(tmpdir(), 'cobot-avatars-'))
 try {
   const name = { zh: '墨点', en: 'Ink Dot' }
   const folder = join(root, 'avatars', id)
   const portrait = generateSet(folder, 'portrait', temp)
   const pet = generateSet(folder, 'pet', temp)
-  const manifest = { schemaVersion: 1, id, name, author: 'Memory Bond contributors', license: 'MIT', portrait, pet }
+  const manifest = { schemaVersion: 1, id, name, author: 'CoBot contributors', license: 'MIT', portrait, pet }
   copyFileSync(join(root, 'LICENSE'), join(folder, 'LICENSE'))
   writeFileSync(join(folder, 'avatar.json'), JSON.stringify(manifest, null, 2) + '\n')
   console.log('Generated avatars/' + id)

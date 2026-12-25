@@ -10,7 +10,7 @@ const policies = {
   early: { thresholdRatio: 5 / 64, retainRatio: 0.03 },
 }
 
-// Only used inside Bond's isolated compaction-basic preset. The default path
+// Only used inside CoBot's isolated compaction-basic preset. The default path
 // performs no discovery or model call and passes no policy to DSH.
 export async function compressionPolicies(ctx: Host, compression?: unknown) {
   if (compression !== 'conservative' && compression !== 'balanced' && compression !== 'early') return {}

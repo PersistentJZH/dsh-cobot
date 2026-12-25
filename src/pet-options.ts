@@ -1,4 +1,4 @@
-import { check } from './bond-ledger.ts'
+import { check } from './cobot-ledger.ts'
 import type { State } from './state.ts'
 
 const defaults = {

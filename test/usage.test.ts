@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import type { Agent, Host, HostEvent, Message } from '../src/host.ts'
-import type { Experiments } from '../src/bond-context.ts'
+import type { Experiments } from '../src/cobot-context.ts'
 import { hostModel, type Sdk } from '../src/model.ts'
 import { ProjectMemory } from '../src/service.ts'
 import { instructions } from '../src/prompts.ts'
 import { tokens } from '../src/material.ts'
-import { recordConnector, recordIdle, registerUsage } from '../src/usage.ts'
+import { mobileUsage, recordConnector, recordIdle, registerUsage } from '../src/usage.ts'
 import { measure, report, type StreamRequest } from '../src/usage-metrics.ts'
 import { tempDirectory } from './temp-directory.ts'
 
@@ -21,7 +21,7 @@ function fixture(t: TestContext, experiments: Experiments = {}, profile = tempDi
   const workspace = { id: 'ws', title: 'Visible', path: tempDirectory('ws-'), sessionIds: ['ordinary', 'delegate'] }
   const denied = new Set<string>()
   const listeners = new Map()
-  const agents = new Map(['ordinary', 'delegate', 'bond'].map(id => [id, {
+  const agents = new Map(['ordinary', 'delegate', 'cobot'].map(id => [id, {
     id, session: { id, header: { cwd: workspace.path }, snapshotEvents: () => [] },
   }]))
   const services: Record<string, unknown> = {
@@ -38,14 +38,14 @@ function fixture(t: TestContext, experiments: Experiments = {}, profile = tempDi
   const memory = new ProjectMemory(ctx, profile, () => assert.fail('unexpected model call'))
   t.after(() => memory.close())
   const scope = memory.project(workspace.path)!.id
-  memory.state.set('bondSession', 'bond')
-  memory.bond = {
-    isBond: id => id === 'bond',
+  memory.state.set('cobotSession', 'cobot')
+  memory.cobot = {
+    isCoBot: id => id === 'cobot',
     taskId: id => id === 'delegate' ? 'task' : undefined,
     workspace: id => id === 'delegate' ? workspace.path : undefined,
     allowed: path => path === workspace.path && !denied.has('grant'),
     close: async () => {},
-  } as typeof memory.bond
+  } as typeof memory.cobot
   const store = registerUsage(memory, experiments)
   const stream = (req: unknown, next: () => AsyncIterable<unknown>) =>
     listeners.get('llm/stream')({ ...route, ...req }, next)
@@ -61,7 +61,7 @@ function fixture(t: TestContext, experiments: Experiments = {}, profile = tempDi
 
 test('one count per stream, final valid usage, failed retries, missing usage and idle no-op', async t => {
   const { memory, store, send, row, stream } = fixture(t)
-  const request = { sessionId: 'bond', messages: [input('user')] }
+  const request = { sessionId: 'cobot', messages: [input('user')] }
   assert.deepEqual(store.view().rows, [])
   await send(request, [
     { type: 'text-delta', text: 'PRIVATE-REPLY' },
@@ -83,7 +83,7 @@ test('one count per stream, final valid usage, failed retries, missing usage and
   assert.equal(row('followup').skipped, 1)
   assert.equal(row('followup').calls, 0)
   assert.equal(row('followup').reports, 0)
-  assert.doesNotMatch(JSON.stringify(memory.state.db.prepare('SELECT * FROM bond_usage').all()),
+  assert.doesNotMatch(JSON.stringify(memory.state.db.prepare('SELECT * FROM cobot_usage').all()),
     /PRIVATE|Visible|ordinary|delegate|ws-|tiny|offline/)
 })
 
@@ -94,7 +94,7 @@ test('memory share includes only the plugin fragments actually present in ordina
     sessionId: 'ordinary',
     tools: [tool, { name: 'unrelated' }],
     messages: [
-      { role: 'system', content: text('unrelated\n' + instructions) }, input('bond-memory-context', '张三'),
+      { role: 'system', content: text('unrelated\n' + instructions) }, input('cobot-memory-context', '张三'),
       input('user'), { role: 'assistant', content: [
         { type: 'tool-call', name: 'memory_search', id: 'a' },
         { type: 'tool-call', name: 'other', id: 'b' },
@@ -118,15 +118,15 @@ test('memory share includes only the plugin fragments actually present in ordina
 
 test('skill inputs count only published rows and native loads, without inflating memory or reported totals', async t => {
   const { send, row, memory, denied } = fixture(t)
-  const name = 'bond-learned-release'
+  const name = 'cobot-learned-release'
   const line = '- `' + name + '`: 检查版本'
   const catalog = {
     role: 'user', source: { kind: 'skill-catalog', entries: [{ name, description: '检查版本' }] },
-    content: text(['<available_skills>', line, '- `bond-learned-missing`: skip',
-      '- `bond-avatar-creator`: skip', '</available_skills>'].join('\n')),
+    content: text(['<available_skills>', line, '- `cobot-learned-missing`: skip',
+      '- `cobot-avatar-creator`: skip', '</available_skills>'].join('\n')),
   }
   const body = ['<skill_content name="' + name + '">', '<skill_resources>',
-    'Resources for this skill are managed by provider "dsh-memory-bond-learned".',
+    'Resources for this skill are managed by provider "dsh-cobot-learned".',
     'Load referenced resources only as needed.', '</skill_resources>', '',
     '<skill_instructions>', 'PRIVATE-STEP', '</skill_instructions>', '</skill_content>'].join('\n')
   const tool = { name: 'memory_skill', description: 'Manage skills' }
@@ -137,7 +137,7 @@ test('skill inputs count only published rows and native loads, without inflating
       { type: 'tool-call', name: 'skill', id: 'c' }, { type: 'tool-call', name: 'skill', id: 'd' },
       { type: 'tool-call', name: tool.name, id: 'e' },
     ] },
-    result('a', body), result('b', body), result('c', body.replace('dsh-memory-bond-learned', 'other')),
+    result('a', body), result('b', body), result('c', body.replace('dsh-cobot-learned', 'other')),
     { ...result('d', body), isError: true }, result('e', 'draft saved'), result('a', body),
   ]
   for (let n = 0; n < 2; n++) await send({ sessionId: 'ordinary', messages, tools: [tool] })
@@ -147,24 +147,24 @@ test('skill inputs count only published rows and native loads, without inflating
   assert.equal(r.skillTools, 2 * (tokens(JSON.stringify(tool)) + tokens('draft saved')))
   assert.deepEqual([r.estimateReported, r.retrieval, r.prompt, r.context], [0, 0, 0, 0])
   assert.deepEqual([r.input, r.output], [290, 40])
-  await send({ sessionId: 'delegate', messages: [input('bond'),
+  await send({ sessionId: 'delegate', messages: [input('cobot'),
     { ...input('skill-invocation', body), source: { kind: 'skill-invocation', name } }] })
   assert.equal(row('delegated').skillBody, tokens(body))
-  assert.doesNotMatch(JSON.stringify(memory.state.db.prepare('SELECT * FROM bond_usage').all()), /PRIVATE|release|检查版本/)
+  assert.doesNotMatch(JSON.stringify(memory.state.db.prepare('SELECT * FROM cobot_usage').all()), /PRIVATE|release|检查版本/)
   denied.add('grant')
   assert.equal(row('delegated'), undefined)
 })
 
 test('usage rounds retain the original turn through retries, steers and connector reads without duplicating totals', async t => {
   const { agents, memory, send, store, row, denied } = fixture(t)
-  const agent = agents.get('bond') as Agent
+  const agent = agents.get('cobot') as Agent
   const at = Date.now() - 1000
   const events: HostEvent[] = [
     { type: 'turn/start', seq: 0, time: at, data: {} },
     { type: 'user/message', seq: 1, data: input('schedule') },
   ]
   agent.session.snapshotEvents = () => events
-  const request = { sessionId: 'bond', messages: [input('schedule')] }
+  const request = { sessionId: 'cobot', messages: [input('schedule')] }
   await send(request)
   recordConnector(memory, agent, 0)
   recordConnector(memory, agent, 0)
@@ -192,23 +192,23 @@ test('usage rounds retain the original turn through retries, steers and connecto
   assert.equal(row('followup').skipped, 1)
   assert.equal(row('chat').calls, 1)
   assert.equal(store.view().diagnostics.reduce((n, r) => n + r.calls, 0), 5)
-  assert.doesNotMatch(JSON.stringify(rounds), /PRIVATE|fallback|session|turn|bond/)
-  denied.add('bond')
+  assert.doesNotMatch(JSON.stringify(rounds), /PRIVATE|fallback|session|turn|cobot/)
+  denied.add('cobot')
   assert.deepEqual(store.view().rounds, [])
 })
 
 test('one origin per request, distinguishing delegation, owner takeover, scheduled tasks and compaction', async t => {
   const { agents, listeners, send, row, store, denied } = fixture(t)
-  await send({ sessionId: 'delegate', messages: [input('bond')] })
-  await send({ sessionId: 'delegate', messages: [input('bond'), input('user')] })
+  await send({ sessionId: 'delegate', messages: [input('cobot')] })
+  await send({ sessionId: 'delegate', messages: [input('cobot'), input('user')] })
   await send({ sessionId: 'delegate', messages: [input('user'), input('goal')] })
   const compact = { sessionId: 'delegate', messages: [input('user')], purpose: 'compaction' }
   await listeners.get('agent/pre-step')({ agent: agents.get('delegate'), messages: [input('goal')] }, () => send(compact))
   await send(compact)
-  await send({ sessionId: 'bond', messages: [input('schedule')] })
-  await send({ sessionId: 'bond', messages: [input('schedule'), input('user')] })
-  await send({ sessionId: 'bond', messages: [], purpose: 'compaction' })
-  await send({ sessionId: 'bond', messages: [], purpose: 'title' })
+  await send({ sessionId: 'cobot', messages: [input('schedule')] })
+  await send({ sessionId: 'cobot', messages: [input('schedule'), input('user')] })
+  await send({ sessionId: 'cobot', messages: [], purpose: 'compaction' })
+  await send({ sessionId: 'cobot', messages: [], purpose: 'title' })
   assert.deepEqual([row('delegated').calls, row('project').calls], [3, 2])
   assert.deepEqual([row('delegated').compressions, row('project').compressions], [1, 1])
   assert.equal(row('followup').calls, 1)
@@ -220,7 +220,7 @@ test('one origin per request, distinguishing delegation, owner takeover, schedul
   assert.equal(row('delegated'), undefined)
   denied.add('delegate')
   assert.equal(row('project'), undefined)
-  denied.add('bond')
+  denied.add('cobot')
   assert.deepEqual(store.view().rows, [])
 })
 
@@ -253,6 +253,45 @@ test('concurrent memory jobs retain private local attribution over complete stre
   assert.throws(() => store.view(), /unavailable/)
 })
 
+test('mobile accounting reports only the current CoBot session by local date and rechecks access on cache hits', async t => {
+  const { memory, store, send, denied, services } = fixture(t)
+  memory.state.set('usageSince', '2000-01-01')
+  const { dates } = store.view({ days: 30 })
+  const request = { sessionId: 'cobot', messages: [input('user')] }
+  const move = memory.state.db.prepare('UPDATE cobot_usage SET date = ? WHERE date = ?')
+  await send(request)
+  move.run(dates[22], dates[29]) // just outside the window
+  await send(request)
+  move.run(dates[23], dates[29])
+  await send(request)
+  memory.state.db.prepare("UPDATE cobot_usage SET session = 'previous-session' WHERE date = ?").run(dates[29])
+  await send({ sessionId: 'ordinary', messages: [input('user')] })
+  await send({ sessionId: 'delegate', messages: [input('cobot')] })
+  await send({ ...request, purpose: 'title' })
+  await send(request, [finish])
+  await send({ ...request, messages: [input('schedule')] })
+  await send({ ...request, purpose: 'compaction' })
+  const read = () => mobileUsage(memory, 'cobot')
+  const days = dates.slice(-7).map((date, i) => {
+    const reports = i === 6 ? 2 : i === 0 ? 1 : 0
+    return { date, input: reports * 145, output: reports * 20, reports }
+  })
+  assert.deepEqual(read(), days)
+  assert.equal(mobileUsage(memory, 'ordinary'), undefined)
+  denied.add('cobot')
+  assert.equal(read(), undefined)
+  denied.clear()
+  const registry = services.workspaceRegistry as { archivedSessionIds?: string[] }
+  registry.archivedSessionIds = ['cobot']
+  assert.equal(read(), undefined)
+  registry.archivedSessionIds = []
+  await send(request)
+  assert.deepEqual(read()?.at(-1), { date: dates[29], input: 435, output: 60, reports: 3 })
+  await send(request)
+  memory.state.db.exec('DROP TABLE cobot_usage')
+  assert.equal(read(), undefined)
+})
+
 test('usage history is local-day bounded and statistics failures cannot break the stream', async t => {
   const { memory, send, store } = fixture(t)
   assert.equal(store.view().dates.length, 1)
@@ -262,10 +301,10 @@ test('usage history is local-day bounded and statistics failures cannot break th
   await send(request)
   const days = store.view({ days: 30 }).dates
   assert.equal(days.length, 30)
-  memory.state.db.prepare('UPDATE bond_usage SET date=?').run(days[23])
+  memory.state.db.prepare('UPDATE cobot_usage SET date=?').run(days[23])
   assert.equal(store.view({ days: 7 }).rows.length, 1)
   assert.equal(store.view({ days: 1 }).rows.length, 0)
-  memory.state.db.exec('DROP TABLE bond_usage')
+  memory.state.db.exec('DROP TABLE cobot_usage')
   await send(request)
   recordIdle(memory)
 })
@@ -281,9 +320,9 @@ test('unreported cache stays unknown and malformed totals are never counted', ()
 })
 
 test('prefix comparisons use only adjacent same-session blocks and avoid recording their contents', () => {
-  const request = { ...route, messages: [input('user', 'keep'), input('bond-memory-context', 'PRIVATE')] }
+  const request = { ...route, messages: [input('user', 'keep'), input('cobot-memory-context', 'PRIVATE')] }
   const first = measure(request, undefined, 500)
-  const next = measure({ ...request, messages: [input('user', 'keep'), input('bond-memory-context', 'changed')] }, first.current, 603)
+  const next = measure({ ...request, messages: [input('user', 'keep'), input('cobot-memory-context', 'changed')] }, first.current, 603)
   assert.equal(next.prefixTokens, 1)
   assert.equal(next.change, 'memory')
   assert.equal(next.intervalMs, 103)
@@ -294,7 +333,7 @@ test('prefix comparisons use only adjacent same-session blocks and avoid recordi
 
 test('configured experiments never substitute for actual live route and final payload observations', async t => {
   const { agents, send, store } = fixture(t, { compression: 'early', references: true, prune: true })
-  const req = { sessionId: 'bond', messages: [input('user')] }
+  const req = { sessionId: 'cobot', messages: [input('user')] }
   await send(req)
   const first = store.view().diagnostics[0]
   assert.equal(first.requested, 'early')
@@ -305,7 +344,7 @@ test('configured experiments never substitute for actual live route and final pa
   const active = { auto: true, thresholdRatio: 0.8, retainRatio: 0.16, headroomTokens: 65536, modelPolicies: [
     { ...route, thresholdRatio: 128000 / 1048576, retainTokens: 32000 },
   ] }
-  Object.assign(agents.get('bond')!, { ctx: { compaction: { config: active } } })
+  Object.assign(agents.get('cobot')!, { ctx: { compaction: { config: active } } })
   const projection = (id: string, data: object) => ({
     role: 'tool', toolCallId: id, content: text(JSON.stringify({ ...data, version: 'a'.repeat(64) })),
   })
@@ -326,9 +365,9 @@ test('configured experiments never substitute for actual live route and final pa
 
 test('an isolated preset revision takes precedence over other engines and tolerates unavailable services', async t => {
   const { agents, services, send, store, row } = fixture(t, { compression: 'balanced' })
-  const agent = agents.get('bond')
+  const agent = agents.get('cobot')
   Object.assign(agent!, { ctx: { compaction: { config: { auto: false } } } })
-  const req = { sessionId: 'bond', messages: [input('user')] }
+  const req = { sessionId: 'cobot', messages: [input('user')] }
   const isolated = { config: {
     auto: true, thresholdRatio: 0.8, retainRatio: 0.16, headroomTokens: 65536,
     modelPolicies: [{ ...route, thresholdRatio: 5 / 64, retainRatio: 0.03 }],
@@ -351,17 +390,17 @@ test('an isolated preset revision takes precedence over other engines and tolera
 test('pre-experiment daily rows survive migration and retain unknown strategy metadata', async t => {
   const profile = tempDirectory('usage-migrate-')
   const previous = fixture(t, {}, profile)
-  await previous.send({ sessionId: 'bond', messages: [input('user')] })
+  await previous.send({ sessionId: 'cobot', messages: [input('user')] })
   const db = previous.memory.state.db
-  const old = db.prepare('PRAGMA table_info(bond_usage)').all()
+  const old = db.prepare('PRAGMA table_info(cobot_usage)').all()
     .map(c => c.name).filter(key => !['requested', 'compression', 'references', 'prune', 'skillCatalog', 'skillBody', 'skillTools'].includes(key))
-  db.exec(`CREATE TABLE old_usage AS SELECT ${old.join(',')} FROM bond_usage;
-    DROP TABLE bond_usage; ALTER TABLE old_usage RENAME TO bond_usage;`)
+  db.exec(`CREATE TABLE old_usage AS SELECT ${old.join(',')} FROM cobot_usage;
+    DROP TABLE cobot_usage; ALTER TABLE old_usage RENAME TO cobot_usage;`)
   const restored = fixture(t, { compression: 'balanced' }, profile)
   assert.equal(restored.store.view().diagnostics[0].requested, 'unknown')
   assert.equal(restored.row('chat').input, 145)
   assert.equal(restored.row('chat').skillBody, 0)
-  await restored.send({ sessionId: 'bond', messages: [input('user')] })
+  await restored.send({ sessionId: 'cobot', messages: [input('user')] })
   assert.equal(restored.store.view().diagnostics.length, 2)
   assert.equal(restored.row('chat').input, 290)
 })
@@ -369,19 +408,19 @@ test('pre-experiment daily rows survive migration and retain unknown strategy me
 test('daily usage recorded before turn tracking keeps its policy and counts but has no invented rounds', async t => {
   const profile = tempDirectory('usage-turn-migrate-')
   const previous = fixture(t, { compression: 'balanced' }, profile)
-  await previous.send({ sessionId: 'bond', messages: [input('user')] })
+  await previous.send({ sessionId: 'cobot', messages: [input('user')] })
   const db = previous.memory.state.db
-  const columns = db.prepare('PRAGMA table_info(bond_usage)').all()
+  const columns = db.prepare('PRAGMA table_info(cobot_usage)').all()
     .map(c => c.name).filter(k => !['turn', 'at', 'connectorCalls'].includes(k)).map(k => '"' + k + '"')
-  db.exec(`CREATE TABLE old_usage AS SELECT ${columns.join(',')} FROM bond_usage;
-    DROP TABLE bond_usage; ALTER TABLE old_usage RENAME TO bond_usage;`)
+  db.exec(`CREATE TABLE old_usage AS SELECT ${columns.join(',')} FROM cobot_usage;
+    DROP TABLE cobot_usage; ALTER TABLE old_usage RENAME TO cobot_usage;`)
   const restored = fixture(t, { compression: 'balanced' }, profile)
   assert.deepEqual(restored.store.view().rounds, [])
   assert.equal(restored.store.view().diagnostics[0].requested, 'balanced')
   assert.equal(restored.row('chat').input, 145)
-  const agent = restored.agents.get('bond') as Agent
+  const agent = restored.agents.get('cobot') as Agent
   agent.session.snapshotEvents = () => [{ type: 'turn/start', seq: 7, data: {}, time: Date.now() }]
-  await restored.send({ sessionId: 'bond', messages: [input('user')] })
+  await restored.send({ sessionId: 'cobot', messages: [input('user')] })
   const { rounds } = restored.store.view()
   assert.equal(rounds.length, 1)
   assert.equal(rounds[0].input, 145)

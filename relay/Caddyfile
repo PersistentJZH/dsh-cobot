@@ -1,0 +1,22 @@
+{
+	admin off
+	default_sni {$COBOT_DOMAIN}
+	# Compose publishes TCP only. Do not advertise HTTP/3 on an unreachable UDP port.
+	servers {
+		protocols h1 h2
+	}
+	log default {
+		level ERROR
+	}
+}
+
+https://{$COBOT_DOMAIN} {
+	import tls/{$COBOT_TLS_MODE:domain}.caddy
+	@api path /v1/link /healthz
+	handle @api {
+		reverse_proxy relay:8787
+	}
+	handle {
+		respond 404
+	}
+}

@@ -127,7 +127,7 @@ test('The selected series sets a common denominator for the chart, category shar
   ])
   assert.match(ui.text('sum'), /估算合计.*1,200/)
   assert.match(ui.text('memory'), /近 7 天.*记忆开销.*200/)
-  assert.match(ui.text('bond'), /近 7 天.*助手开销.*1,000/)
+  assert.match(ui.text('cobot'), /近 7 天.*助手开销.*1,000/)
   assert.match(ui.text('project'), /12\.5%/)
   assert.match(ui.text('chat'), /20\.8%/)
   assert.equal(ui.arcs.length, 5)
@@ -145,7 +145,7 @@ test('The selected series sets a common denominator for the chart, category shar
   ui.click('maintenance')
   assert.match(ui.text('drawer'), /50 token/)
   ui.click('close')
-  ui.click('bond')
+  ui.click('cobot')
   assert.ok(!ui.controls.project)
   assert.match(ui.text('followup'), /70(?:\.0+)?%/)
   assert.match(ui.text('chat'), /25(?:\.0+)?%/)
@@ -166,7 +166,7 @@ test('Partial shares compare recorded amounts only and the ring opens the same d
     row('followup', { reports: 0 }),
   ])
   assert.match(ui.text('memory'), /1,357.*仅后台维护/)
-  assert.match(ui.text('bond'), /500.*回报不全/)
+  assert.match(ui.text('cobot'), /500.*回报不全/)
   assert.match(ui.text('sum'), /已记录小计.*1,857/)
   assert.match(ui.donut, /已记录小计.*1,857/)
   assert.match(ui.text('project'), /—.*暂无样本/)
@@ -195,7 +195,7 @@ test('A single known amount cannot imply 100% when a category is missing', () =>
   const ui = panel('en', [row('chat', { input: 500 })])
   assert.equal(ui.donut, undefined)
   assert.doesNotMatch(ui.text('chat'), /100%/)
-  ui.click('bond')
+  ui.click('cobot')
   assert.equal(ui.arcs.length, 1)
   assert.match(ui.text('chat'), /100%/)
   ui.click('sum')
@@ -237,7 +237,7 @@ test('Date selection scopes details and round history without changing the full-
   ui.click('clear-day')
   assert.match(ui.text('project'), /460/)
   ui.click(30)
-  ui.click('bond')
+  ui.click('cobot')
   ui.request = { days: 7 }
   ui.render()
   ui.render()
@@ -282,7 +282,7 @@ test('Separate delegated, unknown and idle work from assistant totals and cache 
     row('delegated', { scope: 'b', input: 12000, output: 345 }),
     row('unknown', { input: 5678 }),
   ])
-  assert.match(ui.text('bond'), /2,024/)
+  assert.match(ui.text('cobot'), /2,024/)
   assert.match(ui.text('memory'), /326/)
   assert.doesNotMatch(ui.text('memory'), /100(?:\.0+)?%/)
   assert.doesNotMatch(ui.chart[1], /12,345|5,678/)
@@ -312,7 +312,7 @@ test('Round filters count a connected turn once and leave historical aggregates 
     row('chat', { at: Date.parse(today + 'T09:00'), connectorCalls: 0, input: 300, output: 10 }),
     row('followup', { at: Date.parse(today + 'T10:00'), connectorCalls: 1, input: 100, output: 10 }),
   ])
-  assert.match(ui.text('bond'), /1,540/)
+  assert.match(ui.text('cobot'), /1,540/)
   ui.click('followup')
   assert.equal(ui.controls.purpose.value, 'followup')
   assert.match(ui.text('drawer'), /320/)
@@ -323,7 +323,7 @@ test('Round filters count a connected turn once and leave historical aggregates 
   ui.change('purpose', 'all')
   assert.match(ui.text('drawer'), /930 token.*2 轮.*3 次模型调用/)
   assert.doesNotMatch(ui.text('drawer'), /310/)
-  assert.match(ui.text('bond'), /1,540/)
+  assert.match(ui.text('cobot'), /1,540/)
 })
 
 test('Usage requests only while active, with distinct pending, empty, error and unreported states', () => {
@@ -335,7 +335,7 @@ test('Usage requests only while active, with distinct pending, empty, error and 
   assert.equal(ui.method, null)
   ui.view.data.rows = [row('chat', { reports: 0 })]
   ui.render()
-  assert.match(ui.text('bond'), /未知/)
+  assert.match(ui.text('cobot'), /未知/)
   assert.match(ui.chart[1], /未知/)
   ui.click('tokens')
   assert.match(ui.text('drawer'), /1 次未回报/)

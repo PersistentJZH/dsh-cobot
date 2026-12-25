@@ -2,11 +2,12 @@
 // tmp=$(mktemp -d)
 // clang -fobjc-arc -framework Cocoa -framework ImageIO -framework CoreGraphics test/desktop-pet.m -o "$tmp/test-pet"
 // "$tmp/test-pet"
-// Optional BOND_PET_SCREENSHOT=/tmp/pet.png captures only the two native views.
-// BOND_PET_AVATAR selects a trusted local pack for this capture.
-// BOND_PET_PREVIEW captures a sample plain-text notification instead of the generic success label.
-#define main BondPetMain
-#import "../native/BondPet.m"
+// Optional COBOT_PET_SCREENSHOT=/tmp/pet.png captures only the native views.
+// COBOT_PET_CAPTIONS=/tmp writes light and dark status samples to an existing folder.
+// COBOT_PET_AVATAR selects a trusted local pack for this capture.
+// COBOT_PET_PREVIEW captures a sample plain-text notification instead of the generic success label.
+#define main CoBotPetMain
+#import "../native/CoBotPet.m"
 #undef main
 
 @interface TestPetDrop : NSObject
@@ -75,6 +76,68 @@ static void capture(NSWindow *avatar, NSWindow *bubble, NSString *file) {
     assert([png writeToFile:file atomically:YES]);
 }
 
+static void checkCaption(Pet *pet, NSPanel *win, NSDictionary *pack) {
+    NSString *samples = NSProcessInfo.processInfo.environment[@"COBOT_PET_CAPTIONS"];
+    NSDictionary *file = @{@"type":@"status", @"mood":@"working", @"activity":@"file"};
+    NSDictionary *idle = @{@"type":@"status", @"mood":@"idle", @"activity":@"idle"};
+    [pet receive:file];
+    NSPanel *caption = [pet valueForKey:@"caption"];
+    PetCaption *label = (PetCaption *)caption.contentView;
+    assert(caption.visible && caption.ignoresMouseEvents && !caption.keyWindow);
+    assert([label.title isEqual:@"正在读取文件"] && [pet.accessibilityValue isEqual:label.title]);
+    assert(NSMaxY(caption.frame) <= NSMinY(win.frame));
+    assert(fabs(NSMidX(caption.frame) - NSMidX(win.frame)) <= 1);
+    [pet receive:@{@"type":@"status", @"unread":@NO}];
+    assert([label.title isEqual:@"正在读取文件"]);
+    [pet receive:@{@"type":@"status", @"mood":@"working", @"activity":@"search"}];
+    assert([label.title isEqual:@"正在搜索网页"]);
+    [pet dock];
+    assert(NSMinY(caption.frame) >= NSMaxY(win.frame));
+    [pet receive:@{@"type":@"status", @"bubble":@"New update"}];
+    NSPanel *bubble = [pet valueForKey:@"bubble"];
+    assert(bubble.visible && !NSIntersectsRect(caption.frame, bubble.frame));
+    [pet closeBubble];
+    [pet position:NSMakePoint(1e6,1e6) save:NO];
+    assert(NSContainsRect(win.screen.visibleFrame, caption.frame));
+    [pet focus];
+    assert(!caption.visible);
+    [pet endFocus];
+    assert(caption.visible);
+    [pet reset];
+    [pet receive:@{@"type":@"status", @"mood":@"working", @"activity":@"private-path"}];
+    assert(!caption.visible && !label.title.length);
+    [pet receive:file];
+    NSMutableDictionary *options = [pack mutableCopy];
+    options[@"lang"] = @"en";
+    options[@"motion"] = @NO;
+    [pet receive:options];
+    assert(caption.visible && [label.title isEqual:@"Reading a file"]);
+    [pet receive:pack];
+    assert([label.title isEqual:@"正在读取文件"]);
+    NSDictionary *done = @{@"type":@"status", @"mood":@"idle", @"action":@"success"};
+    [pet receive:done];
+    [pet receive:@{@"type":@"status", @"mood":@"waiting", @"action":@"success"}];
+    assert([label.title isEqual:@"等你确认"]);
+    [pet receive:done];
+    waitFor(1.8);
+    assert([label.title isEqual:@"任务已完成"] && caption.visible);
+    waitFor(1.35);
+    assert(!caption.visible);
+    if (samples) {
+        [pet receive:setup(@"avatars/whale-girl")];
+        for (NSString *key in @[@"check", @"file", @"writing", @"waiting"]) {
+            NSString *mood = [key isEqual:@"writing"] ? @"speaking" : [key isEqual:@"waiting"] ? key : @"working";
+            [pet receive:@{@"type":@"theme", @"theme":[mood isEqual:@"working"] ? @"light" : @"dark"}];
+            [pet receive:@{@"type":@"status", @"mood":mood, @"activity":key}];
+            waitFor(.25);
+            capture(win, caption, [samples stringByAppendingPathComponent:[key stringByAppendingString:@".png"]]);
+        }
+        [pet receive:pack];
+    }
+    [pet receive:idle];
+    assert(!caption.visible);
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -92,6 +155,7 @@ int main(void) {
         assert([pet accessibilityPerformPress]);
         assert([[pet valueForKey:@"chat"] visible]);
         [[pet valueForKey:@"chat"] close];
+        checkCaption(pet, win, pack);
 
         [pet receive:@{@"type":@"status", @"mood":@"working"}];
         if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
@@ -161,7 +225,7 @@ int main(void) {
         assert(!bubble.visible);
         if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion)
             assert([pet valueForKey:@"asset"] == pack[@"actions"][@"petted"]);
-        BondChat *chat = [pet valueForKey:@"chat"];
+        CoBotChat *chat = [pet valueForKey:@"chat"];
         waitFor(NSEvent.doubleClickInterval + 0.15);
         assert(chat.visible && ![[pet valueForKey:@"unread"] boolValue]);
         [chat close];
@@ -184,7 +248,7 @@ int main(void) {
         // A file drop opens a draft. Only the plugin can resolve a token.
         TestPetDrop *drop = [TestPetDrop new];
         drop.draggingPasteboard = NSPasteboard.pasteboardWithUniqueName;
-        [drop.draggingPasteboard writeObjects:@[[NSURL fileURLWithPath:@"/tmp/bond-example.md"]]];
+        [drop.draggingPasteboard writeObjects:@[[NSURL fileURLWithPath:@"/tmp/cobot-example.md"]]];
         assert([pet draggingEntered:(id)drop] == NSDragOperationCopy);
         assert([pet performDragOperation:(id)drop]);
         [drop.draggingPasteboard releaseGlobally];
@@ -192,9 +256,9 @@ int main(void) {
         NSDictionary *view = @{@"type":@"view", @"enabled":@YES, @"messages":@[
             @{@"role":@"assistant", @"id":@"1", @"text":@"Example reply"}]};
         [pet receive:view];
-        [pet receive:@{@"type":@"result", @"op":@"drop", @"ok":@YES, @"files":@[@{@"token":@"@demo/bond-example.md"}]}];
+        [pet receive:@{@"type":@"result", @"op":@"drop", @"ok":@YES, @"files":@[@{@"token":@"@demo/cobot-example.md"}]}];
         NSTextView *editor = [chat valueForKey:@"editor"];
-        assert([editor.string containsString:@"@demo/bond-example.md"]);
+        assert([editor.string containsString:@"@demo/cobot-example.md"]);
         NSTextView *history = [chat valueForKey:@"history"];
         assert([history.string containsString:@"Example reply"]);
         [pet focus];
@@ -206,12 +270,12 @@ int main(void) {
         [pet mini:@"chat"];
         [pet receive:view];
         editor = [chat valueForKey:@"editor"];
-        assert(chat.visible && editor.editable && [editor.string containsString:@"@demo/bond-example.md"]);
+        assert(chat.visible && editor.editable && [editor.string containsString:@"@demo/cobot-example.md"]);
         [pet receive:@{@"type":@"theme", @"theme":@"light"}];
         checkMenuAppearance([pet commands], NSAppearanceNameAqua);
         [pet receive:@{@"type":@"theme", @"theme":@"dark"}];
         checkMenuAppearance([pet commands], NSAppearanceNameDarkAqua);
-        assert(chat.visible && [editor.string containsString:@"@demo/bond-example.md"]);
+        assert(chat.visible && [editor.string containsString:@"@demo/cobot-example.md"]);
         [chat close];
 
         NSMenu *menu = [pet commands];
@@ -282,15 +346,15 @@ int main(void) {
         assert(![[pet valueForKey:@"moving"] boolValue]);
 
         NSDictionary *env = NSProcessInfo.processInfo.environment;
-        if (env[@"BOND_PET_SCREENSHOT"]) {
-            [pet receive:setup(env[@"BOND_PET_AVATAR"] ?: @"avatars/inkdot")];
+        if (env[@"COBOT_PET_SCREENSHOT"]) {
+            [pet receive:setup(env[@"COBOT_PET_AVATAR"] ?: @"avatars/inkdot")];
             NSData *data = [NSData dataWithContentsOfFile:@"locale/zh.json"];
             NSDictionary *locale = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            NSString *sample = env[@"BOND_PET_PREVIEW"];
+            NSString *sample = env[@"COBOT_PET_PREVIEW"];
             [pet receive:@{@"type":@"status", @"mood":@"idle", @"action":sample ? @"greeting" : @"success",
                 @"unread":@YES, @"hasPreview":@(sample != nil), @"bubble":sample ?: locale[@"ui"][@"pet.complete"]}];
             waitFor(0.6);
-            capture(win, bubble, env[@"BOND_PET_SCREENSHOT"]);
+            capture(win, bubble, env[@"COBOT_PET_SCREENSHOT"]);
         }
         [win orderOut:nil];
         [bubble orderOut:nil];
