@@ -150,7 +150,7 @@
 }
 @container hub (max-width: 475px) {
   .mb-hub-title h1 { font-size: 16px; letter-spacing: -.45px; gap: 5px }
-  .mb-hub-title h1 svg { width: 24px }
+  .mb-hub-title h1 .mb-cobot-mark { width: 24px; height: 24px }
   .mb-hub-tools [data-memory=settings] span, .mb-stat-heading .mb-stat-icon, .mb-result svg { display: none }
   .mb-hub-modes button { font-size: 12.5px }
   .mb-stat .mb-stat-heading { font-size: 13px }
@@ -166,5 +166,5 @@
   .mb-hub-modes button span { display: none }
 }
 @container hub (max-width: 370px) {
-  .mb-hub-title h1 svg { display: none }
+  .mb-hub-title h1 .mb-cobot-mark { display: none }
 }

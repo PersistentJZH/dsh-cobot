@@ -1,4 +1,4 @@
-export function createChat({ ctx, React, h, t, date, avatars, Markdown, createReplyText, Problem, Receipt, useView, useAction, openHub, openCrew,
+export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, createReplyText, Problem, Receipt, useView, useAction, openHub, openCrew,
   call, createMentions, hasFileMention, createComposer, createComposerMenus, createTimeline, parseReviewDiff, createTaskCenter, Automations, Connectors, crewIcon }) {
   const { useState, useRef } = React
   const { reveal, ReplyText } = createReplyText({ React, h, Markdown })
@@ -589,7 +589,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Markdown, createRe
     }
   }
 
-  const TaskCenter = createTaskCenter({ React, h, t, icon, crewIcon, date, Problem, Worktrees, SkillSuggestion,
+  const TaskCenter = createTaskCenter({ React, h, t, icon, crewIcon, Mark, date, Problem, Worktrees, SkillSuggestion,
     openHub, settled, completed, integrationReady, progress, useView })
 
   function useTaskModel(room, data, opened) {

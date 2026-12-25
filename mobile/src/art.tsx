@@ -113,20 +113,6 @@ export function Icon({
   )
 }
 
-export function CoBotMark({ size, color }: { size: number; color: string }) {
-  return (
-    <Svg width={size} height={size * 0.75} viewBox="0 0 40 30">
-      <Path
-        d="M17.2 11 15 8a7 7 0 0 0-5.6-2.4H8.3C4 5.6 2.8 8.8 2.8 13v1.8c0 4.9 3 7.1 7.4 7.1 3.7 0 5.1-1.7 7.6-5.3l5-7.1c2-3 3.8-4 7-4h.7c4.3 0 6.7 2.9 6.7 7.4V15c0 4.9-2.5 7.1-7.1 7.1-3.3 0-5.3-.9-7.7-4.5"
-        stroke={color}
-        fill="none"
-        strokeWidth="4.4"
-      />
-      <Path d="M4 18v8.5l7-5M36 18v8.5l-7-5" fill={color} />
-    </Svg>
-  )
-}
-
 // Ink Dot's tilt, red antenna and oval eyes echo the bundled assistant portrait.
 export function InkDot({ size }: { size: number }) {
   const id = useId().replace(/[^a-zA-Z0-9]/g, '')

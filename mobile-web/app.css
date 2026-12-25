@@ -15,6 +15,7 @@ body { background: #f8f8f8; }
 }
 #root [role="button"] { touch-action: manipulation; }
 #root textarea { resize: none; }
+.pair-icon { clip-path: inset(0 round 22%); }
 /* The root already reserves space for the home indicator. */
 #root #tabBar { margin-bottom: max(0px, calc(8px - env(safe-area-inset-bottom))); }
 #root[data-keyboard] { position: relative; padding-bottom: 0; }

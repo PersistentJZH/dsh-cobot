@@ -182,7 +182,6 @@
 .mb-center-source { font-size: 12px; font-weight: 500; color: color-mix(in srgb, var(--mb-muted) 84%, var(--mb-text)) }
 .mb-center-source > span:last-child, .mb-center-parts span > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .mb-center-brand { flex: none; border-radius: 6px; color: var(--mb-text) }
-.mb-center-brand[data-app=cobot] { background: var(--board-tint); color: var(--mb-accent) }
 .mb-center-brand + .mb-center-brand {
   margin-inline-start: -12px; box-shadow: 0 0 0 2px var(--mb-paper); border-radius: 50%; background: var(--mb-paper)
 }
@@ -486,7 +485,7 @@
   .mb-center-board button[data-memory=task-toggle] { padding: 9px 10px 10px }
   .mb-center-board .mb-center-meta, .mb-center-board .mb-center-source { gap: 5px }
   .mb-center-board .mb-center-source, .mb-center-board .mb-center-chip { font-size: 11.5px }
-  .mb-center-board .mb-center-brand svg { width: 16px; height: 16px }
+  .mb-center-board .mb-center-brand :is(svg, img) { width: 16px; height: 16px }
   .mb-center-board .mb-center-caption strong { font-size: 13.5px; line-height: 1.5; margin-block: 7px 4px }
   .mb-center-board .mb-center-caption > span { font-size: 12px; line-height: 1.55 }
   .mb-center-board .mb-center-state { margin-top: 9px; gap: 4px }

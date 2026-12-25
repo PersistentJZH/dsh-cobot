@@ -1,7 +1,7 @@
 export function loadMemoryClient(dictionaries, styles, createHub, createChat, createLibrary, createReceipts, registerAssignments,
   createMentions, hasFileMention, createAvatars, createCatalog, createComposer, createComposerMenus, createTimeline, createUsage, createActivity,
   createDashboard, parseReviewDiff, createSkills, createMobile, relayURL, createTaskCenter,
-  createCrew, createCrewForms, crewTargets, createAutomations, comicPortraits, createReplyText) {
+  createCrew, createCrewForms, crewTargets, createAutomations, comicPortraits, createReplyText, logo) {
   const section = 'dsh-cobot'
   window.__ModuleLoader__.load({
     id: section,
@@ -148,16 +148,16 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
         h('button', { type: 'button', onClick: refresh }, t('refresh')))
     }
     function Mark({ size = 20 }) {
-      const id = React.useId()
-      return h('svg', { width: size, height: size, viewBox: '0 0 128 128', 'aria-hidden': true },
-        h('defs', null, h('mask', { id, maskUnits: 'userSpaceOnUse', x: 0, y: 0, width: 128, height: 128 },
-          h('rect', { width: 128, height: 128, fill: 'white' }),
-          h('path', { d: 'M58 68.67 70 51.33', fill: 'none', stroke: 'black', strokeWidth: 16 }))),
-        h('g', { mask: 'url(#' + id + ')' },
-          h('path', { d: 'M21.7 81.4v14.1q0 .8.7.3l17.4-12.3z M106.3 81.4v14.1q0 .8-.7.3L88.2 83.5z', fill: 'currentColor' }),
-          h('path', { d: 'M64 60 54 45.6Q49.5 39 41.2 39H28.5C18.5 39 12 46 12 56v8c0 10 6.7 17 17 17h12.2c6.2 0 9.7-2.5 13.8-8l18-26c4.1-5.5 7.6-8 13.8-8H99c10.3 0 17 7 17 17v8c0 10-6.5 17-16.5 17H86.8q-8.3 0-12.8-6.6L64 60Z',
-            fill: 'none', stroke: 'currentColor', strokeWidth: 11.5, strokeLinejoin: 'round' })),
-        h('path', { d: 'M55 73 73 47', fill: 'none', stroke: 'currentColor', strokeWidth: 11.5 }))
+      return h('img', { className: 'mb-cobot-mark', src: logo, width: size, height: size, alt: '', draggable: false })
+    }
+    // A single bot stays legible at the sidebar's 16px size and inherits the host theme.
+    function PanelIcon({ size = 16 }) {
+      return h('svg', { width: size, height: size, viewBox: '0 0 16 16', 'aria-hidden': true, fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1, strokeLinecap: 'round' },
+        h('rect', { x: 2.5, y: 4.5, width: 11, height: 9, rx: 3 }),
+        h('path', { d: 'M8 4.5V2M1 8v2m14-2v2' }),
+        h('circle', { cx: 8, cy: 2, r: 1, stroke: 'none', fill: 'currentColor' }),
+        h('path', { d: 'M6 8v2m4-2v2', strokeWidth: 1.25 }))
     }
     function Markdown({ text, render, running = false }) {
       // Memory may contain untrusted tool output. Never load an embedded image on preview.
@@ -504,7 +504,7 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       host.slots.inject('main', () => host.slots.register({ name: 'main', key: hubPanel, locale: section }, Hub))
       host.slots.inject('sidebar.panellist', () => host.slots.register({
         name: 'sidebar.panellist', id: hubPanel, order: 15, locale: section, label: () => t('hubTitle'),
-      }, Mark))
+      }, PanelIcon))
       host.slots.inject('plugins.detail.actions', () => host.slots.register({
         name: 'plugins.detail.actions', id: hubPanel, locale: section,
       }, PluginAction))
