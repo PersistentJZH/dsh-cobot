@@ -173,7 +173,7 @@ In a direct bot chat, you can make a follow-up conditional. For example, “Chec
 
 In the DSH workspace sidebar, a gray tree icon follows the timestamp of each delegated session. Hover over the row to see who assigned it. DSH keeps its activity and notification indicators on the left.
 
-Open the task details to see sessions grouped by workspace, including the original directory, worktrees, dependencies and integrations. Expand a session to see its model, reasoning effort, team mode and results. Selections are marked as pending until the first model request. Older sessions without recorded settings are labeled accordingly.
+Open the task details to see sessions grouped by workspace, including the original directory, worktrees, dependencies and integrations. Expand a session to see its model, reasoning effort and team mode. Selections are marked as pending until the first model request. Older sessions without recorded settings are labeled accordingly. Review results in chat or in the results section of task details.
 
 **You can manage tasks entirely in chat.** Tell CoBot “Test sorting and filtering together. Leave search separate for now.” Ask for progress, stop an assignment or continue work. Say “Show me the sorting changes” to open a diff from chat. Merging, discarding changes and manual cleanup each require your confirmation.
 
@@ -196,7 +196,7 @@ Open **Task center** at the top of chat to see what needs your attention, what�
 CoBot schedules parallel tasks within a repository through the native DSH worktree service. Enable the service in DSH and open the root of the Git repository as a workspace. DSH creates and assigns each branch. Describe the changes and acceptance criteria in the brief. If a worker moves off its branch, preserve its edits and bring the intended commits back to the assigned branch before refreshing the review.
 
 - **Choose where edits belong.** Tell the bot if you want edits on the current branch. One assignment can use the original directory at a time. Others can run in parallel in separate worktrees. These start from committed code and omit uncommitted edits in the original directory.
-- **Bring changes back.** Tell the bot in a direct chat which result you want to review or merge. It can open the diff for you. Merging requires your confirmation and an available original directory. For open tasks, the bot uses your decision to determine which checks are still needed.
+- **Bring changes back.** Tell the bot which result you want to merge. Select **Review task changes** in its reply to inspect the diff and confirm. Select **View local changes** to compare any uncommitted work in the original directory. If the paths are separate and other checks pass, the merge preserves your edits and their staging status. The bot can explain overlapping paths, conflicts or a busy workspace and follow up on checks for open tasks.
 - **Dependent tasks** can start from a prerequisite task’s commit and build on its changes.
 - **Changes that belong together** can be checked in a fresh worktree. CoBot combines related commits from the same task and workspace. You can also specify the scope in chat, for example “Verify these two changes together.”
 

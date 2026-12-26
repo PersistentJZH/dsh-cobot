@@ -710,7 +710,7 @@ export function createCrew({ ctx, React, h, t, date, Markdown, createReplyText, 
   }
 
   function Message({ message, data, task, link, edit, render, showTasks, follow, pending, continuation, before, steps, usingTool,
-    room, protectedRequest, reference, quote, answering }) {
+    room, protectedRequest, reference, quote, answering, reviewLinks }) {
     const { id, sender, at, text } = message
     const mine = sender === 'user'
     const bot = !mine && find(data.bots, sender)
@@ -737,6 +737,7 @@ export function createCrew({ ctx, React, h, t, date, Markdown, createReplyText, 
           text && (mine || sender === 'reminder' ? h('div', { className: 'mb-plain', dir: 'auto' }, text) :
             message.reveal ? h(ReplyText, { text, render, running: !id, timing: message.reveal, follow, replyFiles: message.replyFiles }) :
             h(Body, { text, render, running: !id, replyFiles: message.replyFiles })),
+          id && sender === room && link && task && reviewLinks?.(task, message.referenceSessionId),
           !mine && h(Steps, { steps }),
           !usingTool && (pending || !id && (!text || data.progress?.name)) && (!working || data.progress?.name) &&
             h(Progress, { progress: data.progress, linked: link, privateRoom: !!reference }))),
@@ -781,9 +782,9 @@ export function createCrew({ ctx, React, h, t, date, Markdown, createReplyText, 
       task.replyId === target.replyId
   }
   const questionRow = (message, task, room) => message.room === room && message.sender === room &&
-    message.id === task.replyId && message.replyTo === task.requestId
+    message.id === task.replyId && (message.replyTo === task.requestId || message.referenceTaskId === task.id)
 
-  function History({ room, page, data, edit, render, showTasks, jump, locate, follow, live, reference, quote, question, shown }) {
+  function History({ room, page, data, edit, render, showTasks, jump, locate, follow, live, reference, quote, question, shown, reviewLinks }) {
     const [expand, show] = useState(false)
     const first = page.messages[0]
     const earlier = jump && !jump.failed && first && Number(jump.origin) < Number(first.id)
@@ -864,7 +865,7 @@ export function createCrew({ ctx, React, h, t, date, Markdown, createReplyText, 
     }
     function row(message, prev) {
       const origin = message === live ? requestId : message.replyTo
-      return h(Message, { key: message.id || 'live', room, message, data, render, edit, follow, showTasks, reference, quote,
+      return h(Message, { key: message.id || 'live', room, message, data, render, edit, follow, showTasks, reference, quote, reviewLinks,
         answering: !!question && questionRow(message, question, room),
         continuation: !!origin && message.sender === room && prev?.sender === room && prev.replyTo === origin,
         pending: message === pending, before: before.get(message), steps: after.get(message), usingTool,
@@ -875,7 +876,7 @@ export function createCrew({ ctx, React, h, t, date, Markdown, createReplyText, 
       page.more && first && (!expand ?
         h('button', { type: 'button', className: 'mb-crew-link', onClick: () => show(true) }, label('older')) :
         previous.error ? h(Problem, { error: previous.error }) : !previous.data ? t('loading') :
-          h(History, { room, page: previous.data, data, edit, render, showTasks, reference, quote, question,
+          h(History, { room, page: previous.data, data, edit, render, showTasks, reference, quote, question, reviewLinks,
             jump: earlier && jump, locate, shown: displayed })),
       detached.map(task => h(Execution, { key: task.id, room, task, data, showTasks, reference, detached: true })),
       messages.map((message, i) => row(message, messages[i - 1])),
@@ -1272,7 +1273,7 @@ export function createCrew({ ctx, React, h, t, date, Markdown, createReplyText, 
       node?.focus({ preventScroll: true })
       if (target === 'automations') node?.parentElement.scrollIntoView({ block: 'nearest' })
     })
-    const { model, panel, overview, loading } = useRoomTasks({ room: room.id, name: room.name, target: tasks, render,
+    const { model, panel, overview, loading, reviewLinks } = useRoomTasks({ room: room.id, name: room.name, target: tasks, render,
       privateRoom: !group, visible: details && !group && !settings, selectTask, locateTask, showTasks, reference,
       readOnly: data.readOnly, back: !group && backToOverview, close: group ? () => showTasks() : closePanel,
       running: data.running, dispatch: () => compose(),
@@ -1358,7 +1359,7 @@ export function createCrew({ ctx, React, h, t, date, Markdown, createReplyText, 
             setAway(!sticky.current)
           } },
           data.messages.length || data.running || data.queued?.length || jump && !jump.failed ? h('div', { className: 'mb-log', role: 'log', onLoadCapture: follow },
-            h(History, { room: room.id, page: data, data, edit, render, showTasks: showTask, jump, locate, follow, reference, quote, question,
+            h(History, { room: room.id, page: data, data, edit, render, showTasks: showTask, jump, locate, follow, reference, quote, question, reviewLinks,
               live: data.running && (data.draft || data.progress || { sender: room.id }) }),
             data.queued?.map(entry => h(Queued, { key: entry.id, entry, room: room.id, readOnly: data.readOnly, quote }))) :
           h('div', { className: 'mb-welcome' },

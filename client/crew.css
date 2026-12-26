@@ -33,6 +33,13 @@
 }
 .mb-crew .mb-crew-tool { width: 32px }
 .mb-crew button.mb-crew-link { color: var(--crew-blue); width: fit-content }
+.mb-chat-reviews { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 6px 0 2px }
+.mb-crew .mb-chat-reviews button.mb-crew-link {
+  min-width: 0; max-width: 100%; padding: 3px 0; font-size: 13px; text-align: start;
+  overflow-wrap: anywhere; white-space: normal; text-underline-offset: 3px;
+  text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent)
+}
+.mb-crew .mb-chat-reviews button:is(:hover,:focus-visible) { text-decoration-color: currentColor }
 .mb-crew .mb-crew-tool[aria-expanded=true] { background: var(--mb-tint); color: var(--mb-text) }
 .mb-crew .mb-crew-faces { gap: 0 }
 .mb-crew-faces > :not(:first-child,small) { margin-inline-start: -6px; box-shadow: 0 0 0 2px var(--mb-paper) }

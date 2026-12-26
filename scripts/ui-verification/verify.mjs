@@ -2323,6 +2323,12 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
     await open.click()
     const expanded = activity.locator('article[data-expanded=true]')
     const card = expanded.locator('.mb-worktrees')
+    const results = expanded.locator('.mb-center-reviews')
+    const assignmentResult = async toggle => {
+      const id = await toggle.getAttribute('data-session-id')
+      assert.ok(id)
+      return results.locator('.mb-center-result[data-session-id="' + id + '"]')
+    }
     const closeCenter = () => activity.locator('[data-memory=chat-back]').click()
     const toggles = card.locator('[data-memory=tree-toggle]')
     const branches = toggles.locator('.mb-tree-name')
@@ -2367,13 +2373,13 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
     }
     assert.equal(git(repo, 'ls-files', '*.txt'), '')
     writeFileSync(release.trees, '')
-    const stats = toggles.locator('.mb-tree-stats')
-    await stats.filter({ hasText: '+1' }).nth(1).waitFor()
+    await results.locator('[data-memory=tree-review]').nth(1).waitFor()
+    assert.equal(await card.locator('.mb-tree-stats, .mb-tree-dirty, [data-memory=tree-review]').count(), 0)
     assert.equal(await card.count(), 1, 'Completed assignments stay in one workspace')
     await expand(toggles.first())
-    const details = card.locator('.mb-tree-result')
+    const details = (await assignmentResult(toggles.first())).locator('.mb-tree-result')
     await details.waitFor()
-    await card.locator('[data-memory=tree-file]').filter({ hasText: /[01]\.txt/ }).waitFor()
+    assert.equal(await card.locator('[data-memory=tree-file]').count(), 0)
     if (!await details.evaluate(node => node.open)) await details.locator('summary').click()
     await details.getByText('Committed the change for review.').waitFor()
     await screenshot(chat, 'task-worktree-expanded')
@@ -2395,7 +2401,7 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
     assert.equal(await expanded.getAttribute('data-task-id'), taskId)
     assert.equal(await toggles.count(), 3, 'The verification stays with both worktrees in the same workspace')
     await toggles.filter({ hasText: delegation.check }).locator('[data-kind=original]').waitFor()
-    await toggles.getByText(t('worktree.state.changes'), { exact: true }).nth(1).waitFor()
+    await results.getByText(t('worktree.state.changes'), { exact: true }).nth(1).waitFor()
     const manual = expanded.locator('[data-memory=tree-pick], [data-memory=tree-select], [data-memory=tree-integrate], [data-memory=tree-existing]')
     assert.equal(await manual.count(), 0, 'Completed changes do not prompt for a branch selection')
     assert.equal(await toggles.locator('[data-kind=integratedTree]').count(), 0)
@@ -2412,9 +2418,10 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
     // Wait for the Git status response. A failed verdict must remain visible
     // when the host also reports that the worktree requires a retest.
     const combined = card.locator('.mb-project').filter({ has: page.locator('[data-kind=integratedTree]') })
-    await combined.locator('.mb-tree-outcome').filter({ hasText: t('worktree.outcome.failed') }).waitFor()
+    const combinedResult = await assignmentResult(combined.locator('[data-memory=tree-toggle]'))
+    await combinedResult.getByText(t('worktree.outcome.failed'), { exact: true }).waitFor()
     assert.equal(await toggles.count(), 4, 'The integration is a follow-up in the same task')
-    await combined.getByText(t('worktree.integration', { count: 2 })).waitFor()
+    await combined.locator('.mb-tree-outcome').filter({ hasText: t('worktree.sources') }).waitFor()
     assert.equal(await manual.count(), 0)
     await expanded.getByText(t('center.retest'), { exact: true }).waitFor()
     assert.equal(await input.inputValue(), '')
@@ -2424,7 +2431,7 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
     await combined.locator('[data-memory=tree-report]').waitFor()
     await execution.filter({ hasText: 'fixture' }).waitFor()
     assert.doesNotMatch(await execution.innerText(), /executor/, 'Delegating with a model leaves the host default intact')
-    await combined.locator('[data-memory=tree-review]').click()
+    await combinedResult.locator('[data-memory=tree-review]').click()
     const combinedReview = chat.locator('.mb-tree-review')
     await combinedReview.getByText(t('worktree.retest')).waitFor()
     assert.equal(await combinedReview.locator('[data-memory="tree-merge"]').count(), 0)
@@ -2440,8 +2447,8 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
         await screenshot(chat, 'chat-direct-review')
         await chat.locator('[data-memory=chat-confirm]').click()
       } else {
-        await expand(toggles.filter({ hasText: delegation.titles[1] }))
-        await card.locator('[data-memory=tree-review]').click()
+        const change = await assignmentResult(toggles.filter({ hasText: delegation.titles[1] }))
+        await change.locator('[data-memory=tree-review]').click()
       }
       const review = chat.locator('.mb-tree-review')
       await review.locator('.mb-diff-line[data-change="add"] code').filter({ hasText: 'Isolated edit' }).waitFor()
@@ -2458,7 +2465,7 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
         await taskDetails.click()
         assert.equal(await expanded.getAttribute('data-task-id'), taskId)
       }
-      await card.getByText(t('worktree.' + (op === 'merge' ? 'merged' : 'discarded'))).waitFor()
+      await results.getByText(t('worktree.' + (op === 'merge' ? 'merged' : 'discarded'))).waitFor()
     }
     assert.match(git(repo, 'ls-files', '*.txt'), /^[01]\.txt$/)
     await closeCenter()
@@ -2491,7 +2498,7 @@ async function verifyUI({ personalTitle, ordinaryNote, heartbeatId }, ordinaryId
     await cancelled.locator('[data-memory=task-open]').click()
     assert.equal(await expanded.getAttribute('data-task-id'), taskId)
     await expand(combined.locator('[data-memory=tree-toggle]'))
-    await combined.locator('[data-memory=tree-review]').waitFor()
+    await combinedResult.locator('[data-memory=tree-review]').waitFor()
     assert.equal(await expanded.locator('[data-memory=task-cancel]').count(), 0)
     await sizeTaskBoard(chat)
     await verifyTaskSplit(chat)
@@ -2657,7 +2664,7 @@ fi
     // Only the full UI suite pauses the scheduled check to test silent delivery.
     writeFileSync(release.heartbeat, '')
     const { verifyCrew } = await import('./crew.mjs')
-    // Leave a temporary uncommitted file in one source worktree. The overview
+    // Leave a temporary uncommitted file in one source worktree. Task results
     // must react to an actual Git inspection, independently of the model reply.
     const worktrees = () => execFileSync('git', ['-C', repo, 'worktree', 'list', '--porcelain', '-z'], { encoding: 'utf8' })
     async function withPendingChange(verify) {

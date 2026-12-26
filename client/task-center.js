@@ -1,5 +1,5 @@
 // Both the board and the badge count authorized tasks, never their assignments.
-export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, date, Problem, Worktrees, SkillSuggestion,
+export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, date, Problem, Worktrees, TaskResults, SkillSuggestion,
   openHub, settled, completed, integrationReady, progress, useView }) {
   const { useRef, useState } = React
   const label = (key, args) => t('center.' + key, args)
@@ -145,24 +145,18 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
     const { attentionProject: project, task, reason } = item
     const id = project?.sessionId
     const resume = task.status === 'active' && project?.canResume
-    const review = project?.worktree && ['uncommitted', 'retest', 'wrongBranch'].includes(reason) &&
-      ['changes', 'wrongBranch', 'uncommitted'].includes(actions.states.get(id)?.state)
     const title = project?.title || project?.workspaceTitle || project?.workspace
-    const message = reason === 'report_failed' ? t('crew.retryReportHint') :
-      reason === 'uncommitted' ? label('pendingCommit') :
-      reason === 'wrongBranch' ? t('worktree.state.wrongBranch') : outcome(item)
+    const message = reason === 'report_failed' ? t('crew.retryReportHint') : outcome(item)
     return h('div', { className: 'mb-overview-attention' },
       h('p', { dir: 'auto' }, [title, message].filter(Boolean).join(' · ')),
       h('div', null,
         task.canRetryReport && actions.retryReport && h('button', { type: 'button', 'data-memory': 'crew-overview-retry',
           disabled: actions.disabled, onClick: () => actions.retryReport(task.id) }, t('crew.retryReport')),
-        resume ? h('button', { type: 'button', 'data-memory': 'crew-overview-resume', disabled: actions.disabled,
-          onClick: () => actions.perform('resumeProject', { sessionId: id }) }, label('resume')) :
-        review && h('button', { type: 'button', 'data-memory': 'crew-overview-review', disabled: actions.disabled,
-          'aria-haspopup': 'dialog', onClick: () => actions.review(id) }, t('worktree.review')),
+        resume && h('button', { type: 'button', 'data-memory': 'crew-overview-resume', disabled: actions.disabled,
+          onClick: () => actions.perform('resumeProject', { sessionId: id }) }, label('resume')),
         project && h('button', { type: 'button', 'data-memory': 'crew-overview-open', disabled: actions.busy,
           onClick: () => actions.openSession(id) }, t('worktree.viewSession'), icon('open', 13)),
-        !resume && !review && h('button', { type: 'button', 'data-memory': 'crew-overview-inspect',
+        !resume && h('button', { type: 'button', 'data-memory': 'crew-overview-inspect',
           'aria-haspopup': 'dialog', onClick: detail }, label('details'))))
   }
 
@@ -182,9 +176,10 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
     const [closed, fold] = useState(false)
     const row = useRef(null)
     const detail = () => showTasks(task.id)
-    const attention = item.group === 'attention'
+    const gitCheck = ['uncommitted', 'retest', 'wrongBranch'].includes(item.reason)
+    const attention = item.group === 'attention' && !gitCheck
     const projects = task.projects || []
-    const state = overviewState(item)
+    const state = gitCheck ? (task.phase ? t('crew.phase.' + task.phase) : progress(projects)) : overviewState(item)
     const waiting = item.reason === 'awaiting_user'
     const reply = waiting && task.question && task.canReference && actions.reference
     React.useLayoutEffect(() => {
@@ -573,6 +568,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
             item.decide && assignmentButtons(item, actions, handlers.assign),
             task.status === 'cancelled' && !!projects.length && h('small', null, label('cancelledHint')),
             !archived && !!projects.length && h(Assignments, { task, actions }),
+            !archived && !!projects.length && h(TaskResults, { projects, actions }),
             !item.decide && assignmentButtons(item, actions, handlers.assign),
             archived && projects.map(p => h('small', { key: p.sessionId },
               [p.title || p.workspaceTitle || p.workspace, p.worktree?.branchRemoved && label('branchRemoved')]

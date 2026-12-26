@@ -252,11 +252,13 @@
 .mb-center-sources a { color: color-mix(in srgb, var(--mb-accent) 80%, var(--mb-text)); text-decoration: none }
 .mb-center-sources a:hover, .mb-center-sources a:focus-visible { text-decoration: underline }
 .mb-center-sources a svg { display: inline-block; margin-inline-start: 3px; vertical-align: -2px }
-.mb-center-branch-warning { border-top: 1px solid var(--mb-line); line-height: 1.6 }
-.mb-center-branch-warning summary { color: color-mix(in srgb, #ce781b 68%, var(--mb-text)); font-size: 12px }
-.mb-center-branch-warning[open] { padding-bottom: 10px }
-.mb-center-branch-warning ul { padding-inline-start: 18px; margin-block: 8px }
-.mb-center-branch-warning li + li { margin-top: 5px }
+.mb-center-reviews { margin-block: 12px; padding-top: 8px; border-top: 1px solid var(--mb-line) }
+.mb-center-results-title, .mb-center-result > div { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px }
+.mb-center-results-title { min-height: 32px; font-weight: 550 }
+.mb-center-result { padding-block: 4px; overflow-wrap: anywhere }
+.mb-center-result > div > span { flex: 1 1 120px; min-width: 0 }
+.mb-center-result > div > small { margin: 0; font-size: 12px }
+.mb-center-result [data-memory=tree-review] { margin-inline-start: auto; font-size: 12px; min-height: 28px }
 .mb-center-branch summary { color: var(--mb-muted); font-size: 12px; padding-block: 4px }
 .mb-center-branch[open] { flex-basis: 100% }
 .mb-center-budget { font-variant-numeric: tabular-nums }
@@ -286,7 +288,7 @@
 }
 .mb-tree-root { min-height: 32px; padding-inline-start: 4px; font-weight: 550 }
 .mb-tree-root > svg { color: var(--board-ink) }
-.mb-tree-root button, .mb-tree-folder [data-memory=tree-refresh] {
+.mb-tree-root button, .mb-center-results-title [data-memory=tree-refresh] {
   background: transparent; min-height: 28px; color: var(--mb-muted); padding: 3px 7px; font-size: 12px; margin-inline-start: auto
 }
 .mb-tree-folder { padding-inline-end: 4px; background: var(--board-bg); border-radius: 8px }
@@ -301,10 +303,9 @@
 .mb-tree-folder code, .mb-tree-ref code { font: 12px/1.5 ui-monospace, monospace; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .mb-tree-row { border-radius: 8px }
 .mb-tree-row [data-memory=tree-toggle] {
-  display: grid; flex: 1; grid-template-columns: minmax(0,1fr) auto fit-content(26%) 14px;
+  display: grid; flex: 1; grid-template-columns: minmax(0,1fr) fit-content(26%) 14px;
   align-items: center; gap: 10px; min-height: 60px; border: none; padding: 9px 10px; text-align: start
 }
-.mb-tree-row .mb-tree-status { grid-column: 3 }
 .mb-tree-row [aria-expanded=true] { color: var(--board-ink); background: var(--board-tint) }
 .mb-worktrees .mb-project[data-open] { background: color-mix(in srgb, var(--mb-accent) 6%, var(--mb-paper)); border-radius: 9px }
 .mb-tree-name { display: grid; gap: 3px; flex: 1; text-align: start }
@@ -317,13 +318,10 @@
 .mb-tree-kind[data-kind=original] { color: color-mix(in srgb,#21859f 80%,var(--mb-text)); background: #2088ae19 }
 .mb-tree-kind[data-kind=integratedTree] { background: var(--board-tint); color: var(--board-ink) }
 .mb-tree-status { min-width: 67px; justify-content: flex-end; font-size: 12px; text-align: end; color: var(--mb-muted) }
-.mb-tree-status[data-status=complete], .mb-tree-stats [data-change=add] { color: color-mix(in srgb, #20966b 80%, var(--mb-text)) }
+.mb-tree-status[data-status=complete] { color: color-mix(in srgb, #20966b 80%, var(--mb-text)) }
 .mb-tree-status[data-status=running] { color: var(--board-ink) }
-.mb-tree-status:is([data-status=failed],[data-status=unsent]), .mb-tree-stats [data-change=del] { color: var(--board-danger) }
+.mb-tree-status:is([data-status=failed],[data-status=unsent]) { color: var(--board-danger) }
 .mb-tree-status:is([data-status=waiting],[data-status=uncertain]) { color: color-mix(in srgb, #ce781b 68%, var(--mb-text)) }
-.mb-tree-stats { text-align: end; color: var(--mb-muted); font: 12px/1.5 system-ui, sans-serif; font-variant-numeric: tabular-nums }
-.mb-tree-stats > span { display: block }
-.mb-tree-stats [data-change=del] { margin-inline-start: 5px }
 .mb-tree-detail { padding: 4px 10px 9px }
 .mb-tree-detail dl, .mb-tree-detail dl div { display: flex; align-items: baseline }
 .mb-tree-detail dl { flex-wrap: wrap; gap: 4px 18px; margin: 0 0 8px; padding: 4px 0 8px; border-bottom: 1px solid var(--mb-line); font-size: 12px }
@@ -332,24 +330,14 @@
 .mb-tree-detail dt span { color: var(--board-ink); margin-inline-end: 6px }
 .mb-tree-detail dd[data-field=effort]::first-letter { text-transform: uppercase }
 .mb-tree-detail dd { margin: 0; font-weight: 510; user-select: text }
-.mb-tree-files { list-style: none; padding: 0 10px; background: var(--mb-paper); border: 1px solid var(--mb-line); margin: 8px 0; border-radius: 8px }
-.mb-tree-files li + li { border-top: 1px solid var(--mb-line) }
-.mb-tree-files button { width: 100%; background: transparent; text-align: start; gap: 8px; border: none; font-size: 12px; padding: 6px 0; border-radius: 0 }
-.mb-tree-files code { flex: 1 }
-.mb-worktrees .mb-tree-dirty { margin: 8px 0; line-height: 1.55 }
 @container dispatch (max-width: 510px) {
   .mb-tree-level { --step: 22px; --inset: 9px }
   .mb-tree-level .mb-tree-level .mb-tree-level { --step: 14px; --inset: 5px }
   .mb-tree-target span, .mb-tree-folder [data-memory=tree-workspace] span svg { display: none }
 }
 @container dispatch (max-width: 430px) {
-  .mb-tree-row [data-memory=tree-toggle] { grid-template-columns: minmax(0,1fr) fit-content(32%) 12px; column-gap: 5px; row-gap: 2px; padding: 8px }
-  .mb-tree-name { grid-row: 1 / 3 }
-  .mb-tree-row .mb-tree-status { grid-column: 2; grid-row: 1 / 3; min-width: 0; gap: 4px }
-  .mb-tree-row .mb-tree-stats + .mb-tree-status { grid-row: 1 }
-  .mb-tree-row button > svg { grid-column: 3; grid-row: 1 / 3 }
-  .mb-tree-row .mb-tree-stats { grid-column: 2; grid-row: 2 }
-  .mb-tree-stats > span:first-child:not([dir]) { display: none }
+  .mb-tree-row [data-memory=tree-toggle] { grid-template-columns: minmax(0,1fr) fit-content(32%) 12px; gap: 5px; padding: 8px }
+  .mb-tree-row .mb-tree-status { min-width: 0; gap: 4px }
   .mb-tree-detail { padding: 4px 8px 8px }
   .mb-tree-detail dl { gap: 5px 12px }
   .mb-tree-detail dl div:first-child { flex-basis: 100% }
@@ -630,7 +618,6 @@
   white-space: normal; overflow-wrap: anywhere
 }
 .mb-overview-current .mb-project[data-open] { background: var(--mb-tint); border-radius: 7px }
-.mb-overview-current .mb-project .mb-tree-outcome { margin: 0 9px 4px 25px }
 .mb-overview-current .mb-tree-detail { padding: 2px 9px 7px 25px; font-size: var(--overview-caption); line-height: 1.9 }
 .mb-overview-current .mb-tree-detail dl { display: block; margin: 0; padding: 0; border: none; font-size: inherit }
 .mb-overview-base, .mb-overview-current .mb-tree-detail dl div { align-items: baseline; flex-wrap: wrap }

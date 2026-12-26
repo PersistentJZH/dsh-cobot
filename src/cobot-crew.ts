@@ -88,6 +88,10 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     SELECT id,? FROM cobot_crew_messages WHERE id=? AND room=? AND sender='user'`)
   const replyTasks = db.prepare(`SELECT id,taskId FROM cobot_crew_messages
     WHERE id IN (SELECT value FROM json_each(?)) AND room=? AND sender='user' AND taskId IS NOT NULL`)
+  const reviewTasks = db.prepare(`SELECT r.message,q.request,u.taskId FROM cobot_crew_replies r
+    JOIN cobot_crew_references q ON q.message IN (r.message,r.request)
+    JOIN cobot_crew_messages u ON u.id=q.request
+    WHERE r.message IN (SELECT value FROM json_each(?)) AND u.room=? AND u.sender='user' AND u.taskId IS NOT NULL`)
   const workspaceIds = () => projects.workspaces().map(w => w.id)
   store.migrateWorkspaces()
   // Older versions had one broad switch. Freeze its current scope once the
@@ -585,6 +589,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
       // Check each quoted task once per page, including queued messages.
       // Revoking access must also hide the reference in an existing message.
       const references = new Map<string, number | undefined>()
+      const reviews = new Map<number, string>()
       function requestOf(id: string) {
         if (bot && !references.has(id)) references.set(id, projects.reference(store, bot, id)?.requestId)
         return references.get(id)
@@ -605,6 +610,16 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
             ids.add(id)
           }
         }
+        // A review may be on a different page from both owner messages.
+        const replies = messages.filter(m => m.sender === room && m.replyTo).map(m => m.id)
+        if (replies.length) {
+          for (const row of reviewTasks.all(JSON.stringify(replies), room)) {
+            const id = String(row.taskId)
+            if (requestOf(id) !== row.request) continue
+            reviews.set(Number(row.message), id)
+            ids.add(id)
+          }
+        }
       }
       const latest = !!bot && args.before === undefined
       const queued = latest ? waiting.all(room).map(({ taskId, referenceSessionId, ...item }) => {
@@ -614,6 +629,10 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
       }) : []
       if (latest && live?.reportingTaskId) ids.add(live.reportingTaskId)
       const tasks = projects.tasks(room, [...ids], bot, latest)
+      for (const m of messages) {
+        const review = reviews.get(m.id)
+        if (review && tasks.some(t => t.id === review && t.replyId === m.id)) m.referenceTaskId = review
+      }
       for (const m of [...messages, ...queued]) {
         if (m.referenceSessionId && !tasks.some(t => t.id === m.referenceTaskId &&
           t.projects.some(p => p.sessionId === m.referenceSessionId))) delete m.referenceSessionId
@@ -850,7 +869,6 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
       return store.taskRequest(room, task)?.id
     },
     canArchiveSessions: (room: string, id: string) => projects.canArchiveSessions(store, room, id),
-    taskPrompt: (bot: CrewBot) => projects.taskPrompt(store, bot),
     taskLinks(room: string, ids: string[]) {
       const { group, members } = participants(room)
       return projects.tasks(room, ids, group ? undefined : members[0])

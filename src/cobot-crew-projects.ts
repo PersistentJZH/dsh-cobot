@@ -7,6 +7,7 @@ import { foreignInput } from './cobot-archive.ts'
 import { check, field, integrationReady, isLive, type Ledger } from './cobot-ledger.ts'
 import type { Live, projects } from './cobot-projects.ts'
 import { assignmentInput, compactResults, projectAnswer, projectAnswerPage, projectIssue, quotaNotice } from './cobot-reports.ts'
+import { reviewSummary } from './cobot-review.ts'
 import type { Args } from './cobot-schedule.ts'
 import { integrationReport } from './cobot-worktrees.ts'
 import type { Range } from './files.ts'
@@ -98,6 +99,14 @@ function activityOf(row: ProjectRow, agent: Agent, hidden: (seq: number) => bool
 }
 
 const needsOwner = (row: ProjectRow) => ['waiting', 'blocked', 'paused', 'resume_required', 'uncertain'].includes(row.status)
+
+// The owner's actual choice usually follows a longer progress report.
+function questionExcerpt(text: string) {
+  const safe = redact(text)
+  if (bounded(safe, 240) === safe) return safe
+  const tail = Array.from(safe).reverse().join('')
+  return '…' + Array.from(bounded(tail, 239)).reverse().join('')
+}
 
 // An active ledger entry can remain open for later follow-up indefinitely.
 // Receipts are still in flight after DSH has marked the turn complete.
@@ -295,11 +304,27 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
   function taskReply(room: string, replyId: number, requestId: number, paths: string[]) {
     const text = state.db.prepare(
       `SELECT m.text FROM cobot_crew_messages m JOIN cobot_crew_replies r ON r.message=m.id
-        WHERE m.room=? AND m.id=? AND m.sender=? AND r.request=?
+        WHERE m.room=? AND m.id=? AND m.sender=? AND (r.request=? OR EXISTS (
+          SELECT 1 FROM cobot_crew_references q WHERE q.message IN (m.id,r.request) AND q.request=?))
         AND NOT EXISTS (SELECT 1 FROM cobot_crew_sources s, json_each(s.origins) origin
           WHERE s.message=m.id AND origin.value NOT IN (SELECT value FROM json_each(?)))`
-    ).get(room, replyId, room, requestId, JSON.stringify(paths))?.text
+    ).get(room, replyId, room, requestId, requestId, JSON.stringify(paths))?.text
     if (typeof text === 'string') return text
+  }
+
+  // Older clients saved the review on the quoted owner turn but left the
+  // question on the first report. Only recover a successful review, never a
+  // status query, an unrelated reply, or a message from another room.
+  function previousReview(room: string, request: number, after: number) {
+    if (!state.db.prepare("SELECT 1 FROM sqlite_master WHERE name='cobot_crew_steps'").get()) return
+    return state.db.prepare(`SELECT m.id FROM cobot_crew_references q
+      JOIN cobot_crew_steps s ON s.message=q.message
+      JOIN cobot_crew_replies r ON r.request=q.message
+      JOIN cobot_crew_messages m ON m.id=r.message
+      WHERE q.request=? AND q.message>? AND m.room=? AND m.sender=m.room
+        AND EXISTS (SELECT 1 FROM json_each(s.steps)
+          WHERE value->>'name'='cobot_task' AND value->>'action'='review' AND value->>'state'='done')
+      ORDER BY m.id DESC LIMIT 1`).get(request, after, room)?.id
   }
 
   function tasks(room: string, taskIds?: string[], bot?: CrewBot, includeActive = false) {
@@ -340,10 +365,12 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
         visibleRows.push(row)
         return [{ sessionId, status, workspaceTitle, ...(part?.title && { title: part.title }),
           ...(privateChat && agent && activityOf(row, agent, hidden)),
-          ...(worktree && { worktree: { branch: worktree.branch, ...(worktree.integration && { integration: true }) } }) }]
+          ...(worktree && { worktree: { branch: worktree.branch, ...(worktree.integration && { integration: true }),
+            ...(privateChat && worktree.decision && { decision: worktree.decision }),
+            ...(privateChat && worktree.cleaned && { cleaned: true }) } }) }]
       })
       if (!projects.length) return []
-      const replyId = state.get<number>('cobotCrewReply:' + id, 0)
+      let replyId = state.get<number>('cobotCrewReply:' + id, 0)
       const phase = status === 'ended' ? 'delivered' :
         taskPhase(status === 'cancelled', visibleRows, projects, String(outcome))
       if (ids && !ids.has(id) && ['cancelled', 'complete', 'delivered', 'failed'].includes(phase)) return []
@@ -353,10 +380,15 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
         (status === 'active' || status === 'ended') && phase !== 'stopping'
       const canCancel = control && status === 'active' && origin.botId === room &&
         ['dispatching', 'executing', 'integrating', 'waiting', 'awaiting_user', 'report_failed', 'failed'].includes(phase)
+      if ((phase === 'awaiting_user' || phase === 'summarizing') && canReference && replyId &&
+          projects.some(project => project.worktree)) {
+        const reviewed = previousReview(room, requestId, replyId)
+        if (typeof reviewed === 'number') replyId = reviewed
+      }
       const question = phase === 'awaiting_user' && canReference && replyId &&
         taskReply(room, replyId, requestId, visible.map(w => w.path))
       return [{ id, projects, phase, ...(replyId && { replyId }),
-        ...(typeof question === 'string' && { question: bounded(question, 240) }),
+        ...(typeof question === 'string' && { question: questionExcerpt(question) }),
         ...(canReference && { canReference: true }), ...(control && phase === 'report_failed' && { canRetryReport: true }),
         ...(canCancel && { canCancel }), ...(typeof requestId === 'number' && { requestId }) }]
     })
@@ -421,13 +453,15 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
     const [task] = tasks(bot.id, [taskId], bot)
     if (!owner || !request || !task?.canReference) return
     const rows = ledger.projects(taskId)
-    const origins = [...new Set([...store.taskOrigins(bot.id, request.id), ...rows.map(row => row.path)])]
+    const origins = [...new Set([...store.taskOrigins(bot.id, request.id), ...rows.map(row => row.path),
+      ...(task.question && task.replyId ? store.origins(task.replyId) : [])])]
     const allowed = new Set(workspaces(bot).map(w => w.path))
     if (origins.some(path => !allowed.has(path)) || !authorized(store, owner, bot.id, taskId, bot, rows, true)) return
     // Check the entire task before narrowing an explicit session reference.
     const projects = sessionId ? task.projects.filter(p => p.sessionId === sessionId) : task.projects
     if (!projects.length) return
     return { taskId, requestId: request.id, goal: bounded(redact(request.text), 180), phase: task.phase, origins,
+      ...(task.question && { question: task.question }),
       projects: projects.map(({ workspaceTitle, title, status, worktree }) => ({ workspaceTitle, title, status,
         ...(worktree && { checkout: 'worktree' }) })) }
   }
@@ -480,35 +514,34 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
 
   const receiptVersion = (taskId: string) => digest(JSON.stringify(ledger.projects(taskId).map(receiptKey)))
 
-  // A tool can open the existing owner review, never pass a revision to
-  // the model or confirm the operation. Tie it to this turn and receipt.
-  const reviews = new Map<string, { id: number; row: ProjectRow; expires: number }>()
   function currentProject(store: CrewStore, bot: CrewBot, row: ProjectRow) {
     if (!reference(store, bot, row.taskId)) return false
     const latest = ledger.projects(row.taskId).find(r => r.sessionId === row.sessionId)
     return !!latest && receiptKey(latest) === receiptKey(row) && latest.status === row.status
   }
 
-  function taskPrompt(store: CrewStore, bot: CrewBot) {
-    const prompt = reviews.get(bot.id)
-    if (!prompt) return
-    const { id, row, expires } = prompt
-    const tree = ledger.worktree(row.sessionId)
-    if (expires > Date.now() && tree && !tree.decision && !tree.cleaned &&
-      state.db.prepare("SELECT max(id) AS id FROM cobot_crew_messages WHERE room=? AND sender='user'").get(bot.id)?.id === id &&
-      currentProject(store, bot, row)) return { id, taskId: row.taskId, sessionId: row.sessionId }
-    reviews.delete(bot.id)
+  // Keep the normal reply-to for this chat turn and separately associate
+  // the Bot's answer with the original task. A review is never a supplement.
+  function linkReview(store: CrewStore, bot: CrewBot, row: ProjectRow, replyId: number) {
+    state.write(() => {
+      const tree = ledger.worktree(row.sessionId)
+      if (!tree || tree.decision || tree.cleaned || !currentProject(store, bot, row)) return
+      const request = store.taskRequest(bot.id, row.taskId)!
+      state.db.prepare('INSERT INTO cobot_crew_references(message,request,sessionId) VALUES (?,?,?)')
+        .run(replyId, request.id, row.sessionId)
+      state.set('cobotCrewReply:' + row.taskId, replyId)
+    })
   }
 
-  async function reviewProject(store: CrewStore, bot: CrewBot, request: number, row: ProjectRow,
+  // Preview only. The revision, patch and confirmation stay in the owner UI.
+  async function reviewProject(store: CrewStore, bot: CrewBot, row: ProjectRow,
     signal: AbortSignal, validate: () => void) {
     check(currentProject(store, bot, row), 'task_unavailable')
     check(!isLive(row), 'still_running')
     const review = await api.projectAction({ op: 'review', sessionId: row.sessionId }, signal, bot.id)
     validate()
     check(!signal.aborted && currentProject(store, bot, row) && 'canMerge' in review, 'review_unavailable')
-    reviews.set(bot.id, { id: request, row, expires: Date.now() + 600_000 })
-    return { confirmation: 'pending', canMerge: review.canMerge, reason: review.reason }
+    return reviewSummary(review)
   }
 
   async function readResult(store: CrewStore, bot: CrewBot, row: ProjectRow, offset = 0, room = bot.id) {
@@ -588,14 +621,15 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
     const room = bot.id
     const owner = ctx.agents.get(state.get('cobotSession', ''))
     if (!owner) return []
-    return tasks(room, taskId ? [taskId] : [], bot, !taskId).flatMap(({ id, phase, projects }) => {
+    return tasks(room, taskId ? [taskId] : [], bot, !taskId).flatMap(({ id, phase, projects, question, replyId }) => {
       if (!phase || !['dispatching', 'executing', 'integrating', 'summarizing', 'waiting', 'awaiting_user', 'report_failed'].includes(phase)) return []
       const request = store.taskRequest(room, id)
       const rows = ledger.projects(id)
       if (!request || request.id >= before || projects.length !== rows.length ||
         ledger.taskOrigin(id, owner.session)?.botId !== room || !authorized(store, owner, room, id, bot, rows)) return []
-      return [{ taskId: id, requestId: request.id, goal: bounded(redact(request.text), 180), phase,
-        origins: [...store.taskOrigins(bot.id, request.id), ...rows.map(row => row.path)],
+      return [{ taskId: id, requestId: request.id, goal: bounded(redact(request.text), 180), phase, ...(question && { question }),
+        origins: [...store.taskOrigins(bot.id, request.id), ...rows.map(row => row.path),
+          ...(question && replyId ? store.origins(replyId) : [])],
         projects: projects.map(({ workspaceTitle, title, status }) => ({ workspaceTitle, title, status })) }]
     })
   }
@@ -777,7 +811,14 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
         const refs = new Map([...entries].map(([ref, row]) => [receiptKey(row), ref]))
         const results = compactResults(await Promise.all([...entries].map(async ([ref, row]) => {
           const after = ledger.crewPart(row.sessionId)?.after?.map(key => refs.get(key)).filter(Boolean)
-          return { ref, ...await result(row, signal), ...(changes.includes(row) && { updated: true }),
+          const receipt = await result(row, signal)
+          const updated = changes.includes(row)
+          // A dirty destination may still accept all incoming paths. Reuse
+          // the same read-only check as a requested review for this receipt.
+          const review = room === bot.id && updated && receipt.status === 'complete' &&
+            receipt.treeState === 'changes' && receipt.sourceDirty &&
+            await reviewProject(store, bot, row, signal, validate).catch(() => undefined)
+          return { ref, ...receipt, ...(review && { review }), ...(updated && { updated: true }),
             ...(after?.length && { dispatchedAfterReceipts: after }) }
         })))
         validate()
@@ -844,7 +885,8 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
               'Automatic retries stopped for those sessions. Offer to resume after credits return or change provider with permission. ' : '') +
             (results.some(r => r.checkout === 'worktree') ?
               'A reviewed integration ran no tests. Separate checks do not prove end-to-end behavior. ' +
-              'Check decision and treeState. Honor discarded results and requests to stop at review. When application is required, keep the task open until the destination is verified. ' : '') +
+              'Check decision and treeState. Honor discarded results and requests to stop at review. When application is required, keep the task open until the destination is verified. ' +
+              (room === bot.id ? 'Chat attaches a review link for pending changes. Use review.canMerge and reason when available. Local edits alone do not prove a conflict. Guide the owner to confirm there or explain what is blocked. Ask only for a decision still needed. ' : '') : '') +
             'Do not repeat a blocked attempt, approve, merge back, push or clean up.',
           input: { self: { name, role, instructions, provider: route.provider }, owner: request.text,
             ...(previousReply && { previousReply: bounded(previousReply, 800) }),
@@ -944,6 +986,6 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
   }
 
   return { checkRemoval, attentionCounts, workspaces, sourceBusy: (path: string) => ledger.sourceBusy(path),
-    dispatch, tasks, read, activeAssignments, supplement, followUp, latestResults, reviewProject, taskPrompt, projectDetail,
+    dispatch, tasks, read, activeAssignments, supplement, followUp, latestResults, reviewProject, linkReview, projectDetail,
     canArchiveSessions, continuation, continueDelivery, taskPage, reference, readResult, receiptVersion, replyWorktrees: api.replyWorktrees }
 }

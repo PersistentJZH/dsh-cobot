@@ -58,8 +58,8 @@ function fixture(branch = 'task') {
     },
   }
   const ctx = { get: (key: keyof typeof services) => services[key] } as unknown as Host
-  const review = (revision?: string, valid = () => true) => reviewWorktree(ctx, agent, source, tree,
-    new AbortController().signal, revision === undefined ? undefined : { revision, valid })
+  const review = (revision?: string, valid = () => true, ownerView = false) => reviewWorktree(ctx, agent, source, tree,
+    new AbortController().signal, revision === undefined ? undefined : { revision, valid }, ownerView)
   const inspect = () => inspectWorktree(ctx, agent, source, tree, new AbortController().signal)
   const prepare = (valid = () => true) =>
     prepareIntegration(ctx, agent, source, tree, new AbortController().signal, valid)
@@ -493,12 +493,11 @@ test('integration uses pinned inputs, preserves local edits and lands only the t
   tree.integration.outcome = 'failed'
   assert.equal((await review()).reason, 'retest')
   tree.integration.outcome = 'passed'
-  assert.equal((await review()).reason, 'dirtySource')
-  writeFileSync(join(source, 'file'), 'baseline')
   const report = await review()
   assert.equal(report.canMerge, true)
   await review(report.revision)
   assert.equal(git(source, 'rev-parse', 'HEAD'), ready.head)
+  assert.equal(readFileSync(join(source, 'file'), 'utf8'), 'unsaved')
   assert.equal((await review()).reason, 'noChanges')
 })
 
@@ -603,18 +602,112 @@ test('worktree review pins both heads and merges only the explicitly confirmed l
   assert.equal((await review()).reason, 'noChanges')
 })
 
+test('review and fast-forward preserve unrelated staged, unstaged and untracked work', async () => {
+  const { source, path, git, commit, review, tree } = fixture()
+  mkdirSync(join(path, 'ui'))
+  commit(path, 'ui/avatar.ts', 'new avatar')
+  mkdirSync(join(source, 'ui'))
+  writeFileSync(join(source, 'ui/preview'), 'private preview')
+  writeFileSync(join(source, 'file'), 'staged changes')
+  git(source, 'add', 'file')
+  writeFileSync(join(source, 'file'), 'local changes')
+  const first = await review()
+  assert.equal(first.canMerge, true)
+  assert.equal(first.changeCount, 1)
+  assert.equal(first.sourceChangeCount, 2)
+  assert.equal(first.overlapCount, 0)
+  assert.equal(first.sourceDiff, undefined)
+  assert.doesNotMatch(first.diff, /preview|local changes/)
+  const owner = await review(undefined, undefined, true)
+  assert.match(owner.sourceDiff!, /\+local changes/)
+  assert.match(owner.sourceDiff!, /\? ui\/preview/)
+  assert.doesNotMatch(owner.sourceDiff!, /private preview/)
+  assert.equal(owner.sourceTruncated, false)
+  assert.equal(git(source, 'rev-parse', 'HEAD'), tree.baseCommit)
+  assert.equal(git(source, 'show', ':file'), 'staged changes')
+  git(source, 'add', 'file')
+  await assert.rejects(review(owner.revision), /review_changed/)
+  writeFileSync(join(source, 'file'), 'newer changes')
+  const before = git(source, 'status', '--porcelain', '-uall')
+  const latest = await review(undefined, undefined, true)
+  await review(latest.revision)
+  assert.equal(git(source, 'rev-parse', 'HEAD'), git(path, 'rev-parse', 'HEAD'))
+  assert.equal(git(source, 'status', '--porcelain', '-uall'), before)
+  assert.equal(git(source, 'show', ':file'), 'local changes')
+  assert.equal(readFileSync(join(source, 'file'), 'utf8'), 'newer changes')
+  assert.equal(readFileSync(join(source, 'ui/preview'), 'utf8'), 'private preview')
+})
+
+test('preflight blocks staged edits and both ends of renames, even with special path characters', async () => {
+  const { source, path, git, review, tree } = fixture()
+  const destination = 'new name\tline\nnext'
+  git(path, 'mv', 'file', destination)
+  git(path, 'commit', '-m', 'rename')
+  const ready = await review()
+  writeFileSync(join(source, 'file'), 'do not remove')
+  git(source, 'add', 'file')
+  writeFileSync(join(source, destination), 'local untracked')
+  const blocked = await review()
+  assert.equal(blocked.reason, 'dirtySource')
+  assert.equal(blocked.overlapCount, 2)
+  assert.equal(blocked.revision, '')
+  assert.equal(blocked.canMerge, false)
+  await assert.rejects(review(ready.revision), /review_changed/)
+  assert.equal(git(source, 'rev-parse', 'HEAD'), tree.baseCommit)
+  assert.equal(git(source, 'show', ':file'), 'do not remove')
+  assert.equal(readFileSync(join(source, destination), 'utf8'), 'local untracked')
+})
+
+test('owner-only source previews handle staged-only changes and independent truncation', async t => {
+  const { id, api, source, path, git, action, commit, services } = managed(t)
+  const panel = () => api.projectAction({ op: 'review', sessionId: id }, new AbortController().signal, 'cobot', true)
+  commit(path, 'feature', 'ready')
+  writeFileSync(join(source, 'file'), 'keep this staged')
+  git(source, 'add', 'file')
+  writeFileSync(join(source, 'file'), 'baseline')
+  assert.ok(!('sourceDiff' in await action('review')))
+  const preview = await panel()
+  assert.ok('sourceDiff' in preview && preview.sourceDiff?.includes('keep this staged'))
+  const { spawn } = services.subprocess
+  services.subprocess.spawn = input => {
+    if (input.cwd === source && input.argv.includes('--patch')) input.stdio.stdout.maxBytes = 5
+    return spawn(input)
+  }
+  const limited = await panel()
+  assert.ok('sourceTruncated' in limited && limited.sourceTruncated && !limited.truncated && limited.canMerge)
+})
+
+test('preflight protects local renames, directory replacements and case aliases', async () => {
+  const { source, path, git, commit, review } = fixture()
+  git(source, 'mv', 'file', 'renamed')
+  mkdirSync(join(source, 'folder'))
+  writeFileSync(join(source, 'folder', 'private'), 'mine')
+  writeFileSync(join(source, 'BLOCK'), 'mine')
+  mkdirSync(join(path, 'block'))
+  commit(path, 'block/child', 'task')
+  commit(path, 'folder', 'task')
+  commit(path, 'file', 'task')
+  const blocked = await review()
+  assert.equal(blocked.reason, 'dirtySource')
+  assert.equal(blocked.overlapCount, 3)
+  assert.equal(blocked.canMerge, false)
+})
+
 test('parallel work merges independently after the source advances and requires a fresh review', async () => {
   const { source, path, git, commit, review } = fixture()
   commit(path, 'file', 'edited')
   const prior = await review()
   commit(source, 'sibling', 'already merged')
   await assert.rejects(review(prior.revision), /review_changed/)
+  writeFileSync(join(source, 'sibling'), 'new edit')
+  git(source, 'add', 'sibling')
   const latest = await review()
   assert.equal(latest.canMerge, true)
   assert.doesNotMatch(latest.diff, /sibling/)
   await review(latest.revision)
   assert.equal(git(source, 'rev-parse', 'HEAD^2'), git(path, 'rev-parse', 'HEAD'))
-  assert.equal(readFileSync(join(source, 'sibling'), 'utf8'), 'already merged')
+  assert.equal(git(source, 'show', 'HEAD:sibling'), 'already merged')
+  assert.equal(git(source, 'show', ':sibling'), 'new edit')
   assert.equal(readFileSync(join(source, 'file'), 'utf8'), 'edited')
 })
 
@@ -676,7 +769,7 @@ test('review allows inspecting partial work but protects unfinished edits and ch
   git(path, 'commit', '-m', 'edits')
   const ready = await review()
   writeFileSync(join(source, 'scratch'), 'mine')
-  assert.equal((await review()).reason, 'dirtySource')
+  assert.equal((await review()).canMerge, true)
   await assert.rejects(review(ready.revision))
   commit(source, 'scratch', 'mine')
   git(source, 'switch', '-c', 'other')

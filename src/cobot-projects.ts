@@ -716,7 +716,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     const ready = () => idle(target) && ledger.find(row.sessionId)?.status === 'complete' && !ledger.sourceBusy(row.path)
     check(valid())
     if (args.op === 'review') {
-      const report = await reviewWorktree(ctx, target, row.path, tree, signal)
+      const report = await reviewWorktree(ctx, target, row.path, tree, signal, undefined, ownerView)
       const stale = report.canMerge && (!await inputsCurrent(tree, row.path, signal, room) || !verified(target))
       check(valid())
       if (stale)

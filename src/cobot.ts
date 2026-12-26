@@ -45,6 +45,7 @@ import { assignmentInput, projectAnswer, projectIssue, reportView, taskReport, t
 import { changesCheckout, integrationVerdict } from './cobot-worktrees.ts'
 import { executionFields, executionGuide, requestFields } from './cobot-execution.ts'
 import { currentTurn, directUser, projects, type Live } from './cobot-projects.ts'
+import { reviewSummary } from './cobot-review.ts'
 import { taskItems, type Finding } from './cobot-items.ts'
 import { actionText, type TaskAction } from './cobot-actions.ts'
 import { taskMaintenance } from './cobot-maintenance.ts'
@@ -2194,15 +2195,19 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     if (action === 'review' || action === 'cleanup') {
       check(owner && valid(), 'direct_request_required')
       const sessionId = action === 'review' ? field(args.sessionId) : undefined
+      let readiness
       if (sessionId) {
         const row = ledger.find(sessionId)
         const tree = ledger.worktree(sessionId)
         check(row?.taskId === id && permitted(row) && tree && !tree.decision && !tree.cleaned &&
           ['complete', 'failed', 'stopped'].includes(row.status), 'review_unavailable')
+        const report = await projectsApi.projectAction({ op: 'review', sessionId }, signal).catch(() => undefined)
+        check(valid() && permitted(row), 'revoked')
+        if (report && 'canMerge' in report) readiness = reviewSummary(report)
       } else check(maintenance.canCleanup(id), 'clean_unavailable')
       prompt = { id: randomUUID(), taskId: id, sessionId, scope: proposalScope(agent.session), expires: Date.now() + 600_000 }
       stream.notify()
-      return { confirmation: 'pending', action, taskId: id }
+      return { confirmation: 'pending', action, taskId: id, ...readiness }
     }
     if (info && action !== 'status') check(info.stage === 'approved', 'accept_existing_task')
     const result = await projectsApi.manage(agent, args, valid, signal)
@@ -2547,7 +2552,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       const agent = sessionId ? await resolve(sessionId) : undefined
       if (room !== 'cobot') {
         check(enabled() && !signal.aborted && (!agent || trusted(agent)), 'task_unavailable')
-        const { group, members } = crew.participants(room)
+        const { group } = crew.participants(room)
         const privateChat = !group
         const visible = projectsApi.tasks(true, room)
         const links = new Map(crew.taskLinks(room, visible.map(task => task.id)).map(link => [link.id, link]))
@@ -2568,7 +2573,6 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
           }
         })
         return { room, tasks, messages: [], running: false, hasArchive: hasArchive(room),
-          ...(privateChat && { taskPrompt: crew.taskPrompt(members[0]) }),
           archiveRevision: state.get('cobotArchiveRevision', 0) }
       }
       const cursor = args.cursor as Cursor | undefined

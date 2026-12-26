@@ -183,7 +183,7 @@ function panel(page = 'chat', room = 'team') {
       ui.tasks = options
       const tasks = (data.tasks || []).filter(task => !task.room || task.room === room)
       const model = summarize(tasks.map(task => ({ ...task, room })), new Map(), data.readOnly)
-      return { model, panel: options.target && 'room-tasks', empty: !data.tasks?.length,
+      return { model, reviewLinks: ui.reviewLinks, panel: options.target && 'room-tasks', empty: !data.tasks?.length,
         overview: options.visible && { all: 'all-tasks', tree: 'task-overview' } }
     } })
     // Leaving settings unmounts its editors. Switching tabs only hides them.
@@ -1572,6 +1572,22 @@ test('replying from the conversation focuses the draft and highlights only the a
   assert.deepEqual(ui.highlighted, [])
   assert.equal(ui.referenceId, undefined)
   assert.equal(ui.controls.reference.disabled, false)
+})
+
+test('an owner review follow-up anchors the chat links and the reply on the new question', t => {
+  const ui = awaitingReply(t)
+  const [task] = ui.data.tasks
+  Object.assign(task, { replyId: 4, question: 'Review the local files?' })
+  ui.reviewLinks = item => 'Review link for ' + item.id
+  ui.data.messages.push({ id: 3, room: 'qa', sender: 'user', text: 'Apply', referenceTaskId: 'one' },
+    { id: 4, room: 'qa', sender: 'qa', text: task.question, replyTo: 3, referenceTaskId: 'one' })
+  const text = ui.render()
+  assert.match(text, /Review the local files\? Review link for one.*crew.answer/)
+  assert.equal(text.match(/Review link/g).length, 1)
+  ui.click('reference')
+  ui.commit()
+  assert.deepEqual(ui.highlighted, [4])
+  assert.equal(ui.referenceId, 'one')
 })
 
 test('replying from the tree loads older pages, returns to chat and sends only to the selected task', async t => {

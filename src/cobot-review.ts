@@ -16,7 +16,7 @@ const env = {
 // Both directories come from the recorded DSH creation. No client or model
 // argument is a working directory, Git option or environment override.
 export async function worktreeGit(ctx: Host, agent: Agent, source: string, tree: Worktree,
-  signal: AbortSignal, valid?: () => boolean) {
+  signal: AbortSignal, valid?: () => boolean, review = false) {
   check(oid.test(tree.baseCommit) && source !== tree.path)
   const processes = ctx.get('subprocess')
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)])
@@ -59,12 +59,16 @@ export async function worktreeGit(ctx: Host, agent: Agent, source: string, tree:
     const layout = await git(cwd, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', '--git-dir'])
     const [root, common, dir, extra] = layout.text.trimEnd().split(/\r?\n/)
     check(root && resolve(root) === cwd && common && dir && extra === undefined)
-    const status = await git(cwd, ['status', '--porcelain=v2', '--branch', '--no-ahead-behind',
-      '--untracked-files=normal', '--ignore-submodules=none'])
-    const head = /^# branch\.oid (.+)$/m.exec(status.text)?.[1]
-    const branch = /^# branch\.head (.+)$/m.exec(status.text)?.[1]
+    // Preserve literal paths (including newlines) and both ends of a rename.
+    // Only an actual review needs to enumerate new files inside a directory.
+    const status = await git(cwd, ['status', '--porcelain=v2', '--branch', '--no-ahead-behind', '-z', '--no-renames',
+      review && cwd === source ? '--untracked-files=all' : '--untracked-files=normal', '--ignore-submodules=none'])
+    const records = status.text.split('\0')
+    const header = (prefix: string) => records.find(r => r.startsWith(prefix))?.slice(prefix.length)
+    const head = header('# branch.oid ')
+    const branch = header('# branch.head ')
     check(head && oid.test(head) && branch)
-    const changes = status.text.split('\n').filter(line => line && !line.startsWith('# '))
+    const changes = records.filter(line => line && !line.startsWith('# '))
     return { common, head, branch, changes, busy: inProgress.some(file => existsSync(join(dir, file))) }
   }
 
@@ -211,10 +215,31 @@ export async function prepareIntegration(ctx: Host, agent: Agent, source: string
   return { conflict: remaining.length > 0, head, remaining }
 }
 
+// Compare the result that would actually land, including after a sibling
+// merge. Treat file/directory replacements and case aliases as collisions.
+function comparePaths(changes: string[], names: string) {
+  const key = (path: string) => path.normalize('NFC').toLowerCase().replace(/\/$/, '')
+  const parents = (path: string) => [...path.matchAll(/\//g)].map(match => path.slice(0, match.index))
+  const local = new Set<string>()
+  for (const entry of changes) {
+    // porcelain v2 with --no-renames emits "? path" or "1 <7 fields> path".
+    // Refuse unmerged index entries and any path we cannot decode exactly.
+    const path = /^(?:\?|1(?: \S+){7}) (.+)$/s.exec(entry)?.[1]
+    if (!path || path.includes('\ufffd')) return
+    local.add(key(path))
+  }
+  if (names.includes('\ufffd')) return
+  const directories = new Set([...local].flatMap(parents))
+  const incoming = names.split('\0').filter(Boolean).map(key)
+  const overlapCount = incoming.filter(path =>
+    local.has(path) || directories.has(path) || parents(path).some(dir => local.has(dir))).length
+  return { changeCount: incoming.length, sourceChangeCount: changes.length, overlapCount }
+}
+
 export async function reviewWorktree(ctx: Host, agent: Agent, source: string, tree: Worktree,
-  signal: AbortSignal, merge?: Confirmation) {
+  signal: AbortSignal, merge?: Confirmation, ownerView = false) {
   const { git, checkout, original, task, ancestor, preview, commit, advance } =
-    await worktreeGit(ctx, agent, source, tree, signal, merge?.valid)
+    await worktreeGit(ctx, agent, source, tree, signal, merge?.valid, true)
   if (task.branch !== tree.branch) {
     check(!merge, 'review_changed')
     return { diff: '', truncated: false, revision: '', canMerge: false, reason: 'wrongBranch' }
@@ -241,7 +266,6 @@ export async function reviewWorktree(ctx: Host, agent: Agent, source: string, tr
         integration.verifiedHead !== task.head)) reason = 'retest'
     }
     if (!reason && base === task.head) reason = 'noChanges'
-    if (!reason && original.changes.length) reason = 'dirtySource'
     if (!reason && base !== from) {
       // A sibling task may already have landed. Preview the actual result
       // without touching either checkout or leaving a conflicted index.
@@ -250,13 +274,32 @@ export async function reviewWorktree(ctx: Host, agent: Agent, source: string, tr
       else reason = merged.reason
     }
   }
-  const range = reason ? [tree.baseCommit] : [from, result]
-  const patch = await git(tree.path, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--stat', '--patch', ...range, '--'])
-  const untracked = task.changes.filter(line => line.startsWith('? ')).join('\n')
-  const diff = redact([patch.text, untracked].filter(Boolean).join('\n'))
-  if (patch.truncated) reason = 'unavailable'
-  else if (!diff && (!reason || reason === 'dirtySource')) reason = 'noChanges'
-  const revision = reason ? '' : digest(JSON.stringify([agent.id, from, task.head, result, patch.text, tree.integration]))
+  const flags = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--ignore-submodules=none']
+  async function patch(cwd: string, range: string[], changes: string[]) {
+    const args = [...flags, '--stat', '--patch']
+    let data = await git(cwd, [...args, ...range, '--'])
+    // An unstaged edit can cancel the staged patch against HEAD.
+    if (cwd === source && !data.text && changes.some(line => line.startsWith('1 ')))
+      data = await git(cwd, [...args, '--cached', ...range, '--'])
+    const untracked = changes.filter(line => line.startsWith('? ')).map(line =>
+      /[\r\n\t]/.test(line) ? '? ' + JSON.stringify(line.slice(2)) : line).join('\n')
+    return { ...data, diff: redact([data.text, untracked].filter(Boolean).join('\n')) }
+  }
+  const [candidate, local] = await Promise.all([
+    patch(tree.path, reason ? [tree.baseCommit] : [from, result], task.changes),
+    ownerView && !merge && original.changes.length ? patch(source, [from], original.changes) : undefined,
+  ])
+  if (candidate.truncated) reason = 'unavailable'
+  else if (!candidate.diff && !reason) reason = 'noChanges'
+  let counts
+  if (!reason) {
+    const names = await git(source, [...flags, '--name-only', '-z', '--no-renames', from, result, '--'])
+    counts = names.truncated ? undefined : comparePaths(original.changes, names.text)
+    if (!counts) reason = 'unavailable'
+    else if (counts.overlapCount) reason = 'dirtySource'
+  }
+  const revision = reason ? '' : digest(JSON.stringify([agent.id, from, task.head, result,
+    candidate.text, tree.integration, original.changes]))
   if (merge) {
     check(!reason && revision === merge.revision, 'review_changed')
     if (tree.integration && merge.checkInputs) check(await merge.checkInputs(), 'review_changed')
@@ -267,10 +310,18 @@ export async function reviewWorktree(ctx: Host, agent: Agent, source: string, tr
     const latest = await Promise.all([checkout(source), checkout(tree.path)])
     for (const [i, prior] of [original, task].entries()) {
       const { head, branch, busy, changes } = latest[i]
-      check(head === prior.head && branch === prior.branch && !busy && !changes.length, 'review_changed')
+      check(head === prior.head && branch === prior.branch && !busy &&
+        changes.join('\0') === prior.changes.join('\0'), 'review_changed')
     }
     await advance(source, result)
   }
-  return { diff, truncated: patch.truncated, revision, canMerge: !reason, reason,
+  return { diff: candidate.diff, truncated: candidate.truncated, revision, canMerge: !reason, reason, ...counts,
+    ...(local && { sourceDiff: local.diff, sourceTruncated: local.truncated }),
     ...(merge && { mergedHead: task.head }) }
+}
+
+// Only the owner's view receives the patch and the token for the exact revision.
+export function reviewSummary(report: Awaited<ReturnType<typeof reviewWorktree>>) {
+  const { canMerge, reason, changeCount, sourceChangeCount, overlapCount } = report
+  return { confirmation: canMerge ? 'pending' : 'blocked', canMerge, reason, changeCount, sourceChangeCount, overlapCount }
 }

@@ -39,8 +39,9 @@ const privateTasks = ' Use results with a task ref for its projects and reports.
   'Use read with a project ref from results and optional offset to inspect the report if truncated. ' +
   'Use supplement with an active task ref to save an update for follow-up. Sessions already running keep their instructions. ' +
   'For an adjustment, use continue directly with continueRef or a project ref marked canContinue in results. ' +
-  'For a direct request to inspect or apply worktree changes, use review with the project ref to open the owner’s review. ' +
-  'Use checkout, treeState, decision and sourceDirty in results to check delivery. A pending review has not applied changes. ' +
+  'To inspect or apply worktree changes, use review with the project ref to check readiness. Local edits alone do not imply a conflict. ' +
+  'Chat attaches a review link. Explain the next step in plain language. If ready, direct the owner there to confirm. ' +
+  'If blocked, explain why and suggest a safe next step. Ask only for a missing decision. Never claim a merge before checking decision. ' +
   'Never dispatch for a status or results question.'
 
 const delegation = ' Delegate with a stable key and short title. ' +
@@ -87,6 +88,7 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
   const { bot, room, request, direct, signal, validate, access, projects, automations } = turn
   const tools: Record<string, Tool> = {}
   let taskId: string | undefined
+  let reviewed: Parameters<typeof projects.reviewProject>[2] | undefined
   let currentModel: ReturnType<typeof executionModel> | undefined
   let continueRef: ((id: string) => string | undefined) | undefined
   const activeTasks: ActiveTask[] = []
@@ -227,7 +229,7 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
       // References are local to this turn. A second list/results lookup must
       // never redirect a previously offered ref to another task or checkout.
       function expose(task: NonNullable<ReturnType<typeof projects.reference>>, query?: string): ActiveTask[] {
-        const { taskId, requestId, origins: sources, goal, phase, projects: items } = task
+        const { taskId, requestId, origins: sources, goal, phase, question, projects: items } = task
         if (sources.some(path => !allowed.includes(path))) return []
         for (const path of sources) origins.add(path)
         const ref = [...assignments].find(([, entry]) => entry.taskId === taskId)?.[0] ?? 't' + (assignments.size + 1)
@@ -240,7 +242,8 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
         const projects = preview.map(item => ({ ...item, workspaceTitle: bounded(item.workspaceTitle, 32),
           ...(item.title && { title: bounded(item.title, 48) }) }))
         const moreProjects = items.length - projects.length
-        return [{ ref, goal, phase, projects, ...(moreProjects && { moreProjects }), ...(selected === taskId && { selected: true }) }]
+        return [{ ref, goal, phase, ...(question && { question }), projects, ...(moreProjects && { moreProjects }),
+          ...(selected === taskId && { selected: true }) }]
       }
       function assignment(ref: unknown) {
         const key = ref === undefined && selected ? activeTasks[0]?.ref : field(ref)
@@ -339,7 +342,9 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
         if (args.action === 'review' && direct && privateChat && request.id) {
           const entry = receipts.get(field(args.ref))
           check(entry && !taskId && !bound && (!selected || selected === entry.row.taskId), 'task_unavailable')
-          return projects.reviewProject(store, bot, request.id, entry.row, signal, validate)
+          const review = await projects.reviewProject(store, bot, entry.row, signal, validate)
+          reviewed = entry.row
+          return review
         }
         if (args.action === 'supplement' && direct && privateChat && request.id) {
           const target = assignment(args.ref)
@@ -433,5 +438,6 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
   }
   return { tools, allowed, origins, skills, activeTasks, currentModel, continueRef, linkReply(id: number) {
     if (taskId) memory.state.set('cobotCrewReply:' + taskId, id)
+    else if (reviewed && !bound) projects.linkReview(store, bot, reviewed, id)
   } }
 }

@@ -178,7 +178,7 @@
 .mb-branch code { font: 12px/1.5 ui-monospace, monospace }
 .mb-tree-actions { margin-inline-start: auto }
 :is(.mb-chat,.mb-crew) .mb-branch-line button { min-height: 28px; padding: 3px 8px; font-size: 12px; background: transparent; border: none }
-:is(.mb-chat,.mb-crew) .mb-branch-line :is([data-memory=tree-review],[data-memory=tree-report]) {
+:is(.mb-chat,.mb-crew) :is(.mb-center-result [data-memory=tree-review], .mb-branch-line [data-memory=tree-report]) {
   color: color-mix(in srgb, var(--mb-accent) 80%, var(--mb-text))
 }
 :is(.mb-chat,.mb-crew) .mb-tree-review {
@@ -203,6 +203,7 @@
 .mb-diff-mode { margin-left: auto; background: var(--mb-tint); padding: 3px; border-radius: 8px; gap: 0 }
 .mb-diff-mode button { font-size: 12px; border-radius: 6px; color: var(--mb-muted); padding: 3px 12px; min-height: 24px; background: transparent }
 .mb-diff-mode button[aria-pressed=true] { color: var(--mb-text); background: var(--mb-paper); box-shadow: 0 1px 4px #0001 }
+.mb-review-scope { margin: 12px 0 0; align-self: flex-start; flex-wrap: wrap }
 .mb-diff-counts { flex: none; font: 600 12px/1.5 ui-monospace, monospace }
 .mb-diff-counts [data-change=add] { color: var(--mb-add) }
 .mb-diff-counts [data-change=del] { color: var(--mb-del) }
