@@ -16,6 +16,7 @@ export type CrewBot = CrewMetadata & {
   role: string
   instructions: string
   avatar: number
+  petMuted?: true
   model?: ModelRoute
   access: 'chat' | 'work'
   workspaceIds?: string[]
@@ -311,16 +312,17 @@ export class CrewStore {
   }
 
   saveBot(input: unknown, availableIds: string[] = []): CrewBot {
-    return this.save(input, 'bot', ({ avatar = 1, workspaceIds = [], role = '', instructions = '', model }, id, name) => {
+    return this.save(input, 'bot', ({ avatar = 1, workspaceIds = [], role = '', instructions = '', model, petMuted = false }, id, name) => {
       // A profile-only edit keeps the grants most recently saved by any window.
       const changes = input as Record<string, unknown>
       if (changes.workspaceIds !== undefined) workspaceIds = selectedWorkspaces(changes.workspaceIds, availableIds)
       else if (changes.access === 'chat') workspaceIds = []
-      check(typeof avatar === 'number' && Array.isArray(workspaceIds), 'invalid_input')
+      check(typeof avatar === 'number' && typeof petMuted === 'boolean' && Array.isArray(workspaceIds), 'invalid_input')
       const access = workspaceIds.length ? 'work' : 'chat'
       check(changes.access === undefined || changes.access === access, 'invalid_input')
       return { id, name, avatar: positive(avatar, 15), access, workspaceIds, role: content(role, 120).trim(),
-        instructions: content(instructions, 2400).trim(), ...(model != null && { model: crewModel(model) }) }
+        instructions: content(instructions, 2400).trim(), ...(model != null && { model: crewModel(model) }),
+        ...(petMuted && { petMuted }) }
     })
   }
 

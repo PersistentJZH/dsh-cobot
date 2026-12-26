@@ -296,7 +296,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
   // A turn keeps its initial grants. Additions apply to the next turn.
   // Check revocations separately, including changes made in another window.
   const identityOf = (team: ReturnType<typeof participants>) =>
-    JSON.stringify(team, (key, value) => ['tags', 'pinned', 'workspaceIds', 'access'].includes(key) ? undefined : value)
+    JSON.stringify(team, (key, value) => ['tags', 'pinned', 'petMuted', 'workspaceIds', 'access'].includes(key) ? undefined : value)
 
   // Snapshot each speaker's own selection. Only the main assistant uses the
   // CoBot preference, including when it participates in a group.
@@ -698,6 +698,11 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
       return { id: saved.id }
     }
     const room = field(args.room)
+    if (action === 'petAlerts') {
+      check(typeof args.enabled === 'boolean', 'invalid_input')
+      store.saveBot({ id: room, petMuted: !args.enabled })
+      return {}
+    }
     if (action === 'autoMemory') {
       participants(room)
       notes.toggle(room, args.enabled)
@@ -869,6 +874,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
       return store.taskRequest(room, task)?.id
     },
     canArchiveSessions: (room: string, id: string) => projects.canArchiveSessions(store, room, id),
+    petTasks: () => projects.petTasks(store),
     taskLinks(room: string, ids: string[]) {
       const { group, members } = participants(room)
       return projects.tasks(room, ids, group ? undefined : members[0])

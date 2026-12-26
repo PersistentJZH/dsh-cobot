@@ -2,15 +2,17 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import type { avatars } from './avatars.ts'
+import type { PetTask } from './cobot-crew-projects.ts'
 import { check } from './cobot-ledger.ts'
 import type { CoBot } from './cobot.ts'
 import type { PetAssistant } from './pet-assistant.ts'
 import { changePetOptions, petOptions } from './pet-options.ts'
 import { petPanel } from './pet-panel.ts'
+import { petPreviewText } from './pet-preview.ts'
 import { launchPet } from './pet-runtime.ts'
 import type { State } from './state.ts'
 
-type Status = ReturnType<CoBot['status']>
+type Status = ReturnType<CoBot['status']> & { crew?: ReturnType<CoBot['petStatus']>['crew'] }
 type Input = Record<string, unknown>
 type Child = ChildProcessWithoutNullStreams
 type Point = { x: number; y: number }
@@ -20,6 +22,7 @@ const effects = {
   delegated: 'delegated', complete: 'success', failed: 'error', attention: undefined, progress: undefined,
   reminder: 'greeting', briefing: 'greeting', skill: 'greeting',
 }
+const priority = (kind?: string) => kind === 'attention' ? 3 : kind === 'failed' ? 2 : kind === 'complete' ? 1 : 0
 type PetFrame = Pick<Status, 'mood' | 'activity'> & {
   type: 'status'; kind?: keyof typeof effects; action?: string; bubble?: string
 }
@@ -38,11 +41,27 @@ export function petFrame(before: Status | undefined, status: Status, copy: Recor
     return { ...frame, kind, action: effects[kind], bubble: copy['pet.' + kind] }
   }
   // Looking up a file and searching the web share the same animation.
-  if (before?.mood !== mood || before?.activity !== activity || before?.activeCount !== status.activeCount)
+  if (before?.mood !== mood || before?.activity !== activity || before?.activeCount !== status.activeCount ||
+      before?.waitingCount !== status.waitingCount)
     return { ...frame, action: !before && mood === 'idle' ? 'greeting' : undefined }
 }
 
-export function desktopPet(state: State, status: CoBot['status'], avatar: ReturnType<typeof avatars>,
+function sameTask(task: PetTask, current: Status) {
+  return current.crew?.tasks.some(item => task.taskId === item.taskId && task.room === item.room &&
+    task.revision === item.revision && task.kind === item.kind && task.name === item.name)
+}
+
+// A task may need native approval before the Bot has posted a reply. All
+// other notices require a new committed report, even after changing grants.
+function newTasks(before: Status | undefined, current: Status) {
+  const prior = before?.crew
+  if (!prior || !before.sessionId || before.sessionId !== current.sessionId || !current.crew) return []
+  return current.crew.tasks.filter(task => task.kind !== 'working' && (task.revision > prior.revision ||
+    (task.kind === 'attention' && !task.revision &&
+      !prior.tasks.some(t => t.taskId === task.taskId && t.kind === 'attention'))))
+}
+
+export function desktopPet(state: State, status: () => Status, avatar: ReturnType<typeof avatars>,
   allowed: () => boolean, launch = launchPet, assistant?: Pick<PetAssistant, 'view' | 'command'>,
   enabled = () => true, preview?: CoBot['petPreview']) {
   let child: Child | undefined
@@ -54,6 +73,9 @@ export function desktopPet(state: State, status: CoBot['status'], avatar: Return
   let theme: 'light' | 'dark' | undefined
   let pendingOpen = 0
   let target = 'cobot'
+  let pendingTask: PetTask | undefined
+  let token = 0
+  let shown: { task: PetTask; token: number; at: number; count: number } | undefined
   let dirty = false
   let unread = false
   let readThrough = 0
@@ -70,6 +92,8 @@ export function desktopPet(state: State, status: CoBot['status'], avatar: Return
 
   function stop() {
     displayed = undefined
+    if (shown) unread = false
+    shown = pendingTask = undefined
     const current = child
     child = undefined
     controller?.abort()
@@ -135,9 +159,10 @@ export function desktopPet(state: State, status: CoBot['status'], avatar: Return
     state.set('petSnooze', at || undefined)
   }
   function acknowledge(later = false) {
+    if (!shown && (later || snooze)) setSnooze(later ? Date.now() + 600000 : 0)
     displayed = undefined
+    shown = undefined
     unread = false
-    if (later || snooze) setSnooze(later ? Date.now() + 600000 : 0)
     send({ type: 'status', unread: false })
   }
 
@@ -178,7 +203,10 @@ export function desktopPet(state: State, status: CoBot['status'], avatar: Return
         } else if (type === 'position' && Number.isFinite(x) && Number.isFinite(y)) {
           state.set('petPosition', { x, y })
         } else if (type === 'open') {
-          target = ['library', 'settings'].includes(event.target) ? event.target : 'cobot'
+          if (event.target === 'task' && (!shown || event.taskAlert !== shown.token || options.quiet ||
+            Date.now() - shown.at >= 9000)) return
+          pendingTask = event.target === 'task' ? shown?.task : undefined
+          target = ['library', 'settings', 'task'].includes(event.target) ? event.target : 'cobot'
           pendingOpen = Date.now() + 15000
           acknowledge()
           wake()
@@ -211,6 +239,7 @@ export function desktopPet(state: State, status: CoBot['status'], avatar: Return
       JSON.parse(readFileSync(new URL('../locale/' + lang + '.json', import.meta.url), 'utf8')).ui
     const copy = { zh: labels('zh'), en: labels('en') }
     let previous: Status | undefined
+    let queue: PetTask[] = []
     let nextBreak = Date.now() + 3600000
     let day = state.get('petGreeting', '')
     function update() {
@@ -221,10 +250,14 @@ export function desktopPet(state: State, status: CoBot['status'], avatar: Return
         const t = copy[language]
         const silent = options.quiet || current.enabled === false || panel?.visible()
         // The main window can mark the message read before our next tick.
-        const frame = petFrame(previous && readThrough > (previous.latest ?? 0)
-          ? { ...previous, latest: readThrough } : previous, current, t)
-        const info = { type: 'status', mood: current.mood, activity: current.activity, activeCount: current.activeCount ?? 0 }
-        previous = current
+        const before = previous && readThrough > (previous.latest ?? 0)
+          ? { ...previous, latest: readThrough } : previous
+        const frame = petFrame(before, current, t)
+        const activeCount = current.activeCount ?? 0
+        const overview = [activeCount && t['pet.active'].replace('{count}', String(activeCount)),
+          current.waitingCount && t['pet.waiting'].replace('{count}', String(current.waitingCount))].filter(Boolean).join(' · ')
+        const info = { type: 'status', mood: current.mood, activity: current.activity, activeCount, overview }
+        queue = silent ? [] : [...queue.filter(task => sameTask(task, current)), ...newTasks(previous, current)]
         // Only ask for private text after selecting a fresh, unread alert.
         // Keep monitoring that exact alert while a bubble may still be open.
         const readPreview = (at: number) => {
@@ -235,6 +268,36 @@ export function desktopPet(state: State, status: CoBot['status'], avatar: Return
           send({ type: 'status', clearBubble: true })
           displayed = undefined
         }
+        if (shown && (silent || !sameTask(shown.task, current) || Date.now() - shown.at >= 9000)) {
+          shown = undefined
+          unread = false
+          send({ type: 'status', clearBubble: true, unread })
+        }
+        // One bubble per poll. Nearby completions share a count and link to
+        // the latest delivery. Only a short-lived token crosses the pipe.
+        const task = queue.sort((a, b) => priority(b.kind) - priority(a.kind) || b.revision - a.revision)[0]
+        // Keep the main cursor until its alert can be shown or is read.
+        const defer = frame?.kind && !silent && priority(frame.kind) < Math.max(priority(task?.kind), priority(shown?.task.kind))
+        previous = defer ? { ...current, latest: before?.latest } : current
+        if (task && task.kind !== 'working' && priority(task.kind) >= priority(shown?.task.kind) && (!frame?.kind || defer)) {
+          const { kind } = task
+          const recent = shown && Date.now() - shown.at < 2500 && shown.task.kind === 'complete' ? shown.count : 0
+          const count = kind === 'complete' ? queue.length + recent : 1
+          queue.splice(0, kind === 'complete' ? queue.length : 1)
+          const preview = options.previews && petPreviewText(t['pet.crew.' + kind].replace('{name}', () => task.name))
+          const bubble = count > 1 ? t['pet.crew.batch'].replace('{count}', String(count)) : preview || t['pet.' + kind]
+          shown = { task, token: ++token, at: Date.now(), count }
+          displayed = undefined
+          unread = true
+          send({ ...info, kind, action: effects[kind], bubble, unread, taskAlert: token, ...(count > 1 && { batch: true }) })
+          return
+        }
+        if (defer) {
+          if (before?.activeCount !== activeCount || before?.waitingCount !== current.waitingCount || before?.activity !== current.activity)
+            send(info)
+          return
+        }
+        if (frame?.bubble && !silent) shown = undefined
         const at = frame?.kind === 'briefing' ? current.reminder?.at :
           frame?.kind === 'progress' ? current.notification?.at : undefined
         const hint = at !== undefined && frame?.bubble ? readPreview(at) : undefined
@@ -242,7 +305,7 @@ export function desktopPet(state: State, status: CoBot['status'], avatar: Return
         if (frame?.bubble && !silent) unread = true
         if (frame) send({ ...info, ...frame, bubble: silent ? undefined : hint ?? frame.bubble,
           ...(hint && { hasPreview: true }), unread })
-        if (silent || frame?.bubble || current.mood !== 'idle') return
+        if (silent || shown || frame?.bubble || current.mood !== 'idle') return
         if (snooze && now.getTime() >= snooze) {
           setSnooze(0)
           unread = true
@@ -294,6 +357,7 @@ export function desktopPet(state: State, status: CoBot['status'], avatar: Return
   async function call({ op, value, lang, theme: scheme }: Input, signal: AbortSignal) {
     check(!disposed && !signal.aborted, 'unavailable')
     let open = false
+    let destination: { room: string; taskId: string } | undefined
     let refresh = false
     if (op !== 'status') {
       check(allowed(), 'read_only')
@@ -301,6 +365,11 @@ export function desktopPet(state: State, status: CoBot['status'], avatar: Return
         if ((child || retry || starting) && !dirty && pendingOpen < Date.now()) await wait(signal)
         signal.throwIfAborted()
         open = pendingOpen > Date.now()
+        if (open && pendingTask) {
+          if (sameTask(pendingTask, status())) destination = { room: pendingTask.room, taskId: pendingTask.taskId }
+          else open = false
+        }
+        pendingTask = undefined
         pendingOpen = 0
         refresh = dirty
         dirty = false
@@ -314,7 +383,7 @@ export function desktopPet(state: State, status: CoBot['status'], avatar: Return
         const latest = state.get<number>('cobotLatest', 0)
         readThrough = Math.max(readThrough, typeof value === 'number' && Number.isSafeInteger(value)
           ? Math.min(value, latest) : latest)
-        if (unread && readThrough >= latest) acknowledge()
+        if (unread && !shown && readThrough >= latest) acknowledge()
       } else {
         check(op === 'sync' || (op === 'set' && typeof value === 'boolean'), 'invalid_input')
         check(lang === 'zh' || lang === 'en', 'invalid_input')
@@ -339,7 +408,7 @@ export function desktopPet(state: State, status: CoBot['status'], avatar: Return
         }
       }
     }
-    return { available: true, enabled: !!child, starting: !!starting, retrying: !!retry, failed, open, target,
+    return { available: true, enabled: !!child, starting: !!starting, retrying: !!retry, failed, open, target, ...destination,
       refresh, platform: process.platform, options }
   }
   return { call, artwork, suspend: stop, dispose() { disposed = true; stop() } }

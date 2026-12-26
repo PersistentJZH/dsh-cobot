@@ -118,6 +118,7 @@ type Status = {
   reminder?: { at: number; kind: ReminderKind }
   enabled?: boolean
   activeCount?: number
+  waitingCount?: number
 }
 type ViewMessage = {
   id: string
@@ -1620,6 +1621,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     return {
       sessionId, latest: active ? state.get('cobotLatest', 0) : undefined,
       enabled: active, activeCount: new Set(running.map(item => item.taskId)).size,
+      waitingCount: new Set(running.filter(row => row.status === 'waiting').map(row => row.taskId)).size,
       ...avatarState(running, active && sessionId ? ctx.agents.get(sessionId) : undefined),
       notification: alert && row && ledger.taskRoom(row.taskId) === 'cobot' && permitted(row) ? { at: alert.at, kind: alert.kind } : undefined,
       delegated: assigned && ledger.taskRoom(assigned.taskId) === 'cobot' && permitted(assigned) ? handoff?.at : undefined,
@@ -1796,6 +1798,18 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     const agent = ctx.agents.get(id())
     check(open() && (!agent || trusted(agent)), 'assistant_disabled')
     return { files: droppedFiles(projectsApi.workspaces, state.directory, paths) }
+  }
+
+  // Only the local pet needs room destinations. The public status, main
+  // conversation and mini chat keep their original task scope.
+  function petStatus() {
+    const current = status()
+    const { revision, tasks } = crew.petTasks()
+    const waitingCount = (current.waitingCount ?? 0) + tasks.filter(t => t.kind === 'attention').length
+    const activeCount = (current.activeCount ?? 0) + tasks.filter(t => t.kind === 'working' || t.kind === 'attention').length
+    if (waitingCount) current.mood = current.activity = 'waiting'
+    else if (activeCount && current.mood === 'idle') current.mood = current.activity = 'working'
+    return { ...current, activeCount, waitingCount, crew: { revision, tasks } }
   }
 
   async function petView(signal: AbortSignal) {
@@ -2905,6 +2919,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       return assignmentInput(row, { type: 'user/message', seq: 0, data: message })
     },
     mobile,
+    petStatus,
     petView,
     petPreview,
     drop,

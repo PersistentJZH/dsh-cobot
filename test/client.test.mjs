@@ -8,6 +8,7 @@ import { registerAssignments } from '../client/assignments.js'
 import { createMentions } from '../client/mentions.js'
 import { hasFileMention } from '../src/cobot-mentions.ts'
 import { loadMemoryClient } from '../client/index.js'
+import { createAvatars } from '../client/avatars.js'
 import { createCrew } from '../client/crew.js'
 import { createHub } from '../client/settings.js'
 import { ProjectMemory } from '../src/service.ts'
@@ -186,6 +187,41 @@ test('The sidebar and chat follow saved pet nicknames without sharing other pet 
     }
     assert.equal((await call('cobot', { op: 'assignments', sessionIds: [] })).nickname, undefined)
   }
+})
+
+test('desktop task bubbles route once to the selected room even before the chat mounts', async t => {
+  let plugin, Assistant, selected
+  const window = { dshDesktop: {}, __ModuleLoader__: { load: value => { plugin = value } } }
+  runInNewContext('(' + loadMemoryClient + ')({}, "", () => ({}), () => ({}), null, () => {}, () => {}, null, null, ' +
+    createAvatars + ', ...Array(12), () => ({ Panel: "crew" }), null, null, () => {})', {
+    window, EventTarget, Event, AbortController, clearTimeout, setTimeout,
+  })
+  const ctx = {
+    effect() {}, inject: ([name], mount) => mount(name === 'layout' ? { ...ctx, effect: fn => t.after(fn()) } : ctx),
+    connection: { rpc: { call: async (_, method, args) => {
+      assert.equal(method, 'cobot/pet')
+      return { ok: true, value: args.op === 'sync' ? { available: true, enabled: true } :
+        { enabled: false, open: true, target: 'task', room: 'team', taskId: 'task-2' } }
+    } } },
+    layout: { selectPanel: id => { selected = id } },
+    locale: { bind: () => key => key },
+    slots: {
+      inject: (_, mount) => mount(),
+      register({ name, key }, component) { if (name === 'main' && key === 'dsh-cobot/cobot') Assistant = component },
+    },
+  }
+  plugin.factory(() => ({
+    createElement: (type, props) => ({ type, props }),
+    useSyncExternalStore: (_, read) => read(),
+  })).apply(ctx)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(selected, 'dsh-cobot/cobot')
+  const { type, props } = Assistant({})
+  assert.equal(type, 'crew')
+  assert.equal(props.page, 'chat')
+  assert.equal(props.room, 'team')
+  assert.equal(props.takeTask(), 'task-2')
+  assert.equal(Assistant({}).props.takeTask(), undefined)
 })
 
 test('CoBot alerts only once in the background, use generic copy and return to the chat', () => {

@@ -6,15 +6,11 @@
   display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   flex: none; align-items: center; gap: 10px; min-height: 63px; padding: 6px 0; border-bottom: 1px solid var(--mb-tint); -webkit-app-region: drag
 }
-.mb-chat-main header h2 {
-  margin-left: max(23px, var(--dsh-frame-leading-clearance, 0px)); font-size: 17px; line-height: 1.25;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis
-}
-.mb-chat-actions { justify-self: end; margin-right: 20px; display: flex; align-items: center; gap: 9px; white-space: nowrap }
-.mb-chat-actions button { gap: 7px; padding: 0 10px; height: 33px; background: transparent; color: var(--mb-muted) }
-.mb-chat-actions button:hover, .mb-chat-actions [aria-expanded=true] { color: var(--mb-text) }
-.mb-chat-actions [data-memory=chat-activity] { color: var(--mb-text); background: var(--mb-tint) }
-.mb-chat-actions button:not([data-memory=chat-activity]) { width: 34px; padding: 0 }
+.mb-chat-title, .mb-chat-actions { display: flex; align-items: center; gap: 8px }
+.mb-chat-title { padding-inline-start: max(14px, var(--dsh-frame-leading-clearance, 0px)) }
+.mb-chat-title h2 { font-size: 17px; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.mb-chat-actions { justify-self: end; margin-inline-end: 18px }
+.mb-chat-actions [data-memory=chat-activity] { position: relative }
 .mb-thread { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; scrollbar-width: thin }
 /* While reading history, anchor to the conversation, not a moving batch. */
 .mb-thread[data-away] { overflow-anchor: auto }
@@ -262,15 +258,10 @@
   box-shadow: 0 2px 12px #18203812; font-size: 12.5px; white-space: nowrap
 }
 .mb-chat [data-memory=chat-latest]:enabled:hover { background: color-mix(in srgb, var(--mb-accent) 8%, var(--mb-paper)) }
-@container cobot-chat (max-width: 740px) {
-  .mb-chat-actions { gap: 2px; margin-right: 12px }
-  .mb-chat-actions button { padding-inline: 8px }
-}
 @container cobot-chat (max-width: 640px) {
   .mb-chat-main :is(.mb-log,footer) { width: calc(100% - 32px) }
   .mb-chat-main footer { padding-block: 8px 14px }
   .mb-log { padding-block: 18px 24px; gap: 16px }
-  .mb-chat-actions button span { display: none }
 }
 @container cobot-chat (max-width: 570px) {
   .mb-chat-main header { gap: 6px }
@@ -283,16 +274,8 @@
   .mb-welcome .mb-feature small { margin-top: 1px }
 }
 @container cobot-chat (max-width: 510px) {
-  .mb-chat-actions button:not([data-memory=chat-activity]) { width: 28px }
-  .mb-chat-actions button { gap: 3px; padding-inline: 3px }
-}
-@container cobot-chat (max-width: 440px) {
-  .mb-chat-actions [data-memory=chat-activity] { position: relative }
-  .mb-chat-actions [data-memory=chat-activity] [data-badge] { position: absolute; inset: -8px -6px auto auto }
-}
-@container cobot-chat (max-width: 380px) {
-  .mb-chat-actions { gap: 0; margin-right: 6px }
-  .mb-chat-actions button:not([data-memory=chat-activity]) { width: 25px }
+  .mb-chat-title { gap: 4px; padding-inline-start: max(6px, var(--dsh-frame-leading-clearance, 0px)) }
+  .mb-chat-actions { gap: 4px; margin-inline-end: 8px }
 }
 @container cobot-chat (max-width: 320px) {
   .mb-chat-main header { gap: 4px }

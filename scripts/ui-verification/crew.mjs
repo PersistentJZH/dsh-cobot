@@ -299,17 +299,26 @@ export async function verifyCrew(page, workspace, screenshot, finish, example, w
   assert.equal(await button('model').locator('.mb-effort-value').count(), 0)
   const reviewer = page.locator('[data-memory=crew-launch][aria-label=Reviewer]:visible')
   const main = page.locator('[data-memory=cobot-launch]:visible')
+  const mainChat = page.locator('.mb-chat-main')
+  const mainOverview = page.locator('.mb-chat .mb-crew-overview:visible')
+  async function openMainOverview() {
+    const toggle = mainChat.locator('[data-memory=chat-info]')
+    if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click()
+    await mainOverview.waitFor()
+  }
   async function changeMainGrant(allow) {
     await main.click()
-    await page.locator('.mb-chat [data-memory=chat-connectors]').click()
-    const panel = page.locator('dialog.mb-connector-panel[open][data-owner=cobot]')
+    await openMainOverview()
+    const toggle = mainOverview.locator('[data-memory=crew-workspaces]')
+    await toggle.click()
+    const panel = mainOverview.locator('.mb-crew-capability[data-id=workspaces]')
     const target = panel.locator('label[data-workspace="' + workspace + '"] [data-memory=workspace-grant]')
     assert.equal(await target.isChecked(), !allow)
     assert.equal(await panel.locator('[data-memory=workspace-grant]:not(:checked)').count(), allow ? 1 : 0,
       'Reviewer edits must leave the main assistant’s other grants intact')
     await target.click()
     await target.and(page.locator(allow ? ':enabled:checked' : ':enabled:not(:checked)')).waitFor()
-    await panel.locator('[data-memory=connector-close]').click()
+    await toggle.click()
     await reviewer.click()
     await overview.waitFor()
   }
@@ -1371,12 +1380,12 @@ export async function verifyCrew(page, workspace, screenshot, finish, example, w
   assert.ok(!(await groupTasks.innerText()).includes(parallel))
   await closeBoard(releaseId)
   await main.click()
-  await page.locator('.mb-chat header [data-memory=chat-activity]').click()
+  await mainChat.locator('header [data-memory=chat-activity]').click()
   await board('cobot').waitFor()
   assert.doesNotMatch(await board('cobot').innerText(), /Check the feedback forms|Review private documents/)
   await closeBoard('cobot')
-  const composer = page.locator('.mb-chat .mb-composer textarea')
-  const primary = page.locator('.mb-chat .mb-composer')
+  const primary = mainChat.locator('.mb-composer')
+  const composer = primary.locator('textarea')
   await checkBar(primary)
   await primary.locator('[data-memory=chat-add]').click()
   await primary.locator('[data-memory=chat-files]').waitFor()
@@ -1387,7 +1396,7 @@ export async function verifyCrew(page, workspace, screenshot, finish, example, w
   await page.keyboard.press('Escape')
   await composer.fill('Ask Reviewer to check the plan')
   await composer.press('Enter')
-  await page.locator('.mb-chat').getByText('Reviewer recommends integration testing.').waitFor()
+  await mainChat.getByText('Reviewer recommends integration testing.').waitFor()
   await composer.fill('Create the writing team')
   await composer.press('Enter')
   await button('launch').filter({ hasText: 'Writing' }).click()
@@ -1473,7 +1482,7 @@ export async function verifyCrew(page, workspace, screenshot, finish, example, w
   await main.click()
   await composer.fill('List tagged chats ' + sharedTag)
   await composer.press('Enter')
-  await page.locator('.mb-chat').getByText('Tagged chats found: Reviewer, Release.').waitFor()
+  await mainChat.getByText('Tagged chats found: Reviewer, Release.').waitFor()
   if (viewport) {
     const sidebar = page.locator('.mb-launch[data-wide=true]:visible')
     const list = sidebar.locator('.mb-launch-rooms')
@@ -1677,21 +1686,24 @@ export async function verifyCrew(page, workspace, screenshot, finish, example, w
 
   assert.equal(await page.locator('.mb-hub [data-memory=automations]').count(), 0)
   const panel = page.locator('dialog.mb-auto-panel[open]')
-  const automationToggle = overview.locator('[data-memory=crew-automations]')
-  const connectorToggle = overview.locator('[data-memory=crew-connectors]')
-  const inlineAuto = overview.locator('.mb-auto-inline:visible')
+  const sidebar = overview.or(mainOverview)
+  const automationToggle = sidebar.locator('[data-memory=crew-automations]')
+  const connectorToggle = sidebar.locator('[data-memory=crew-connectors]')
+  const inlineAuto = sidebar.locator('.mb-auto-inline:visible')
   const auto = panel.locator('.mb-automations').or(inlineAuto)
   const form = auto.locator('[data-memory=auto-form]')
   const rows = auto.locator('[data-memory=auto-row]')
   const heartbeat = auto.locator('[data-memory=auto-row][data-type=heartbeat]')
   const openControl = async (owner, action) => {
-    if (owner === 'cobot') return page.locator('.mb-chat header [data-memory=chat-' + action + ']:visible').click()
-    const entry = profile.locator('button[data-memory=crew-' + action + ']')
+    const isMain = owner === 'cobot'
+    if (isMain) await openMainOverview()
+    const entry = (isMain ? mainOverview : profile).locator('button[data-memory=crew-' + action + ']')
     await entry.waitFor()
-    assert.equal(await crew.locator('.mb-crew-main header [data-memory=crew-' + action + ']').count(), 0)
+    const chat = isMain ? mainChat : crew.locator('.mb-crew-main')
+    assert.equal(await chat.locator('header [data-memory$="-' + action + '"]').count(), 0)
     assert.ok((await entry.innerText()).trim(), 'Room controls need visible labels')
     if (await entry.getAttribute('aria-expanded') !== 'true') await entry.click()
-    if (owner === reviewerId) {
+    if (owner === reviewerId || isMain) {
       assert.equal(await entry.getAttribute('aria-expanded'), 'true')
       assert.equal(await page.locator('dialog:is(.mb-auto-panel,.mb-connector-panel)[open]').count(), 0)
     }
@@ -1704,14 +1716,13 @@ export async function verifyCrew(page, workspace, screenshot, finish, example, w
     assert.ok(await rows.evaluateAll((items, id) => items.every(item => item.dataset.owner === id), owner),
       'The panel must only show automations for the current chat')
   }
-  const closePanel = async (escape = false) => {
+  const closePanel = async () => {
     if (await inlineAuto.isVisible()) {
       await automationToggle.click()
       await inlineAuto.waitFor({ state: 'hidden' })
       return
     }
-    if (escape) await page.keyboard.press('Escape')
-    else await panel.locator('[data-memory=auto-close]').click()
+    await panel.locator('[data-memory=auto-close]').click()
     await panel.waitFor({ state: 'hidden' })
   }
   const create = async () => {
@@ -1728,13 +1739,13 @@ export async function verifyCrew(page, workspace, screenshot, finish, example, w
   await reviewer.click()
   const roomDraft = zh ? '稍后一起看看这次改动。' : 'Review this together later.'
   await roomInput.fill(roomDraft)
-  const inlinePermissions = overview.locator('.mb-crew-capability[data-id=connectors] .mb-capability-body:visible')
+  const inlinePermissions = sidebar.locator('.mb-crew-capability[data-id=connectors] .mb-capability-body:visible')
   const permissions = page.locator('dialog.mb-connector-panel[open]').or(inlinePermissions)
   const github = permissions.locator('[data-memory=room-connector][data-app=github]')
   const access = async owner => {
     await openControl(owner, 'connectors')
     await github.waitFor()
-    if (owner === reviewerId) assert.ok(await inlinePermissions.isVisible())
+    if (owner === reviewerId || owner === 'cobot') assert.ok(await inlinePermissions.isVisible())
     else assert.equal(await permissions.getAttribute('data-owner'), owner)
   }
   const closeAccess = async () => {
@@ -1989,13 +2000,16 @@ export async function verifyCrew(page, workspace, screenshot, finish, example, w
   await screenshot(page, 'automations')
   if (viewport) {
     await page.setViewportSize({ width: 470, height: 740 })
+    await mainOverview.waitFor({ state: 'hidden' })
+    await openPanel('cobot')
+    await composer.waitFor({ state: 'hidden' })
     const fits = async () => {
-      assert.ok(await panel.evaluate(node => {
+      assert.ok(await mainOverview.evaluate(node => {
         const rect = node.getBoundingClientRect()
         return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight
       }))
       assert.ok(await auto.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
-      assert.ok(await auto.locator('.mb-auto-scroll').evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+      assert.ok(await mainOverview.locator('.mb-overview-body').evaluate(node => node.scrollWidth <= node.clientWidth + 1))
     }
     await fits()
     await screenshot(page, 'automations-narrow')
@@ -2005,7 +2019,8 @@ export async function verifyCrew(page, workspace, screenshot, finish, example, w
     await form.locator('[data-memory=auto-cancel]').click()
     await briefing.waitFor()
     await page.setViewportSize(viewport)
+    await composer.waitFor()
   }
-  await closePanel(true)
+  await closePanel()
   assert.equal(await composer.inputValue(), draft)
 }

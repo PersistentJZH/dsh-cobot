@@ -18,6 +18,13 @@ import { bounded, redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
 
 type ProjectRow = ReturnType<Ledger['projects']>[number]
+export type PetTask = {
+  room: string
+  taskId: string
+  name: string
+  kind: 'working' | 'attention' | 'failed' | 'complete'
+  revision: number
+}
 type Step = {
   seq: number
   tool?: string
@@ -158,12 +165,14 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
     JOIN cobot_tasks t ON t.id=r.taskId LEFT JOIN cobot_crew_outcomes o ON o.taskId=t.id WHERE r.room=?`
   const byTask = state.db.prepare(owned + ' AND t.id=?')
   const byRoom = state.db.prepare(owned + ' ORDER BY t.created DESC, t.rowid DESC')
-  const recentActive = state.db.prepare(owned + ` AND t.id IN (
+  const inProgress = `t.id IN (
     SELECT taskId FROM cobot_dispatch WHERE status NOT IN ('stopped','complete','failed','unsent')
     UNION SELECT taskId FROM cobot_dispatch WHERE pending>0
     UNION SELECT taskId FROM cobot_crew_outcomes JOIN cobot_tasks ON id=taskId WHERE status='active'
-  ) AND NOT EXISTS (SELECT 1 FROM cobot_retention WHERE taskId=t.id AND archived IS NOT NULL)
-    ORDER BY t.created DESC, t.rowid DESC LIMIT 30`)
+  ) AND NOT EXISTS (SELECT 1 FROM cobot_retention WHERE taskId=t.id AND archived IS NOT NULL)`
+  const recentActive = state.db.prepare(owned + ' AND ' + inProgress + ' ORDER BY t.created DESC, t.rowid DESC LIMIT 30')
+  const activeIds = state.db.prepare(`SELECT t.id FROM cobot_task_rooms r JOIN cobot_tasks t ON t.id=r.taskId
+    WHERE ${inProgress} AND NOT EXISTS (SELECT 1 FROM cobot_crew_outcomes WHERE taskId=t.id AND phase='report_failed')`)
   const languageOf = (text: string) => /[\u3400-\u9fff]/u.test(text) ? 'zh' : state.get('cobotLanguage', 'en')
 
   function available(bot?: CrewBot, consultation = false) {
@@ -283,6 +292,41 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
         return (target ? api.current(row, target) : api.permitted(row)) &&
           (row.resultSeq == null || row.resultSeq < 0 || !memory.hidden(row.sessionId, row.resultSeq, row.path))
       })
+  }
+
+  // Retain just enough to bridge the pet's polling interval and the visible
+  // bubble. Never replay historical deliveries or copy a reply into main chat.
+  const reports = new Map<string, { revision: number; at: number }>()
+  let revision = 0
+  function expireReports() {
+    for (const [id, report] of reports) if (Date.now() - report.at > 30_000) reports.delete(id)
+  }
+
+  function petTasks(store: CrewStore) {
+    expireReports()
+    const tasks: PetTask[] = []
+    const owner = ctx.agents.get(state.get('cobotSession', ''))
+    if (!owner || !open()) return { revision, tasks }
+    const ids = new Set([...activeIds.all().map(row => String(row.id)), ...reports.keys()])
+    if (!ids.size) return { revision, tasks }
+    const bots = new Map(store.bots(memory.settings().workspaces).map(bot => [bot.id, bot]))
+    for (const taskId of ids) {
+      const room = ledger.taskRoom(taskId)
+      if (!room || room === 'cobot') continue
+      const bot = bots.get(ledger.taskOrigin(taskId, owner.session)?.botId ?? '')
+      if (!bot || bot.petMuted) continue
+      const rows = ledger.projects(taskId).filter(row => row.status !== 'unsent')
+      if (!rows.length || !authorized(store, owner, room, taskId, bot, rows, true)) continue
+      const task = byTask.get(room, taskId)
+      const phase = task?.status === 'ended' ? 'delivered' : taskPhase(false, rows,
+        rows.map(row => ({ status: row.status === 'complete' ? api.project(row).status : row.status })), String(task?.outcome))
+      if (phase === 'cancelled' || phase === 'stopping') continue
+      const kind = phase === 'waiting' || phase === 'awaiting_user' ? 'attention' :
+        phase === 'report_failed' || phase === 'failed' ? 'failed' :
+        phase === 'delivered' || phase === 'complete' ? 'complete' : 'working'
+      tasks.push({ room, taskId, name: bot.name, kind, revision: phase === 'waiting' ? 0 : reports.get(taskId)?.revision ?? 0 })
+    }
+    return { revision, tasks }
   }
 
   // Private execution sessions can leave the sidebar without archiving the
@@ -912,7 +956,7 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
         text = fallback ?? (pending && !intervention ? '' : language === 'zh' ? '项目状态已更新，暂时无法自动跟进和汇总结果。'
           : 'The project status changed, but I couldn’t follow up or summarize the results.')
       }
-      const delivered = state.write(() => {
+      const outcome = state.write(() => {
         // A newer owner turn must be processed before we settle the outstanding receipts.
         if (!dispatched && (ownerQueued() || (!pending && !settled()))) return false
         if (text && current()) {
@@ -921,10 +965,11 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
           if (decision === 'finish' && settled()) {
             clearOutcome.run(taskId)
             ledger.closeTask(taskId, 'ended')
-            return true
+            return 'delivered'
           }
         }
-        if (settled() && valid()) {
+        const reported = settled() && valid()
+        if (reported) {
           // The model can explicitly ask, or just reply without claiming
           // delivery. Neither has delivered the requested result.
           if (failed || signal.aborted || !text || (room === bot.id && !decision &&
@@ -935,9 +980,13 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
           state.set('cobotTaskUpdated:' + taskId, Date.now())
         }
         acknowledge()
-        return false
+        return reported ? 'reported' : false
       })
-      if (delivered) await onDelivery?.(room, taskId)
+      if (outcome && !signal.aborted) {
+        expireReports()
+        reports.set(taskId, { revision: ++revision, at: Date.now() })
+      }
+      if (outcome === 'delivered') await onDelivery?.(room, taskId)
     }
     return { botId: bot.id, requestId: request.id, run, valid }
   }
@@ -985,7 +1034,7 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
     return counts
   }
 
-  return { checkRemoval, attentionCounts, workspaces, sourceBusy: (path: string) => ledger.sourceBusy(path),
+  return { checkRemoval, attentionCounts, petTasks, workspaces, sourceBusy: (path: string) => ledger.sourceBusy(path),
     dispatch, tasks, read, activeAssignments, supplement, followUp, latestResults, reviewProject, linkReview, projectDetail,
     canArchiveSessions, continuation, continueDelivery, taskPage, reference, readResult, receiptVersion, replyWorktrees: api.replyWorktrees }
 }

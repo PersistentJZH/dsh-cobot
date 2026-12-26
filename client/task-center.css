@@ -31,15 +31,11 @@
 @keyframes mb-dock { from { flex-basis: 0px } }
 @keyframes mb-drawer { from { opacity: 0; transform: translateX(24px) } }
 :is(.mb-chat-actions,.mb-crew-head) [data-badge] {
-  display: inline-flex; align-items: center; gap: 4px; border-radius: 12px; min-width: 19px; justify-content: center;
-  background: color-mix(in srgb, var(--mb-accent) 13%, var(--mb-paper)); padding: 1px 7px;
+  position: absolute; inset: -6px -5px auto auto; border-radius: 12px; min-width: 19px; text-align: center;
+  background: color-mix(in srgb, var(--mb-accent) 13%, var(--mb-paper)); padding: 1px 5px;
   color: color-mix(in srgb, var(--mb-accent) 79%, var(--mb-text)); font: 550 11.5px/18px system-ui, sans-serif
 }
 :is(.mb-chat-actions,.mb-crew-head) [data-badge=attention] { background: color-mix(in srgb, #ec9433 16%, var(--mb-paper)); color: color-mix(in srgb, #ce781b 69%, var(--mb-text)) }
-@container cobot-chat (max-width: 760px) {
-  .mb-chat-actions [data-badge] span { display: none }
-  .mb-chat-actions [data-badge] { padding-inline: 5px }
-}
 .mb-task-line [data-memory=task-open] {
   color: color-mix(in srgb, var(--mb-accent) 78%, var(--mb-text)); background: transparent; gap: 5px;
   padding: 2px 6px; margin: 0 0 0 -6px; min-height: 26px; font-size: 12.5px

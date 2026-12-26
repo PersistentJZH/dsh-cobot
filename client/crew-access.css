@@ -23,6 +23,9 @@
 }
 .mb-crew-capability .mb-capability-body > small { line-height: 1.6 }
 .mb-crew-capability .mb-capability-body > small[role=status] { color: var(--mb-text) }
+.mb-crew-capability .mb-main-grants { margin-top: 6px; overscroll-behavior: contain }
+.mb .mb-crew-capability .mb-main-grants .mb-switch-row { padding: 5px 4px; gap: 8px; font-size: 13px }
+.mb-crew-capability .mb-main-grants .mb-switch-row small { font-size: 12px }
 .mb .mb-crew-capability button.mb-access-link {
   margin-top: 4px; margin-inline-start: -5px; min-height: 26px; padding: 3px 5px; gap: 3px;
   background: transparent; color: var(--mb-muted); font-size: 12.5px; font-weight: 450

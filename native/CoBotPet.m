@@ -50,7 +50,7 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
 
 @interface Pet : NSView <NSDraggingDestination>
 - (void)receive:(NSDictionary *)message;
-- (void)openCoBot;
+- (void)openTarget:(NSString *)target;
 - (void)mini:(NSString *)tab;
 - (void)dismiss;
 - (void)snooze;
@@ -84,6 +84,7 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
 @property(nonatomic, strong) NSButton *closeButton;
 @property(nonatomic, strong) NSArray<NSButton *> *actions;
 @property(nonatomic) BOOL preview;
+@property(nonatomic, strong) NSNumber *taskAlert;
 @end
 
 @implementation Bubble
@@ -112,7 +113,7 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
     }
     return self;
 }
-- (NSSize)configure:(NSString *)title preview:(BOOL)preview chinese:(BOOL)zh {
+- (NSSize)configure:(NSString *)title preview:(BOOL)preview chinese:(BOOL)zh batch:(BOOL)batch {
     _preview = preview;
     CGFloat width = preview ? (zh ? 236 : 252) : (zh ? 258 : 280);
     _label.stringValue = title;
@@ -126,20 +127,29 @@ static NSPoint fit(NSPoint p, NSSize size, NSRect area) {
     _closeButton.toolTip = zh ? @"标为已读" : @"Mark as read";
     [_closeButton setAccessibilityLabel:_closeButton.toolTip];
     NSArray *titles = zh ? @[@"打开 CoBot", @"回复", @"10 分钟后提醒"] : @[@"Open CoBot", @"Reply", @"Snooze 10 min"];
+    if (_taskAlert) titles = @[batch ? (zh ? @"查看最新" : @"View latest") : (zh ? @"查看任务" : @"View task")];
     CGFloat x = 11;
     for (NSUInteger i = 0; i < _actions.count; i++) {
         NSButton *button = _actions[i];
-        button.hidden = preview;
+        button.hidden = preview || i >= titles.count;
+        if (button.hidden) continue;
         button.title = titles[i];
-        CGFloat w = i == 2 ? width - x - 11 : i == 0 ? (zh ? 72 : 82) : (zh ? 50 : 54);
+        CGFloat w = i + 1 == titles.count ? width - x - 11 : i == 0 ? (zh ? 72 : 82) : (zh ? 50 : 54);
         button.frame = NSMakeRect(x, 9, w, 24);
         x += w + 5;
     }
     return NSMakeSize(width, y + height + 11);
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-- (void)mouseUp:(NSEvent *)event { [_pet mini:_preview ? @"tasks" : @"chat"]; }
-- (void)viewUpdate { [_pet openCoBot]; }
+- (NSView *)hitTest:(NSPoint)point {
+    NSView *hit = [super hitTest:point];
+    return hit == _label ? self : hit;
+}
+- (void)mouseUp:(NSEvent *)event {
+    if (_taskAlert) [self viewUpdate];
+    else [_pet mini:_preview ? @"tasks" : @"chat"];
+}
+- (void)viewUpdate { [_pet openTarget:_taskAlert ? @"task" : @"cobot"]; }
 - (void)reply { [_pet mini:@"chat"]; }
 - (void)later { [_pet snooze]; }
 - (void)dismiss { [_pet dismiss]; }
@@ -177,7 +187,7 @@ static NSColor *captionColor(unsigned rgb, CGFloat alpha) {
 @implementation PetCaption
 - (NSFont *)font { return [NSFont systemFontOfSize:12 weight:NSFontWeightMedium]; }
 
-- (void)configure:(NSString *)activity chinese:(BOOL)zh {
+- (void)configure:(NSString *)activity chinese:(BOOL)zh count:(NSInteger)count {
     NSDictionary *labels = @{
         @"thinking": @[@"正在思考", @"Thinking", @"sparkles"],
         @"working": @[@"正在执行任务", @"Working", @"gearshape"],
@@ -191,7 +201,8 @@ static NSColor *captionColor(unsigned rgb, CGFloat alpha) {
         @"success": @[@"任务已完成", @"Task complete", @"checkmark.circle"],
     };
     NSArray *entry = labels[activity];
-    self.title = entry[zh ? 0 : 1];
+    self.title = count > 1 && [activity isEqual:@"working"] ?
+        [NSString stringWithFormat:(zh ? @"%ld 项任务进行中" : @"%ld active tasks"), (long)count] : entry[zh ? 0 : 1];
     self.symbol = entry[2];
     if (!_title) return;
     CGFloat width = ceil([_title sizeWithAttributes:@{NSFontAttributeName:self.font}].width) + 41;
@@ -226,7 +237,7 @@ static NSColor *captionColor(unsigned rgb, CGFloat alpha) {
     CoBotChat *_chat;
     NSDictionary *_pack, *_options;
     NSTrackingArea *_tracking;
-    NSString *_mood, *_action, *_asset, *_activity;
+    NSString *_mood, *_action, *_asset, *_activity, *_overview;
     BOOL _completed;
     CGImageSourceRef _source;
     size_t _index, _frameIndex;
@@ -262,7 +273,7 @@ static NSColor *captionColor(unsigned rgb, CGFloat alpha) {
         _caption.ignoresMouseEvents = YES;
         _caption.hasShadow = YES;
     }
-    [(PetCaption *)_caption.contentView configure:_completed ? @"success" : (_activity ?: _mood) chinese:_zh];
+    [(PetCaption *)_caption.contentView configure:_completed ? @"success" : (_activity ?: _mood) chinese:_zh count:_activeCount];
     _caption.alphaValue = self.window.alphaValue;
     [self positionCaption];
     if (_bubble.visible) [self updateBubble];
@@ -289,6 +300,7 @@ static NSColor *captionColor(unsigned rgb, CGFloat alpha) {
     [self cancel:@selector(expireBubble)];
     [_bubble orderOut:nil];
     ((Bubble *)_bubble.contentView).label.stringValue = @"";
+    ((Bubble *)_bubble.contentView).taskAlert = nil;
     _hasPreview = NO;
 }
 
@@ -310,7 +322,8 @@ static NSColor *captionColor(unsigned rgb, CGFloat alpha) {
     emit(@{@"type":@"snooze"});
 }
 
-- (void)showBubble:(NSString *)label hover:(BOOL)hover hasPreview:(BOOL)hasPreview {
+- (void)showBubble:(NSString *)label status:(NSDictionary *)status {
+    BOOL hover = !status;
     if (_hiddenForSpace || _chat.visible || (!hover && [_options[@"quiet"] boolValue])) return;
     // No inert controls when the user has asked to click through the pet.
     BOOL passive = self.window.ignoresMouseEvents;
@@ -322,10 +335,11 @@ static NSColor *captionColor(unsigned rgb, CGFloat alpha) {
     }
     Bubble *view = (Bubble *)_bubble.contentView;
     if (_bubble.visible && hover && !view.preview) return;
-    _hasPreview = hasPreview;
+    view.taskAlert = status[@"taskAlert"];
+    _hasPreview = view.taskAlert || [status[@"hasPreview"] boolValue];
     [self cancel:@selector(expireBubble)];
     _bubble.ignoresMouseEvents = passive;
-    [_bubble setContentSize:[view configure:label preview:hover || passive chinese:_zh]];
+    [_bubble setContentSize:[view configure:label preview:hover || passive chinese:_zh batch:[status[@"batch"] boolValue]]];
     [self updateBubble];
     view.needsDisplay = YES;
     [_bubble orderFrontRegardless];
@@ -342,6 +356,7 @@ static NSColor *captionColor(unsigned rgb, CGFloat alpha) {
 
 - (void)hover {
     if (!_hovered || _pressed || _drop || self.window.ignoresMouseEvents) return;
+    if (_overview.length) return [self showBubble:_overview status:nil];
     NSInteger hour = [NSCalendar.currentCalendar component:NSCalendarUnitHour fromDate:NSDate.date];
     NSString *text = [(PetCaption *)_caption.contentView title];
     if (!text) {
@@ -354,8 +369,7 @@ static NSColor *captionColor(unsigned rgb, CGFloat alpha) {
     NSString *summary = _zh ? @"点击聊天" : @"Click to chat";
     if (_activeCount)
         summary = [NSString stringWithFormat:(_zh ? @"%ld 个进行中" : @"%ld active"), (long)_activeCount];
-    [self showBubble:_caption.visible ? summary : [NSString stringWithFormat:@"%@ · %@", text, summary]
-        hover:YES hasPreview:NO];
+    [self showBubble:_caption.visible ? summary : [NSString stringWithFormat:@"%@ · %@", text, summary] status:nil];
 }
 
 - (void)endHover {
@@ -736,12 +750,12 @@ static NSColor *captionColor(unsigned rgb, CGFloat alpha) {
     return YES;
 }
 
-- (void)openCoBot { [self openTarget:@"cobot"]; }
-
 - (void)openTarget:(NSString *)target {
+    NSNumber *alert = ((Bubble *)_bubble.contentView).taskAlert;
     [_chat close];
     [self closeBubble];
-    emit(@{@"type":@"open", @"target":target});
+    if (alert && [target isEqual:@"task"]) emit(@{@"type":@"open", @"target":target, @"taskAlert":alert});
+    else emit(@{@"type":@"open", @"target":target});
     // Target only the DSH instance that owns this helper, including when
     // the same application has several isolated desktop profiles open.
     pid_t pid = [_pack[@"hostPid"] intValue];
@@ -986,7 +1000,7 @@ static NSColor *captionColor(unsigned rgb, CGFloat alpha) {
             _mood = @"idle";
             _chat = [CoBotChat new];
             __weak Pet *weakSelf = self;
-            _chat.openCoBot = ^{ [weakSelf openCoBot]; };
+            _chat.openCoBot = ^{ [weakSelf openTarget:@"cobot"]; };
             [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
             [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screensChanged:)
                 name:NSApplicationDidChangeScreenParametersNotification object:nil];
@@ -1024,8 +1038,9 @@ static NSColor *captionColor(unsigned rgb, CGFloat alpha) {
             _completed = [message[@"action"] isEqual:@"success"] && ![_mood isEqual:@"waiting"];
             if (_completed) [self performSelector:@selector(endCompletion) withObject:nil afterDelay:3];
         }
-        if (activity || message[@"action"]) [self updateCaption];
         if (message[@"activeCount"]) _activeCount = [message[@"activeCount"] integerValue];
+        if (activity || message[@"action"] || message[@"activeCount"]) [self updateCaption];
+        if (message[@"overview"]) _overview = message[@"overview"];
         if (_hasPreview && [message[@"clearBubble"] boolValue]) [self closeBubble];
         if (message[@"unread"]) {
             _unread = [message[@"unread"] boolValue];
@@ -1035,7 +1050,7 @@ static NSColor *captionColor(unsigned rgb, CGFloat alpha) {
         }
         if (message[@"action"]) [self react:message[@"action"]];
         if ([message[@"bubble"] length] && (!message[@"unread"] || _unread))
-            [self showBubble:message[@"bubble"] hover:NO hasPreview:[message[@"hasPreview"] boolValue]];
+            [self showBubble:message[@"bubble"] status:message];
         else if (_hovered && ((Bubble *)_bubble.contentView).preview) [self hover];
         if (changed || message[@"bubble"] || message[@"action"]) [self wake];
     }

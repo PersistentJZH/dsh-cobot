@@ -13,7 +13,7 @@ Open **CoBot** in the sidebar. **Overview** shows memory and assistant status, r
 **Preferences**
 
 - Turn CoBot on or off in **Assistant settings → Assistants and access**. When it is on, select an assistant and open **Permissions & capabilities → Workspaces** to grant it workspace access or **Connectors** to manage app permissions.
-- You can also open **Permissions & capabilities** from the main chat header or a bot’s sidebar. The **CoBot assistant** card in **Overview** opens the main assistant’s permissions.
+- You can also open **Permissions & capabilities** in the conversation sidebar for the main assistant or a bot. The **CoBot assistant** card in **Overview** opens the main assistant’s permissions.
 - Use **Assistant settings → Task limits** to adjust limits for the main assistant, bots and groups.
 - The chat portrait and desktop pet default to Whale Girl. The desktop app starts the pet automatically. Switch characters or turn the pet off in **Assistant settings → Appearance**.
 - In **Memory settings → Memory service**, turn memory on or off, manage automatic organization and choose the memory model. **Memory settings → Workspace memory** controls which projects use memory, independently of each assistant’s workspace permissions.

@@ -30,6 +30,7 @@ function panel(language, data) {
     },
     Problem: () => '', date: () => '', Markdown: () => assert.fail('Suggestions must be plain text'),
     createTaskCenter, createTimeline, createComposer: () => () => '', createLibrary: ({ Preferences }) => Preferences,
+    useSidebar: () => ({ visible: false }), crewIcon: () => '',
     avatars: { useAvatar: () => ({}), useMood: () => ({}), Avatar: () => '' },
     useView: () => ({ data }),
     useAction: () => ({ busy: false, run: (method, args) =>

@@ -98,11 +98,30 @@ assert label.text() == '正在检查任务' and not pet.success.isActive() and p
 pet.receive(dict(type='status', mood='working', action='delegated', bubble='新任务', unread=True))
 assert pet.bubble.isVisible() and pet.unread and pet.action == 'delegated'
 assert label.text() == '正在执行任务'
+pet.receive(dict(type='status', activity='working', activeCount=3))
+assert label.text() == '3 项任务进行中'
 pet.receive(dict(type='status', activity='file'))
 assert pet.bubble.isVisible() and pet.notice.text() == '新任务' and label.text() == '正在读取文件'
 assert label.isVisible() and not pet.bubble.frameGeometry().intersects(label.geometry())
 clear = dict(type='status', clearBubble=True)
 preview = dict(type='status', hasPreview=True, unread=True, activeCount=2, bubble='有 2 个新 PR 等你评审，建议先看 #1451。')
+task = dict(type='status', bubble='小测完成了任务', taskAlert=11, unread=True)
+pet.receive(dict(task, overview='2 个任务进行中 · 1 个等你处理'))
+assert pet.toolTip() == '2 个任务进行中 · 1 个等你处理'
+assert pet.reply.text() == '查看任务' and pet.later.isHidden() and pet.dismiss.isVisible()
+pet.receive(clear)
+assert not pet.bubble.isVisible() and not pet.task_alert
+pet.receive(dict(task, overview=''))
+QTest.mouseClick(pet.notice, Qt.LeftButton)
+assert events[-1] == dict(type='open', target='task', taskAlert=11)
+assert not pet.bubble.isVisible() and not pet.task_alert and not pet.chat
+pet.receive(dict(task, taskAlert=12, batch=True))
+assert pet.reply.text() == '查看最新'
+pet.reply.click()
+assert events[-1] == dict(type='open', target='task', taskAlert=12)
+pet.receive(task)
+pet.receive(preview)
+assert not pet.task_alert and pet.later.isVisible() and pet.reply.text() == '查看并回复'
 for text in (preview['bubble'], '<b>会议</b> & 2<5', 'Review ArtifactsAccelerationBuilder.RetryInterruptedJobs before release.'):
     pet.receive(dict(preview, bubble=text))
     app.processEvents()

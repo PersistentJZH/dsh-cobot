@@ -88,7 +88,7 @@
   .mb-auto-actions { max-width: 104px }
 }
 
-/* The private bot sidebar owns the scroll area and the disclosure. */
+/* The conversation overview owns the scroll area and the disclosure. */
 .mb-auto-inline { max-height: none; align-items: stretch; font-size: 13px; --mb-accent: var(--mb-text) }
 .mb-auto-inline article { padding: 1px 0 5px }
 .mb-auto-inline article + article { margin-top: 3px; padding-top: 8px }
@@ -102,7 +102,7 @@
   font-size: 13.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap
 }
 .mb-auto-inline .mb-auto-entry small { font-size: 12px; line-height: 1.6; margin-top: 1px }
-.mb-auto-inline .mb-auto-actions { gap: 0; flex: none; margin-inline-end: -5px }
+.mb-auto-inline .mb-auto-actions { gap: 0; flex: none }
 .mb .mb-auto-inline .mb-auto-actions button {
   color: var(--mb-muted); border: 0; border-radius: 6px; padding: 0; width: 28px; min-height: 28px
 }

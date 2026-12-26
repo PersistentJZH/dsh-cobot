@@ -1,5 +1,5 @@
 export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, createReplyText, Problem, Receipt, useView, useAction, openHub, openCrew,
-  call, createMentions, hasFileMention, createComposer, createComposerMenus, createTimeline, parseReviewDiff, createTaskCenter, Automations, Connectors, crewIcon }) {
+  call, createMentions, hasFileMention, createComposer, createComposerMenus, createTimeline, parseReviewDiff, createTaskCenter, Automations, Overview, useSidebar, crewIcon }) {
   const { useState, useRef } = React
   const { reveal, ReplyText } = createReplyText({ React, h, Markdown })
   const { Avatar, useAvatar, useMood } = avatars
@@ -7,9 +7,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
     cobotRemember: 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
     cobotProjects: 'M3 5h7v6H3zM14 13h7v6h-7zM10 8h6a2 2 0 0 1 2 2v3M6 11v3a2 2 0 0 0 2 2h6',
     cobotFollow: 'M2 12h5l3-8 4 16 3-8h5',
-    settings: 'M3 6h5m4 0h9M3 12h11m4 0h3M3 18h3m4 0h11M12 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM18 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM10 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
     activity: 'm3 6 1.5 1.5 3-3M11 6h10m-18 6 1.5 1.5 3-3M11 12h10M5 18h.5m5.5 0h10',
-    group: 'M9 12a4 4 0 100-8 4 4 0 000 8M2 21v-2q0-4 7-4t7 4v2M16 4q6 3 0 7M18 15q4 0 4 5',
     at: 'M16 8v5a2.5 2.5 0 0 0 5 0v-1a9 9 0 1 0-4.5 7.8M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
     plus: 'M5 12h14M12 5v14',
     up: 'M12 20V4m-7 7 7-7 7 7',
@@ -22,7 +20,6 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
     fill: 'M18 18 6 6m0 11V6h11',
     open: 'M5 19 19 5M6 5h13v13',
     clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
-    permissions: 'M12 3 4 6v6c0 4 3 7 8 10 5-3 8-6 8-10V6L12 3ZM9 12l2 2 4-4',
     running: 'M21 12a9 9 0 1 1-9-9',
     done: 'M4 12l5 5L20 6',
     checked: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8.5 12l2.4 2.5 4.8-5',
@@ -42,27 +39,26 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
       h('path', { d: paths[name] }))
   }
 
-  function Header({ title, enabled, activity, show, avatar, mood, play, model, openPanel }) {
+  function Header({ title, enabled, activity, show, avatar, mood, play, model, details, setDetails }) {
     const label = [t('activity'), model.summary].filter(Boolean).join(' · ')
     const portrait = h(Avatar, { avatar, size: 48, mood })
-    return h('header', null, h('h2', { title, dir: 'auto' }, title),
+    return h('header', null,
+      h('div', { className: 'mb-chat-title' },
+        enabled && h('button', { type: 'button', className: 'mb-crew-tool', 'data-memory': 'chat-rooms', title: t('crew.list'),
+          'aria-label': t('crew.list'), onClick: () => openCrew('list') }, crewIcon('group', 19)),
+        h('h2', { title, dir: 'auto' }, title)),
       avatar.motion && avatar.actions?.petted
         ? h('button', { type: 'button', className: 'mb-pet', 'aria-label': t('avatar.petted'),
             onClick: () => play('petted') }, portrait) : portrait,
       h('div', { className: 'mb-chat-actions' },
-        enabled && h('button', { type: 'button', 'data-memory': 'chat-rooms', title: t('crew.list'),
-          'aria-label': t('crew.list'), onClick: () => openCrew('list') }, icon('group', 19)),
-        enabled && h('button', { type: 'button', 'data-memory': 'chat-connectors', title: t('crew.capabilities'),
-          'aria-label': t('crew.capabilities'), 'aria-haspopup': 'dialog', onClick: () => openPanel('connectors') }, icon('permissions', 19)),
-        enabled && h('button', { type: 'button', 'data-memory': 'chat-automations', title: t('auto.title'),
-          'aria-label': t('auto.title'), 'aria-haspopup': 'dialog', onClick: () => openPanel('automations') }, icon('clock', 18)),
-        enabled && h('button', { type: 'button', 'data-memory': 'chat-activity', 'aria-label': label,
+        enabled && h('button', { type: 'button', className: 'mb-crew-tool', 'data-memory': 'chat-activity', 'aria-label': label,
           title: label, 'aria-haspopup': 'dialog', 'aria-expanded': !!activity, onClick: () => show(!activity) },
-          icon('activity'), h('span', null, t('activity')),
-          !!model.count && h('b', { 'data-badge': model.badge }, model.count,
-            h('span', null, t('center.badge.' + model.badge)))),
-        h('button', { type: 'button', 'data-memory': 'chat-settings', title: t('assistantSettings'),
-          'aria-label': t('assistantSettings'), onClick: () => openHub('assistant') }, icon('settings', 19))))
+          icon('activity', 18), !!model.count && h('b', { 'data-badge': model.badge }, model.count)),
+        enabled
+          ? h('button', { type: 'button', className: 'mb-crew-tool', 'data-memory': 'chat-info', title: t('crew.overview'),
+              'aria-label': t('crew.overview'), 'aria-expanded': details, onClick: () => setDetails(!details) }, crewIcon('pane'))
+          : h('button', { type: 'button', className: 'mb-crew-tool', 'data-memory': 'chat-settings', title: t('assistantSettings'),
+              'aria-label': t('assistantSettings'), onClick: () => openHub('assistant') }, crewIcon('settings', 18))))
   }
 
   function Welcome({ name, enabled, readOnly, fill, avatar, mood }) {
@@ -882,7 +878,6 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
     const { mood, play } = useMood(data)
     const { busy, error: failed, run } = useAction()
     const [draft, setDraft] = useState(savedDraft)
-    const [panel, openPanel] = useState()
     function write(text, files = draft.files, taskId = draft.taskId) {
       savedDraft = { text, files, taskId }
       setDraft(savedDraft)
@@ -904,7 +899,12 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
     const disabled = !data?.enabled || busy || data?.readOnly
     const perform = (op, args = {}) => run('cobot', { op, ...args, room: 'cobot' })
     const timeline = React.useMemo(() => createTimeline(t), [t('language')])
-    const { projects, trees, model } = useTaskModel('cobot', data, !!activity)
+    const follow = React.useCallback(() => {
+      if (sticky.current && thread.current) thread.current.scrollTop = thread.current.scrollHeight
+    }, [])
+    const { shell, wide, visible, setVisible, open, toggleRow } = useSidebar('cobot', false, thread, follow)
+    const details = !!data?.enabled && visible && !activity
+    const { projects, trees, model } = useTaskModel('cobot', data, !!activity || details)
     const { rows, reports, liveTaskId } = React.useMemo(() => timeline(data?.messages, new Date(), model.byId, data?.running),
       [timeline, data?.messages, data?.running, model, new Date().toDateString()])
     const reference = draft.taskId && model.byId.get(draft.taskId)
@@ -920,9 +920,6 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
     // tool may be running without a draft. Keep the row, never the old text.
     const replying = data?.running
     const replyText = data?.draft?.text ?? ''
-    const follow = React.useCallback(() => {
-      if (sticky.current && thread.current) thread.current.scrollTop = thread.current.scrollHeight
-    }, [])
     React.useLayoutEffect(() => {
       const node = thread.current
       const body = node.querySelector('.mb-message-body')
@@ -971,15 +968,17 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
     React.useLayoutEffect(() => {
       if (sticky.current && (rows.length || replying)) latest()
     }, [rows.length, last?.id, last?.text, replying, replyText, liveTaskId, prompt?.id])
+    const focusPanel = useRef(false)
+    function setDetails(value) {
+      focusPanel.current = true
+      show(false)
+      setVisible(value)
+    }
     React.useLayoutEffect(() => {
-      // Growing the composer reduces the thread's height, even without new messages.
-      const node = thread.current
-      const observer = new ResizeObserver(() => {
-        if (sticky.current && node.querySelector('.mb-log')) node.scrollTop = node.scrollHeight
-      })
-      observer.observe(node)
-      return () => observer.disconnect()
-    }, [])
+      if (!focusPanel.current) return
+      focusPanel.current = false
+      shell.current.querySelector(details ? '[data-memory=crew-close]' : '[data-memory=chat-info]')?.focus({ preventScroll: true })
+    }, [details])
     React.useEffect(() => {
       if (!top.current || !earlier) return
       // A page may contain only background events. Observe again for every
@@ -1015,12 +1014,16 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
       node.focus({ preventScroll: true })
       locate(undefined)
     }, [jump, data, earlier, rows, model])
-    function origin(task) {
+    function returnToChat() {
       show(false)
+      if (!wide) setVisible(false)
+    }
+    function origin(task) {
+      returnToChat()
       locate({ id: task.id, origin: task.origin, sessionId: data.sessionId, archived: task.archived })
     }
     function followTask(task) {
-      show(false)
+      returnToChat()
       locate(undefined)
       write(draft.text, draft.files, task.id)
       requestAnimationFrame(() => field.current?.focus())
@@ -1051,7 +1054,9 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
       })
     }
     const actions = { busy, disabled, perform, suggestion, reports, latest, render: renderFactorySlot,
+      openSession: sessionId => run(() => ctx.uiWorkspace.openSession(sessionId)),
       draft: args => run(openWorkspaceDraft, args), review: (sessionId, file) => select({ sessionId, file, viaChat: false }), ...trees }
+    const taskProps = { room: 'cobot', name: title, data, model, actions, error: failed, origin, follow: followTask }
     function row({ message, continued, separator, hideLink, linked }) {
       const project = message.project && (projects.get(message.project.sessionId) || message.project)
       const taskId = !hideLink && project?.taskId
@@ -1071,9 +1076,13 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
           actions: message.skill ? actions : undefined,
           status: project?.status, sessionId: data.running && message === last ? undefined : data.sessionId }))
     }
-    return h('section', { className: 'mb mb-chat', lang: t('language'), 'aria-label': title },
+    return h('section', { className: 'mb mb-chat', lang: t('language'), 'aria-label': title, ref: shell,
+      'data-narrow-detail': !wide && details || undefined, onKeyDown: e => {
+        if (e.key === 'Escape' && details && !e.defaultPrevented && !e.nativeEvent.isComposing &&
+          !e.target.closest('dialog,[role=dialog],[role=menu]')) setDetails(false)
+      } },
       h('div', { className: 'mb-chat-main' },
-      h(Header, { title, enabled: data?.enabled, activity, show, avatar, mood, play, model, openPanel }),
+      h(Header, { title, enabled: data?.enabled, activity, show, avatar, mood, play, model, details, setDetails }),
       h('div', { ref: thread, className: 'mb-thread', 'data-away': away || undefined, tabIndex: 0, onScroll: event => {
         const node = event.currentTarget
         scrollTop.current = node.scrollTop
@@ -1113,11 +1122,14 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
           removeTask: () => { write(draft.text, draft.files, null); field.current?.focus() },
           model: data.cobotModel, onModel: choice => run('configure', { setting: 'cobot', ...choice }),
           running: data.running, onSend: send, onStop: () => perform('cancel') }))),
-      data?.enabled && panel === 'connectors' && h(Connectors, { room: 'cobot', name: title, readOnly: data.readOnly,
-        close: () => openPanel() }),
-      data?.enabled && panel === 'automations' && h(Automations, { owner: 'cobot', name: title, close: () => openPanel() }),
-      data?.enabled && activity && h(TaskCenter, { key: activity.key, room: 'cobot', name: title, data, model, actions, error: failed,
-        target: activity.id, close: () => show(false), origin, follow: followTask }),
+      data?.enabled && activity && h(TaskCenter, { ...taskProps, key: activity.key, target: activity.id, close: () => show(false) }),
+      data?.enabled && visible && h(Overview, { room: { id: 'cobot', name: title, role: t('crew.primary') },
+        data, Automations, open, toggle: toggleRow, hidden: !details,
+        settings: () => openHub('assistant'), close: () => setDetails(false),
+        overview: {
+          all: h(TaskCenter.OverviewTasks, { ...taskProps, showTasks: show }),
+          tree: h(TaskCenter.DispatchTree, { ...taskProps, showTasks: show }),
+        } }),
       data?.enabled && !data.readOnly && selected?.worktree && !selected.worktree.decision && !selected.worktree.cleaned &&
         h(Review, { key: selected.sessionId + selected.status, room: 'cobot', project: selected,
           viaChat: review.viaChat, file: review.file, close: () => select(undefined) }))

@@ -6,6 +6,9 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
   const lanes = ['attention', 'active', 'following']
   const channel = group => lanes.includes(group) ? 'current' : group
   const sourceName = (app, name) => app === 'cobot' ? name || label('cobot') : t('connectors.' + app)
+  const counts = (active, attention) => [
+    active && label('activeCount', { count: active }), attention && label('attentionCount', { count: attention }),
+  ].filter(Boolean).join(' · ')
   // Measure the space left by the host sidebar. Keep a user's split ratio
   // across window changes without carrying a desktop pixel width to a laptop.
   const minChat = 340, minPanel = 364
@@ -88,8 +91,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
     })
     const count = groups.attention.length || groups.active.length
     const badge = count && (groups.attention.length ? 'attention' : 'active')
-    const summary = ['active', 'attention'].filter(key => groups[key].length)
-      .map(key => label(key + 'Count', { count: groups[key].length })).join(' · ')
+    const summary = counts(groups.active.length, groups.attention.length)
     return { groups, byId, current, count, badge, summary }
   }
 
@@ -212,13 +214,16 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
   }
 
   const emptyTree = () => h('div', { className: 'mb-overview-empty' }, label('noSessions'))
-  function DispatchTree({ model, actions, locateTask, selectTask, showTasks, loading, error }) {
-    const { current, byId } = model
+  function DispatchTree({ room, model, actions, locateTask, selectTask, showTasks, loading, error }) {
+    const { byId } = model
+    // Personal reminders and external proposals have no project sessions.
+    const current = room === 'cobot' ? model.current.filter(item => item.task.projects?.length) : model.current
+    const attention = current.filter(item => item.group === 'attention').length
     const missing = !loading && !error && locateTask?.id && !byId.has(locateTask.id)
     return h('section', { className: 'mb-overview-current', 'aria-label': t('worktree.dispatch') },
       h('div', { className: 'mb-overview-title' },
         h('h3', { className: 'mb-overview-label' }, crewIcon('tree'), t('worktree.dispatch')),
-        model.summary && h('small', null, model.summary)),
+        !!current.length && h('small', null, counts(current.length - attention, attention))),
       h(Problem, { error }),
       missing && h('small', { role: 'status' }, label('unavailable'),
         h('button', { type: 'button', className: 'mb-crew-link', onClick: () => selectTask() }, t('back'))),
@@ -611,11 +616,12 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
       h('button', { type: 'button', ref: heading, className: 'mb-overview-label', 'data-memory': 'crew-overview-all',
         'aria-controls': region, 'aria-expanded': expanded, onClick: () => toggle(!expanded) },
         icon('activity'), label('allTasks'), crewIcon('down', 15)),
-      h('div', { id: region, hidden: !expanded }, expanded && h(TaskCenter, { ...props, inline: true, close })))
+      h('div', { id: region, hidden: !expanded }, expanded && h(TaskCenter, { ...props, privateRoom: true, inline: true, close })))
   }
 
-  function TaskCenter({ data, actions, model, target, close, error, origin, follow, room = 'cobot', name, loading, privateRoom, back, inline }) {
+  function TaskCenter({ data, actions, model, target, close, error, origin, follow, room = 'cobot', name, loading, privateRoom, back, inline, showTasks }) {
     const main = room === 'cobot'
+    const openCenter = main && inline && showTasks
     const heading = privateRoom ? label('allTasks') + ' · ' + name : name ? t('activity') + ' · ' + name : t('activity')
     const panel = useRef(null)
     const search = useRef(null)
@@ -638,7 +644,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
     const [confirm, ask] = useState()
     const [notice, report] = useState()
     const [compose, edit] = useState()
-    const workspaceView = useView(main ? 'cobot' : null, { op: 'taskWorkspaces', room })
+    const workspaceView = useView(main && !inline ? 'cobot' : null, { op: 'taskWorkspaces', room })
     const [page, move] = useState(0)
     const compact = space > 0 && space < minChat + minPanel
     const maxPanel = Math.min(space - minChat, Math.floor(space * .65))
@@ -720,6 +726,8 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
       show()
     }
     function open(item) {
+      // Archived items exist only in the current history page.
+      if (openCenter && item.group !== 'archived') return openCenter(item.task.id)
       if (!selected) for (const el of panel.current.querySelectorAll('[data-scroll]'))
         positions.current[el.dataset.scroll] = el.scrollTop
       select(item.task.id)
@@ -847,8 +855,11 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
         h('small', null, label('sort')),
         ['recent', 'oldest'].map(key => option(key, label(key), key === sort, order)))
     }
-    const expandTasks = () => button('expand', glyph(full ? 'shrink' : 'expand'), () => expand(!full),
-      { ...named(full ? 'shrink' : 'expandPanel'), 'aria-pressed': full })
+    const expandTasks = () => openCenter
+      ? button('expand', glyph('expand'), () => openCenter(true),
+        { title: t('activity'), 'aria-label': t('activity'), 'aria-haspopup': 'dialog' })
+      : button('expand', glyph(full ? 'shrink' : 'expand'), () => expand(!full),
+        { ...named(full ? 'shrink' : 'expandPanel'), 'aria-pressed': full })
     function roomHeading() {
       const all = !selected && tab === 'all'
       const title = selected ? label('taskDetail') : label(all ? 'allTasks' : tab)

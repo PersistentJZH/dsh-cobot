@@ -28,11 +28,11 @@
 .mb-crew-head h2, .mb-crew-item .mb-crew-grow > *, .mb-crew-info .mb-crew-item > :is(small,span):not(.mb-crew-cluster),
 .mb-crew .mb-compose-bar > small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .mb-crew .mb-crew-head h2 { font-size: 17px }
-.mb-crew .mb-crew-tool, .mb-crew button.mb-crew-link, .mb-crew .mb-crew-faces {
+:is(.mb-crew,.mb-chat) .mb-crew-tool, :is(.mb-crew,.mb-crew-overview) button.mb-crew-link, .mb-crew .mb-crew-faces {
   gap: 6px; padding: 5px; background: transparent; color: var(--mb-muted)
 }
-.mb-crew .mb-crew-tool { width: 32px }
-.mb-crew button.mb-crew-link { color: var(--crew-blue); width: fit-content }
+:is(.mb-crew,.mb-chat) .mb-crew-tool { width: 32px }
+:is(.mb-crew,.mb-crew-overview) button.mb-crew-link { color: var(--crew-blue); width: fit-content }
 .mb-chat-reviews { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 6px 0 2px }
 .mb-crew .mb-chat-reviews button.mb-crew-link {
   min-width: 0; max-width: 100%; padding: 3px 0; font-size: 13px; text-align: start;
@@ -40,7 +40,7 @@
   text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent)
 }
 .mb-crew .mb-chat-reviews button:is(:hover,:focus-visible) { text-decoration-color: currentColor }
-.mb-crew .mb-crew-tool[aria-expanded=true] { background: var(--mb-tint); color: var(--mb-text) }
+:is(.mb-crew,.mb-chat) .mb-crew-tool[aria-expanded=true] { background: var(--mb-tint); color: var(--mb-text) }
 .mb-crew .mb-crew-faces { gap: 0 }
 .mb-crew-faces > :not(:first-child,small) { margin-inline-start: -6px; box-shadow: 0 0 0 2px var(--mb-paper) }
 .mb-crew-faces small { margin: 0 0 0 8px }
@@ -67,10 +67,10 @@
   flex: none; font-size: 11.5px; color: var(--mb-muted); font-weight: 400
 }
 
-.mb-crew-chat { --mb-room-panel: clamp(300px, 32%, 352px); position: relative; display: flex; flex: 1 1 0; min-height: 0 }
+.mb-crew-chat, .mb-chat { --mb-room-panel: clamp(300px, 32%, 352px) }
+.mb-crew-chat { position: relative; display: flex; flex: 1 1 0; min-height: 0 }
 .mb-crew-head :is([data-memory=crew-tasks],[data-memory=crew-info]) { position: relative }
 .mb-crew-head [data-memory=crew-info] [data-badge] { color: var(--mb-paper); background: var(--mb-text) }
-.mb-crew-head [data-badge] { position: absolute; inset: -6px -5px auto auto }
 .mb-crew-main { display: flex; flex-direction: column; flex: 1 1 0; container: cobot-chat / inline-size }
 .mb-crew-main[data-private] { --crew-blue: var(--mb-text) }
 .mb-crew-main[data-private] .mb-message[data-author=user] {
@@ -262,9 +262,9 @@
   display: flex; flex-direction: column; flex: none; width: clamp(264px, 29%, 320px); overflow: hidden;
   border-inline-start: 1px solid var(--mb-line); background: color-mix(in srgb, var(--mb-text) 1.6%, var(--mb-paper))
 }
-.mb-crew-chat[data-narrow-detail] .mb-crew-main { display: none }
-.mb-crew-chat[data-narrow-detail] .mb-crew-info { width: 100%; border: none }
-.mb-crew-chat[data-narrow-detail] .mb-profile-bar { padding-inline-start: max(16px, var(--dsh-frame-leading-clearance, 0px)) }
+.mb-chat[data-narrow-detail] .mb-chat-main, .mb-crew-chat[data-narrow-detail] .mb-crew-main { display: none }
+:is(.mb-crew-chat,.mb-chat)[data-narrow-detail] .mb-crew-info { width: 100%; border: none }
+:is(.mb-crew-chat,.mb-chat)[data-narrow-detail] .mb-profile-bar { padding-inline-start: max(16px, var(--dsh-frame-leading-clearance, 0px)) }
 .mb-profile-bar {
   flex: none; min-height: 63px; padding-inline: 16px 10px; border-bottom: 1px solid var(--mb-tint);
   -webkit-app-region: drag
@@ -289,7 +289,7 @@
 .mb-crew-identity strong { font-size: 15.5px; font-weight: 600 }
 .mb-crew-identity small { grid-column: 1/-1; margin-top: 1px; font-size: 12px; width: 0; min-width: 100% }
 .mb-crew-overview .mb-profile-bar .mb-crew-tool { flex: none }
-.mb-crew-overview [data-memory=crew-settings] { margin-inline-start: auto }
+.mb-crew-overview :is([data-memory=crew-settings],[data-memory=chat-settings]) { margin-inline-start: auto }
 .mb-settings-tabs {
   display: flex; align-items: stretch; gap: 20px; padding-inline: 17px; flex: none;
   border-bottom: 1px solid var(--mb-line)
@@ -465,7 +465,7 @@
   .mb-crew-main .mb-composer { padding: 10px }
 }
 @media (pointer: coarse) {
-  .mb-crew .mb-crew-tool { min-width: 38px; min-height: 38px }
+  :is(.mb-crew,.mb-chat) .mb-crew-tool { min-width: 38px; min-height: 38px }
 }
 
 .mb-crew-tag-box, .mb-crew-tag-options { display: flex; flex-wrap: wrap; align-items: center; gap: 5px }

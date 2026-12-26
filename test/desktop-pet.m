@@ -89,6 +89,8 @@ static void checkCaption(Pet *pet, NSPanel *win, NSDictionary *pack) {
     assert(fabs(NSMidX(caption.frame) - NSMidX(win.frame)) <= 1);
     [pet receive:@{@"type":@"status", @"unread":@NO}];
     assert([label.title isEqual:@"正在读取文件"]);
+    [pet receive:@{@"type":@"status", @"activity":@"working", @"activeCount":@3}];
+    assert([label.title isEqual:@"3 项任务进行中"]);
     [pet receive:@{@"type":@"status", @"mood":@"working", @"activity":@"search"}];
     assert([label.title isEqual:@"正在搜索网页"]);
     [pet dock];
@@ -190,6 +192,22 @@ int main(void) {
         NSString *preview = @"有 2 个新 PR 等你评审，建议先看 #1451。";
         NSDictionary *update = @{@"type":@"status", @"bubble":preview, @"hasPreview":@YES, @"unread":@YES};
         NSDictionary *clear = @{@"type":@"status", @"clearBubble":@YES};
+        NSDictionary *task = @{@"type":@"status", @"bubble":@"小测完成了任务", @"taskAlert":@15, @"unread":@YES};
+        [pet receive:task];
+        assert([card.taskAlert isEqual:@15] && [card.actions.firstObject.title isEqual:@"查看任务"]);
+        assert(card.actions[1].hidden && card.actions[2].hidden && !card.closeButton.hidden);
+        [pet receive:clear];
+        assert(!bubble.visible && !card.taskAlert);
+        [pet receive:task];
+        [card mouseUp:event];
+        assert(!bubble.visible && !card.taskAlert && ![[pet valueForKey:@"chat"] visible]);
+        [pet receive:@{@"type":@"status", @"bubble":@"2 个任务已完成", @"taskAlert":@16, @"batch":@YES}];
+        assert([card.actions.firstObject.title isEqual:@"查看最新"]);
+        [card.actions.firstObject performClick:nil];
+        assert(!bubble.visible && !card.taskAlert);
+        [pet receive:task];
+        [pet receive:notice];
+        assert(!card.taskAlert && !card.actions[1].hidden && !card.actions[2].hidden);
         for (NSString *text in @[preview, @"Review ArtifactsAccelerationBuilder.RetryInterruptedJobs before release.", @"<b>会议</b> & 2<5"]) {
             [pet receive:@{@"type":@"status", @"bubble":text, @"hasPreview":@YES}];
             assert(bubble.visible && [card.label.stringValue isEqual:text]);
@@ -216,6 +234,10 @@ int main(void) {
         [pet receive:clear];
         assert(bubble.visible && card.preview && card.actions.firstObject.hidden);
         assert([card.label.stringValue containsString:@"2"]);
+        [pet receive:@{@"type":@"status", @"overview":@"2 个任务进行中 · 1 个等你处理"}];
+        assert([card.label.stringValue isEqual:@"2 个任务进行中 · 1 个等你处理"]);
+        [pet receive:@{@"type":@"status", @"overview":@""}];
+        assert(![card.label.stringValue containsString:@"等你处理"]);
         [pet mouseExited:event];
         [pet receive:notice];
         assert(!card.preview && bubble.visible);

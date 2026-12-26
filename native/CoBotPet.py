@@ -136,6 +136,8 @@ class ActivityLabel(QLabel):
             self.hide()
             return
         text = pet.t(*ACTIVITIES[key][:2])
+        if key == 'working' and pet.active_count > 1:
+            text = pet.t(f'{pet.active_count} 项任务进行中', f'{pet.active_count} active tasks')
         if self.text() != text:
             self.key = key
             self.setText(text)
@@ -576,7 +578,11 @@ class Pet(FileDrop, QWidget):
         self.unread = self.sleeping = self.moving = self.dragged = False
         self.chat = self.movie = self.buffer = self.asset = self.action = self.press = None
         self.anchor = self.offset = QPoint()
+        self.active_count = 0
+        self.overview = ''
+        self.task_alert = None
         self.bubble = QWidget(None, FLOAT)
+        self.bubble.installEventFilter(self)
         self.bubble.setAttribute(Qt.WA_ShowWithoutActivating)
         self.bubble.setFixedWidth(270)
         box = QVBoxLayout(self.bubble)
@@ -585,7 +591,7 @@ class Pet(FileDrop, QWidget):
         self.has_preview = False
         actions = QHBoxLayout()
         box.addLayout(actions)
-        self.reply = button(actions, '', lambda: self.show_chat())
+        self.reply = button(actions, '', self.open_notice)
         self.later = button(actions, '', lambda: self.ack('snooze'))
         self.dismiss = button(actions, '×', lambda: self.ack('dismiss'))
         self.expire = timer(self, self.close_bubble)
@@ -674,6 +680,7 @@ class Pet(FileDrop, QWidget):
         self.bubble.hide()
         self.notice.clear()
         self.has_preview = False
+        self.task_alert = None
         self.refresh_label()
 
     def ack(self, op):
@@ -682,10 +689,24 @@ class Pet(FileDrop, QWidget):
         self.update()
         emit(op)
 
-    def open_main(self, target):
+    def eventFilter(self, obj, event):
+        if (obj is self.bubble and self.task_alert and event.type() == QEvent.MouseButtonRelease
+                and event.button() == Qt.LeftButton):
+            self.open_notice()
+            return True
+        return super().eventFilter(obj, event)
+
+    def open_notice(self):
+        if self.task_alert:
+            self.open_main('task', taskAlert=self.task_alert)
+        else:
+            self.show_chat()
+
+    def open_main(self, target, **fields):
         if self.chat:
             self.chat.close()
-        emit('open', target=target)
+        self.close_bubble()
+        emit('open', target=target, **fields)
 
     def show_chat(self, tab=0):
         self.click.stop()
@@ -971,13 +992,14 @@ class Pet(FileDrop, QWidget):
             self.reset()
         elif kind == 'status':
             self.unread = data.get('unread', self.unread)
-            if self.has_preview and data.get('clearBubble'):
+            if (self.has_preview or self.task_alert) and data.get('clearBubble'):
                 self.close_bubble()
             self.mood = data.get('mood', self.mood)
             self.update_activity(data)
-            if 'activeCount' in data:
-                count = data['activeCount']
-                self.setToolTip(self.t(f'{count} 个进行中任务 · 点击对话', f'{count} active tasks · Click to chat'))
+            if 'activeCount' in data or 'overview' in data:
+                self.active_count = count = data.get('activeCount', self.active_count)
+                self.overview = data.get('overview', self.overview)
+                self.setToolTip(self.overview or self.t(f'{count} 个进行中任务 · 点击对话', f'{count} active tasks · Click to chat'))
             if data.get('action') or 'mood' in data:
                 self.wake()
                 if data.get('action') != 'success' or self.success.isActive():
@@ -986,7 +1008,12 @@ class Pet(FileDrop, QWidget):
                     self.chat and self.chat.isVisible()):
                 self.has_preview = bool(data.get('hasPreview'))
                 self.notice.setText(data['bubble'])
-                self.reply.setText(self.t('查看并回复', 'View and reply'))
+                self.task_alert = data.get('taskAlert')
+                if self.task_alert:
+                    self.reply.setText(self.t('查看最新', 'View latest') if data.get('batch') else self.t('查看任务', 'View task'))
+                else:
+                    self.reply.setText(self.t('查看并回复', 'View and reply'))
+                self.later.setVisible(not self.task_alert and not self.options.get('clickThrough'))
                 self.later.setText(self.t('稍后提醒', 'Snooze'))
                 self.bubble.adjustSize()
                 self.place(self.bubble)

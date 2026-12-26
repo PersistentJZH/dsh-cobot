@@ -265,7 +265,7 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, cobot: CoBot, us
       result = await memory.mobile.manage(input)
     } else if (method === 'pet') {
       if (['darwin', 'win32', 'linux'].includes(process.platform) && host.get('desktopFrameReceiver') !== undefined)
-        pet ??= desktopPet(memory.state, cobot.status, avatar, () => allowed('global') && !readOnly(),
+        pet ??= desktopPet(memory.state, cobot.petStatus, avatar, () => allowed('global') && !readOnly(),
           undefined, new PetAssistant(cobot), () => memory.settings().cobotEnabled, cobot.petPreview)
       result = pet ? await pet.call(input, signal) : { available: false }
     } else if (method === 'avatars') {

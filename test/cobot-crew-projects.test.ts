@@ -197,21 +197,26 @@ test('private task phases follow dispatch, owner input, integration and the fina
     assert.equal(item.requestId, f.request.id)
   }
   phase('dispatching')
+  const pet = () => f.crew.petTasks(f.store).tasks.map(item => item.kind)
+  assert.deepEqual(pet(), ['working'])
   f.ledger.update(first, 'running')
   phase('executing')
   for (const status of ['waiting', 'blocked', 'paused', 'resume_required', 'uncertain']) {
     f.ledger.update(second, status, true)
     phase('waiting')
+    assert.deepEqual(pet(), ['attention'])
   }
   f.access.writable = false
   phase('waiting', false)
   f.access.writable = true
   f.access.denied = second.sessionId
   phase('executing', false)
+  assert.deepEqual(pet(), [])
   f.access.denied = ''
   finish(f, first.sessionId, 'First result')
   finish(f, second.sessionId, 'Second result')
   phase('summarizing', false)
+  assert.deepEqual(pet(), ['working'])
   f.memory.model = async ({ tools }) => {
     phase('summarizing', false)
     return { text: (await tools!.cobot_task.run({ action: 'await_user', reply: 'Which should we test?' }))[chatReply] }
@@ -219,6 +224,7 @@ test('private task phases follow dispatch, owner input, integration and the fina
   await f.crew.followUp(f.store, f.room, task.id)!.run(f.controller.signal, () => true)
   assert.equal(f.ledger.task(task.id).status, 'active')
   phase('awaiting_user')
+  assert.deepEqual(pet(), ['attention'])
   assert.equal(card().question, 'Which should we test?')
   f.store.removeMessage(f.room, card().replyId!)
   assert.equal(card().question, undefined)
@@ -720,6 +726,36 @@ test('an exhausted session does not prevent follow-up on a different assignment'
   const messages = f.store.messages(f.room, 10)
   assert.equal(messages[1].text, 'I’ll check the receipt separately.')
   assert.equal(f.crew.tasks(f.room)[0].replyId, messages[2].id)
+})
+
+for (const group of [false, true]) test('the pet sees one authorized task after final delivery, group=' + group, async t => {
+  const f = planner(t, 'Private request', group)
+  const { crew, store, room, bot, ledger } = f
+  await f.delegate('pricing')
+  await f.delegate('ticket')
+  const [task] = ledger.activeTasks()
+  const pet = () => crew.petTasks(store)
+  finish(f, f.workspace.sessionIds[0], 'first private result')
+  await waitForMore(f, task.id)
+  assert.equal(pet().revision, 0)
+  assert.deepEqual(pet().tasks.map(t => t.kind), ['working'])
+  finish(f, f.workspace.sessionIds[1], 'second private result')
+  f.memory.model = async ({ tools }) => {
+    assert.equal(pet().revision, 0)
+    const reply = 'Private summary'
+    return { text: group ? reply : (await tools!.cobot_task.run({ action: 'finish', reply }))[chatReply] }
+  }
+  await crew.followUp(store, room, task.id)!.run(f.controller.signal, () => true)
+  assert.deepEqual(pet(), { revision: 1, tasks: [{ taskId: task.id, room, name: bot.name, revision: 1, kind: 'complete' }] })
+  store.saveBot({ id: bot.id, petMuted: true })
+  assert.deepEqual(pet().tasks, [])
+  store.saveBot({ id: bot.id, petMuted: false })
+  assert.equal(pet().tasks[0].revision, 1)
+  f.access.erased = true
+  assert.deepEqual(pet().tasks, [])
+  f.access.erased = false
+  store.setWorkspaces(bot.id, [], ['demo'])
+  assert.deepEqual(pet().tasks, [])
 })
 
 for (const group of [false, true]) test('independent documents get one summary in the original ' +
@@ -1958,6 +1994,8 @@ for (const reason of ['budget', 'error', 'aborted']) test('manual summary retry 
   const card = f.crew.tasks(f.room, [], f.bot, true)[0]
   assert.equal(card.phase, 'report_failed')
   assert.equal(card.canRetryReport, true)
+  assert.deepEqual(f.crew.petTasks(f.store).tasks.map(t => t.kind), reason === 'aborted' ? [] : ['failed'])
+  assert.equal(f.crew.petTasks(f.store).revision, reason === 'aborted' ? 0 : 1)
   assert.equal(f.crew.followUp(f.store, f.room, task.id), undefined)
   f.memory.model = async ({ tools, input }) => {
     const tool = tools!.cobot_task

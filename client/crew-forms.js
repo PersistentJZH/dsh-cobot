@@ -1,5 +1,5 @@
 export function createCrewForms({ React, h, t, label, Face, Problem, useView, useAction, request, enter,
-  openHub, openCoBot, openCrew, tool, icon, portraitIds, RoomMemory }) {
+  openHub, openCoBot, openCrew, tool, icon, portraitIds, RoomMemory, MainWorkspaces }) {
   const { useState, useRef } = React
   const field = (key, control) => h('label', { className: 'mb-crew-field' }, label(key), control)
   const option = (value, text) => h('option', { key: value, value }, text)
@@ -215,7 +215,7 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
     }
     return h(Section, { id: 'connectors', icon: 'apps', title: t('connectors.title'), onExpand,
       summary: error ? '' : data ? summary : t('loading') },
-      h('small', null, label('connectorAccess')),
+      h('small', null, room.id === 'cobot' ? t('connectors.mainHint') : label('connectorAccess')),
       h(Problem, { error: error || failure }),
       !error && !data && h('small', { role: 'status' }, t('loading')),
       data && h(Options, { items: names, render }),
@@ -284,8 +284,10 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
 
   function Access({ data, room, Section, manageApps, manageSkills }) {
     const props = { data, room, Section, readOnly: !!data.readOnly || data.enabled === false }
+    const main = room.id === 'cobot'
     return h(React.Fragment, null,
-      h(Workspaces, props), h(Apps, { ...props, manageApps }), h(Skills, { ...props, manageSkills }))
+      h(main ? MainWorkspaces : Workspaces, props), h(Apps, { ...props, manageApps }),
+      !main && h(Skills, { ...props, manageSkills }))
   }
 
   function Editor({ data, room, kind, include, close, created = enter, addMember }) {

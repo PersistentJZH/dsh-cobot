@@ -139,7 +139,7 @@ export function createAvatars({ React, h, t, Problem, useView, useAction, ctx, c
   // The sidebar may be unmounted while DSH is minimized. Listen for clicks
   // at the layout level. There is no outstanding watch while the pet is off.
   let syncPet
-  function connectPet(openCoBot, refresh, openHub) {
+  function connectPet(openCoBot, refresh, openHub, openCrew) {
     if (!('dshDesktop' in window)) return () => {}
     const generation = ctx.connection.generation
     let pending, retry, updateTheme
@@ -173,7 +173,9 @@ export function createAvatars({ React, h, t, Problem, useView, useAction, ctx, c
           if (state.open) {
             if (state.target === 'library') openHub('manage')
             else if (state.target === 'settings') openHub('assistant')
-            else openCoBot()
+            else if (state.target === 'task') {
+              if (state.room && state.taskId) openCrew('chat', state.room, state.taskId)
+            } else openCoBot()
           }
           if (!state.enabled || state.refresh) refresh()
         }

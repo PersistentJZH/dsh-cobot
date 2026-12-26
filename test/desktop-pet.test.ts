@@ -83,6 +83,104 @@ function fixture(t: TestContext, status: Parameters<typeof desktopPet>[1] = () =
     assistant: (value: boolean) => { enabled = value }, install: (value: boolean) => { runtime = value } }
 }
 
+test('pet task bubbles use a single-use destination, group close completions and honor revocation', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: Date.now() })
+  const item = { room: 'private-room', taskId: 'secret-id', name: '小研', kind: 'complete' as const, revision: 1 }
+  let current = { ...idle, crew: { revision: 1, tasks: [item] } }
+  const { call, emit, frames } = fixture(t, () => current)
+  await call('options', { frequency: 'off' })
+  await call('sync')
+  const bubbles = () => frames.filter(f => f.taskAlert)
+  const tick = () => t.mock.timers.tick(900)
+  tick()
+  assert.equal(bubbles().length, 0, 'no replay on startup')
+  const done = { ...item, revision: 2 }
+  current = { ...idle, crew: { revision: 2, tasks: [done] } }
+  tick()
+  const first = frames.at(-1)
+  assert.equal(first.action, 'success')
+  assert.equal(first.bubble, '小研 已完成任务。')
+  assert.doesNotMatch(JSON.stringify(first), /secret-id|private-room/)
+  await call('read', 4)
+  tick()
+  assert.equal(bubbles().length, 1)
+  const latest = { ...item, room: 'group', taskId: 'latest', revision: 3 }
+  current = { ...idle, crew: { revision: 3, tasks: [done, latest] } }
+  tick()
+  const batch = frames.at(-1)
+  assert.equal(batch.bubble, '有 2 项任务已完成。')
+  assert.equal(batch.batch, true)
+  const click = frame => emit({ type: 'open', target: 'task', taskAlert: frame.taskAlert, room: 'wrong' })
+  click(first)
+  assert.equal((await call('watch')).open, false)
+  click(batch)
+  const route = await call('watch')
+  assert.deepEqual([route.open, route.target, route.room, route.taskId], [true, 'task', 'group', 'latest'])
+  click(batch)
+  emit({ type: 'open', target: 'cobot' })
+  const ordinary = await call('watch')
+  assert.equal(ordinary.target, 'cobot')
+  assert.equal(ordinary.taskId, undefined)
+  current = { ...idle, crew: { revision: 4, tasks: [{ ...done, revision: 4 }] } }
+  tick()
+  click(frames.at(-1))
+  current.crew.tasks = []
+  assert.equal((await call('watch')).open, false, 'revalidate between click and navigation')
+})
+
+test('waiting outranks errors and completions, and quiet mode never replays hidden results', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: Date.now() })
+  const base = { room: 'a', name: '小测', taskId: 't', revision: 0 }
+  let current: ReturnType<Parameters<typeof desktopPet>[1]> = { ...idle, crew: { revision: 0, tasks: [] } }
+  const { call, frames, emit } = fixture(t, () => current)
+  await call('options', { frequency: 'off', previews: false })
+  await call('sync')
+  const tick = () => t.mock.timers.tick(900)
+  const waiting = { ...base, kind: 'attention' as const }
+  const failed = { ...base, taskId: 'f', kind: 'failed' as const, revision: 1 }
+  const complete = { ...base, taskId: 'c', kind: 'complete' as const, revision: 2 }
+  current = { ...idle, mood: 'waiting', activeCount: 2, waitingCount: 1,
+    crew: { revision: 2, tasks: [complete, failed, waiting] } }
+  tick()
+  const bubbles = () => frames.filter(f => f.taskAlert)
+  assert.equal(frames.at(-1).kind, 'attention')
+  assert.equal(frames.at(-1).overview, '2 项任务进行中 · 1 项等你处理')
+  assert.doesNotMatch(JSON.stringify(frames.at(-1)), /小测/)
+  tick()
+  assert.equal(bubbles().length, 1)
+  emit({ type: 'dismiss' })
+  tick()
+  assert.equal(frames.at(-1).action, 'error')
+  current = { ...idle, crew: { revision: 2, tasks: [complete] } }
+  tick()
+  assert.equal(frames.at(-1).action, 'success')
+  current.crew!.tasks = []
+  tick()
+  assert.equal(frames.at(-1).clearBubble, true)
+  await call('options', { quiet: true })
+  current.crew = { revision: 3, tasks: [{ ...complete, revision: 3 }] }
+  tick()
+  await call('options', { quiet: false })
+  tick()
+  assert.equal(bubbles().length, 3)
+})
+
+test('a main reminder arriving with a Bot question survives until the question is dismissed', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: Date.now() })
+  let current: ReturnType<Parameters<typeof desktopPet>[1]> = { ...idle, crew: { revision: 0, tasks: [] } }
+  const { call, frames, emit } = fixture(t, () => current)
+  await call('options', { frequency: 'off' })
+  await call('sync')
+  current = { ...idle, latest: 5, reminder: { at: 5, kind: 'reminder' }, mood: 'waiting', crew: { revision: 1,
+    tasks: [{ room: 'qa', taskId: 'q', kind: 'attention', name: '小测', revision: 1 }] } }
+  const alerts = () => frames.filter(f => f.bubble).map(f => f.kind)
+  t.mock.timers.tick(1800)
+  assert.deepEqual(alerts(), ['attention'])
+  emit({ type: 'dismiss' })
+  t.mock.timers.tick(1800)
+  assert.deepEqual(alerts(), ['attention', 'reminder'])
+})
+
 test('preview text accepts short plain language and refuses suspicious or clipped content', () => {
   for (const text of [
     '有 2 个新 PR 等你评审，建议先看 #1451。', '会议提前到 3 点了。', 'The draft is ready for your review.',

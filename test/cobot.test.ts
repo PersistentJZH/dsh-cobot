@@ -4991,6 +4991,12 @@ test('the task center keeps dispatch, history, counts and actions in the origina
   assert.deepEqual(page.messages, [])
   assert.doesNotMatch(JSON.stringify(await view()), /Team brief|Private review/)
   assert.equal(cobot.status().activeCount, 0)
+  assert.equal(cobot.petStatus().activeCount, 2)
+  assert.equal(cobot.petStatus().mood, 'working')
+  assert.doesNotMatch(JSON.stringify(cobot.petStatus()), /Team brief|Private review/)
+  await call('crew', { action: 'petAlerts', room: bot, enabled: false })
+  assert.equal(cobot.petStatus().activeCount, 0)
+  await call('crew', { action: 'petAlerts', room: bot, enabled: true })
   for (const room of [undefined, 'cobot', bot, other]) {
     await assert.rejects(call('cancelTask', { room, taskId: team }), /task_unavailable/)
     await assert.rejects(call('stopProject', { room, sessionId }), /task_unavailable/)
@@ -5028,7 +5034,7 @@ test('the task center keeps dispatch, history, counts and actions in the origina
   assert.equal(ledger.projects(dm)[0].status, 'stopped')
 })
 
-test('crew completion updates the originating card without a main chat receipt, wakeup or pet alert', async t => {
+test('crew receipt updates the originating card without a main chat receipt, wakeup or main alert', async t => {
   const { call, view, memory, ledger, agents, log, scheduler, sent, cobot } = taskEntry(t)
   memory.permits = () => true
   await scheduler().reconcile()

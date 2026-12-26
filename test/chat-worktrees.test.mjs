@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { createChat, createReplyText } from '../client/chat.js'
+import { createCrew } from '../client/crew.js'
 import { createTaskCenter } from '../client/task-center.js'
 import { parseReviewDiff } from '../client/review-diff.js'
 import { createTimeline } from '../client/timeline.js'
@@ -44,8 +45,10 @@ async function panel(t, reports, language = 'zh') {
     mounted.add(key)
     return key
   }
-  const Chat = createChat({
+  const props = {
     createReplyText,
+    openHub: tab => { ui.hub = tab },
+    openCrew: page => { ui.page = page },
     ctx: {
       uiWorkspace: { openSession(id) { ui.opened = id } },
       sessions: {
@@ -68,6 +71,7 @@ async function panel(t, reports, language = 'zh') {
       } } : undefined,
     },
     React: {
+      createContext: () => ({ Provider: ({ children }) => children }),
       useState(initial) {
         const key = slot()
         if (!hooks.has(key)) hooks.set(key, initial)
@@ -142,13 +146,19 @@ async function panel(t, reports, language = 'zh') {
       if (props?.className === 'mb-activity mb-inline-tasks') ui.inline = props
       if (props?.className === 'mb-center-empty') ui.empty = props
       if (props?.className === 'mb-room-board') ui.board = true
+      if (props?.className === 'mb mb-chat') ui.shell = props
+      if (props?.className === 'mb-overview-current') ui.tree = children.flat(Infinity).join(' ')
       const key = props?.['data-memory']
       if (key) (controls[key] ??= []).push(props)
       const content = children.flat(Infinity).filter(Boolean).join(' ')
       if (props?.className === 'mb-dispatch') ui.dispatchTrees.push(content)
       return content
     },
-  })
+  }
+  const crew = createCrew({ ...props, createCrewForms: () => ({ Access: () => '' }),
+    createMentions: () => ({}), createComposerMenus: () => ({}) })
+  const Chat = createChat({ ...props, crewIcon: crew.icon, Overview: crew.Overview,
+    useSidebar: crew.useSidebar, Automations: { Inline: () => '' } })
   ui.render = async () => {
     index = 0
     mounted.clear()
@@ -229,6 +239,50 @@ async function panel(t, reports, language = 'zh') {
   await ui.render()
   return ui
 }
+
+test('main chat uses the bot overview and opens the full task center for proposals and assignments', async t => {
+  const ui = await panel(t, { worker: { status: 'running' } })
+  ui.data.tasks.push({ id: 'proposal', title: '确认上线', status: 'ended', stage: 'proposed' },
+    { id: 'done', title: '完成评审', status: 'ended' })
+  ui.control('chat-back').onClick()
+  await ui.render()
+  assert.equal(ui.control('chat-connectors'), undefined)
+  assert.equal(ui.control('chat-automations'), undefined)
+  assert.equal(ui.control('chat-info')['aria-expanded'], false)
+  ui.control('chat-rooms').onClick()
+  assert.equal(ui.page, 'list')
+  ui.control('chat-info').onClick()
+  await ui.render()
+  assert.equal(ui.shell['data-narrow-detail'], true)
+  ui.control('chat-settings').onClick()
+  assert.equal(ui.hub, 'assistant')
+  assert.match(ui.tree, /1 项进行中.*worker/)
+  assert.doesNotMatch(ui.tree, /确认上线|待处理|完成评审/)
+  ui.overviewButton('all').onClick()
+  assert.match(await ui.render(), /全部任务.*确认上线.*worker.*完成评审/)
+  assert.ok(ui.inline)
+  assert.equal(ui.requests.at(-1).op, 'view')
+  ui.control('task-toggle').onClick()
+  await ui.render()
+  assert.ok(ui.drawer)
+  assert.ok(ui.control('task-new'))
+  assert.equal(ui.shell['data-narrow-detail'], undefined)
+  ui.control('chat-back').onClick()
+  await ui.render()
+  assert.equal(ui.overviewButton('all')['aria-expanded'], true)
+  ui.overviewButton('detail').onClick()
+  await ui.render()
+  assert.ok(ui.drawer)
+  ui.control('chat-back').onClick()
+  await ui.render()
+  ui.control('crew-close').onClick()
+  await ui.render()
+  assert.equal(ui.control('chat-info')['aria-expanded'], false)
+  ui.data.enabled = false
+  await ui.render()
+  assert.equal(ui.control('chat-info'), undefined)
+  assert.ok(ui.control('chat-settings'))
+})
 
 test('Bot overview opens and resumes the assignment requiring attention in this room', async t => {
   const ui = await panel(t, { worker: { status: 'running' }, paused: { status: 'paused' } })

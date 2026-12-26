@@ -87,6 +87,18 @@ test('bot names remain unambiguous and partial edits preserve the latest setting
   assert.equal(fixture(t).store.bots().length, 1)
 })
 
+test('desktop pet alerts default on and only an explicit edit changes the bot setting', t => {
+  const { store, profile } = fixture(t)
+  const bot = store.saveBot({ name: 'Reviewer', workspaceIds: ['qa'] }, ['qa'])
+  assert.equal(bot.petMuted, undefined)
+  const { id } = bot
+  store.saveBot({ id, petMuted: true })
+  const peer = fixture(t, profile).store
+  assert.deepEqual(peer.saveBot({ id, role: 'QA' }), { ...bot, petMuted: true, role: 'QA' })
+  assert.throws(() => store.saveBot({ id, petMuted: 'false' }), /invalid_input/)
+  assert.deepEqual(store.saveBot({ id, petMuted: false }), { ...bot, role: 'QA' })
+})
+
 test('classic and comic bot portraits round-trip across profile edits', t => {
   const { store, profile } = fixture(t)
   const { id } = store.saveBot({ name: 'Reviewer', avatar: 6 })

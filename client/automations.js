@@ -140,13 +140,14 @@ export function createAutomations({ React, h, t, icon, useView, useAction, Probl
     const schedule = inline ? [
       trigger(row, single && scheduled && !running),
       once && !single && scheduled && shortTime(row.scheduledAt),
-      l(type === 'briefing' ? 'task' : type), paused ? t('paused') : ended && !running && l('ended'),
+      !row.defaultTitle && l(type === 'briefing' && owner !== 'cobot' ? 'task' : type),
+      paused ? t('paused') : ended && !running && l('ended'),
     ].filter(Boolean).join(' · ') : trigger(row) + ' · ' + next
     return h('article', { 'data-memory': 'auto-row', 'data-owner': owner, 'data-id': id, 'data-type': type,
       'aria-busy': busy },
       h('div', { className: 'mb-auto-line' },
         button('expand', { className: 'mb-auto-entry', 'aria-expanded': expanded,
-          title: inline ? title + ' · ' + l(type === 'briefing' ? 'triggerHistory' : 'history') : title,
+          title: inline ? title + ' · ' + l(type === 'reminder' ? 'history' : 'triggerHistory') : title,
           onClick: () => { confirm(false); toggle() } },
           icon(inline ? 'clock' : 'right', 15),
           h('span', null,
@@ -216,8 +217,8 @@ export function createAutomations({ React, h, t, icon, useView, useAction, Probl
     return l(rows.length ? 'ended' : 'unset')
   }
 
-  // A bot's summary and expanded editor share one subscription. The main
-  // assistant and groups use the same controls in their chat-owned dialog.
+  // The overview summary and expanded editor share one subscription.
+  // Groups use the same controls in their chat-owned dialog.
   function Automations({ owner, name, group, close, readOnly: locked, Section }) {
     const surface = useRef()
     const inline = !!Section
@@ -229,6 +230,7 @@ export function createAutomations({ React, h, t, icon, useView, useAction, Probl
     if (expanded) rows.sort((a, b) => Number(a.status === 'ended') - Number(b.status === 'ended'))
     const readOnly = locked || data?.readOnly
     const canCreate = data?.enabled && data.available && !readOnly
+    const emptyHint = group ? 'emptyRoom' : owner === 'cobot' ? 'emptyMain' : 'emptyBot'
     const original = draft?.original
     const current = original && rows.find(row => row.id === original.id)
     const editing = !!draft && canCreate && (!original || !!current)
@@ -255,9 +257,9 @@ export function createAutomations({ React, h, t, icon, useView, useAction, Probl
         disabled: !!current && (current.executionActive || current.runId || current.status === 'ended') })
       return h(React.Fragment, null,
         readOnly && h('small', null, t('error.read_only')),
-        !rows.length && (inline ? h('small', { className: 'mb-auto-empty' }, l(canCreate ? 'emptyBot' : 'empty')) :
+        !rows.length && (inline ? h('small', { className: 'mb-auto-empty' }, l(canCreate ? emptyHint : 'empty')) :
           h('div', { className: 'mb-empty' }, icon('clock', 28), h('h3', null, l('empty')),
-            canCreate && h('p', null, l(group ? 'emptyRoom' : 'emptyMain')))),
+            canCreate && h('p', null, l(emptyHint)))),
         rows.map(row => h(Rule, { key: row.id, row, inline, single: rows.length === 1, readOnly,
           expanded: selected === row.id, toggle: () => expand(selected === row.id ? undefined : row.id),
           edit: item => edit({ original: item }) })),

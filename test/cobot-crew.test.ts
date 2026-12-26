@@ -104,7 +104,7 @@ test('crew RPC honors workspace grants, read-only mode, global access and the Co
   for (const action of reads) assert.equal((await crew(action, { room })).readOnly, true)
   assert.equal((await sidebar()).crew.count, 2)
   for (const action of ['send', 'cancel', 'saveBot', 'saveGroup', 'saveNote', 'remove', 'removeMessage', 'dispatch',
-    'setConnector', 'setSkills', 'tags', 'pin', 'workspaces'])
+    'setConnector', 'setSkills', 'tags', 'pin', 'petAlerts', 'workspaces'])
     await assert.rejects(crew(action, { room }), { code: 'read_only' })
   access.owner = false
   for (const action of reads) await assert.rejects(crew(action, { room }), { code: 'unavailable' })
@@ -375,7 +375,7 @@ test('the sidebar and directory include every room past 200, with the pinned ass
   assert.deepEqual((await crew('list')).recent.map(row => row.room), expected)
 })
 
-test('tags and pins are local to each sidebar row and preserve live group replies', async t => {
+test('tags, pins and pet alert settings preserve live group replies', async t => {
   const { model, result } = deferred()
   const { add, crew, sidebar } = fixture(t, model)
   const bot = await add('Reviewer')
@@ -385,6 +385,9 @@ test('tags and pins are local to each sidebar row and preserve live group replie
   await crew('tags', { room: bot, tags: ['QA'], access: 'work' })
   await crew('pin', { room: bot, pinned: true })
   await crew('pin', { room: other, pinned: true })
+  await crew('petAlerts', { room: bot, enabled: false })
+  await assert.rejects(crew('petAlerts', { room, enabled: false }), /invalid_input/)
+  await assert.rejects(crew('petAlerts', { room: bot, enabled: 'false' }), /invalid_input/)
   await crew('tags', { room, tags: ['Launch'] })
   for (const target of ['cobot', '../global']) {
     await assert.rejects(crew('pin', { room: target, pinned: true }), /invalid_input/)
@@ -401,6 +404,8 @@ test('tags and pins are local to each sidebar row and preserve live group replie
   assert.deepEqual(directory.recent.map(row => row.room), [other, bot, room])
   assert.equal(directory.bots[1].access, 'chat')
   assert.equal(directory.bots[1].pinned, true)
+  assert.equal(directory.bots[1].petMuted, true)
+  assert.equal(directory.bots[2].petMuted, undefined)
   assert.deepEqual(directory.groups[0].tags, ['Launch'])
   await crew('pin', { room, pinned: true })
   assert.equal((await sidebar()).crew.recent[0].room, room)

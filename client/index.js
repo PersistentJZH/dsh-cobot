@@ -241,7 +241,13 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
         return value
       } })
     }
-    const openCrew = (page, room) => navigate({ page, room })
+    function openCrew(page, room, taskId) {
+      navigate({ page, room, takeTask() {
+        const id = taskId
+        taskId = undefined
+        return id
+      } })
+    }
     function openHub(tab, destination, back) {
       // The native sidebar opens the default page. Shortcuts also remember
       // their caller, including null, which returns to the current conversation.
@@ -262,7 +268,7 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
     const Receipt = createReceipts({ ...ui, call, openLibrary, openSkills, openCoBot })
     const assignmentLookup = registerAssignments({ ...ui, call, avatars, icon: crew.icon })
     const Chat = createChat({ ...ui, avatars, Receipt, openHub, call, createMentions, hasFileMention, createComposer, createComposerMenus, createTimeline, crewIcon: crew.icon,
-      parseReviewDiff, createTaskCenter, openCrew, Automations, Connectors: crew.Connectors })
+      parseReviewDiff, createTaskCenter, openCrew, Automations, Overview: crew.Overview, useSidebar: crew.useSidebar })
     function Assistant(props) {
       const destination = useRoute()
       return destination.page
@@ -565,7 +571,7 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
 
     ctx.inject(['layout'], host => {
       layout = host.layout
-      host.effect(() => avatars.connectPet(openCoBot, refresh, openHub))
+      host.effect(() => avatars.connectPet(openCoBot, refresh, openHub, openCrew))
       host.slots.inject('main', () => host.slots.register({ name: 'main', key: panel, locale: section }, Assistant))
       host.slots.inject('main', () => host.slots.register({ name: 'main', key: hubPanel, locale: section }, Hub))
       host.slots.inject('sidebar.panellist', () => host.slots.register({
