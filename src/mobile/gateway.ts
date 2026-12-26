@@ -38,6 +38,10 @@ export async function dispatch(
       if (allowed.sendSession) capabilities.push('sendSession')
     }
     if (allowed.sendCoBot) capabilities.push('send')
+    if (allowed.crew) {
+      capabilities.push('room')
+      if (allowed.sendCoBot) capabilities.push('sendRoom', 'createBot', 'createGroup')
+    }
     if (allowed.cancelReply) capabilities.push('cancelReply')
     if (allowed.cancelTask) capabilities.push('cancelTask')
     return reply({ role, expiresAt, idleMinutes, csrf: pair.csrf, capabilities },
@@ -46,7 +50,8 @@ export async function dispatch(
 
   const device = devices.authenticate(credential(cookies, session), csrf)
   identify?.(device.id)
-  const writing = op.action === 'send' || op.action === 'sendSession' || op.action === 'cancelReply' || op.action === 'cancelTask'
+  if (op.action !== 'logout') device.requests.take(now(), 12, 1000)
+  const writing = 'requestId' in op && op.action !== 'result'
   const guard = () => {
     checkEntry()
     devices.guard(device, binding(), writing)
@@ -61,6 +66,7 @@ export async function dispatch(
     case 'result': {
       return reply(receipt(device, op.requestId))
     }
+    case 'room':
     case 'sessions':
     case 'session': {
       const data = await service.readSession(op, guard, active, device)

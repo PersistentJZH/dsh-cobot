@@ -6,6 +6,7 @@ import { check, type Role, type Write } from './contracts.ts'
 // random handles for the subset approved by the owner.
 export type Scopes = {
   cobot: boolean
+  crew?: boolean
   sendCoBot: boolean
   sendSession: boolean
   cancelReply: boolean
@@ -17,7 +18,7 @@ export type Scopes = {
 
 type Grant = { role: Role; shareStats: boolean; shareWorkspaces: boolean; shareSessions: boolean }
 type Access = Omit<Grant, 'shareStats'> & { scopes?: Scopes }
-const fields = ['cobot', 'sendCoBot', 'sendSession', 'cancelReply', 'cancelTask', 'fullAccess', 'projects', 'sessions']
+const fields = ['cobot', 'crew', 'sendCoBot', 'sendSession', 'cancelReply', 'cancelTask', 'fullAccess', 'projects', 'sessions']
 
 function identifiers(value: unknown, max: number) {
   if (value === undefined) return
@@ -34,7 +35,8 @@ export function parseScopes(input: unknown, grant: Grant): Scopes | undefined {
   check(input && typeof input === 'object' && !Array.isArray(input))
   check(Object.keys(input).every(key => fields.includes(key)))
   const data = input as Record<string, unknown>
-  const { cobot, sendCoBot, sendSession, cancelReply, cancelTask, fullAccess = false } = data
+  const { cobot, crew = false, sendCoBot, sendSession, cancelReply, cancelTask, fullAccess = false } = data
+  check(typeof crew === 'boolean' && (!crew || (cobot && grant.shareWorkspaces)))
   check(typeof cobot === 'boolean' && typeof sendCoBot === 'boolean' && typeof sendSession === 'boolean' &&
     typeof cancelReply === 'boolean' && typeof cancelTask === 'boolean' && typeof fullAccess === 'boolean')
   const projects = identifiers(data.projects, 256)
@@ -46,7 +48,7 @@ export function parseScopes(input: unknown, grant: Grant): Scopes | undefined {
   check(cobot || !(grant.shareStats || sendCoBot || cancelReply || cancelTask))
   check(grant.role === 'control' || !(sendCoBot || sendSession || cancelReply || cancelTask))
   check(!fullAccess || sendCoBot || sendSession)
-  return { cobot, sendCoBot, sendSession, cancelReply, cancelTask, fullAccess,
+  return { cobot, sendCoBot, sendSession, cancelReply, cancelTask, fullAccess, ...(crew && { crew }),
     ...(projects && { projects }), ...(sessions && { sessions }) }
 }
 
@@ -56,6 +58,7 @@ export function permissions(device: Access) {
   const cobot = !scopes || (scopes.cobot && !scopes.projects && !scopes.sessions)
   return {
     cobot,
+    ...(cobot && device.shareWorkspaces && scopes?.crew === true && { crew: true }),
     sendCoBot: control && cobot && scopes?.sendCoBot === true,
     sendSession: control && device.shareWorkspaces === true && device.shareSessions === true && scopes?.sendSession === true,
     cancelReply: control && cobot && scopes?.cancelReply === true,
@@ -66,7 +69,9 @@ export function permissions(device: Access) {
 
 export function checkWrite(device: Access, action: Write['action']) {
   const allowed = permissions(device)
-  check(allowed[action === 'send' ? 'sendCoBot' : action], 403, 'forbidden')
+  if (action === 'sendRoom' || action === 'createBot' || action === 'createGroup') {
+    check(allowed.crew && allowed.sendCoBot, 403, 'forbidden')
+  } else check(allowed[action === 'send' ? 'sendCoBot' : action], 403, 'forbidden')
   return allowed
 }
 

@@ -1,5 +1,6 @@
 import { randomUUID, type X509Certificate } from 'node:crypto'
 import type { Socket } from 'node:net'
+import { setTimeout as delay } from 'node:timers/promises'
 import qrcode from '#cobot-qr'
 import { lanAddresses, prepareLan, type LanConfig } from './access/lan.ts'
 import { lanPort, rememberLanPort } from './access/lan-port.ts'
@@ -38,11 +39,11 @@ type Instance = {
   published?: PublishedEndpoint
   relay?: ReturnType<typeof openRelay>
   valid?: () => boolean
-  expiresAt?: number
+  expiresAt: number | null
   timer?: NodeJS.Timeout
   error?: string
 }
-const reasons = ['relay_connect', 'relay_lost', 'lan_address', 'lan_certificate', 'lan_automatic', 'lan_port_busy',
+const reasons = ['relay_connect', 'relay_network', 'relay_certificate', 'relay_lost', 'lan_address', 'lan_certificate', 'lan_automatic', 'lan_port_busy',
   'tunnel_unsupported', 'tunnel_missing', 'tunnel_version',
   'tunnel_rate_limited', 'tunnel_denied', 'tunnel_service', 'tunnel_network',
   'tunnel_failed', 'tunnel_timeout', 'tunnel_changed', 'tunnel_lost', 'tunnel_exit', 'tunnel_cleanup']
@@ -51,8 +52,9 @@ function reason(error: unknown) {
   return error instanceof Error && reasons.includes(error.message) ? error.message : 'unavailable'
 }
 
-function minutes(value: unknown, fallback: number, max: number) {
-  if (value === undefined) return fallback
+// Continue honoring limits explicitly requested by older desktop clients.
+function minutes(value: unknown, max: number) {
+  if (value === undefined) return null
   check(typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= max)
   return value
 }
@@ -114,7 +116,7 @@ export class MobileRuntime {
 
   private valid(instance: Instance) {
     if (!this.live(instance)) return false
-    if (instance.expiresAt !== undefined && this.now() >= instance.expiresAt) {
+    if (instance.expiresAt !== null && this.now() >= instance.expiresAt) {
       this.record(instance.kind, 'expired', this.now())
       void this.stop(instance)
       return false
@@ -161,18 +163,27 @@ export class MobileRuntime {
     return lan
   }
 
-  private async connect(instance: Instance, duration: number, config: ReturnType<typeof relayConfig>, trustedId?: string) {
-    instance.expiresAt = this.now() + duration * 60_000
+  private async connect(instance: Instance, duration: number | null, config: ReturnType<typeof relayConfig>, trustedId?: string) {
+    if (duration !== null) instance.expiresAt = this.now() + duration * 60_000
     const devices = new Devices('relay', instance.expiresAt, this.now)
     const origin = new URL(config.url)
-    const socket = (this.options.dial ?? dial)(config.url)
-    const relay = instance.relay = openRelay(socket, config, {
+    const attempt = () => instance.relay = openRelay((this.options.dial ?? dial)(config.url), { ...config }, {
       devices, trust: this.trust, trustedId, service: this.service, signal: instance.stop.signal, now: this.now,
       check: () => check(this.valid(instance) && instance.state === 'ready', 503, 'unavailable'),
       stopped: error => { if (this.live(instance)) void this.stop(instance, error) },
       record: (action, code, deviceId) => this.record('relay', action, this.now(), code, deviceId),
     })
-    await relay.ready
+    try {
+      await attempt().ready
+    } catch (error) {
+      // Retry once, only before the first registration frame was sent.
+      if (reason(error) !== 'relay_network' || !this.live(instance)) throw error
+      await delay(500, undefined, { signal: instance.stop.signal })
+      if (!this.valid(instance)) return
+      await attempt().ready
+    } finally {
+      config.token = ''
+    }
     this.sweep(instance, this.service.binding())
     if (!this.live(instance)) return
     instance.entry = { devices, origin, signal: instance.requests.signal }
@@ -180,7 +191,7 @@ export class MobileRuntime {
     this.record('relay', 'ready', this.now())
   }
 
-  private async publish(instance: Instance, duration: number, config?: LanSetup) {
+  private async publish(instance: Instance, duration: number | null, config?: LanSetup) {
     const { kind } = instance
     check(kind !== 'relay')
     const lan = config && await this.prepare(instance, config)
@@ -212,11 +223,11 @@ export class MobileRuntime {
         if (this.live(instance)) void this.stop(instance, reason(new Error(code)))
       })
       origin = endpoint.publicOrigin
-      instance.expiresAt = this.now() + duration * 60_000
     }
+    if (duration !== null) instance.expiresAt = this.now() + duration * 60_000
     this.sweep(instance, this.service.binding())
     if (!this.live(instance)) return
-    const devices = new Devices(kind, instance.expiresAt ?? Infinity, this.now)
+    const devices = new Devices(kind, instance.expiresAt, this.now)
     instance.entry = { devices, origin, signal: instance.requests.signal }
     instance.state = 'ready'
     this.record(kind, 'ready', this.now())
@@ -237,9 +248,9 @@ export class MobileRuntime {
       check(relay && typeof trustedId === 'string' && this.trust.list().some(item =>
         item.id === trustedId && item.url === relay.url && item.expiresAt > this.now()), 403, 'forbidden')
     }
-    const duration = minutes(input.minutes, 60, 1440)
+    const duration = minutes(input.minutes, 1440)
     const instance: Instance = {
-      kind, instanceId: randomUUID(), state: 'starting', stop: new AbortController(), requests: new AbortController(),
+      kind, instanceId: randomUUID(), state: 'starting', expiresAt: null, stop: new AbortController(), requests: new AbortController(),
     }
     this.instances.set(kind, instance)
     instance.timer = setInterval(() => this.sweep(instance, this.service.binding()), 1000).unref()
@@ -398,7 +409,7 @@ export class MobileRuntime {
           } else if (op === 'invite') {
             if (input.ifEmpty !== undefined) {
               const status = devices.status()
-              check(kind === 'lan' && instance.root && input.ifEmpty === instance.instanceId &&
+              check(input.ifEmpty === instance.instanceId && !instance.relay?.identity()?.id &&
                 !status.inviteUntil && !status.pending && !status.devices.length, 409, 'conflict')
             }
             // Only this Desktop response carries the original QR payload.
@@ -421,7 +432,7 @@ export class MobileRuntime {
             const remember = input.remember ?? false
             const identity = instance.relay?.identity()
             check(typeof remember === 'boolean' && (!remember || (this.trust.available && identity && !identity.id)))
-            devices.approve(id, code, role, minutes(input.idleMinutes, 15, 60), binding, shareStats, shareWorkspaces, shareSessions, scopes)
+            devices.approve(id, code, role, minutes(input.idleMinutes, 60), binding, shareStats, shareWorkspaces, shareSessions, scopes)
             instance.relay?.approved(remember)
             if (remember) this.record(kind, 'remember', at, 'ok', instance.relay?.identity()?.id)
             if (role === 'control') this.record(kind, scopes?.fullAccess ? 'fullAccess' : 'control', at)

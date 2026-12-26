@@ -1218,6 +1218,9 @@ test('the room list shows pending decisions ahead of message previews', () => {
   ui.data.recent = [{ room: 'qa', text: 'Previous answer', attentionCount: 2 }]
   assert.match(ui.render(), /小测.*center.attentionCount/)
   assert.doesNotMatch(ui.render(), /Previous answer/)
+  Object.assign(ui.data.recent[0], { taskState: 'blocked', reviewReason: 'wrongBranch', attentionCount: 1 })
+  assert.match(ui.render(), /小测.*crew.task.blocked.*worktree.state.wrongBranch/)
+  delete ui.data.recent[0].taskState
   ui.data.recent[0].attentionCount = 0
   assert.match(ui.render(), /小测.*Previous answer/)
 })
@@ -1761,6 +1764,24 @@ test('failed history loads and clearing chat during navigation release the draft
   assert.equal(ui.scrolled, undefined)
 })
 
+test('owner overview lands on the exact originating room message, including after archival', () => {
+  for (const room of ['qa', 'team']) {
+    const ui = panel('chat', room)
+    ui.data.messages = [{ room, id: 1, sender: 'user', text: 'Brief', taskId: 'one' }]
+    ui.thread = { querySelector: selector => ({ addEventListener() {}, focus() {}, scrollIntoView() { ui.scrolled = selector } }) }
+    ui.fill('composer', 'Keep typing')
+    const upcoming = [{ id: 'one', origin: '1' }]
+    ui.takeTask = () => upcoming.shift()
+    ui.render()
+    assert.match(ui.render(), /center.locating/)
+    for (const effect of ui.history) effect()
+    assert.equal(ui.scrolled, '[data-message-id="1"]')
+    assert.doesNotMatch(ui.render(), /center.locating|room-tasks/)
+    assert.equal(ui.fields.composer.value, 'Keep typing')
+    assert.deepEqual(ui.calls, [])
+  }
+})
+
 test('desktop task clicks retarget an open private or group chat without replacing its draft', () => {
   for (const room of ['qa', 'team']) {
     const ui = panel('chat', room)
@@ -1810,6 +1831,20 @@ test('queued and sent messages open their exact task without another execution c
   assert.doesNotMatch(ui.render(), /Pricing/)
   assert.equal(ui.controls['linked-task'], undefined)
   assert.deepEqual(ui.calls, [])
+})
+
+test('a blocked merge overrides a previous reply prompt and clears when work resumes', () => {
+  const ui = privateRun()
+  const task = ui.data.tasks[0]
+  Object.assign(task, { phase: 'awaiting_user', canReference: true, question: 'Which plan?', reviewReason: 'dirtySource' })
+  const blocked = ui.render()
+  assert.match(blocked, /worktree.dirtySource.*crew.task.blocked.*crew.reference/)
+  assert.doesNotMatch(blocked, /crew.answer|crew.phase.awaiting_user/)
+  assert.match(ui.progress, /crew.task.blocked/)
+  Object.assign(task, { phase: 'executing', resuming: true })
+  const resumed = ui.render()
+  assert.match(resumed, /crew.task.resuming/)
+  assert.doesNotMatch(resumed, /worktree.dirtySource|crew.task.blocked|crew.answer/)
 })
 
 test('private cards distinguish a user decision, report retry, and unverified completion', async () => {

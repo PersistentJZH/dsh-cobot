@@ -95,18 +95,21 @@ export function createCoBotArchive(memory: ProjectMemory, ledger: Ledger, permit
     return header.origin === 'subagent' && header.parentSession === id
   }
 
-  function shared(id: string, cwd: string, path: string, visibilityOnly = purpose === 'sessions') {
+  function shared(id: string, cwd: string, path: string, visibilityOnly: boolean, onChild?: () => void) {
     return ctx.agents.list?.().some(other => {
       if (visibilityOnly && teamChild(other.session.header, id)) {
         const { inbox } = other as Live
         return other.status !== 'idle' || !!inbox?.nextStep.length || !!inbox?.nextTurn.length
       }
-      return other.session.header.parentSession === id ||
-        (cwd !== path && other.id !== id && inside(cwd, ctx.workingDirectory.get(other.session)))
+      if (other.session.header.parentSession === id) {
+        onChild?.()
+        return true
+      }
+      return cwd !== path && other.id !== id && inside(cwd, ctx.workingDirectory.get(other.session))
     })
   }
 
-  function valid({ row, created, count, cwd, result }: Checked) {
+  function valid({ row, created, count, cwd, result }: Checked, onChild?: () => void) {
     const { sessionId: id } = row
     const latest = ledger.find(id)
     if (!latest || !allowed(latest) || latest.taskId !== row.taskId || latest.messageId !== row.messageId ||
@@ -124,15 +127,15 @@ export function createCoBotArchive(memory: ProjectMemory, ledger: Ledger, permit
       if (row.goalId ? goal?.id !== row.goalId || goal.phase !== 'complete' : goal) return false
     }
     if (ctx.get('typertGateway')?.getPendingRemoteEvents?.().some((e: { agentId: string }) => e.agentId === id)) return false
-    return !shared(id, cwd, row.path)
+    return !shared(id, cwd, row.path, purpose === 'sessions', onChild)
   }
 
   // Keep only coordinates. A later user turn, pending input, pin, change
   // of owner or revoked workspace invalidates an earlier positive check.
-  function current(id: string) {
+  function current(id: string, onChild?: () => void) {
     const prior = checked.get(id)
     if (!prior) return false
-    try { if ((!prior.live || ctx.agents.get(id)) && valid(prior)) return true }
+    try { if ((!prior.live || ctx.agents.get(id)) && valid(prior, onChild)) return true }
     catch { /* Missing services leave the row visible. */ }
     checked.delete(id)
     return false
@@ -161,7 +164,7 @@ export function createCoBotArchive(memory: ProjectMemory, ledger: Ledger, permit
     return true
   }
 
-  async function eligible(id: string, stop?: AbortSignal) {
+  async function eligible(id: string, stop?: AbortSignal, onChild?: () => void) {
     checked.delete(id)
     try {
       const row = ledger.find(id)
@@ -171,12 +174,15 @@ export function createCoBotArchive(memory: ProjectMemory, ledger: Ledger, permit
       if (!session || !allowed(row)) return false
       const tree = ledger.worktree(id)
       const sample = assigned(row, session, tree)
-      if (!sample || !valid(sample) || memory.hidden(id, sample.result, row.path)) return false
+      if (!sample || !valid(sample, onChild) || memory.hidden(id, sample.result, row.path)) return false
       const signal = AbortSignal.any([AbortSignal.timeout(5000), ...(stop ? [stop] : [])])
       const records: { header: Header }[] = await ctx.get('sessionQuery').listSessions(signal)
-      if (!records.some(r => r.header.id === id && r.header.createdAt === sample.created) ||
-        records.some(({ header }) => header.parentSession === id && (purpose === 'cleanup' || !teamChild(header, id))) || !allowed(row) ||
-        !await unused(sample, records, signal)) return false
+      if (!records.some(r => r.header.id === id && r.header.createdAt === sample.created)) return false
+      if (records.some(({ header }) => header.parentSession === id && (purpose === 'cleanup' || !teamChild(header, id)))) {
+        onChild?.()
+        return false
+      }
+      if (!allowed(row) || !await unused(sample, records, signal)) return false
       // The host also accounts for owned jobs, schedules and subagents.
       const activity = await (ctx as Activity).waterfall?.('workspace/session-activity', { sessionId: id }, async () => [])
       if (activity?.length || ((purpose === 'sessions' || tree && !tree.cleaned) && !Array.isArray(activity)) ||
@@ -184,7 +190,7 @@ export function createCoBotArchive(memory: ProjectMemory, ledger: Ledger, permit
       const status = await ctx.get('sessionController').state({ sessionId: id }, signal)
       if (signal.aborted || ctx.agents.get(id) !== agent || status.active !== !!agent || status.running !== false ||
         status.cursor !== sample.count - 1 || status.pendingInput?.length !== 0 ||
-        (agent ? status.queue?.length !== 0 : status.queue !== null) || !valid(sample) ||
+        (agent ? status.queue?.length !== 0 : status.queue !== null) || !valid(sample, onChild) ||
         memory.hidden(id, sample.result, row.path)) return false
       checked.set(id, { ...sample, live: !!agent })
       return true

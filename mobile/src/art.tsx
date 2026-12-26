@@ -1,17 +1,33 @@
-import React, { useId } from 'react'
+import React from 'react'
 import { Image, View } from 'react-native'
-import Svg, {
-  Path,
-  Circle,
-  G,
-  Defs,
-  Stop,
-  LinearGradient,
-  RadialGradient,
-  Ellipse,
-} from 'react-native-svg'
+import type { LiveView } from './LiveScreen'
+import fox from '../../client/crew-avatars/fox.webp'
+import cat from '../../client/crew-avatars/cat.webp'
+import owl from '../../client/crew-avatars/owl.webp'
+import puppy from '../../client/crew-avatars/puppy.webp'
+import rabbit from '../../client/crew-avatars/rabbit.webp'
+import Svg, { Path, Circle, Rect } from 'react-native-svg'
 
 const shapes = {
+  me: 'M16.4 7.4a4.4 4.4 0 1 1-8.8 0 4.4 4.4 0 1 1 8.8 0ZM3.9 21a8.1 6.5 0 0 1 16.2 0Z',
+  group: 'M13 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM2 20c0-7 14-7 14 0M16 4.2a4 4 0 0 1 0 7.6M18 15.6q4 .8 4 4.4',
+  bot: 'M6.5 6h11A3.5 3.5 0 0 1 21 9.5v7a3.5 3.5 0 0 1-3.5 3.5h-11a3.5 3.5 0 0 1-3.5-3.5v-7A3.5 3.5 0 0 1 6.5 6ZM12 3v3M9 12v2m6-2v2M1 12v2m22-2v2',
+  jump: 'M6 18 18 6M6 6h12v12',
+  close: 'M6 6l12 12M6 18 18 6',
+  right: 'm9 5 7 7-7 7',
+  search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16.1 16.1 21 21',
+  layers: 'm2.5 7 9.5-5 9.5 5-9.5 5ZM2.5 12l9.5 5 9.5-5M2.5 17l9.5 5 9.5-5',
+  tasks: 'M9.5 11.5 12 14l4.5-5M7 3h10q4 0 4 4v10q0 4-4 4H7q-4 0-4-4V7q0-4 4-4Z',
+  pin: 'm15.5 3-1 2-6 4L6 8.8l-2 2L13.2 20l2-2-.2-2.5 4-6 2-1zM8.5 15.5 3 21',
+  panel:
+    'M5.5 3.7h13A2.5 2.5 0 0 1 21 6.2v11.6a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.8V6.2a2.5 2.5 0 0 1 2.5-2.5ZM14.8 4v16',
+  filter:
+    'M3 7h9m5 0h4M3 17h4m5 0h9M17 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0ZM12 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z',
+  code: 'm7 7-5 5 5 5M17 7l5 5-5 5M14 4l-4 16',
+  branch:
+    'M5.5 3v13m0 0a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5ZM18 8a2.5 2.5 0 1 1 0-5 2.5 2.5 0 1 1 0 5Zm0 0q0 5-6 5t-6.5 3',
+  clock: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 6v6l4 2',
+  more: 'M5 12v.1M12 12v.1M19 12v.1',
   menu: 'M3 6h18M3 12h13M3 18h9',
   plus: 'M5 12h14M12 5v14',
   pen: 'M13 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6M18 3a2.2 2.2 0 0 1 3 3L11 16l-4 1 1-4Z',
@@ -68,10 +84,10 @@ export const Avatar = React.memo(function Avatar({
         width: size,
         height: size,
         overflow: 'hidden',
-        borderRadius: size / 2,
+        borderRadius: size * 0.32,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: dark ? '#303031' : '#EEEEEF',
+        backgroundColor: dark ? '#282828' : '#f5f5f5',
       }}
     >
       {valid && uri && uri !== failed ? (
@@ -93,73 +109,102 @@ export function Icon({
   name,
   color,
   size = 20,
-  width = 1.9,
+  width = 1.8,
+  fill,
 }: {
   name: Glyph
   color: string
   size?: number
   width?: number
+  fill?: string
 }) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
       <Path
         d={shapes[name]}
         stroke={color}
-        strokeWidth={name === 'stats' ? 3.5 : width}
+        fill={fill ?? 'none'}
+        strokeWidth={name === 'stats' || name === 'more' ? 3.5 : width}
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+      {fill && name === 'tasks' && (
+        <Path
+          d="m8 12 3 3 5-6"
+          stroke={fill === '#121212' ? 'white' : '#111'}
+          strokeWidth={2}
+          fill="none"
+          strokeLinecap="round"
+        />
+      )}
+      {fill && name === 'folders' && (
+        <Path d="M3 10h18" stroke={fill === '#121212' ? 'white' : '#111'} strokeWidth={1.8} />
+      )}
     </Svg>
   )
 }
 
-// Ink Dot's tilt, red antenna and oval eyes echo the bundled assistant portrait.
-export function InkDot({ size }: { size: number }) {
-  const id = useId().replace(/[^a-zA-Z0-9]/g, '')
+export function InkDot({
+  size,
+  color = '#121212',
+  background = '#fff',
+}: {
+  size: number
+  color?: string
+  background?: string
+}) {
   return (
-    <Svg width={size} height={size} viewBox="0 0 156 156">
-      <Defs>
-        <RadialGradient id={id + 'ink'} cx="32%" cy="12%" r="87%">
-          <Stop offset="0" stopColor="#575475" />
-          <Stop offset=".4" stopColor="#282640" />
-          <Stop offset=".79" stopColor="#121324" />
-          <Stop offset="1" stopColor="#353253" />
-        </RadialGradient>
-        <RadialGradient id={id + 'coral'} cx="32%" cy="20%" r="86%">
-          <Stop offset="0" stopColor="#FFB696" />
-          <Stop offset=".55" stopColor="#FF614D" />
-          <Stop offset="1" stopColor="#FF392C" />
-        </RadialGradient>
-        <LinearGradient id={id + 'shell'} x1="0" y1="0" x2=".4" y2="1">
-          <Stop offset=".1" stopColor="#FFFFFF" />
-          <Stop offset=".63" stopColor="#E4E1FF" />
-          <Stop offset="1" stopColor="#A9A1EB" />
-        </LinearGradient>
-      </Defs>
-      <G transform="rotate(8 78 84)">
-        <Path d="M81 51 87 30" stroke="#6B5AA0" strokeWidth="4" strokeLinecap="round" />
-        <Circle cx="88" cy="24" r="13" fill={'url(#' + id + 'coral)'} stroke="#FFF4FE" strokeWidth="3" />
-        <Path
-          d="M15 101C16 56 46 41 78 41s62 17 63 60c1 29-22 39-63 39s-64-9-63-39Z"
-          fill={'url(#' + id + 'shell)'}
-        />
-        <Path
-          d="M21 99C21 64 47 46 78 46s57 20 57.5 53C136 123 115 133 78 133S20 124 21 99Z"
-          fill={'url(#' + id + 'ink)'}
-        />
-        <Path
-          d="M38 70Q48 56 68 54"
-          fill="none"
-          stroke="#DCD4FF"
-          strokeWidth="2.8"
-          strokeLinecap="round"
-          opacity=".36"
-        />
-        <Ellipse cx="53" cy="93" rx="10.5" ry="20" fill="#FAFCFF" />
-        <Ellipse cx="99" cy="91" rx="10.5" ry="20" fill="#FAFCFF" />
-        <Ellipse cx="35" cy="111" rx="6" ry="3" fill="#FFBDDD" opacity=".7" />
-        <Ellipse cx="119" cy="108" rx="6" ry="3" fill="#FFBDDD" opacity=".7" />
-      </G>
+    <Svg width={size} height={size} viewBox="0 0 36 36" fill={color}>
+      <Circle cx={18} cy={4.2} r={2.6} />
+      <Path d="M18 4v7M1.6 18v5m32.8-5v5" stroke={color} strokeWidth={2.8} strokeLinecap="round" />
+      <Rect x={4.5} y={8.7} width={27} height={22.5} rx={7.6} />
+      <Path d="M13.5 17.5v5m9-5v5" stroke={background} strokeWidth={3.5} strokeLinecap="round" />
     </Svg>
+  )
+}
+
+// Metro bundles these local assets. The two gateway builds inline them as data URLs.
+// Portrait ids in the three desktop sets repeat the same animal order.
+const faces = [fox, cat, owl, puppy, rabbit]
+export function BotFace({ size, avatar = 1 }: { size: number; avatar?: number }) {
+  const face = faces[(avatar - 1) % faces.length] ?? fox
+  return (
+    <Image
+      source={typeof face === 'string' ? { uri: face } : face}
+      fadeDuration={0}
+      style={{ width: size, height: size, borderRadius: size * 0.32 }}
+    />
+  )
+}
+
+export function Portrait({ view, roomId, size }: { view: LiveView; roomId?: string; size: number }) {
+  const room = view.rooms?.find((r) => r.id === roomId)
+  if (!roomId || roomId === 'cobot') return <Avatar avatar={view.avatar} size={size} />
+  if (!room?.members) return <BotFace avatar={room?.avatar} size={size} />
+  const tile = Math.floor((size - 6) / 2)
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size * 0.32,
+        backgroundColor: '#ddd',
+        gap: 1,
+        alignContent: 'center',
+        flexWrap: 'wrap',
+        flexDirection: 'row',
+        justifyContent: 'center',
+      }}
+    >
+      {room.members
+        .slice(0, 4)
+        .map((id) =>
+          id === 'cobot' ? (
+            <Avatar key={id} avatar={view.avatar} size={tile} />
+          ) : (
+            <BotFace key={id} avatar={view.rooms?.find((b) => b.id === id)?.avatar} size={tile} />
+          ),
+        )}
+    </View>
   )
 }

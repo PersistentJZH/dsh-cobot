@@ -60,7 +60,7 @@ export class MobileAudit {
     if (row.allowed && ['activity', 'page', 'view', 'result'].includes(row.action)) return
     // Coalesce consecutive successful transcript refreshes on the same phone.
     const last = this.rows.at(-1)
-    if (row.allowed && row.action === 'session' && last?.action === row.action && last.allowed &&
+    if (row.allowed && (row.action === 'session' || row.action === 'room') && last?.action === row.action && last.allowed &&
       last.device === row.device && last.kind === row.kind && row.at - last.at < 60_000) return
     this.rows.push(row)
     if (this.rows.length > 200) this.rows.shift()

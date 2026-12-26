@@ -1,11 +1,13 @@
 // Both the board and the badge count authorized tasks, never their assignments.
 export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, date, Problem, Worktrees, TaskResults, SkillSuggestion,
-  openHub, settled, completed, integrationReady, progress, useView }) {
+  openHub, settled, completed, integrationReady, progress, branchHint, useView }) {
   const { useRef, useState } = React
   const label = (key, args) => t('center.' + key, args)
   const lanes = ['attention', 'active', 'following']
   const channel = group => lanes.includes(group) ? 'current' : group
-  const sourceName = (app, name) => app === 'cobot' ? name || label('cobot') : t('connectors.' + app)
+  const sourceName = (app, name) => app === 'cobot' ? name || label('cobot') :
+    ['direct', 'group'].includes(app) ? label(app) : t('connectors.' + app)
+  const isSummary = task => task.room && task.room !== 'cobot' && task.origin && ['direct', 'group'].includes(task.roomType)
   const counts = (active, attention) => [
     active && label('activeCount', { count: active }), attention && label('attentionCount', { count: attention }),
   ].filter(Boolean).join(' · ')
@@ -31,6 +33,13 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
       if (!info) return 'checking'
     }
     return failure
+  }
+  function reviewHint({ phase, reviewReason, projects = [] }) {
+    if (phase !== 'awaiting_user' || !reviewReason) return
+    if (reviewReason !== 'wrongBranch') return t('worktree.' + reviewReason)
+    const trees = projects.filter(p => p.worktree)
+    const tree = trees.length === 1 && trees[0].worktree
+    return tree && (tree.baseBranch || tree.baseCommit) ? branchHint(tree) : t('worktree.state.wrongBranch')
   }
   function summarize(tasks, states, readOnly) {
     const groups = { attention: [], active: [], following: [], ended: [], archived: [] }
@@ -63,7 +72,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
         : reason ? 'attention' : running || checking ? 'active'
         : decide ? 'following' : 'ended'
       const spaces = [...new Set(projects.map(p => p.workspaceTitle || p.workspace).filter(Boolean))]
-      const sources = evidence.length ? [...new Set(evidence.map(e => e.app))] : ['cobot']
+      const sources = isSummary(task) ? [task.roomType] : evidence.length ? [...new Set(evidence.map(e => e.app))] : ['cobot']
       const assignment = projects.find(p => p.title && !spaces.includes(p.title))?.title
       const title = projects.length > 1 && assignment && (!task.title || task.title === assignment)
         ? label('assignmentGroup', { title: assignment, count: projects.length })
@@ -75,6 +84,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
         flags.every(flag => !flag || flag === 'wrongBranch' || flag === 'changes') &&
         projects.every(p => p.status === 'complete' && !p.worktree?.integration)
       const item = { task, group, title, shortTitle, summary, spaces, sources, reason, checking, decide, snoozed, branchCheck, running,
+        reviewHint: reviewHint(task), canFinish: crew && task.canFinish && !task.archived,
         attentionProject: reason && projects[flags.indexOf(reason)],
         updated: task.updated ?? task.created, canCancel: task.canCancel && !delivered && !decide && task.status === 'active' && !task.archived,
         canClean: task.canCleanup && !cancelled && !checking && !flags.includes('changes') &&
@@ -95,11 +105,20 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
     return { groups, byId, current, count, badge, summary }
   }
 
-  function outcome({ task, reason, group, checking, snoozed, branchCheck }) {
+  function withOverview(model, tasks, states, readOnly) {
+    if (!tasks?.length) return model
+    const all = new Map(Array.from(model.byId, ([key, item]) => [key, item.task]))
+    for (const task of tasks) if (isSummary(task) && !all.has(task.id)) all.set(task.id, task)
+    return summarize([...all.values()], states, readOnly)
+  }
+
+  function outcome({ task, reason, group, checking, snoozed, branchCheck, reviewHint }) {
     const { projects = [] } = task
     if (group === 'archived') return label(['ignored', 'resolved'].includes(task.stage) ? task.stage : 'archived')
     if (task.status === 'stopping' || task.phase === 'stopping') return label('stopping')
     if (task.status === 'cancelled' || task.phase === 'cancelled') return t('cancelled')
+    if (reviewHint) return t('crew.task.blocked')
+    if (task.resuming) return t('crew.task.resuming')
     if (branchCheck) return label('completedCheck')
     if (['retest', 'retained', 'proposed'].includes(reason)) return label(reason)
     if (reason === 'uncommitted' || reason === 'wrongBranch') return t('worktree.state.' + reason)
@@ -148,7 +167,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
     const id = project?.sessionId
     const resume = task.status === 'active' && project?.canResume
     const title = project?.title || project?.workspaceTitle || project?.workspace
-    const message = reason === 'report_failed' ? t('crew.retryReportHint') : outcome(item)
+    const message = reason === 'report_failed' ? t('crew.retryReportHint') : item.reviewHint || outcome(item)
     return h('div', { className: 'mb-overview-attention' },
       h('p', { dir: 'auto' }, [title, message].filter(Boolean).join(' · ')),
       h('div', null,
@@ -167,7 +186,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
   function overviewState(item) {
     const { task, group } = item
     const { projects = [] } = task
-    if (group === 'attention' || projects.length < 2 || task.status === 'stopping' ||
+    if (group === 'attention' || projects.length < 2 || task.resuming || task.status === 'stopping' ||
       ['dispatching', 'integrating', 'summarizing', 'stopping'].includes(task.phase)) return outcome(item)
     if (projects.every(p => p.status === 'running')) return t('worktree.parallel', { count: projects.length })
     return projects.filter(p => completed(p.status)).length + '/' + projects.length + ' ' + t('complete')
@@ -181,8 +200,8 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
     const gitCheck = ['uncommitted', 'retest', 'wrongBranch'].includes(item.reason)
     const attention = item.group === 'attention' && !gitCheck
     const projects = task.projects || []
-    const state = gitCheck ? (task.phase ? t('crew.phase.' + task.phase) : progress(projects)) : overviewState(item)
-    const waiting = item.reason === 'awaiting_user'
+    const state = gitCheck && !task.resuming ? (task.phase ? t('crew.phase.' + task.phase) : progress(projects)) : overviewState(item)
+    const waiting = item.reason === 'awaiting_user' && !item.reviewHint
     const reply = waiting && task.question && task.canReference && actions.reference
     React.useLayoutEffect(() => {
       if (locateTask?.id !== task.id) return
@@ -285,8 +304,11 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
     const mark = app === 'feishu' || app === 'github' ? crewIcon(app, 18) : h(Mark, { size: 18 })
     return h('span', { key: app, className: 'mb-center-brand', 'data-app': app }, mark)
   }
-  const source = (item, actions) => h('span', { className: 'mb-center-source' }, item.sources.map(brand),
-    h('span', null, item.sources.map(app => sourceName(app, actions.roomName)).join(' · ')))
+  const source = (item, actions) => isSummary(item.task)
+    ? h('span', { className: 'mb-center-source', title: sourceName(item.task.roomType) + ' · ' + item.task.roomName },
+      crewIcon(item.task.roomType === 'group' ? 'group' : 'bot', 16), h('span', { dir: 'auto' }, item.task.roomName))
+    : h('span', { className: 'mb-center-source' }, item.sources.map(brand),
+      h('span', null, item.sources.map(app => sourceName(app, actions.roomName)).join(' · ')))
   function when({ updated }) {
     if (!updated) return
     const at = new Date(updated)
@@ -313,19 +335,21 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
     const { task, title, spaces, group } = item
     const { projects = [], evidence = [], id } = task
     const display = spaces.filter(s => s !== title).join(' · ')
-    const summary = item.summary || display
+    const summary = item.reviewHint || item.summary || display
     const parts = board && projects.length > 1 && group === 'attention'
     const running = board && projects.length > 1 && group === 'active'
-    const more = button('more', glyph('more'), event => popup(event, id), { 'aria-expanded': menu?.id === id,
+    const summaryOnly = isSummary(task)
+    const more = !summaryOnly && button('more', glyph('more'), event => popup(event, id), { 'aria-expanded': menu?.id === id,
       'aria-haspopup': 'menu', title: label('more'), 'aria-label': label('moreFor', { title }) })
     if (privateRoom) {
-      const subtitle = task.phase === 'awaiting_user' ? outcome(item) : display || outcome(item)
+      const state = [outcome(item), item.reviewHint].filter(Boolean).join(' · ')
+      const subtitle = task.phase === 'awaiting_user' || task.resuming ? state : display || state
       return h('article', { className: 'mb-room-row', 'data-task-id': id },
         button('toggle', h(React.Fragment, null, glyph(group),
           h('span', null, h('strong', { dir: 'auto' }, item.shortTitle), h('small', { dir: 'auto' }, subtitle)),
-          when(item)), () => open(item), { title: title + ' · ' + outcome(item) }), more)
+          when(item)), () => open(item), { title: title + ' · ' + state }), more)
     }
-    return h('article', { className: 'mb-center-card', 'data-task-id': id },
+    return h('article', { className: 'mb-center-card', 'data-task-id': id, 'data-summary': summaryOnly || undefined },
       button('toggle', h(React.Fragment, null,
         h('span', { className: 'mb-center-meta' }, source(item, actions), board && when(item)),
         h('span', { className: 'mb-center-caption' },
@@ -342,10 +366,11 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
           progress(projects)),
         board && !!evidence.length && h('span', { className: 'mb-center-ref' }, icon('open', 13), evidence[0].label),
         h('span', { className: 'mb-center-state' }, badge(item),
+          summaryOnly ? h('span', null, board && label('origin'), icon('open', 13)) :
           board && group === 'attention' && h('span', null,
             label(evidence.length ? 'seeSources' : 'see'), icon('arrow', 13))),
-        !board && when(item)), () => open(item)),
-      board && assignmentButtons(item, actions, assign, true), more)
+        !board && when(item)), () => open(item), summaryOnly ? { title: label('origin') + ' · ' + task.roomName } : {}),
+      board && !summaryOnly && assignmentButtons(item, actions, assign, true), more)
   }
 
   // Use the same capability checks for card shortcuts and detail actions.
@@ -365,7 +390,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
     if (!extra && !archived && task.canRetryReport && actions.retryReport)
       add('retry-report', t('crew.retryReport'), () => actions.retryReport(taskId))
     const canReference = !extra && !archived && task.canReference && actions.reference
-    const reply = canReference && task.phase === 'awaiting_user' && task.question
+    const reply = canReference && task.phase === 'awaiting_user' && !item.reviewHint && task.question
     if (canReference)
       add('reference', t(reply ? 'crew.backToChat' : 'crew.reference'),
         () => actions.reference(task, reply ? { locate: true } : undefined))
@@ -374,8 +399,8 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
     if (archived) {
       add('restore', label(projects.length ? 'restored' : 'restoreItem'), () => actions.perform('restoreTask', { taskId }))
     } else {
-      const sessions = actions.sessions && (task.canArchiveSessions || task.archivedSessions)
-      const manage = actions.sessions && (sessions || canClean)
+      const sessions = actions.privateRoom && (task.canArchiveSessions || task.archivedSessions)
+      const manage = actions.privateRoom && (sessions || canClean)
       if ((!actions.dispatch && decide || manage) && !inMenu) {
         buttons.push(button('more', glyph('more'), event => handlers.popup(event, taskId), {
           key: 'more', ...named('more'), 'aria-haspopup': 'menu', 'aria-expanded': handlers.detail }))
@@ -396,11 +421,13 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
         add(action, name, () => actions.perform(action + 'Project', { sessionId: p.sessionId }), false, p.sessionId)
       }
       if (inMenu && sessions) {
-        if (task.canArchiveSessions) add('archive-sessions', label('archiveSessions'), () => handlers.sessions('archiveSessions', taskId))
-        if (task.archivedSessions) add('restore-sessions', label('restoreSessions'), () => handlers.sessions('restoreSessions', taskId))
+        if (task.canArchiveSessions) add('archive-sessions', label('archiveSessions'), () => handlers.maintain('archiveSessions', taskId))
+        if (task.archivedSessions) add('restore-sessions', label('restoreSessions'), () => handlers.maintain('restoreSessions', taskId))
       }
       if (canClean && (!manage || inMenu))
         add('cleanup', label(manage ? 'cleanResources' : 'cleanup'), () => handlers.ask({ taskId, op: 'cleanup' }))
+      if (!inMenu && actions.privateRoom && item.canFinish)
+        add('finish', label('finish'), () => handlers.ask({ taskId, op: 'finish' }))
       if (canCancel && (group !== 'ended' || inMenu))
         add('cancel', t('cancelTask'), () => handlers.ask({ taskId, op: 'cancel' }))
     }
@@ -472,9 +499,9 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
         !picking && button('submit', label(direct ? 'editInWorkspace' : 'assignCoBot'), () => submit(false), { className: 'mb-solid', disabled })))
   }
 
-  function Confirm({ item, op, actions, close }) {
+  function Confirm({ item, op, actions, close, maintain }) {
     const dialog = useRef(null)
-    const title = label(op === 'cancel' ? 'confirmCancel' : 'confirmCleanup')
+    const title = label({ cancel: 'confirmCancel', cleanup: 'confirmCleanup', finish: 'confirmFinish' }[op])
     React.useLayoutEffect(() => {
       const node = dialog.current
       node.showModal()
@@ -486,7 +513,9 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
       button('dismiss', op === 'cancel' ? label('keepTask') : t('cancel'), close),
       button(op + '-confirm', title, () => {
         close()
-        return actions.perform(op + 'Task', { taskId: item.task.id })
+        const taskId = item.task.id
+        if (op === 'finish') return actions.perform('crew', { action: 'finishTask', taskId })
+        return op === 'cleanup' ? maintain('cleanupTask', taskId) : actions.perform('cancelTask', { taskId })
       }, { disabled: actions.disabled }))
   }
 
@@ -550,7 +579,8 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
         items.map((entry, i) => h(React.Fragment, { key: entry.task.id },
           items[i - 1]?.group !== entry.group && h('h3', null, label(entry.group),
             number(items.filter(other => other.group === entry.group).length)),
-          button('index', h(React.Fragment, null, entry.title, h('small', null, outcome(entry))),
+          button('index', h(React.Fragment, null, entry.title,
+            h('small', null, entry.task.roomName && entry.task.roomName + ' · ', outcome(entry))),
             () => handlers.open(entry), { 'aria-current': entry === item ? 'true' : undefined })))),
       h('article', { 'data-expanded': true, 'data-task-id': task.id },
         h('div', { className: 'mb-center-crumb' },
@@ -568,6 +598,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
             !!(metadata || item.updated) && h('div', { className: 'mb-center-meta' },
               h('span', { className: 'mb-center-budget' }, metadata), when(item)),
             item.summary && h('p', { className: 'mb-center-summary', dir: 'auto' }, item.summary),
+            item.reviewHint && h('small', null, item.reviewHint),
             task.canRetryReport && h('small', null, t('crew.retryReportHint')),
             !!evidence.length && h(Evidence, { evidence }),
             item.decide && assignmentButtons(item, actions, handlers.assign),
@@ -586,16 +617,18 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
 
   // Only fetch history while its tab is visible. A changed authorization
   // scope remounts the reader so that no previous page can remain on screen.
-  function Archive({ room, query, page, move, render }) {
+  function Archive({ room, query, page, move, render, overview, source }) {
     const [term, search] = useState(query)
     React.useEffect(() => {
       if (term === query) return
       const timer = setTimeout(() => search(query), 220)
       return () => clearTimeout(timer)
     }, [term, query])
-    const view = useView(term === query ? 'cobot' : null, { op: 'taskHistory', room, query: term, page }, 15000)
+    const view = useView(term === query ? 'cobot' : null,
+      { op: 'taskHistory', room, query: term, page, ...(overview && { overview: true, source }) }, 15000)
     const { data, error } = term === query ? view : {}
-    const tasks = data?.tasks.filter(task => (task.room ?? 'cobot') === room).map(task => ({ ...task, archived: true })) || []
+    const tasks = data?.tasks.filter(task => (task.room ?? 'cobot') === room || overview && isSummary(task))
+      .map(task => ({ ...task, archived: true })) || []
     const model = summarize(tasks, new Map(), true)
     return h(React.Fragment, null, h(Problem, { error }),
       render(model, !data && !error, (page > 0 || data?.more) && h('div', { className: 'mb-center-pages' },
@@ -619,8 +652,11 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
       h('div', { id: region, hidden: !expanded }, expanded && h(TaskCenter, { ...props, privateRoom: true, inline: true, close })))
   }
 
-  function TaskCenter({ data, actions, model, target, close, error, origin, follow, room = 'cobot', name, loading, privateRoom, back, inline, showTasks }) {
+  function TaskCenter({ data, actions, model, target, close, error, origin, follow, room = 'cobot', name, loading,
+    privateRoom, back, inline, showTasks, overview, openSource }) {
     const main = room === 'cobot'
+    const hasArchive = data.hasArchive || overview?.hasArchive
+    if (overview?.hasArchive || overview?.tasks?.length) name = t('crew.list')
     const openCenter = main && inline && showTasks
     const heading = privateRoom ? label('allTasks') + ' · ' + name : name ? t('activity') + ' · ' + name : t('activity')
     const panel = useRef(null)
@@ -726,6 +762,8 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
       show()
     }
     function open(item) {
+      if (isSummary(item.task)) return openSource(item.task)
+      report()
       // Archived items exist only in the current history page.
       if (openCenter && item.group !== 'archived') return openCenter(item.task.id)
       if (!selected) for (const el of panel.current.querySelectorAll('[data-scroll]'))
@@ -751,25 +789,32 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
     const invalid = compose?.id && (!editing || editing.task.origin !== compose.origin ||
       editing.decide !== compose.decide || ['cancelled', 'stopping'].includes(editing.task.status))
     React.useEffect(() => { if (invalid && !actions.busy) edit() }, [invalid, actions.busy])
-    function sessions(op, taskId) {
-      report()
-      return actions.sessions(op, taskId, ({ archivedSessions, restoredSessions }) => {
-        const text = op === 'restoreSessions' ? label('sessionsRestored', { count: restoredSessions }) :
+    async function maintain(op, taskId) {
+      report(op === 'cleanupTask' ? { taskId, text: label('cleaning') } : undefined)
+      const ok = await actions.perform(op, { taskId }, result => {
+        const { archived, archivedSessions, restoredSessions } = result
+        const text = op === 'cleanupTask' ? result.text :
+          op === 'restoreSessions' ? label('sessionsRestored', { count: restoredSessions }) :
           archivedSessions ? label('sessionsArchived', { count: archivedSessions }) : label('sessionsKept')
-        report({ taskId, text })
+        // A successful cleanup removes the task from the live list on refresh.
+        if (archived) select(current => current === taskId ? undefined : current)
+        report({ taskId, text, archived })
       })
+      if (!ok) report()
+      return ok
     }
-    const handlers = { open, origin, follow, ask, dismiss, assign, popup, sessions, detail: !!selected && menu?.id === selected }
+    const handlers = { open, origin, follow, ask, dismiss, assign, popup, maintain, detail: !!selected && menu?.id === selected }
     function resetView() {
       select()
       switchLane()
       positions.current = {}
     }
     function switchTab(key) {
+      report()
       changeTab(key)
       resetView()
       if (key === 'archived' || tab === 'archived') {
-        filter('all')
+        if (!overview?.hasArchive) filter('all')
         order('recent')
       }
       move(0)
@@ -836,7 +881,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
       if (workspace && !item.task.projects?.some(p => (p.workspace || p.workspaceTitle) === workspace)) return false
       if (!term) return true
       const { title, spaces, sources, task } = item
-      return [title, item.summary, ...spaces, ...sources.map(app => sourceName(app, actions.roomName)), outcome(item),
+      return [title, item.summary, task.roomName, ...spaces, ...sources.map(app => sourceName(app, actions.roomName)), outcome(item),
         ...task.evidence?.map(e => e.label) || [], ...task.projects?.map(p => p.title) || []]
         .some(value => value?.toLowerCase().includes(term))
     }
@@ -845,15 +890,16 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
         return button('filter-' + key, h(React.Fragment, null, title, checked && icon('done', 14)), () => {
           dismiss()
           resetView()
+          move(0)
           update(key)
         }, { key, role: 'menuitemradio', 'aria-checked': checked })
       }
       return h(React.Fragment, null,
         main && h('small', null, label('sources')),
-        main && ['all', 'cobot', 'feishu', 'github'].map(key =>
+        main && ['all', 'cobot', 'direct', 'group', 'feishu', 'github'].map(key =>
           option(key, key === 'all' ? label(key) : sourceName(key), key === sourceFilter, filter)),
-        h('small', null, label('sort')),
-        ['recent', 'oldest'].map(key => option(key, label(key), key === sort, order)))
+        tab !== 'archived' && h('small', null, label('sort')),
+        tab !== 'archived' && ['recent', 'oldest'].map(key => option(key, label(key), key === sort, order)))
     }
     const expandTasks = () => openCenter
       ? button('expand', glyph('expand'), () => openCenter(true),
@@ -904,10 +950,12 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
       groups.organize = [...groups.attention, ...groups.ended].filter(item => item.canClean)
       const current = lanes.flatMap(k => groups[k])
       const items = tab === 'all' ? [...current, ...groups.ended] : tab === 'current' ? current : groups[tab]
-      const selectedItem = projection.byId.get(selected)
+      const entry = projection.byId.get(selected)
+      const selectedItem = entry && !isSummary(entry.task) ? entry : undefined
       const menuItem = menu?.id && (handlers.detail ? selectedItem : items.find(item => item.task.id === menu.id))
       const pending = confirm && projection.byId.get(confirm.taskId)
-      const allowed = pending && (confirm.op === 'cancel' ? pending.canCancel : pending.canClean)
+      const allowed = pending && (confirm.op === 'finish' ? actions.privateRoom && pending.canFinish :
+        confirm.op === 'cancel' ? pending.canCancel : pending.canClean)
       const activeLane = lane || current[0]?.group || 'attention'
       function back() {
         select()
@@ -921,7 +969,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
             h('div', { className: 'mb-center-blank' }, glyph('ended', 22), label('blank'))))
       const tabButton = (key, count) => button(key, h(React.Fragment, null, label(key), count != null && number(count)),
         () => switchTab(key), { 'aria-pressed': tab === key })
-      const noTasks = !model.byId.size && !data.hasArchive
+      const noTasks = !model.byId.size && !hasArchive
       const filtered = !!term || sourceFilter !== 'all' || !!status || !!workspace
       const empty = !items.length && h('div', { className: 'mb-center-empty', role: 'status' }, icon('activity', 26),
         h('strong', null, loading ? t('loading') : filtered ? label('noResults') :
@@ -972,10 +1020,10 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
               data.skillSuggestions.map(skill => h(SkillSuggestion, { key: skill.id, skill, actions }))),
             (sourceFilter !== 'all' || sort !== 'recent') && h('div', { className: 'mb-center-filters' },
               sourceFilter !== 'all' && button('unfilter',
-                h(React.Fragment, null, sourceName(sourceFilter), icon('remove', 12)), () => filter('all')),
+                h(React.Fragment, null, sourceName(sourceFilter), icon('remove', 12)), () => { filter('all'); move(0) }),
               sort !== 'recent' && button('recent',
                 h(React.Fragment, null, label('oldest'), icon('remove', 12)), () => order('recent'))),
-            tab === 'ended' && !actions.sessions && !!items.length && h('small', { className: 'mb-center-hint' }, label('archiveHint')),
+            tab === 'ended' && !actions.privateRoom && !!items.length && h('small', { className: 'mb-center-hint' }, label('archiveHint')),
             tab === 'organize' && !!items.length && h('small', { className: 'mb-center-hint' }, label('organizeHint')),
             empty || h(React.Fragment, null,
               board && h('div', { className: 'mb-center-lanes' }, lanes.map(key =>
@@ -993,19 +1041,19 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
                 { 'aria-pressed': tab === 'organize' }))),
         menu && (!menu.id || menuItem) && h(Popup, { menu, dismiss },
           menuItem ? controls(menuItem, actions, handlers, true) : filterMenu()),
-        allowed && h(Confirm, { item: pending, op: confirm.op, actions, close: () => ask() }))
+        allowed && h(Confirm, { item: pending, op: confirm.op, actions, close: () => ask(), maintain }))
     }
 
     const body = h(React.Fragment, null,
       h(Problem, { error: !compose && error }),
-      notice && (!selected || selected === notice.taskId) && model.byId.has(notice.taskId) &&
+      notice && (!selected || selected === notice.taskId) && (notice.archived || model.byId.has(notice.taskId)) &&
         h('small', { role: 'status', className: 'mb-center-hint', 'data-memory': 'task-session-result' }, notice.text),
       compose && (!invalid || (actions.busy && editing)) &&
         h(Assignment, { key: JSON.stringify([room, data.sessionId, data.cursor?.grants, data.cursor?.access]),
           item: editing, initial: compose.mode, actions, error, view: workspaceView, openDraft, close: () => edit(), done }),
-      tab === 'archived' && data.hasArchive ? h(Archive,
+      tab === 'archived' && hasArchive ? h(Archive,
         { key: JSON.stringify([room, data.sessionId, data.cursor?.grants, data.cursor?.access, data.archiveRevision]),
-          room, query: term, page, move, render: content })
+          room, query: term, page, move, render: content, overview: overview?.hasArchive, source: sourceFilter })
         : content(model, loading))
     if (inline) return h('div', { className: 'mb-activity mb-inline-tasks', ref: panel, 'data-room': room,
       'data-expanded': full || undefined, onKeyDown: keyDown },
@@ -1023,7 +1071,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
           button('new', h(React.Fragment, null, glyph('add', 16), h('span', null, label('new'))),
             actions.dispatch || (() => assign()), { ...named('new'), 'aria-haspopup': actions.dispatch ? undefined : 'dialog', disabled: actions.disabled }),
           searchField(),
-          tab !== 'archived' && button('filter', h(React.Fragment, null, glyph('filter', 15), h('span', null, label('filter'))),
+          (tab !== 'archived' || overview?.hasArchive) && button('filter', h(React.Fragment, null, glyph('filter', 15), h('span', null, label('filter'))),
             event => popup(event), { ...named('filter'), 'aria-haspopup': 'menu', 'aria-expanded': !!menu && !menu.id,
               'data-active': sourceFilter !== 'all' || sort !== 'recent' || undefined }),
           !compact && button('expand', glyph(full ? 'shrink' : 'expand'), () => expand(!full),
@@ -1033,6 +1081,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
         body))
   }
   TaskCenter.summarize = summarize
+  TaskCenter.withOverview = withOverview
   TaskCenter.OverviewTasks = OverviewTasks
   TaskCenter.DispatchTree = DispatchTree
   TaskCenter.outcome = outcome

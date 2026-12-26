@@ -96,7 +96,7 @@ async function verify() {
 
   try {
     stage = 'desktop WSS registration'
-    await command('start', { url, token, confirmed: true, minutes: 2 })
+    await command('start', { url, token, confirmed: true })
     await until(async () => {
       const relay = await status()
       check(!('error' in relay && relay.error))
@@ -125,7 +125,7 @@ async function verify() {
     let snapshot = false, appended = false
     client.subscribe(view => {
       if (!snapshot) {
-        snapshot = !!view.sessionsEnabled && view.running && !view.draft && isDeepStrictEqual(view.messages, [message]) &&
+        snapshot = view.expiresAt === null && !!view.sessionsEnabled && view.running && !view.draft && isDeepStrictEqual(view.messages, [message]) &&
           isDeepStrictEqual(view.tasks, [task]) && isDeepStrictEqual(view.stats, stats) &&
           isDeepStrictEqual(view.workspaces, workspaces) && isDeepStrictEqual(view.avatar, avatar) &&
           view.activeWorkspaceId === context.workspaceId && view.activeThreadId === context.threadId
@@ -152,7 +152,7 @@ async function verify() {
     client.setActive(true)
     await until(() => restored)
     const [after] = (await status()).devices
-    check(after.id === before.id && after.expiresAt === before.expiresAt)
+    check(after.id === before.id && before.expiresAt === null && after.expiresAt === null)
     check((await client.request('result', { requestId: input.requestId })).status === 'accepted' && writes === 1)
     check((await client.request('result', { requestId: reply.requestId })).status === 'accepted' && replies === 1)
     stage = 'revocation and disconnect'

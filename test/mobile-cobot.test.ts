@@ -4,6 +4,7 @@ import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { Ledger } from '../src/cobot-ledger.ts'
+import { CrewStore } from '../src/cobot-crew-store.ts'
 import { registerCoBot } from '../src/cobot.ts'
 import { check, parse } from '../src/mobile/contracts.ts'
 import { parseScopes, permissions } from '../src/mobile/scopes.ts'
@@ -358,6 +359,107 @@ test('request schema accepts only opaque workspace and thread identifiers', () =
     { threadId: 'bad id' }, { threadId, sessionId: randomUUID() }, null]) {
     assert.throws(() => send(context), { status: 400 })
   }
+})
+
+test('crew grants are opt-in and accept only new profiles and bounded text messages', () => {
+  const scopes = { ...inspectOnly, cobot: true, crew: true }
+  assert.throws(() => parseScopes(scopes, { ...projectAccess, shareWorkspaces: false, shareSessions: false }))
+  assert.throws(() => parseScopes({ ...scopes, crew: 1 }, projectAccess))
+  assert.throws(() => parseScopes({ ...scopes, cobot: false, projects: [] }, projectAccess))
+  const requestId = randomUUID(), roomId = randomUUID()
+  const bot = { requestId, name: 'Reviewer', avatar: 1 }
+  assert.deepEqual(parse('createBot', bot).workspaceIds, [])
+  for (const extra of [{ name: '@all' }, { name: '' }, { avatar: 6 }, { role: 'x'.repeat(121) },
+    { instructions: 'x'.repeat(2401) }, { workspaceIds: ['A'] }, { workspaceIds: [roomId, roomId] },
+    { id: roomId }, { model: {} }, { access: 'work' }])
+    assert.throws(() => parse('createBot', { ...bot, ...extra }), { status: 400 })
+  for (const members of [[roomId], [roomId, roomId], ['other', 'cobot'], Array.from({ length: 7 }, () => randomUUID())])
+    assert.throws(() => parse('createGroup', { requestId, name: 'Group', members }), { status: 400 })
+  assert.throws(() => parse('sendRoom', { requestId, roomId, text: 'x', files: [] }), { status: 400 })
+  assert.throws(() => parse('sendRoom', { requestId, roomId, text: 'x', saveTask: true }), { status: 400 })
+  assert.throws(() => parse('send', { requestId, text: 'x', saveTask: 1 }), { status: 400 })
+  assert.equal(parse('send', { requestId, text: 'x', saveTask: true }).saveTask, true)
+})
+
+test('a shared crew directory uses phone handles for creation, membership, messages and read-only task links', async t => {
+  const { memory, service, ledger, root, workspaces, view, write } = fixture(t)
+  const phone = { ...projectAccess, shareSessions: false, scopes: { ...cobotControl.scopes, crew: true } }
+  const reader = { ...phone, role: 'view', scopes: { ...inspectOnly, cobot: true, crew: true } }
+  const ordinary = { ...projectAccess, scopes: cobotControl.scopes }
+  const room = (roomId, who = phone) =>
+    service.readSession({ action: 'room', roomId }, () => {}, new AbortController().signal, who)
+  const store = new CrewStore(memory.state)
+  const first = await view(undefined, phone)
+  assert.deepEqual(first.rooms, [])
+  const [workspace] = first.workspaces
+  const create = parse('createBot', { requestId: randomUUID(), name: 'Reviewer', avatar: 4, role: 'Reviews',
+    instructions: 'private instructions', workspaceIds: [workspace.id] })
+  await assert.rejects(write(create, ordinary), { status: 403 })
+  await assert.rejects(write(create, reader), { status: 403 })
+  await assert.rejects(write({ ...create, workspaceIds: [randomUUID()] }, phone), { status: 409 })
+  const bot = await write(create, phone)
+  assert.equal(bot.status, 'accepted')
+  assert.equal((await view(first.cursor, phone)).rooms[0].id, bot.roomId)
+  const original = store.bots().find(b => b.name === create.name)
+  assert.notEqual(bot.roomId, original.id)
+  assert.deepEqual(original.workspaceIds, ['A'])
+  await assert.rejects(write(create, phone), { status: 409 })
+  const makeGroup = { action: 'createGroup', name: 'Team', members: [bot.roomId, 'cobot'], goal: 'private goal' }
+  await assert.rejects(write({ ...makeGroup, members: [original.id, 'cobot'] }, phone), { status: 409 })
+  const group = await write(makeGroup, phone)
+  const [team] = store.groups()
+  assert.deepEqual(team.members, [original.id, 'cobot'])
+  const task = ledger.start('user', 0, 'crew-task', 1, { session: root.session, room: team.id, botId: original.id })
+  const { row } = ledger.reserve(task.id, 'A', workspaces[0].path, 'review', 1)
+  ledger.delivered(row, 'message', 'mail')
+  store.append(team.id, 'user', 'Review changes', task.id)
+  store.append(team.id, original.id, 'Done /private/file')
+  store.append(team.id, original.id, 'Hidden message', undefined, ['/denied'])
+  const page = await view(undefined, phone)
+  const direct = page.rooms.find(r => r.id === bot.roomId)
+  const shared = page.rooms.find(r => r.id === group.roomId)
+  assert.equal(direct.avatar, 4)
+  assert.deepEqual(direct.workspaceIds, [workspace.id])
+  assert.deepEqual(shared.members, makeGroup.members)
+  assert.equal(page.tasks.length, 1)
+  const [summary] = page.tasks
+  assert.equal(summary.roomId, group.roomId)
+  assert.equal(summary.cancellable, false)
+  assert.deepEqual(summary.workspaceIds, [workspace.id])
+  const chat = await room(group.roomId)
+  assert.equal(chat.messages.length, 2)
+  assert.equal(chat.messages[0].taskId, summary.id)
+  assert.equal(chat.messages[1].senderId, bot.roomId)
+  for (const hidden of ['Hidden message', '/private/file', 'private instructions', 'private goal',
+    original.id, team.id, row.sessionId, task.id]) assert.ok(!JSON.stringify({ page, chat }).includes(hidden))
+  const cancel = { action: 'cancelTask', taskId: summary.id }
+  await assert.rejects(write(cancel, phone), { status: 409 })
+  const reply = { action: 'sendRoom', roomId: bot.roomId, text: 'Which task?', taskId: summary.id }
+  await assert.rejects(write(reply, phone), { status: 409 })
+  await assert.rejects(write(reply, reader), { status: 403 })
+  const limited = await view(undefined, ordinary)
+  assert.ok(!limited.rooms && !limited.tasks.length)
+  await assert.rejects(room(group.roomId, ordinary), { status: 403 })
+  const copy = await view(undefined, reader)
+  assert.notEqual(copy.tasks[0].id, summary.id)
+  await assert.rejects(room(group.roomId, reader), { status: 409 })
+  assert.equal((await room(copy.tasks[0].roomId, reader)).messages.length, 2)
+  ledger.update(row, 'complete')
+  ledger.closeTask(task.id, 'ended')
+  ledger.archive(task.id, true)
+  const archived = await view(undefined, phone)
+  assert.equal(archived.tasks.length, 1)
+  assert.equal(archived.tasks[0].archived, true)
+  assert.equal(archived.tasks[0].id, summary.id)
+  assert.equal(archived.tasks[0].roomId, group.roomId)
+  assert.deepEqual((await view(undefined, ordinary)).tasks, [])
+  // A new bot grant outside the shared directory hides both this bot and its group.
+  store.setWorkspaces(original.id, ['A', 'other'], ['A', 'other'])
+  await assert.rejects(room(group.roomId), { status: 409 })
+  await assert.rejects(write({ ...reply, taskId: undefined }, phone), { status: 409 })
+  const stale = await view(undefined, phone)
+  assert.deepEqual(stale.rooms, [])
+  assert.deepEqual(stale.tasks, [])
 })
 
 test('changing desktop artwork invalidates a phone cursor without changing the binding', async t => {

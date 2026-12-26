@@ -56,8 +56,8 @@ export class MobileService {
       guard()
     }
     const access = permissions(device)
-    const page = projection.update(input.cursor, this.api.frame(access.cobot),
-      () => this.api.snapshot(device.shareWorkspaces === true, access.cobot, device.scopes?.projects), access)
+    const page = projection.update(input.cursor, this.api.frame(access.cobot, access.crew),
+      () => this.api.snapshot(device.shareWorkspaces === true, access.cobot, device.scopes?.projects, access.crew), access)
     if (!('messages' in page)) return page
     if (access.sendCoBot && !this.api.canSend?.(access.fullAccess)) access.sendCoBot = false
     return { ...page, ...(access.cobot && { avatar: mobileAvatar(this.memory) }), permissions: access,
@@ -65,24 +65,31 @@ export class MobileService {
       ...(device.shareWorkspaces && device.shareSessions && { sessionsEnabled: true }) }
   }
 
-  private sessionProjection(device: Grant) {
-    check(device.shareWorkspaces === true && device.shareSessions === true, 403, 'forbidden')
+  private sessionProjection(device: Grant, crew = false) {
+    check(crew ? permissions(device).crew : device.shareWorkspaces && device.shareSessions, 403, 'forbidden')
     const projection = this.projections.get(device)
     check(projection, 409, 'conflict')
     return projection
   }
 
-  async readSession(input: Extract<Operation, { action: 'sessions' | 'session' }>, guard: () => void,
+  async readSession(input: Extract<Operation, { action: 'sessions' | 'session' | 'room' }>, guard: () => void,
     signal: AbortSignal, device: Grant) {
     const verify = () => { signal.throwIfAborted(); guard() }
     verify()
-    const projection = this.sessionProjection(device)
+    const projection = this.sessionProjection(device, input.action === 'room')
     const reads = this.sessionReads.get(device) ?? { limit: new Limit(), active: 0 }
     this.sessionReads.set(device, reads)
     reads.limit.take(performance.now(), 6, 1000)
     check(reads.active < 2, 429, 'rate_limit')
     reads.active++
     try {
+      if (input.action === 'room') {
+        const room = projection.room(input.roomId)
+        const page = await this.api.room(room)
+        verify()
+        check(this.sessionProjection(device, true).room(input.roomId) === room, 409, 'conflict')
+        return projection.roomPage(room, page)
+      }
       if (input.action === 'sessions') {
         const project = projection.project(input.workspaceId)
         checkSelection(device, project)
@@ -106,7 +113,7 @@ export class MobileService {
     }
   }
 
-  async write(input: Write, guard: () => void, signal: AbortSignal, device: Grant): Promise<{ status: Outcome }> {
+  async write(input: Write, guard: () => void, signal: AbortSignal, device: Grant): Promise<{ status: Outcome; roomId?: string }> {
     const commit = () => {
       signal.throwIfAborted()
       guard()
@@ -114,6 +121,27 @@ export class MobileService {
     }
     const access = commit()
     switch (input.action) {
+      case 'createBot': {
+        const projection = this.sessionProjection(device, true)
+        const { name, avatar, role, instructions } = input
+        const workspaceIds = input.workspaceIds.map(id => projection.project(id))
+        const { id } = await this.api.createBot({ name, avatar, role, instructions, workspaceIds }, commit, signal, access.fullAccess)
+        return { status: 'accepted', roomId: projection.roomId(id) }
+      }
+      case 'createGroup': {
+        const projection = this.sessionProjection(device, true)
+        const members = input.members.map(id => id === 'cobot' ? id : projection.room(id))
+        const { id } = await this.api.createGroup({ name: input.name, goal: input.goal, members }, commit, signal, access.fullAccess)
+        return { status: 'accepted', roomId: projection.roomId(id) }
+      }
+      case 'sendRoom': {
+        const projection = this.sessionProjection(device, true)
+        const room = projection.room(input.roomId)
+        const taskId = input.taskId && projection.task(input.taskId, room)
+        check(!input.taskId || taskId, 409, 'conflict')
+        const { accepted } = await this.api.sendRoom(room, input.text, taskId, commit, signal, access.fullAccess)
+        return { status: accepted === true ? 'accepted' : accepted === false ? 'rejected' : 'uncertain' }
+      }
       case 'sendSession': {
         const projection = this.sessionProjection(device)
         const resolve = () => projection.sessionTarget(input.workspaceId, input.sessionId)
@@ -133,7 +161,7 @@ export class MobileService {
         if (input.context?.workspaceId) check(device.shareWorkspaces === true, 403, 'forbidden')
         if (input.context) check(projection, 409, 'conflict')
         const topic = input.context && projection!.topic(input.context)
-        const { accepted } = await this.api.send(input.text, commit, signal, topic, access.fullAccess)
+        const { accepted } = await this.api.send(input.text, commit, signal, topic, access.fullAccess, !!input.saveTask, input.requestId)
         return { status: accepted === true ? 'accepted' : accepted === false ? 'rejected' : 'uncertain' }
       }
       case 'cancelReply': {

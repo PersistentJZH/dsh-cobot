@@ -181,6 +181,42 @@ test('a main reminder arriving with a Bot question survives until the question i
   assert.deepEqual(alerts(), ['attention', 'reminder'])
 })
 
+test('Bot questions and blocked reviews show a safe reason once and clear when work resumes', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: Date.now() })
+  let current: ReturnType<Parameters<typeof desktopPet>[1]> = { ...idle, crew: { revision: 0, tasks: [] } }
+  const { call, frames } = fixture(t, () => current)
+  await call('options', { frequency: 'off' })
+  await call('sync')
+  const bubbles = () => frames.filter(f => f.taskAlert).map(f => f.bubble)
+  const base = { room: 'private-room', taskId: 'private-task', name: '小测', kind: 'attention' as const }
+  const update = (revision: number, task: object) => {
+    current = { ...idle, crew: { revision, tasks: [{ ...base, revision, ...task }] } }
+    t.mock.timers.tick(1800)
+  }
+  update(1, { question: true, text: 'private question' })
+  assert.deepEqual(bubbles(), ['小测 有个问题等你回复。'])
+  update(1, { kind: 'working' })
+  assert.equal(frames.at(-1).clearBubble, true)
+  update(1, { question: true, revision: 0 })
+  assert.equal(bubbles().length, 1, 'an expired question is not a fresh native approval')
+  update(2, { reviewReason: 'conflict' })
+  update(3, { reviewReason: 'wrongBranch' })
+  update(4, { reviewReason: 'dirtySource' })
+  update(5, { reviewReason: 'private branch' })
+  assert.match(bubbles()[1], /冲突/)
+  assert.match(bubbles()[2], /分支/)
+  assert.match(bubbles()[3], /重叠/)
+  assert.match(bubbles()[4], /无法合并/)
+  assert.doesNotMatch(JSON.stringify(frames.filter(f => f.type === 'status')), /private/)
+  await call('options', { previews: false })
+  update(6, { reviewReason: 'conflict' })
+  assert.equal(bubbles()[5], '有任务需要你确认。')
+  update(7, { kind: 'working' })
+  update(8, { kind: 'complete' })
+  assert.equal(bubbles().length, 7)
+  assert.equal(frames.at(-1).action, 'success')
+})
+
 test('preview text accepts short plain language and refuses suspicious or clipped content', () => {
   for (const text of [
     '有 2 个新 PR 等你评审，建议先看 #1451。', '会议提前到 3 点了。', 'The draft is ready for your review.',

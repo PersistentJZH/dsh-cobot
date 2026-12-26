@@ -9,6 +9,12 @@ type Frame = ReturnType<CoBot['mobile']['frame']>
 type Snapshot = ReturnType<CoBot['mobile']['snapshot']>
 type SessionRow = Awaited<ReturnType<CoBot['mobile']['sessions']>>[number]
 type SessionPage = Awaited<ReturnType<CoBot['mobile']['session']>>
+type RoomPage = Awaited<ReturnType<CoBot['mobile']['room']>>
+type MobileTask = {
+  id: string; room?: string; title?: string; status: string; phase?: string; stage?: string; archived?: boolean
+  summary?: string; updated?: number; canCancel?: boolean; linkedWorkspaces?: string[]
+  projects: { workspace: string; status: string; title?: string; workspaceTitle?: string }[]
+}
 
 // Redact whole drafts, including any newly completed credential, before
 // comparing prefixes. Never copy host objects or raw session identifiers.
@@ -34,7 +40,8 @@ export class Projection {
   private frame?: Frame
   private snapshotAt = 0
   private reply?: string
-  private tasks = new Map<string, string>()
+  private tasks = new Map<string, { id: string; room?: string; archived?: boolean }>()
+  private rooms = new Map<string, string>()
   private workspaces = new Map<string, string>()
   private sessions = new Map<string, { project: string; id: string; key: string }>()
 
@@ -78,8 +85,33 @@ export class Projection {
     return this.reply === replyId ? this.frame?.owner : undefined
   }
 
-  task(taskId: string) {
-    return this.tasks.get(taskId)
+  task(taskId: string, room?: string) {
+    const task = this.tasks.get(taskId)
+    if (task && !task.archived && task.room === room) return task.id
+  }
+
+  // A create receipt may arrive before or after the directory refresh.
+  roomId(room: string) {
+    const id = this.rooms.get(room) ?? randomUUID()
+    this.rooms.set(room, id)
+    return id
+  }
+
+  room(roomId: string) {
+    for (const [room, id] of this.rooms) if (id === roomId) return room
+    check(false, 409, 'conflict')
+  }
+
+  roomPage(room: string, page: RoomPage) {
+    const tasks = new Map<string, string>()
+    for (const [id, task] of this.tasks) if (task.room === room) tasks.set(task.id, id)
+    const messages = page.messages.slice(-48).map(({ sender, text: body, at, taskId }) => ({
+      role: sender === 'user' ? 'user' : 'assistant', text: text(body),
+      ...(sender !== 'user' && { senderId: sender === 'cobot' ? sender : this.rooms.get(sender) }),
+      ...(taskId && { taskId: tasks.get(taskId) }),
+      ...(Number.isFinite(at) && at > 0 && { at }),
+    }))
+    return { messages, running: !!page.running }
   }
 
   previous(cursor?: string) {
@@ -121,11 +153,25 @@ export class Projection {
     const messages = !access.cobot ? [] : data.messages.flatMap(({ role, text: body, at, topic }) =>
       role === 'user' || role === 'assistant' ? [{ role, text: text(body), ...context(topic),
         ...(Number.isFinite(at) && at > 0 && { at }) }] : [])
-    const previousIds = new Map([...this.tasks].map(([key, id]) => [id, key]))
+    const directory = access.crew && 'rooms' in data ? data.rooms : undefined
+    const available = new Set(directory?.map(room => room.id))
+    for (const room of this.rooms.keys()) if (!available.has(room)) this.rooms.delete(room)
+    for (const room of available) this.roomId(room)
+    const rooms = directory?.map(({ id, type, name, avatar, members, role, pinned, workspaceIds, preview, at, running }) => ({
+      id: this.rooms.get(id), type, name: text(name, 64), avatar, running, pinned,
+      members: members?.flatMap(member => member === 'cobot' ? [member] : this.rooms.get(member) ?? []),
+      ...(workspaces && { workspaceIds: workspaceIds?.flatMap(project => projects.get(project) ?? []) }),
+      ...(role && { role: text(role, 120) }), ...(preview && { preview: text(preview, 160) }),
+      ...(at && Number.isFinite(at) && at > 0 && { at }),
+    }))
+    const previousIds = new Map([...this.tasks].map(([key, task]) => [task.id, key]))
     this.tasks.clear()
-    const tasks = data.tasks.map(task => {
+    const tasks = data.tasks.flatMap((task: MobileTask) => {
+      const room = task.room !== 'cobot' ? task.room : undefined
+      const roomId = room && this.rooms.get(room)
+      if (room && !roomId) return []
       const id = previousIds.get(task.id) ?? randomUUID()
-      this.tasks.set(id, task.id)
+      this.tasks.set(id, { id: task.id, room, archived: task.archived })
       const first = task.projects[0]
       const label = first?.title && first.title !== first.workspace &&
         (!('workspaceTitle' in first) || first.title !== first.workspaceTitle) ? first.title : undefined
@@ -142,9 +188,16 @@ export class Projection {
       // use only its own dispatches, including parallel worktrees.
       const workspaceStatuses = Object.fromEntries([...byProject].map(([workspaceId, projects]) =>
         [workspaceId, taskStatus({ status: 'active', projects })]))
+      const workspaceIds = [...byProject.keys()]
+      for (const key of task.linkedWorkspaces ?? []) {
+        const handle = byWorkspace.get(key)
+        if (handle && !byProject.has(handle)) workspaceIds.push(handle)
+      }
       return { id, title, status: task.stage === 'proposed' ? 'waiting' : taskStatus(task),
-        cancellable: access.cancelTask && task.canCancel,
-        ...(workspaces && { workspaceIds: [...byProject.keys()], workspaceStatuses }),
+        cancellable: access.cancelTask && !room && !task.archived && !!task.canCancel,
+        ...(roomId && { roomId }), ...(task.stage && { stage: task.stage }),
+        ...(task.phase && { phase: task.phase }), ...(task.archived && { archived: true }),
+        ...(workspaces && { workspaceIds, workspaceStatuses }),
         ...(task.summary && { summary: text(task.summary, 520) }),
         ...(task.updated && { updatedAt: task.updated }) }
     })
@@ -152,7 +205,7 @@ export class Projection {
     this.snapshotAt = performance.now()
     if (this.frame?.owner !== current.owner) this.reply = current.owner === undefined ? undefined : randomUUID()
     this.frame = { ...current, draft }
-    return { cursor: next, messages, tasks, draft, running: current.owner !== undefined,
+    return { cursor: next, messages, tasks, draft, running: current.owner !== undefined, ...(rooms && { rooms }),
       replyId: access.cancelReply ? this.reply : undefined,
       ...(workspaces && { workspaces }), ...(active && { activeWorkspaceId: active.workspaceId, activeThreadId: active.threadId }) }
   }

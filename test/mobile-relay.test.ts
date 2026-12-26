@@ -15,7 +15,7 @@ import { MobileService } from '../src/mobile/service.ts'
 import { channel, parseOffer, relayURL } from '../src/mobile/protocol/link.ts'
 import { hex, type Contact, type PhoneIdentity } from '../src/mobile/protocol/identity.ts'
 import { TrustedDevices } from '../src/mobile/trust.ts'
-import type { Resume } from '../src/mobile/protocol/resume.ts'
+import { grantKey, type Resume } from '../src/mobile/protocol/resume.ts'
 
 const url = 'wss://relay.cobot.test/v1/link'
 
@@ -28,7 +28,7 @@ async function until<T>(get: () => T | undefined | Promise<T | undefined>) {
   assert.fail('Local relay timed out')
 }
 
-async function fixture(t: TestContext, directory?: string) {
+async function fixture(t: TestContext, directory?: string, dialErrors: string[] = []) {
   const token = randomBytes(32).toString('hex')
   const relay = createRelay({ token })
   relay.listen(0, '127.0.0.1')
@@ -44,13 +44,30 @@ async function fixture(t: TestContext, directory?: string) {
   // Exercise the real mobile projection and permission checks, using a
   // synthetic host conversation rather than an actual DSH workspace.
   const target = { project: 'private-project', id: randomUUID(), key: randomUUID() }
+  const room = randomUUID(), taskId = randomUUID()
   const title = '检查项目的启动配置'
   const history = [{ role: 'assistant', text: '工作区配置已检查' }]
   const deliveries: object[] = []
   const sessionService = new MobileService({ mobile: {
     frame: () => ({ seq: 1, draft: views > 1 ? '新内容' : '' }),
-    snapshot: () => ({ tasks: [], messages: [{ role: 'assistant', text: desktop.text }],
+    canSend: () => true,
+    snapshot: (_workspaces, _cobot, _selection, crew) => ({
+      rooms: crew ? [{ id: room, name: 'Reviewer', avatar: 2, type: 'direct', workspaceIds: [target.project] }] : undefined,
+      tasks: crew ? [{ id: taskId, title: 'Verify docs', room, phase: 'running', status: 'active', canCancel: false,
+        projects: [{ workspace: 'private-workspace', status: 'running' }] }] : [],
+      messages: [{ role: 'assistant', text: desktop.text }],
       projects: [{ project: target.project, workspace: 'private-workspace', name: 'Demo' }] }),
+    room: selected => {
+      assert.equal(selected, room)
+      return { messages: [{ sender: 'user', text: 'Verify docs', taskId }], running: false }
+    },
+    sendRoom: async (selected, text, id, guard) => {
+      guard()
+      assert.equal(selected, room)
+      assert.equal(id, taskId)
+      deliveries.push({ text })
+      return { accepted: true }
+    },
     sessions: async project => {
       assert.equal(project, target.project)
       return [{ id: target.id, key: target.key, title, running: false }]
@@ -78,7 +95,7 @@ async function fixture(t: TestContext, directory?: string) {
     },
     readSession: sessionService.readSession.bind(sessionService),
     async write(op, guard, signal, device) {
-      if (op.action === 'sendSession') return sessionService.write(op, guard, signal, device)
+      if (op.action === 'sendSession' || op.action === 'sendRoom') return sessionService.write(op, guard, signal, device)
       writes++
       if (desktop.pending) await desktop.pending
       return { status: 'accepted' }
@@ -90,6 +107,10 @@ async function fixture(t: TestContext, directory?: string) {
     dial(address) {
       dials++
       assert.equal(address, url)
+      const code = dialErrors[dials - 1]
+      if (code) return new WebSocket(local, {
+        finishRequest: request => request.destroy(Object.assign(Error('failed before upgrade'), { code })),
+      })
       const socket = new WebSocket(local)
       socket.on('message', (msg, binary) => {
         if (binary) received.push(Buffer.from(msg))
@@ -119,7 +140,8 @@ async function fixture(t: TestContext, directory?: string) {
       socket.on('message', (msg, binary) => { if (binary) received.push(Buffer.from(msg)) })
       return socket
     }, grant => { saved = grant }, identity)
-  async function pair(role = 'view', shareStats?: boolean, grants: { shareWorkspaces?: boolean; shareSessions?: boolean } = {}) {
+  async function pair(role = 'view', shareStats?: boolean,
+    grants: { shareWorkspaces?: boolean; shareSessions?: boolean; idleMinutes?: number } = {}, crew = false) {
     const raw = await startRelay()
     const info = parseOffer(raw)
     assert.equal(info.url, url)
@@ -131,7 +153,7 @@ async function fixture(t: TestContext, directory?: string) {
     const { pending } = await status()
     assert.ok(pending)
     assert.equal(views, 0)
-    const scopes = { cobot: true, sendCoBot: role === 'control', sendSession: role === 'control' && !!grants.shareSessions,
+    const scopes = { cobot: true, crew, sendCoBot: role === 'control', sendSession: role === 'control' && !!grants.shareSessions,
       cancelReply: false, cancelTask: false }
     const payload = { id: pending.id, role, code, shareStats, ...grants, scopes }
     await assert.rejects(cmd('approve', { ...payload, code: code === '123456' ? '123457' : '123456' }), /forbidden/)
@@ -220,6 +242,54 @@ test('a relay requires an explicit WSS destination, consent and token, with no d
   assert.equal((await cmd('status')).tunnel.state, 'off')
 })
 
+test('a transient desktop handshake failure retries once and registers with the original relay', async t => {
+  const { startRelay, counts } = await fixture(t, undefined, ['ECONNRESET'])
+  const offer = await startRelay()
+  assert.equal(parseOffer(offer).url, url)
+  assert.equal(counts().dials, 2)
+})
+
+test('a relay can issue a first invitation only for its current empty instance', async t => {
+  const { cmd, status, start } = await fixture(t)
+  await cmd('start', start)
+  await until(async () => (await status()).state === 'ready')
+  const { instanceId, expiresAt } = await status()
+  assert.equal(expiresAt, null)
+  await assert.rejects(cmd('invite', { ifEmpty: randomUUID() }), /conflict/)
+  assert.ok((await cmd('invite', { ifEmpty: instanceId })).relayOffer)
+  await assert.rejects(cmd('invite', { ifEmpty: instanceId }), /conflict/)
+})
+
+test('repeated desktop handshake failures exhaust one retry and report a network error', async t => {
+  const { cmd, start, status, counts } = await fixture(t, undefined, ['ECONNRESET', 'ECONNRESET'])
+  await cmd('start', start)
+  await until(async () => (await status()).state === 'error')
+  assert.equal((await status()).error, 'relay_network')
+  assert.equal(counts().dials, 2)
+})
+
+test('a desktop certificate failure stops without retrying', async t => {
+  const { cmd, start, status, counts } = await fixture(t, undefined, ['CERT_HAS_EXPIRED'])
+  await cmd('start', start)
+  await until(async () => (await status()).state === 'error')
+  assert.equal((await status()).error, 'relay_certificate')
+  assert.equal(counts().dials, 1)
+})
+
+test('stopping the desktop relay during backoff cancels the pending handshake retry', async t => {
+  const { cmd, start, status, counts } = await fixture(t, undefined, ['ECONNRESET'])
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await cmd('start', start)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal((await status()).state, 'starting')
+  assert.equal(counts().dials, 1)
+  await cmd('stop')
+  t.mock.timers.tick(2000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal((await status()).state, 'off')
+  assert.equal(counts().dials, 1)
+})
+
 test('native pairing binds the code to the encrypted socket, streams changes and enforces read-only access', async t => {
   const { pair, counts, cmd, status } = await fixture(t)
   const client = await pair('view', true)
@@ -237,6 +307,8 @@ test('relay control and workspace access alone do not expose DSH conversations',
   let snapshot
   client.subscribe(view => { snapshot = view })
   assert.ok(!snapshot.sessionsEnabled)
+  assert.ok(!snapshot.rooms)
+  await assert.rejects(client.request('room', { roomId: randomUUID() }), { code: 'forbidden' })
   const workspaceId = snapshot.workspaces[0].id
   const context = { workspaceId, sessionId: randomUUID() }
   await assert.rejects(client.request('sessions', { workspaceId }), { code: 'forbidden' })
@@ -244,6 +316,24 @@ test('relay control and workspace access alone do not expose DSH conversations',
   await assert.rejects(client.request('sendSession', { ...context, requestId: randomUUID(), text: 'demo' }), { code: 'forbidden' })
   assert.equal(counts().writes, 0)
   assert.deepEqual(deliveries, [])
+})
+
+test('relay forwards a shared crew source without DSH admission or desktop cancellation', async t => {
+  const { pair, deliveries } = await fixture(t)
+  const client = await pair('control', false, { shareWorkspaces: true }, true)
+  let snapshot
+  client.subscribe(view => { snapshot = view })
+  assert.ok(snapshot.permissions.crew && !snapshot.sessionsEnabled)
+  const [room] = snapshot.rooms, [task] = snapshot.tasks
+  assert.equal(room.id, task.roomId)
+  assert.equal(task.phase, 'running')
+  assert.ok(!('cancellable' in task))
+  const { messages } = await client.request('room', { roomId: room.id })
+  assert.equal(messages[0].taskId, task.id)
+  const input = { requestId: randomUUID(), roomId: room.id, taskId: task.id, text: 'Show progress' }
+  assert.equal((await client.request('sendRoom', input)).status, 'accepted')
+  assert.equal((await client.request('sendRoom', input)).status, 'accepted')
+  assert.deepEqual(deliveries, [{ text: input.text }])
 })
 
 for (const role of ['view', 'control']) {
@@ -289,9 +379,9 @@ for (const role of ['view', 'control']) {
   })
 }
 
-test('relay control uses per-device receipts, observes policy downgrades and fails closed at idle timeout', async t => {
+test('relay control uses per-device receipts, observes policy downgrades and honors an explicit idle timeout', async t => {
   const { pair, counts, advance, binding, status } = await fixture(t)
-  const client = await pair('control')
+  const client = await pair('control', false, { idleMinutes: 15 })
   const input = { requestId: randomUUID(), text: '不要重复提交' }
   for (let i = 0; i < 2; i++) assert.equal((await client.request('send', input)).status, 'accepted')
   assert.equal((await client.request('result', { requestId: input.requestId })).status, 'accepted')
@@ -329,6 +419,8 @@ test('denying a phone ends the pair without delivering a snapshot', async t => {
 test('explicit phone logout invalidates the grant without redialing from the desktop', async t => {
   const { pair, counts, status, cmd } = await fixture(t)
   const phone = await pair('control')
+  for (let i = 0; i < 12; i++) await phone.request('activity', {})
+  await assert.rejects(phone.request('activity', {}), { code: 'rate_limit' })
   await phone.request('logout', {})
   await until(async () => (await status()).state === 'off')
   assert.deepEqual((await status()).devices, [])
@@ -336,12 +428,23 @@ test('explicit phone logout invalidates the grant without redialing from the des
   assert.equal((await cmd('status')).tunnel.state, 'off')
 })
 
-test('unlock restores a full snapshot and receipts on the original grant without renewing its idle lease', async t => {
-  const { pair, counts, status, cmd, desktop, advance } = await fixture(t)
+test('a resume credential accepts explicit null or a future deadline and rejects missing or expired deadlines', () => {
+  const key = randomBytes(32).toString('hex')
+  assert.deepEqual(grantKey(key, null), grantKey(key, Date.now() + 60_000))
+  assert.throws(() => grantKey(key, Date.now()), /expired/)
+  assert.throws(() => grantKey(key, Infinity), /expired/)
+  assert.throws(() => grantKey(key, undefined), /expired/)
+})
+
+test('unlock after prolonged inactivity restores a full snapshot and receipts on the original grant', async t => {
+  const { pair, counts, status, cmd, desktop, advance, saved } = await fixture(t)
   const client = await pair('control', true)
   const input = { requestId: randomUUID(), text: '检查进度' }
   assert.equal((await client.request('send', input)).status, 'accepted')
   const before = await status()
+  assert.equal(before.expiresAt, null)
+  assert.equal(before.devices[0].expiresAt, null)
+  assert.equal(saved()?.expiresAt, null)
   const states = []
   client.onReconnect(value => states.push(value))
   client.setActive(false)
@@ -351,12 +454,13 @@ test('unlock restores a full snapshot and receipts on the original grant without
   await assert.rejects(client.request('activity', {}))
   await assert.rejects(cmd('invite'), /conflict/)
   assert.equal(snapshots.length, 0)
-  advance(5 * 60_000)
+  advance(31 * 86_400_000)
   desktop.text = '电脑在手机息屏时更新了对话'
   client.setActive(true)
   await until(() => snapshots.length)
   assert.deepEqual(states, [false, true, false])
   assert.equal(snapshots[0].messages[0].text, desktop.text)
+  assert.equal(snapshots[0].expiresAt, null)
   assert.equal(snapshots[0].draft, '')
   assert.deepEqual(snapshots[0].stats, { workspaces: 1 })
   assert.deepEqual((await status()).devices, before.devices)
@@ -427,7 +531,7 @@ test('unrelated recovery data cannot read a snapshot or displace the approved de
 for (const reason of ['revocation', 'idle expiry', 'binding change']) {
   test('offline ' + reason + ' prevents recovery and reveals no cached view', async t => {
     const { pair, counts, cmd, status, advance, binding } = await fixture(t)
-    const client = await pair('control')
+    const client = await pair('control', false, reason === 'idle expiry' ? { idleMinutes: 15 } : {})
     const [device] = (await status()).devices
     client.setActive(false)
     await until(() => counts().detached)
@@ -556,6 +660,7 @@ test('a known device skips scanning but needs fresh approval with fresh scopes, 
   await cmd('start', known)
   await until(async () => (await status()).state === 'ready')
   assert.equal((await status()).identity!.id, record.id)
+  await assert.rejects(cmd('invite', { ifEmpty: (await status()).instanceId }), /conflict/)
   await assert.rejects(cmd('invite'), /conflict/)
   const first = counts().views
   let code

@@ -41,10 +41,12 @@ export function taskMaintenance(memory: ProjectMemory, ledger: Ledger, api: Retu
     const rows = ledger.projects(id)
     const retention = ledger.retention(id)
     let worktrees = 0, branches = 0
+    let reason: 'child_session' | undefined
+    const onChild = () => { reason = 'child_session' }
     const authorized = () => !signal.aborted && valid() && !!ledger.taskOrigin(id, session) &&
       ledger.task(id).status !== 'cancelled' && !ledger.retention(id)?.archived
     const ready = () => authorized() && !planned(id) && ledger.projects(id).length === rows.length &&
-      rows.every(row => archive.current(row.sessionId))
+      rows.every(row => archive.current(row.sessionId, onChild))
     const retain = () => {
       if (authorized()) {
         // Explicitly restored tasks are opted out even after a failed
@@ -52,13 +54,13 @@ export function taskMaintenance(memory: ProjectMemory, ledger: Ledger, api: Retu
         if (retention?.due != null) ledger.deferCleanup(id)
         notify()
       }
-      return { archived: false, worktrees, branches }
+      return { archived: false, worktrees, branches, ...(reason && { reason }) }
     }
     if (!retention || !rows.length || !authorized()) return { archived: false, worktrees, branches }
     if (!canCleanup(id)) return retain()
     for (const row of rows) {
       const { sessionId } = row
-      if (!authorized() || !await archive.eligible(sessionId, signal)) return retain()
+      if (!authorized() || !await archive.eligible(sessionId, signal, onChild)) return retain()
       const tree = ledger.worktree(sessionId)
       if (!tree || tree.cleaned) continue
       const info = await api.projectAction({ op: 'treeStatus', sessionId }, signal, ledger.taskRoom(id)).catch(() => undefined)

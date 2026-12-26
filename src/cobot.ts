@@ -1901,6 +1901,34 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     return !!project && !!row && projectsApi.current(row, project) && memory.writable(project.session)
   }
 
+  function mobileTeam(shared = new Map(mobileProjects(projectsApi.workspaces()).map(p => [p.workspace, p.project]))) {
+    return crew.mobileTeam(shared, allowed, taskId => {
+      const rows = ledger.projects(taskId)
+      return !!rows.length && rows.every(row => shared.has(row.workspace) && permitted(row))
+    })
+  }
+
+  // Only text messages and new rooms can be submitted from a shared phone.
+  // No desktop action names, existing profile ids or extra grants are accepted.
+  async function mobileCrewWrite(args: Args, guard: () => void, signal: AbortSignal, fullAccess: boolean) {
+    const agent = mobileAgent(true)
+    signal.throwIfAborted()
+    guard()
+    mobileCheck(canPrompt(memory, agent.session, fullAccess), 403, 'read_only')
+    try {
+      const result = await crew.call(args, signal)
+      stream.notify()
+      return result
+    } catch (error) {
+      const code = error instanceof Error && error.message
+      if (code === 'invalid_input') mobileCheck(false)
+      if (code === 'read_only') mobileCheck(false, 403, code)
+      if (code && ['conflict', 'task_unavailable', 'workspace_unavailable', 'model_unavailable'].includes(code))
+        mobileCheck(false, 409, 'conflict')
+      throw error
+    }
+  }
+
   // This is the complete mobile-facing CoBot interface. The device guard
   // also runs synchronously inside the final task cancellation transaction.
   const mobile = {
@@ -1912,7 +1940,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       const agent = mobileAgent()
       if (revision === stream.revision && seq === agent.session.seq) return stream.wait(signal)
     },
-    frame(cobot = true) {
+    frame(cobot = true, team = false) {
       const agent = mobileAgent()
       const roots = cobot ? sources() : []
       const owner = cobot ? mobileOwner(agent, roots) : undefined
@@ -1921,9 +1949,9 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
         readTopic((agent.session.eventAt?.(owner) ?? agent.session.snapshotEvents()[owner])?.data)
       return { seq: agent.session.seq ?? agent.session.snapshotEvents().length,
         revision: stream.revision, owner, topic, key: draft?.key, draft: draft?.preparing ? '' : draft?.text ?? '',
-        appearance: JSON.stringify([state.get('avatarId', ''), petOptions(state).nickname]) }
+        appearance: JSON.stringify([state.get('avatarId', ''), petOptions(state).nickname, team && crew.mobileRevision()]) }
     },
-    snapshot(shareWorkspaces = false, cobot = true, selection?: string[]) {
+    snapshot(shareWorkspaces = false, cobot = true, selection?: string[], team = false) {
       const agent = mobileAgent()
       const projects = shareWorkspaces ? mobileProjects(projectsApi.workspaces())
         .filter(p => !selection || selection.includes(p.project)) : undefined
@@ -1950,18 +1978,65 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
         return { ...item, canCancel: !!task.projects.length && control && task.canCancel &&
           task.projects.every(p => writableProject(p.sessionId)) }
       })
-      return { messages: compactMessages(agent, true), tasks, projects }
+      const shared = new Map(projects?.map(p => [p.workspace, p.project]))
+      const includeCrew = team && shareWorkspaces && !selection && memory.permits(agent.id)
+      const rooms = includeCrew ? mobileTeam(shared).rooms() : undefined
+      const assigned = rooms ? crewTaskSummaries(rooms, allowed).filter(t => t.projects.every(p => shared.has(p.workspace))) : []
+      const archived = shareWorkspaces ? archivedTasks(agent, { overview: true }, false, 'cobot',
+        { rooms, workspaces: new Set(shared.keys()), allowed }).tasks.filter(t => 'archived' in t)
+        .map(t => ({ ...t, canCancel: false })) : []
+      return { messages: compactMessages(agent, true), tasks: [...tasks, ...assigned, ...archived], projects, rooms }
+    },
+    room(room: string) {
+      mobileAgent()
+      const team = mobileTeam()
+      mobileCheck(team.has(room), 409, 'conflict')
+      return team.room(room)
+    },
+    async sendRoom(room: string, text: string, taskId: string | undefined, guard: () => void, signal: AbortSignal, fullAccess: boolean) {
+      mobileCheck(mobileTeam().canSend(room), 409, 'conflict')
+      const result = await mobileCrewWrite({ action: 'send', room, text, taskId }, guard, signal, fullAccess)
+      return { accepted: result.accepted === true }
+    },
+    async createBot(input: { name: string; avatar: number; role: string; instructions: string; workspaceIds: string[] },
+      guard: () => void, signal: AbortSignal, fullAccess: boolean) {
+      const { name, avatar, role, instructions } = input
+      const projects = mobileProjects(projectsApi.workspaces())
+      const workspaceIds = input.workspaceIds.map(key => {
+        const workspace = projects.find(p => p.project === key)
+        mobileCheck(workspace, 409, 'conflict')
+        return workspace.workspace
+      })
+      const bot = { name, avatar, role, instructions, workspaceIds }
+      const result = await mobileCrewWrite({ action: 'saveBot', bot }, guard, signal, fullAccess)
+      return { id: String(result.id) }
+    },
+    async createGroup(input: { name: string; members: string[]; goal: string }, guard: () => void,
+      signal: AbortSignal, fullAccess: boolean) {
+      const { name, members, goal } = input
+      mobileCheck(members.every(mobileTeam().member), 409, 'conflict')
+      const result = await mobileCrewWrite({ action: 'saveGroup', group: { name, members, goal } }, guard, signal, fullAccess)
+      return { id: String(result.id) }
     },
     stats() {
       const agent = mobileAgent()
       const days = mobileUsage(memory, agent.id)
       return { workspaces: projectsApi.workspaces().length, ...(days && { days }) }
     },
-    send(text: string, guard: () => void, signal: AbortSignal, topic?: Topic, fullAccess = false) {
+    send(text: string, guard: () => void, signal: AbortSignal, topic?: Topic, fullAccess = false, save = false, requestId?: string) {
       const agent = mobileAgent(true)
-      const ref = topic && topicInput(topic, projectsApi.workspaces())
+      const availableProjects = topic ? projectsApi.workspaces() : []
       guard()
       mobileCheck(canPrompt(memory, agent.session, fullAccess), 403, 'read_only')
+      if (save) {
+        mobileCheck(requestId)
+        const target = mobileProjects(availableProjects).find(p => p.project === topic?.project)
+        const workspace = availableProjects.find(w => w.id === target?.workspace)
+        mobileCheck(!topic?.project || workspace, 409, 'conflict')
+        return saveTask(agent, text, 'mobile/' + requestId, workspace ? [workspace.path] : [],
+          () => available(agent) && memory.writable(agent.session) && !signal.aborted).then(() => ({ accepted: true }))
+      }
+      const ref = topic && topicInput(topic, availableProjects)
       return submit(agent, ref?.requestId ?? randomUUID(), [{ type: 'text', text }, ...(ref ? [ref.block] : [])], signal)
     },
     cancelReply(target: number, guard: () => void) {
@@ -1995,6 +2070,10 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     const updated = Math.max(state.get('cobotTaskUpdated:' + task.id, task.created), item?.updated ?? 0)
     return {
       ...task, ...base, updated,
+      // A saved to-do can have a workspace before its first dispatch.
+      ...(purpose === 'mobile' && item?.origins.length && !task.projects.length && {
+        linkedWorkspaces: projectsApi.workspaces().filter(w => item.origins.includes(w.path)).map(w => w.id),
+      }),
       ...(item && { stage: item.stage, ...(item.snoozeUntil && { snoozeUntil: item.snoozeUntil }),
         ...(item.title && { title: item.title, summary: item.summary, evidence: item.evidence }),
         ...(origin !== undefined && (!base.origin || origin < Number(base.origin)) && { origin: String(origin) }),
@@ -2002,7 +2081,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     }
   }
 
-  // Only the native sidebar spans rooms. Resolve current names in one batch
+  // Resolve current names in one batch for the native sidebar
   // from visible session IDs, without opening conversations or reading briefs.
   const assignmentSources = state.db.prepare(`SELECT d.sessionId, json_extract(c.data,'$.name') AS name
     FROM cobot_dispatch d JOIN cobot_task_rooms r ON r.taskId=d.taskId
@@ -2021,27 +2100,88 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     return { ...task, projects, room, title, origin: source && String(source.id),
       updated: state.get('cobotTaskUpdated:' + task.id, task.created) }
   }
+
+  // Owner-only projection. Never append these to the main chat, its model
+  // context or the lists used to authorize task and worktree actions.
+  type SourceRoom = ReturnType<typeof crew.usageCatalog>['rooms'][number]
+  function crewSummary(task: Shown, source: SourceRoom, permittedOrigin?: (origin: string) => boolean, phase?: string) {
+    const { id, created, status, remaining } = task
+    // The original request can mention every workspace in a split assignment.
+    if (!task.projects.length || task.projects.length !== ledger.projects(id).length) return
+    const message = dispatchMessage.get(source.id, id)
+    if (!message || permittedOrigin && !crew.taskOrigins(source.id, Number(message.id)).every(permittedOrigin)) return
+    return { id, room: source.id, roomName: source.name, roomType: source.type,
+      origin: String(message.id), title: previewText(String(message.text), 48),
+      status, phase, created, updated: state.get('cobotTaskUpdated:' + id, created),
+      source: task.source, remaining, canCancel: false as const,
+      projects: task.projects.map(p => ({ workspace: p.workspace, sessionId: p.sessionId,
+        workspaceTitle: 'workspaceTitle' in p ? p.workspaceTitle : p.title, status: p.status })) }
+  }
+  function crewTaskSummaries(rooms: SourceRoom[], permittedOrigin?: (origin: string) => boolean) {
+    if (!rooms.length) return []
+    const active = new Set(state.db.prepare(`SELECT DISTINCT r.room FROM cobot_task_rooms r
+      LEFT JOIN cobot_retention a ON a.taskId=r.taskId WHERE a.archived IS NULL`).all().map(r => r.room))
+    const available = projectsApi.eligibleWorkspaces()
+    return rooms.flatMap(room => {
+      if (!active.has(room.id)) return []
+      const visible = projectsApi.tasks(false, room.id, available).filter(t => !ledger.retention(t.id)?.archived)
+      if (!visible.length) return []
+      const phases = new Map(crew.taskLinks(room.id, visible.map(t => t.id)).map(t => [t.id, t.phase]))
+      return visible.map(t => crewSummary(t, room, permittedOrigin, phases.get(t.id))).filter(t => !!t)
+    }).sort((a, b) => b.updated - a.updated)
+  }
+  function hasCrewArchive(rooms: SourceRoom[]) {
+    if (!rooms.length) return false
+    const byId = new Map(rooms.map(r => [r.id, r]))
+    const available = projectsApi.eligibleWorkspaces()
+    for (const record of ledger.archiveList(null)) {
+      const room = byId.get(record.room)
+      if (!room) continue
+      const task = projectsApi.visibleTask(record, false, available, false, record.room)
+      if (task && crewSummary(task, room)) return true
+    }
+    return false
+  }
   function hasArchive(room = 'cobot') {
     const available = projectsApi.eligibleWorkspaces()
     for (const record of ledger.archiveList(room)) if (projectsApi.visibleTask(record, false, available, false, room)) return true
     return false
   }
 
-  function archivedTasks(agent: Agent, args: Args, model = false, room = 'cobot') {
+  function archivedTasks(agent: Agent, args: Args, model = false, room = 'cobot',
+    mobile?: { rooms?: SourceRoom[]; workspaces: ReadonlySet<string>; allowed: (origin: string) => boolean }) {
     const query = args.query === undefined ? '' : args.query
     const page = args.page ?? 0
     check(typeof query === 'string' && query.length <= 160 && typeof page === 'number' &&
       Number.isSafeInteger(page) && page >= 0, 'invalid_input')
     const text = query.trim().toLowerCase()
     const tasks = []
-    const chat = room === 'cobot' ? history(agent.session, sources()) : undefined
+    const chat = room === 'cobot' ? history(agent.session, sources(), mobile && mobileMasks()) : undefined
     const available = projectsApi.eligibleWorkspaces()
+    const overview = !model && room === 'cobot' && args.overview === true && (!mobile || mobile.rooms) && memory.permits(agent.id)
+    const filter = overview && args.source !== 'all' && typeof args.source === 'string' ? args.source : undefined
+    const rooms = new Map(overview ? (mobile?.rooms ?? crew.usageCatalog().rooms).map(r => [r.id, r]) : [])
     let skip = page * 20
-    for (const record of ledger.archiveList(room)) {
-      const task = projectsApi.visibleTask(record, true, available, false, room)
+    for (const record of ledger.archiveList(overview ? null : room)) {
+      const source = rooms.get(record.room)
+      if (record.room !== room && !source) continue
+      if (filter && (source ? filter !== source.type : ['direct', 'group'].includes(filter))) continue
+      const task = projectsApi.visibleTask(record, !source, available, false, record.room)
       if (!task) continue
-      const item = chat ? describe(task, agent.session, chat) :
+      if (mobile && (task.projects.length !== ledger.projects(task.id).length ||
+        task.projects.some(p => !mobile.workspaces.has(p.workspace)))) continue
+      if (source) {
+        const item = crewSummary(task, source, mobile?.allowed)
+        if (!item || text && ![item.title, item.roomName, ...item.projects.map(p => p.workspaceTitle || p.workspace)]
+          .some(v => v?.toLowerCase().includes(text))) continue
+        if (skip-- > 0) continue
+        if (tasks.length === 20) return { tasks, more: true }
+        tasks.push({ ...item, archived: true })
+        continue
+      }
+      const item = chat ? describe(task, agent.session, chat, mobile ? 'mobile' : 'title') :
         { ...roomTask(task, room, args.language), evidence: undefined, stage: undefined, summary: undefined }
+      if (filter && (item.evidence?.length ? !item.evidence.some(e => e.app === filter) : filter !== 'cobot')) continue
       if (text && ![item.title, ...task.projects.map(p => 'workspaceTitle' in p ? p.workspaceTitle : p.workspace),
         ...item.evidence?.map(e => e.label) ?? []].some(v => v?.toLowerCase().includes(text))) continue
       if (skip-- > 0) continue
@@ -2495,6 +2635,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     if (args.op === 'crew') {
       check(enabled() && memory.permits())
       const result = await crew.call(args, signal)
+      if (args.action === 'finishTask') stream.notify()
       if (args.action === 'setConnector' && args.room === 'cobot') connectorChanged()
       const edit = args.action === 'saveBot' ? args.bot as Args : undefined
       const modified = args.action === 'workspaces' ? args.room
@@ -2555,6 +2696,13 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       stream.notify()
       return {}
     }
+    if (args.op === 'taskOverview') {
+      check(enabled() && sessionId && (args.sessionId === undefined || args.sessionId === sessionId), 'task_unavailable')
+      const agent = await resolve(sessionId)
+      check(enabled() && !signal.aborted && trusted(agent) && memory.permits(sessionId), 'task_unavailable')
+      const rooms = crew.usageCatalog().rooms
+      return { tasks: crewTaskSummaries(rooms), hasArchive: hasCrewArchive(rooms) }
+    }
     if (args.op === 'taskHistory') {
       check(sessionId && enabled(), 'task_unavailable')
       const agent = await resolve(sessionId)
@@ -2580,7 +2728,8 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
             ...roomTask(task, room, args.language),
             ...(link && { phase: link.phase,
               ...(link.question && { question: link.question, requestId: link.requestId, replyId: link.replyId }),
-              canReference: link.canReference, canRetryReport: link.canRetryReport }),
+              canReference: link.canReference, canRetryReport: link.canRetryReport, canFinish: link.canFinish,
+              reviewReason: link.reviewReason, resuming: link.resuming }),
             ...(archivedSessions && { archivedSessions }), ...(canArchiveSessions && { canArchiveSessions }),
             ...(ledger.retention(task.id)?.retained && { retained: true }),
             ...(task.projects.length && maintenance.canCleanup(task.id) && { canCleanup: true }),
@@ -2801,9 +2950,11 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
         prompt = undefined
       }
       const result = await maintenance.clean(root.session, taskId, valid, signal)
-      await reportDecision(root, { taskId, action: 'cleanup', source: args.promptId ? 'chat' : 'panel',
-        status: result.archived ? 'archived' : 'retained', ...result })
-      return result
+      const action: TaskAction = { taskId, action: 'cleanup', source: args.promptId ? 'chat' : 'panel',
+        status: result.archived ? 'archived' : 'retained', ...result }
+      await reportDecision(root, action)
+      // Room tasks have no main-chat receipt. Return the same outcome to the requesting panel.
+      return { ...result, text: actionText(action, args.language === 'zh') }
     }
     if (args.op === 'cancelTask') {
       const taskId = field(args.taskId)
@@ -2827,7 +2978,11 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
         source: 'panel', status: result.status ?? (pause ? 'paused' : 'running') })
       return result
     }
-    if (args.op === 'review' || args.op === 'treeStatus') return projectsApi.projectAction(args, signal, room, true)
+    if (args.op === 'review' || args.op === 'treeStatus') {
+      const result = await projectsApi.projectAction(args, signal, room, true)
+      if (room !== 'cobot' && 'canMerge' in result) crew.rememberReview(field(args.sessionId), result.reason)
+      return result
+    }
     if (args.op === 'stopProject' || args.op === 'cleanTree' || args.op === 'merge' || args.op === 'discard') {
       const row = ledger.find(field(args.sessionId))
       check(row && projectsApi.visibleTask(ledger.task(row.taskId), false, undefined, false, room), 'task_unavailable')

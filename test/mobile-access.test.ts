@@ -210,7 +210,10 @@ if (process.argv[2] === '--version') {
   server.listen(0, '127.0.0.1', () => {
     const data = { pid: process.pid, args: process.argv.slice(2), dir: process.cwd(), env: process.env,
       permissions: fs.statSync('.').mode & 511 }
-    fs.writeFileSync(${JSON.stringify(info)}, JSON.stringify(data))
+    // The parent treats the file's existence as the ready signal.
+    const stateFile = ${JSON.stringify(info)}
+    fs.writeFileSync(stateFile + '.tmp', JSON.stringify(data))
+    fs.renameSync(stateFile + '.tmp', stateFile)
     process.stderr.write('x'.repeat(20000) + ' https://ignore.trycloudflare.com\\n')
     process.stderr.write('transient dial tcp: i/o timeout\\n')
     process.stdout.write('INF | https://test-')

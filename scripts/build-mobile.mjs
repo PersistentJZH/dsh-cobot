@@ -22,8 +22,11 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const { metafile } = await build({
   absWorkingDir: root, outdir: 'dist',
   entryPoints: Object.entries(clients).map(([dir, file]) => ({ in: 'mobile-web/' + file, out: dir + '/app' })),
+  loader: { '.webp': 'dataurl' },
   bundle: true, platform: 'browser', format: 'iife', target: ['safari15.4', 'chrome100'],
-  minify: true, metafile: true, charset: 'utf8', define: { 'process.env.NODE_ENV': '"production"', __DEV__: 'false' },
+  minify: true, metafile: true, charset: 'utf8',
+  // React Native Web's animation driver cancels pending frames through global.
+  define: { 'process.env.NODE_ENV': '"production"', __DEV__: 'false', global: 'globalThis' },
   alias: {
     react: resolve(root, 'node_modules/react'), 'react-dom': resolve(root, 'node_modules/react-dom'),
     'react-native': resolve(root, 'node_modules/react-native-web'),

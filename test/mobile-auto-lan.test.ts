@@ -145,6 +145,7 @@ test('one automatic invitation cannot replace an invitation, a pending page or a
   await runtime.manage({ kind: 'lan', op: 'approve', id: pending.id, code: pair.body.code })
   const finish = await phone(lan.origin, roots[0], '/mobile/v1/pair/finish', { claim: pair.body.claim }, pair.cookie)
   assert.equal(finish.status, 200)
+  assert.equal(finish.body.expiresAt, null)
   await assert.rejects(auto(), /conflict/)
   const status = await runtime.manage({ op: 'status' })
   assert.equal(status.lan.devices.length, 1)
@@ -230,7 +231,7 @@ test('LAN ignores unusable preferences without overwriting them or following lin
   }
 })
 
-test('manual LAN and tunnel cannot reveal an automatic certificate or accept an automatic invitation', async t => {
+test('manual LAN and tunnel each accept a first invitation for their own instance without exposing a certificate', async t => {
   loopback(t)
   const revealFile = t.mock.fn(async () => {})
   const runtime = new MobileRuntime(service, {
@@ -249,11 +250,13 @@ test('manual LAN and tunnel cannot reveal an automatic certificate or accept an 
   const lan = await ready(runtime)
   assert.equal(lan.certificate, undefined)
   await assert.rejects(runtime.manage(reveal))
+  assert.ok((await runtime.manage({ op: 'invite', kind: 'lan', ifEmpty: lan.instanceId })).qr)
   await assert.rejects(runtime.manage({ op: 'invite', kind: 'lan', ifEmpty: lan.instanceId }), /conflict/)
-  assert.ok((await runtime.manage({ op: 'invite', kind: 'lan' })).qr)
   await runtime.manage({ op: 'start', kind: 'tunnel', confirmed: true })
   const tunnel = await ready(runtime, 'tunnel')
   await assert.rejects(runtime.manage({ ...reveal, kind: 'tunnel' }))
+  await assert.rejects(runtime.manage({ op: 'invite', kind: 'tunnel', ifEmpty: lan.instanceId }), /conflict/)
+  assert.ok((await runtime.manage({ op: 'invite', kind: 'tunnel', ifEmpty: tunnel.instanceId })).qr)
   await assert.rejects(runtime.manage({ op: 'invite', kind: 'tunnel', ifEmpty: tunnel.instanceId }), /conflict/)
   assert.equal(revealFile.mock.callCount(), 0)
 })

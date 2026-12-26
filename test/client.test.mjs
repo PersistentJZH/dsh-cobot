@@ -330,7 +330,7 @@ function sidebar(language) {
       calls.push([method, args.op, args.action, args.room, args.pinned])
       return { ok: true }
     } } },
-    locale: { bind: () => key => dict[key] ?? key },
+    locale: { bind: () => (key, args) => (dict[key] ?? key).replace(/\{(\w+)\}/g, (_, field) => args[field]) },
     slots: {
       inject: (_, mount) => mount(),
       register({ name }, component) { if (name === 'sidebar.session.action') Launcher = component },
@@ -403,6 +403,27 @@ test('the wide sidebar identifies the main assistant without changing its name a
     assert.equal(find(all('cobot-launch')[0], 'mb-main-badge'), undefined)
     assert.equal(all('crew-launch').length, 0)
   }
+})
+
+test('sidebar shows the current private task before chat previews and restores the preview on completion', () => {
+  const { all, render, recent } = sidebar('zh')
+  const entry = recent[1]
+  const summary = () => {
+    render()
+    return all('crew-launch')[1]['aria-description']
+  }
+  Object.assign(entry, { text: '最近的消息', attentionCount: 2 })
+  assert.match(summary(), /2 项待处理$/)
+  Object.assign(entry, { taskState: 'blocked', reviewReason: 'conflict', attentionCount: 1 })
+  assert.match(summary(), /合并受阻 · 合并会产生冲突/)
+  entry.taskState = 'waiting'
+  assert.match(summary(), /等你确认$/)
+  Object.assign(entry, { taskState: 'resuming', attentionCount: 0 })
+  assert.match(summary(), /继续执行中$/)
+  entry.taskState = 'running'
+  assert.match(summary(), / · 执行中$/)
+  delete entry.taskState
+  assert.match(summary(), /最近的消息$/)
 })
 
 test('sidebar filters bots and groups by tag and pins rooms without switching chats', async () => {
@@ -999,7 +1020,7 @@ test('limits and permissions fail closed for mutations', async (t) => {
     await assert.rejects(call('configure', { ...limits, ...invalid }))
   services.sandboxPolicy = { resolve: () => ({ mode: 'read-only' }) }
   assert.equal((await call('settings')).readOnly, true)
-  for (const op of ['assignments', 'assignment']) assert.equal((await call('cobot', { op })).readOnly, true)
+  for (const op of ['assignments', 'assignment', 'taskOverview']) assert.equal((await call('cobot', { op })).readOnly, true)
   await assert.rejects(call('configure', limits))
   await assert.rejects(call('cobot', { op: 'send' }))
   await assert.rejects(call('cobot', { op: 'cancelTask' }))

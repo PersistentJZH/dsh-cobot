@@ -1,26 +1,50 @@
-import React, { useEffect, useState } from 'react'
-import { BackHandler, Keyboard, Platform, ScrollView, Text, useWindowDimensions, View } from 'react-native'
-import { Icon, type Glyph } from './art'
-import { DshChat, useDsh, type DshActions, type DshSession } from './DshSessions'
-import { LiveChat } from './LiveChat'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
-  LiveOverview,
-  needsAttention,
+  Animated,
+  BackHandler,
+  Keyboard,
+  Platform,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native'
+import { Motion, Scene, useReveal } from './motion'
+import { Icon, Portrait, type Glyph } from './art'
+import { DshChat, useDsh, type DshSession } from './DshSessions'
+import { LiveChat, RoomChat } from './LiveChat'
+import {
+  Inbox,
+  Search,
+  Workspaces,
+  Overview,
   type LiveWorkspace,
   type LiveStats,
   type LiveTask,
 } from './LiveOverview'
-import { LiveSheet, type Sheet } from './LiveSheet'
-import { topicKey, useThreads } from './LiveThreads'
+import { Header, LiveSheet, Row, Section, Tool } from './LiveSheet'
+import { LiveProfile, Device } from './LiveProfile'
+import { LiveTasks } from './LiveTasks'
+import { phase } from './task-state'
+import { LiveCreate, type Form } from './LiveCreate'
+import { topicKey, useThreads, useRooms } from './LiveThreads'
 import { Tap, styles as s, useTheme } from './ui'
+import type { DshActions } from './DshSessions'
 
 export type LiveContext = { workspaceId?: string; threadId: string }
-export type LiveMessage = Partial<LiveContext> & { role: 'user' | 'assistant'; text: string; at?: number }
+export type LiveMessage = Partial<LiveContext> & {
+  role: 'user' | 'assistant'
+  text: string
+  at?: number
+  senderId?: string
+  taskId?: string
+}
 export type Thread = Partial<LiveContext> & { title: string; at?: number; hasDraft?: boolean }
 export type LiveView = {
   role: 'view' | 'control'
   permissions?: {
     cobot: boolean
+    crew?: boolean
     sendCoBot: boolean
     sendSession: boolean
     cancelReply: boolean
@@ -29,9 +53,10 @@ export type LiveView = {
   }
   messages: LiveMessage[]
   tasks: LiveTask[]
+  rooms?: LiveRoom[]
   draft: string
   running: boolean
-  expiresAt: number
+  expiresAt: number | null
   replyId?: string
   stats?: LiveStats
   avatar?: { name: string; uri?: string }
@@ -41,9 +66,23 @@ export type LiveView = {
   activeThreadId?: string
 }
 
+export type LiveRoom = {
+  id: string
+  type: 'direct' | 'group'
+  name: string
+  avatar?: number
+  members?: string[]
+  role?: string
+  pinned?: boolean
+  workspaceIds?: string[]
+  preview?: string
+  at?: number
+  running?: boolean
+}
+export type Outcome = 'accepted' | 'rejected' | 'uncertain'
 type Actions = DshActions & {
   logout: () => void
-  send: (text: string, context?: LiveContext) => void
+  send: (text: string, context?: LiveContext, saveTask?: boolean) => void
   newThreadId?: () => string
   lookup: () => void
   refresh?: () => void
@@ -63,276 +102,8 @@ export type LiveProps = {
   clearDraft: number
   suspended?: boolean
   actions: Actions
-  toggle: () => void
   activity?: () => void
   connectDemo?: () => void
-}
-
-const tabs = ['chat', 'workspaces', 'usage'] as const
-type Tab = (typeof tabs)[number]
-const glyphs: Record<Tab, Glyph> = { chat: 'chat', workspaces: 'folders', usage: 'stats' }
-const zhNames = { chat: '小助手', workspaces: '工作区', usage: '用量' }
-const enNames = { chat: 'Assistant', workspaces: 'Workspaces', usage: 'Usage' }
-
-function TabBar({
-  page,
-  go,
-  zh,
-  bottom,
-  short,
-}: {
-  page: Tab
-  go: (page: Tab) => void
-  zh: boolean
-  bottom: number
-  short: boolean
-}) {
-  const t = useTheme()
-  const names = zh ? zhNames : enNames
-  return (
-    <View
-      nativeID="tabBar"
-      accessibilityRole="tablist"
-      style={[
-        s.row,
-        {
-          marginHorizontal: short ? 10 : 14,
-          marginBottom: Platform.OS === 'web' ? undefined : Math.max(7, bottom),
-          padding: 3,
-          borderRadius: 28,
-          backgroundColor: t.tab,
-          boxShadow: t.dark ? '0 3px 15px rgba(0,0,0,.24)' : '0 3px 16px rgba(0,0,0,.085)',
-        },
-      ]}
-    >
-      {tabs.map((tab) => {
-        const selected = page === tab
-        const color = selected ? t.onAccent : t.sub
-        return (
-          <Tap
-            nativeID={tab}
-            key={tab}
-            label={names[tab]}
-            selected={selected}
-            onPress={() => go(tab)}
-            style={[
-              s.center,
-              {
-                flex: 1,
-                minHeight: 44,
-                gap: short ? 6 : 1,
-                borderRadius: 23,
-                backgroundColor: selected ? t.accent : 'transparent',
-              },
-              short && s.row,
-            ]}
-          >
-            <Icon name={glyphs[tab]} color={color} width={selected ? 2.15 : 1.8} size={20} />
-            <Text
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              style={{
-                color,
-                fontSize: zh ? 11 : 10.5,
-                lineHeight: 14,
-                fontWeight: selected ? '600' : '500',
-              }}
-            >
-              {names[tab]}
-            </Text>
-          </Tap>
-        )
-      })}
-    </View>
-  )
-}
-
-function Header({
-  page,
-  change,
-  zh,
-  top,
-  short,
-  workspace,
-  detail,
-  session,
-  back,
-  name,
-  demo,
-  pending,
-}: {
-  page: Tab
-  change: (sheet: Sheet) => void
-  zh: boolean
-  top: number
-  short: boolean
-  workspace?: LiveWorkspace
-  detail?: LiveWorkspace
-  session?: DshSession
-  back: () => void
-  name: string
-  demo: boolean
-  pending: number
-}) {
-  const t = useTheme()
-  const chat = page === 'chat'
-  const names = zh ? zhNames : enNames
-  const project = workspace?.name ?? (zh ? '全局对话' : 'All projects')
-  const target = { width: 44, height: 44 }
-  const taskLabel = zh ? '任务中心' : 'Task Center'
-  return (
-    <View
-      style={[
-        s.between,
-        {
-          paddingHorizontal: chat || session ? 8 : 13,
-          paddingTop: demo ? 2 : top,
-          paddingBottom: short ? 2 : chat || session ? 6 : 10,
-        },
-      ]}
-    >
-      {session && detail ? (
-        <View style={[s.row, { flex: 1, minWidth: 0, gap: 4 }]}>
-          <Tap
-            nativeID="dshBack"
-            label={zh ? '返回 DSH 会话列表' : 'Back to DSH sessions'}
-            onPress={back}
-            style={[s.center, target]}
-          >
-            <Icon name="back" size={22} color={t.ink} />
-          </Tap>
-          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-            <Text accessibilityRole="header" numberOfLines={1} style={[s.label, { color: t.ink }]}>
-              {session.title}
-            </Text>
-            <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: t.sub }}>
-              DSH · {detail.name}
-            </Text>
-          </View>
-        </View>
-      ) : chat ? (
-        <>
-          <View style={{ width: 88 }}>
-            <Tap
-              nativeID="threads"
-              label={zh ? '最近对话' : 'Recent conversations'}
-              onPress={() => change('history')}
-              style={[s.center, target]}
-            >
-              <Icon name="menu" size={23} color={t.ink} />
-            </Tap>
-          </View>
-          <Tap
-            nativeID="switchWorkspace"
-            label={(zh ? '切换工作区，当前' : 'Switch workspace, current ') + project}
-            onPress={() => change('projects')}
-            style={[s.center, { flex: 1, minWidth: 0, minHeight: 44, gap: 1 }]}
-          >
-            <Text
-              numberOfLines={1}
-              style={{
-                color: t.ink,
-                maxWidth: '100%',
-                fontSize: 17,
-                lineHeight: 23,
-                fontWeight: '600',
-                letterSpacing: -0.25,
-              }}
-            >
-              {name === 'CoBot' ? (zh ? 'CoBot 小助手' : 'CoBot') : name}
-            </Text>
-            <View style={[s.row, { gap: 3, maxWidth: '100%' }]}>
-              <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: t.sub, flexShrink: 1 }}>
-                {project}
-              </Text>
-              <Icon name="down" color={t.sub} size={13} />
-            </View>
-          </Tap>
-        </>
-      ) : detail ? (
-        <Tap
-          nativeID="projectBack"
-          label={zh ? '返回工作区' : 'Back to workspaces'}
-          onPress={back}
-          style={[s.row, { minHeight: 44, gap: 4 }]}
-        >
-          <Icon name="back" color={t.accent} size={20} />
-          <Text style={{ color: t.accent, fontSize: 16 }}>{names.workspaces}</Text>
-        </Tap>
-      ) : (
-        <Text
-          accessibilityRole="header"
-          style={{
-            color: t.ink,
-            flex: 1,
-            paddingLeft: 5,
-            fontSize: 26,
-            fontWeight: '700',
-            letterSpacing: -0.65,
-          }}
-        >
-          {page === 'usage' ? (zh ? 'Token 用量' : 'Token usage') : names[page]}
-        </Text>
-      )}
-      <View style={s.row}>
-        <Tap
-          nativeID="device"
-          label={zh ? '连接详情' : 'Connection details'}
-          onPress={() => change('device')}
-          style={[s.center, target]}
-        >
-          <Icon name="laptop" color={t.ink} size={22} width={1.8} />
-          <View
-            style={{
-              position: 'absolute',
-              bottom: 11,
-              right: 8,
-              width: 10,
-              height: 10,
-              borderRadius: 5,
-              borderColor: t.panel,
-              borderWidth: 1.5,
-              backgroundColor: demo ? t.quiet : t.positive,
-            }}
-          />
-        </Tap>
-        <Tap
-          nativeID="tasks"
-          label={
-            taskLabel + (pending ? (zh ? '，' + pending + ' 项待处理' : ', ' + pending + ' pending') : '')
-          }
-          onPress={() => change('tasks')}
-          style={[s.center, target]}
-        >
-          <Icon name="checkList" size={23} width={1.8} color={t.ink} />
-          {pending > 0 && (
-            <View
-              nativeID="pendingCount"
-              style={[
-                s.center,
-                {
-                  position: 'absolute',
-                  top: 2,
-                  right: 1,
-                  minWidth: 18,
-                  height: 18,
-                  borderRadius: 9,
-                  paddingHorizontal: 3,
-                  backgroundColor: '#D53030',
-                  borderWidth: 1.5,
-                  borderColor: t.panel,
-                },
-              ]}
-            >
-              <Text style={{ color: '#FFF', fontSize: 10, lineHeight: 13, fontWeight: '700' }}>
-                {pending}
-              </Text>
-            </View>
-          )}
-        </Tap>
-      </View>
-    </View>
-  )
 }
 
 function Feedback({ busy, lookup, actions, notice, zh, top, connectDemo }: LiveProps) {
@@ -396,193 +167,791 @@ function Feedback({ busy, lookup, actions, notice, zh, top, connectDemo }: LiveP
   )
 }
 
+const tabs = ['chat', 'tasks', 'workspaces', 'mine'] as const
+type Tab = (typeof tabs)[number]
+type Page = Tab | Form | 'talk' | 'detail' | 'project' | 'search' | 'overview' | 'usage' | 'dsh'
+type Path = { page: Page; id?: string; workspaceId?: string; origin?: string }
+type Sheet = 'device' | 'history' | 'projects' | 'create' | 'choose' | 'filter' | 'more' | 'mention'
+const glyphs: Record<Tab, Glyph> = { chat: 'chat', tasks: 'tasks', workspaces: 'folders', mine: 'me' }
+
+function TabIcon({ selected, children }: { selected: boolean; children: React.ReactNode }) {
+  const progress = useReveal(selected)
+  return (
+    <Animated.View
+      style={{
+        transform: [
+          { scale: progress.interpolate({ inputRange: [0, 0.7, 1], outputRange: [1, 1.075, 1.025] }) },
+        ],
+      }}
+    >
+      {children}
+    </Animated.View>
+  )
+}
+
+function TabBar({
+  page,
+  zh,
+  bottom,
+  pending,
+  go,
+}: {
+  page: Page
+  zh: boolean
+  bottom: number
+  pending: number
+  go: (tab: Tab) => void
+}) {
+  const t = useTheme()
+  const names = zh ? ['会话', '任务', '工作区', '我的'] : ['Chats', 'Tasks', 'Workspaces', 'Me']
+  return (
+    <View
+      nativeID="tabBar"
+      accessibilityRole="tablist"
+      style={[
+        s.row,
+        {
+          paddingBottom: Platform.OS === 'web' ? 0 : Math.max(7, bottom),
+          borderTopWidth: StyleSheet.hairlineWidth,
+          borderColor: t.line,
+        },
+      ]}
+    >
+      {tabs.map((tab, i) => {
+        const selected = page === tab
+        const color = selected ? t.ink : t.quiet
+        return (
+          <Tap
+            key={tab}
+            nativeID={tab}
+            label={names[i] + (tab === 'tasks' && pending ? ' ' + pending : '')}
+            selected={selected}
+            onPress={() => go(tab)}
+            style={[s.center, { flex: 1, minHeight: 58, gap: 4 }]}
+          >
+            <TabIcon selected={selected}>
+              <Icon name={glyphs[tab]} color={color} fill={selected ? t.ink : undefined} size={23} />
+              {tab === 'tasks' && pending > 0 && (
+                <View
+                  nativeID="pendingCount"
+                  style={[
+                    s.center,
+                    {
+                      position: 'absolute',
+                      right: -10,
+                      top: -5,
+                      minWidth: 18,
+                      height: 18,
+                      borderRadius: 10,
+                      backgroundColor: t.accent,
+                      paddingHorizontal: 4,
+                      borderWidth: 1.5,
+                      borderColor: t.paper,
+                    },
+                  ]}
+                >
+                  <Text style={{ fontWeight: '600', fontSize: 10, color: t.onAccent }}>{pending}</Text>
+                </View>
+              )}
+            </TabIcon>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              style={{ fontSize: 11, fontWeight: selected ? '600' : '500', color }}
+            >
+              {names[i]}
+            </Text>
+          </Tap>
+        )
+      })}
+    </View>
+  )
+}
+
 export function LiveScreen(props: LiveProps) {
-  const { view, zh, notice, lookup, activity, connectDemo, top, bottom } = props
+  const { view, zh, actions, connectDemo, activity, suspended, top, bottom } = props
   const t = useTheme()
   const { width, height } = useWindowDimensions()
-  const compact = width < 364
-  const short = height < 525
-  const [tab, setPage] = useState<Tab>('chat')
   const scoped = view.permissions?.cobot === false
-  const page = scoped ? 'workspaces' : tab
-  const [projectId, setProject] = useState<string>()
+  const writable = !scoped && view.role === 'control' && view.permissions?.sendCoBot !== false
+  const [stack, setStack] = useState<Path[]>([{ page: scoped ? 'workspaces' : 'chat' }])
   const [sheet, setSheet] = useState<Sheet>()
+  const [dense, setDense] = useState(false)
   const [editing, setEditing] = useState(false)
+  const [focusInput, focus] = useState(0)
+  const [tab, setTab] = useState(0)
+  const [filter, onFilter] = useState(-1)
+  const [scopeId, setScope] = useState<string>()
+  const [sortUnread, sort] = useState(false)
+  const [pinned, pin] = useState(new Map<string, boolean>())
+  const [seen, mark] = useState(
+    () =>
+      new Map<string, number>([
+        ['cobot', view.messages.at(-1)?.at ?? 0],
+        ...(view.rooms ?? []).map((r) => [r.id, r.at ?? 0] as const),
+      ]),
+  )
+  const path = stack.at(-1)!
+  const { page, id, workspaceId } = path
   const topics = useThreads(props)
-  const { workspace, thread, threads, choose } = topics
-  const detail = view.workspaces?.find((p) => p.id === projectId)
-  const dsh = useDsh(props, detail)
+  const rooms = useRooms(props)
+  const project = view.workspaces?.find((p) => p.id === workspaceId)
+  const scope = view.workspaces?.find((p) => p.id === scopeId)
+  const dsh = useDsh(props, project)
   const session = dsh.current
-  const pending = view.tasks.filter(needsAttention).length
-  const pad = compact ? 13 : 18
+  // Keep typing and streamed tokens independent of the size of the task board.
+  const { byRoom, pending } = useMemo(() => {
+    const byRoom = new Map<string, { waiting?: LiveTask; spaces: Set<string> }>()
+    let pending = 0
+    for (const task of view.tasks) {
+      const key = task.roomId ?? 'cobot'
+      let entry = byRoom.get(key)
+      if (!entry) byRoom.set(key, (entry = { spaces: new Set() }))
+      if (phase(task) === 0) {
+        entry.waiting ??= task
+        pending++
+      }
+      for (const id of task.workspaceIds ?? []) entry.spaces.add(id)
+    }
+    return { byRoom, pending }
+  }, [view.tasks])
+  const main = topics.feed.at(-1) ?? view.messages.at(-1)
+  const primary: LiveRoom = {
+    id: 'cobot',
+    type: 'direct',
+    name: view.avatar?.name || 'CoBot',
+    role: zh ? '主助手' : 'Main assistant',
+    pinned: true,
+    at: view.messages.at(-1)?.at,
+    workspaceIds: topics.threads.flatMap((t) => (t.workspaceId ? [t.workspaceId] : [])),
+    preview: topics.drafting ? view.draft || (zh ? '正在回复…' : 'Replying…') : main?.text,
+  }
+  const list = [primary, ...rooms.rooms]
+    .map((r) => {
+      const { waiting, spaces } = byRoom.get(r.id) ?? {}
+      const draft = r.id === 'cobot' ? topics.draft : rooms.drafts.get(r.id)?.text
+      return {
+        ...r,
+        waiting: !!waiting,
+        workspaceIds: [...new Set([...(r.workspaceIds ?? []), ...(spaces ?? [])])],
+        pinned: pinned.get(r.id) ?? r.pinned,
+        unread: (r.at ?? 0) > (seen.get(r.id) ?? 0),
+        preview: draft ? (zh ? '［草稿］' : '[Draft] ') + draft : waiting?.summary || r.preview,
+      }
+    })
+    .sort(
+      (a, b) =>
+        Number(!!b.pinned) - Number(!!a.pinned) ||
+        (sortUnread ? Number(b.unread) - Number(a.unread) : 0) ||
+        (b.at ?? 0) - (a.at ?? 0),
+    )
+  const bots = list.filter((r) => r.type === 'direct')
+  const room = list.find((r) => r.id === id)
+  const detail = view.tasks.find((task) => task.id === id)
+  const inBoard = page === 'tasks' || page === 'detail'
+  const hasNav = !scoped && stack.length === 1
   const close = () => setSheet(undefined)
-  function back() {
-    if (!session) return setProject(undefined)
-    Keyboard.dismiss()
-    setEditing(false)
-    dsh.select(undefined)
-  }
-  function backFromSheet() {
-    if (typeof sheet === 'object' && sheet.fromTasks) setSheet('tasks')
-    else close()
-  }
-  function show(layer: Sheet) {
+  function show(layer?: Sheet) {
     setEditing(false)
     Keyboard.dismiss()
     setSheet(layer)
   }
-  function go(next: Tab) {
-    setEditing(false)
-    close()
-    dsh.select(undefined)
-    setProject(undefined)
-    setPage(next)
+  function go(page: Page, id?: string, workspaceId?: string) {
+    show()
+    setStack((old) => [...old, { page, id, workspaceId }])
   }
-  function onProject(project: LiveWorkspace) {
-    go('workspaces')
-    setProject(project.id)
+  function home(page: Tab) {
+    show()
+    onFilter(-1)
+    setStack([{ page }])
   }
-  function onChoose(project?: LiveWorkspace, target?: Thread) {
-    choose(project, target)
-    go('chat')
+  function back() {
+    if (sheet) {
+      close()
+      return
+    }
+    if (page === 'dsh') dsh.select(undefined)
+    show()
+    setStack((old) => (old.length > 1 ? old.slice(0, -1) : old))
   }
-  function onFollow(task: LiveTask) {
-    const linked = view.workspaces?.filter((p) => task.workspaceIds?.includes(p.id)) ?? []
-    const project =
-      linked.find((p) => p.id === workspace?.id) ?? (linked.length === 1 ? linked[0] : undefined)
-    choose(
-      project,
-      undefined,
-      zh ? '请说说「' + task.title + '」的最新进展。' : 'What’s the latest on “' + task.title + '”?',
+  function open(id: string, origin?: string) {
+    show()
+    setStack((old) => {
+      const index = old.findIndex((p) => p.page === 'talk' && p.id === id)
+      const previous = index < 0 ? old : old.slice(0, index)
+      return [...previous, { page: 'talk', id, origin }]
+    })
+  }
+  function board() {
+    onFilter(-1)
+    go('tasks')
+  }
+  const onTask = (task: LiveTask) => go('detail', task.id)
+  const onProject = (workspace: LiveWorkspace) => go('project', undefined, workspace.id)
+  function onFollow(task: LiveTask, prompt?: string) {
+    if (!writable) return
+    const text =
+      prompt ??
+      (zh ? '请说说「' + task.title + '」的最新进展。' : 'What’s the latest on “' + task.title + '”?')
+    if (task.roomId) {
+      if (!rooms.writable) return
+      rooms.reply(task, prompt)
+    } else {
+      const linked = view.workspaces?.filter((p) => task.workspaceIds?.includes(p.id)) ?? []
+      topics.choose(
+        linked.find((p) => p.id === topics.workspace?.id) ?? (linked.length === 1 ? linked[0] : undefined),
+        undefined,
+        text,
+      )
+    }
+    open(task.roomId ?? 'cobot')
+  }
+  const start = (p?: LiveWorkspace) => {
+    if (writable) topics.create(p?.id)
+    else topics.choose(p)
+    open('cobot')
+  }
+  const choose = (thread: Thread) => {
+    topics.choose(
+      view.workspaces?.find((p) => p.id === thread.workspaceId),
+      thread,
     )
-    go('chat')
+    open('cobot')
   }
-  const onTask = (task: LiveTask) => show({ task: task.id, fromTasks: sheet === 'tasks' })
-  const onNew = () => {
-    topics.create()
-    go('chat')
+  const showDevice = () => show('device')
+  const onCreate = writable
+    ? () =>
+        go(
+          'newTask',
+          room?.id,
+          project?.id ??
+            (room?.id === 'cobot'
+              ? topics.workspace?.id
+              : room
+                ? rooms.rooms.find((r) => r.id === room.id)?.workspaceIds?.[0]
+                : scope?.id),
+        )
+    : undefined
+  const shared = {
+    view,
+    zh,
+    dense,
+    list,
+    open,
+    onTask,
+    onProject,
+    back,
+    search: () => go('search'),
+    create: onCreate,
   }
-
+  const chat = { zh, editing, setEditing, showDevice, activity, compact: width < 364, short: height < 525 }
+  const chatSettings = {
+    ...chat,
+    focusInput,
+    showMore: () => show('more'),
+    onTask,
+    directory: view,
+    busy: props.busy,
+  }
+  const globalName = zh ? '全局对话' : 'All projects'
+  const label = topics.workspace?.name ?? globalName
+  const title = zh
+    ? {
+        projects: '切换工作区',
+        create: '新建',
+        mention: '点名成员',
+        history: '最近话题',
+        choose: '选择助手',
+        filter: '会话筛选',
+        more: '更多功能',
+        device: '设备连接',
+      }
+    : {
+        projects: 'Switch workspace',
+        create: 'Create',
+        mention: 'Mention member',
+        history: 'Recent topics',
+        choose: 'Choose assistant',
+        filter: 'Filter chats',
+        more: 'More actions',
+        device: 'Connection',
+      }
   useEffect(() => {
-    if (props.suspended || (!sheet && !detail)) return
+    if (page === 'talk' && room?.unread && !suspended) mark((old) => new Map(old).set(room.id, room.at ?? 0))
+  }, [page, room?.id, room?.at, room?.unread, suspended])
+  useEffect(() => {
+    if (suspended || (!sheet && stack.length === 1)) return
     const leave = () => {
-      if (sheet) backFromSheet()
-      else back()
+      back()
       return true
     }
-    const handler =
-      Platform.OS === 'android' ? BackHandler.addEventListener('hardwareBackPress', leave) : undefined
     const escape = (e: KeyboardEvent) => {
       if (e.key === 'Escape') leave()
     }
+    const sub =
+      Platform.OS === 'android' ? BackHandler.addEventListener('hardwareBackPress', leave) : undefined
     if (typeof document !== 'undefined') document.addEventListener('keydown', escape)
     return () => {
-      handler?.remove()
+      sub?.remove()
       if (typeof document !== 'undefined') document.removeEventListener('keydown', escape)
     }
-  }, [sheet, detail, session, props.suspended])
+  }, [sheet, stack, suspended])
 
-  useEffect(() => {
-    if (props.suspended || (!session && lookup) || view.role !== 'control') setEditing(false)
-  }, [props.suspended, session, lookup, view.role])
-
-  // Keep the tab, selected topic and drafts in memory while removing every
-  // private element from the web page and app-switcher snapshot.
-  if (props.suspended) return null
+  if (suspended) return null
+  function content() {
+    if (page === 'chat')
+      return (
+        <Inbox
+          {...shared}
+          {...{ tab, setTab, scope }}
+          filter={() => show('filter')}
+          clear={() => setScope(undefined)}
+          create={writable ? () => show('create') : undefined}
+        />
+      )
+    if (page === 'search') return <Search {...shared} />
+    if (page === 'mine' || page === 'usage')
+      return (
+        <LiveProfile
+          {...props}
+          {...{ dense, setDense, showDevice }}
+          usage={page === 'usage'}
+          showUsage={(next) => (next ? go('usage') : back())}
+          onFilter={(n) => {
+            home('tasks')
+            onFilter(n)
+          }}
+        />
+      )
+    if (inBoard && (page === 'tasks' || detail))
+      return (
+        <LiveTasks
+          {...props}
+          {...{ filter, detail, onTask, onProject, onFollow, onCreate, onFilter, back }}
+          nested={stack.length > 1}
+          onSource={(task) => {
+            if (scoped) return
+            if (!task.roomId && task.workspaceIds?.length === 1) {
+              const workspace = view.workspaces?.find((w) => w.id === task.workspaceIds?.[0])
+              if (workspace) topics.choose(workspace)
+            }
+            open(task.roomId ?? 'cobot', task.id)
+          }}
+        />
+      )
+    if (page === 'workspaces' || (page === 'project' && project))
+      return (
+        <Workspaces
+          key={project?.id ?? 'index'}
+          {...shared}
+          {...{ start }}
+          workspace={project}
+          open={(id) => {
+            if (project && id === 'cobot') topics.choose(project)
+            open(id)
+          }}
+          sessions={dsh.enabled ? actions.sessions : undefined}
+          device={showDevice}
+          openSession={(row: DshSession) => {
+            if (project) {
+              dsh.select({ ...row, workspaceId: project.id })
+              go('dsh', row.id, project.id)
+            }
+          }}
+        />
+      )
+    if (page === 'dsh' && project && session)
+      return (
+        <>
+          <Header
+            {...{ back, zh }}
+            backId="dshBack"
+            title={session.title || 'DSH'}
+            tools={<Tool icon="laptop" label={title.device} press={showDevice} />}
+          />
+          <DshChat
+            key={session.id}
+            {...chat}
+            {...{ view, actions, dsh }}
+            target={session}
+            workspace={project}
+          />
+        </>
+      )
+    if (page === 'overview' && room)
+      return (
+        <Overview
+          {...shared}
+          {...{ room, board, choose }}
+          threads={topics.threads}
+          device={showDevice}
+          pin={() => pin((old) => new Map(old).set(room.id, !room.pinned))}
+        />
+      )
+    if (page === 'talk' && room) {
+      const main = room.id === 'cobot'
+      const origin = view.tasks.find((t) => t.id === path.origin && (t.roomId ?? 'cobot') === room.id)
+      const overview = () => go('overview', room.id)
+      const name = room.members
+        ? zh
+          ? room.members.length + ' 位成员'
+          : room.members.length + ' members'
+        : room.role
+      const tools = (
+        <>
+          {main && (
+            <Tool icon="tasks" nativeID="tasks" press={board} label={zh ? '任务中心' : 'Task center'} />
+          )}
+          <Tool icon="panel" nativeID="overview" press={overview} label={zh ? '会话概览' : 'Chat overview'} />
+        </>
+      )
+      return (
+        <>
+          <Header
+            {...{ zh, back, tools }}
+            title={
+              <View style={[s.row, { gap: 8 }]}>
+                <Tap
+                  label={title.device}
+                  nativeID="device"
+                  onPress={showDevice}
+                  style={[s.center, { minHeight: 44 }]}
+                >
+                  <Portrait {...{ view }} roomId={room.id} size={34} />
+                </Tap>
+                <Tap
+                  nativeID={main ? 'switchWorkspace' : undefined}
+                  label={main ? label : room.name}
+                  onPress={main ? () => show('projects') : overview}
+                  style={{ flex: 1, minHeight: 44, justifyContent: 'center' }}
+                >
+                  <Text numberOfLines={1} style={[s.label, { color: t.ink }]}>
+                    {room.name}
+                  </Text>
+                  <View style={[s.row, { gap: 3 }]}>
+                    <Text numberOfLines={1} style={{ fontSize: 12, color: t.sub, flexShrink: 1 }}>
+                      {main ? label : name || 'Bot'}
+                    </Text>
+                    {main && <Icon name="down" color={t.sub} size={13} />}
+                  </View>
+                </Tap>
+              </View>
+            }
+          />
+          {origin && (
+            <View style={[s.row, { backgroundColor: t.dim, paddingLeft: 17, paddingRight: 5, gap: 7 }]}>
+              <Tap
+                nativeID="sourceTask"
+                label={origin.title}
+                onPress={() => onTask(origin)}
+                style={[s.row, { flex: 1, minHeight: 47, gap: 7 }]}
+              >
+                <Icon name="tasks" size={16} color={t.ink} />
+                <Text numberOfLines={1} style={[s.sub, { color: t.ink, flex: 1 }]}>
+                  {origin.title}
+                </Text>
+              </Tap>
+              {writable && !origin.archived && (
+                <Tap
+                  label={zh ? '回复' : 'Reply'}
+                  onPress={() => {
+                    if (main) onFollow(origin)
+                    else {
+                      rooms.reply(origin)
+                      open(room.id)
+                    }
+                    focus((n) => n + 1)
+                  }}
+                  style={[s.center, { minHeight: 44, minWidth: 44 }]}
+                >
+                  <Text style={[s.sub, { fontWeight: '600', color: t.ink }]}>{zh ? '回复' : 'Reply'}</Text>
+                </Tap>
+              )}
+              <Tool label={zh ? '关闭' : 'Close'} icon="x" press={() => open(room.id)} />
+            </View>
+          )}
+          {main ? (
+            <LiveChat
+              key={topicKey(topics.thread)}
+              {...chatSettings}
+              {...{ view, actions, topics }}
+              lookup={props.lookup}
+            />
+          ) : (
+            <RoomChat
+              key={room.id}
+              {...chatSettings}
+              {...{ room, rooms }}
+              live={props}
+              mention={room.members ? () => show('mention') : undefined}
+            />
+          )}
+        </>
+      )
+    }
+    if (writable && (page === 'newTask' || page === 'newGroup' || page === 'newBot')) {
+      return (
+        <LiveCreate
+          {...props}
+          form={page}
+          initialWorkspace={workspaceId}
+          source={room}
+          {...{ bots, back }}
+          complete={(id) => {
+            home('chat')
+            setTab(0)
+            setScope(undefined)
+            if (id) open(id)
+          }}
+          assign={async (text, id, save, workspace) => {
+            if (id === 'cobot') topics.assign(text, workspace, save || undefined)
+            else {
+              const result = await rooms.send(id, text, undefined, true)
+              if (!result || result === 'rejected') return false
+            }
+            back()
+            if (save) board()
+            else open(id)
+            return true
+          }}
+        />
+      )
+    }
+    return <Header {...{ back, zh }} title={zh ? '内容暂不可用' : 'Unavailable'} />
+  }
+  function panel() {
+    switch (sheet) {
+      case 'device':
+        return <Device {...props} close={close} />
+      case 'create':
+        return (
+          <>
+            <Row
+              label={zh ? '新对话' : 'New chat'}
+              icon="pen"
+              nativeID="newChat"
+              press={() => show('choose')}
+            />
+            {onCreate && (
+              <Row label={zh ? '新建任务' : 'New task'} icon="tasks" nativeID="newTask" press={onCreate} />
+            )}
+            {rooms.writable && actions.createBot && (
+              <Row
+                label={zh ? '新建 Bot' : 'New bot'}
+                icon="bot"
+                nativeID="newBot"
+                press={() => go('newBot')}
+              />
+            )}
+            {rooms.writable && actions.createGroup && bots.length >= 2 && (
+              <Row
+                label={zh ? '发起群聊' : 'New group'}
+                icon="group"
+                nativeID="newGroup"
+                press={() => go('newGroup')}
+              />
+            )}
+          </>
+        )
+      case 'filter':
+        return (
+          <>
+            <Section>{zh ? '排序' : 'Sort'}</Section>
+            <Row
+              label={zh ? '最近更新' : 'Recent'}
+              selected={!sortUnread}
+              press={() => {
+                sort(false)
+                close()
+              }}
+            />
+            <Row
+              label={zh ? '未读优先' : 'Unread first'}
+              selected={sortUnread}
+              press={() => {
+                sort(true)
+                close()
+              }}
+            />
+            {!!view.workspaces?.length && (
+              <>
+                <Section>{zh ? '工作区' : 'Workspace'}</Section>
+                <Row
+                  label={zh ? '全部工作区' : 'All workspaces'}
+                  selected={!scope}
+                  press={() => {
+                    setScope(undefined)
+                    close()
+                  }}
+                />
+                {view.workspaces.map((w) => (
+                  <Row
+                    key={w.id}
+                    label={w.name}
+                    selected={scope === w}
+                    press={() => {
+                      setScope(w.id)
+                      close()
+                    }}
+                  />
+                ))}
+              </>
+            )}
+            <Row
+              label={zh ? '全部标为已读' : 'Mark all read'}
+              icon="done"
+              press={() => {
+                mark(new Map(list.map((r) => [r.id, r.at ?? 0])))
+                close()
+              }}
+            />
+          </>
+        )
+      case 'history':
+        return (
+          <>
+            {writable && (
+              <Row
+                nativeID="newThread"
+                label={zh ? '新话题' : 'New topic'}
+                icon="pen"
+                press={() => start(topics.workspace)}
+              />
+            )}
+            {topics.threads.map((thread) => (
+              <Row
+                key={topicKey(thread)}
+                label={thread.title}
+                icon="chat"
+                selected={topicKey(thread) === topicKey(topics.thread)}
+                press={() => choose(thread)}
+              />
+            ))}
+            <Text style={[s.sub, { color: t.sub }]}>
+              {zh ? '话题共用当前 CoBot 会话的上下文。' : 'Topics share the current CoBot context.'}
+            </Text>
+          </>
+        )
+      case 'projects':
+        return (
+          <>
+            <Row
+              nativeID="workspace-global"
+              label={globalName}
+              selected={!topics.workspace}
+              press={() => {
+                topics.choose()
+                close()
+              }}
+            />
+            {view.workspaces?.map((w, i) => (
+              <Row
+                key={w.id}
+                nativeID={'workspace-' + i}
+                label={w.name}
+                icon="folders"
+                selected={topics.workspace === w}
+                press={() => {
+                  topics.choose(w)
+                  close()
+                }}
+              />
+            ))}
+            <Row nativeID="threads" icon="chat" label={title.history} press={() => show('history')} />
+          </>
+        )
+      case 'choose':
+      case 'mention':
+        return bots
+          .filter((b) => sheet === 'choose' || room?.members?.includes(b.id))
+          .map((bot) => (
+            <Row
+              key={bot.id}
+              label={bot.name}
+              sub={bot.role}
+              icon={<Portrait view={view} roomId={bot.id} size={34} />}
+              press={() => {
+                if (sheet === 'choose') {
+                  if (bot.id === 'cobot') start(scope)
+                  else open(bot.id)
+                } else if (room) {
+                  rooms.update(room.id, (d) => ({
+                    ...d,
+                    text: d.text.replace(/@$/, '') + '@' + bot.name + ' ',
+                  }))
+                  close()
+                  focus((n) => n + 1)
+                }
+              }}
+            />
+          ))
+      case 'more':
+        return (
+          <>
+            {onCreate && <Row icon="tasks" label={zh ? '新建任务' : 'New task'} press={onCreate} />}
+            <Row
+              icon="sparkle"
+              nativeID="dailyReport"
+              label={zh ? '生成日报草稿' : 'Draft daily report'}
+              press={() => {
+                const prompt = zh
+                  ? '请整理今天的工作日报，列出已完成的任务、待处理的问题和下一步安排。'
+                  : 'Summarize today’s progress, outstanding questions and next steps.'
+                const append = (text: string) => [text, prompt].filter(Boolean).join('\n').slice(0, 4000)
+                if (room && room.id !== 'cobot')
+                  rooms.update(room.id, (d) => ({ ...d, text: append(d.text) }))
+                else topics.edit(append(topics.draft))
+                close()
+                focus((n) => n + 1)
+              }}
+            />
+            {room?.id === 'cobot' && (
+              <Row icon="chat" nativeID="threads" label={title.history} press={() => show('history')} />
+            )}
+            {room?.members && <Row icon="group" label={title.mention} press={() => show('mention')} />}
+            <Row icon="laptop" label={title.device} press={showDevice} />
+          </>
+        )
+    }
+  }
   return (
-    <View nativeID="session" style={{ flex: 1, backgroundColor: t.paper }} onTouchStart={activity}>
+    <Motion>
       <View
-        style={{ flex: 1, paddingBottom: scoped && !editing ? bottom : 0 }}
-        aria-hidden={!!sheet}
-        pointerEvents={sheet ? 'none' : 'auto'}
+        nativeID="session"
+        style={{ flex: 1, backgroundColor: t.paper, paddingTop: top }}
+        onTouchStart={activity}
       >
         {connectDemo && (
           <Tap
             label="连接自建中继"
             onPress={connectDemo}
-            style={[s.between, { minHeight: 44, paddingHorizontal: pad, marginTop: top }]}
+            style={[s.between, { paddingHorizontal: 18, minHeight: 44 }]}
           >
-            <Text style={{ fontSize: 13, color: t.sub }}>示例数据</Text>
-            <View style={[s.row, { gap: 5 }]}>
-              <Text style={{ fontSize: 14, color: t.accent, fontWeight: '600' }}>连接自建中继</Text>
-              <Icon name="next" color={t.accent} size={15} />
-            </View>
+            <Text style={[s.sub, { color: t.sub }]}>示例数据</Text>
+            <Text style={{ fontSize: 14, color: t.ink, fontWeight: '600' }}>连接自建中继 ›</Text>
           </Tap>
         )}
-        <Header
-          {...{ page, top, zh, workspace, short, detail, back, pending, session }}
-          name={view.avatar?.name || 'CoBot'}
-          demo={!!connectDemo}
-          change={show}
-        />
-        {scoped && !detail && (
-          <Text style={{ color: t.sub, fontSize: 13, paddingHorizontal: pad, paddingBottom: 10 }}>
-            {zh ? '仅显示电脑为此设备选择的内容' : 'Only items shared with this device are shown'}
-          </Text>
-        )}
-        {session && detail ? (
-          <DshChat
-            key={session.id}
-            {...{
-              dsh,
-              workspace: detail,
-              target: session,
-              compact,
-              short,
-              editing,
-              setEditing,
-              zh,
-              activity,
-              view,
-            }}
-            actions={props.actions}
-            showDevice={() => show('device')}
-          />
-        ) : page === 'chat' ? (
-          <LiveChat
-            key={topicKey(thread)}
-            {...props}
-            {...{ compact, short, topics, setEditing, editing }}
-            showDevice={() => show('device')}
-            showMore={() => show('more')}
-          />
-        ) : (
-          <ScrollView
-            key={page + (detail?.id ?? '')}
-            style={{ flex: 1 }}
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={{ paddingHorizontal: pad, paddingBottom: 14 }}
-          >
-            <LiveOverview
-              tab={page}
-              current={thread}
-              sessions={dsh.enabled ? props.actions.sessions : undefined}
-              openSession={(row) => detail && dsh.select({ ...row, workspaceId: detail.id })}
-              {...{ view, zh, compact, workspace, detail, threads, onProject, onChoose, onTask }}
-            />
-          </ScrollView>
-        )}
-        {!session && (!!notice || lookup) && <Feedback {...props} />}
-        {!editing && !scoped && <TabBar {...{ page, go, zh, bottom, short }} />}
-      </View>
-      {sheet && (
-        <LiveSheet
-          {...props}
-          {...{
-            sheet,
-            topics,
-            close,
-            back: backFromSheet,
-            show,
-            onTask,
-            onNew,
-            onChoose,
-            onProject,
-            onFollow,
-            pad,
+        <View
+          style={{
+            flex: 1,
+            paddingBottom:
+              !hasNav && !editing && (page === 'dsh' || page === 'talk' || page === 'project') ? bottom : 0,
           }}
-        />
-      )}
-    </View>
+          aria-hidden={!!sheet}
+          pointerEvents={sheet ? 'none' : 'auto'}
+        >
+          <Scene route={[page, id, workspaceId].join('/')} depth={stack.length}>
+            {content()}
+          </Scene>
+          {(!!props.notice || props.lookup) && <Feedback {...props} />}
+          {hasNav && <TabBar {...{ page, zh, bottom, pending }} go={home} />}
+        </View>
+        {sheet && (
+          <LiveSheet key={sheet} title={title[sheet]} {...{ close, zh, top, bottom }}>
+            {panel()}
+          </LiveSheet>
+        )}
+      </View>
+    </Motion>
   )
 }

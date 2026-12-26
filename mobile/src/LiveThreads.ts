@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { LiveWorkspace } from './LiveOverview'
-import type { LiveContext, LiveView, Thread } from './LiveScreen'
+import type { LiveWorkspace, LiveTask } from './LiveOverview'
+import type { LiveContext, LiveView, Thread, LiveProps, Outcome } from './LiveScreen'
 
 type Topic = Partial<LiveContext>
 type Entry = Topic & { text: string }
@@ -8,7 +8,10 @@ type Routes = {
   view: LiveView
   zh: boolean
   clearDraft: number
-  actions: { send: (text: string, context?: LiveContext) => void; newThreadId?: () => string }
+  actions: {
+    send: (text: string, context?: LiveContext, saveTask?: boolean) => void
+    newThreadId?: () => string
+  }
 }
 
 // A topic only groups messages within the already approved CoBot conversation.
@@ -121,6 +124,16 @@ export function useThreads({ view, zh, clearDraft, actions }: Routes) {
   }
 
   return {
+    assign(text: string, workspaceId?: string, saveTask?: boolean) {
+      if (role !== 'control' || !text.trim()) return
+      const target = make(workspaceId)
+      if (!saveTask) {
+        edit(text, target)
+        select(target)
+        submitted.current = { ...target, text }
+      }
+      actions.send(text, target, saveTask)
+    },
     workspace,
     thread,
     threads,
@@ -130,6 +143,75 @@ export function useThreads({ view, zh, clearDraft, actions }: Routes) {
     edit,
     send,
     choose,
-    create: () => select(make(workspace?.id)),
+    create: (workspaceId = workspace?.id) => select(make(workspaceId)),
   }
+}
+
+type RoomDraft = { text: string; taskId?: string; status?: Outcome | 'sending' }
+
+// Keep one draft per approved room, never a transcript. A foreground transition
+// removes the entire conversation from the UI until a fresh read succeeds.
+export function useRooms({ view, actions, suspended, zh }: LiveProps) {
+  const [drafts, setDrafts] = useState(new Map<string, RoomDraft>())
+  const sending = useRef(new Set<string>())
+  const shared = !!(view.permissions?.crew && actions.room)
+  const rooms = shared ? (view.rooms ?? []) : []
+  const writable = !!(shared && view.role === 'control' && view.permissions?.sendCoBot && actions.sendRoom)
+  useLayoutEffect(() => {
+    if (!suspended && !writable) setDrafts(new Map())
+  }, [suspended, writable])
+  function update(id: string, change: (old: RoomDraft) => RoomDraft) {
+    setDrafts((prior) => {
+      const next = new Map(prior)
+      const draft = change(next.get(id) ?? { text: '' })
+      if (!draft.text && !draft.taskId && !draft.status) next.delete(id)
+      else next.set(id, draft)
+      return next
+    })
+  }
+  function reply(task: LiveTask, prompt?: string) {
+    const room = rooms.find((r) => r.id === task.roomId)
+    if (!writable || !room || task.archived) return
+    update(room.id, (draft) => {
+      // Only direct bot chats support structured task references. The user can
+      // edit the title in a group draft before choosing whom to mention.
+      const direct = room.type === 'direct'
+      const title = zh ? '关于「' + task.title + '」' : 'Regarding “' + task.title + '”'
+      const prefix = direct || draft.text.includes(title) ? '' : title
+      const text = [prefix, draft.text, prompt].filter(Boolean).join('\n')
+      if (text.length > 4000) return draft
+      return { ...draft, taskId: direct ? task.id : undefined, text }
+    })
+  }
+  async function send(id: string, text: string, taskId?: string, assignment = false) {
+    const room = rooms.find((r) => r.id === id)
+    if (
+      !writable ||
+      !room ||
+      room.running ||
+      suspended ||
+      !text.trim() ||
+      sending.current.has(id) ||
+      drafts.get(id)?.status === 'uncertain'
+    )
+      return
+    sending.current.add(id)
+    update(id, (d) => ({ ...(assignment ? d : { text, taskId }), status: 'sending' }))
+    let status: Outcome
+    try {
+      status = await actions.sendRoom!(id, text.trim(), room.type === 'direct' ? taskId : undefined)
+    } catch {
+      status = 'uncertain'
+    }
+    sending.current.delete(id)
+    update(id, (prior) =>
+      prior.status !== 'sending'
+        ? prior
+        : status === 'accepted' && prior.text === text && !assignment
+          ? { text: '' }
+          : { ...prior, status },
+    )
+    return status
+  }
+  return { rooms, writable, drafts, update, send, reply }
 }

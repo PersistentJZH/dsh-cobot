@@ -23,6 +23,8 @@ export type PetTask = {
   taskId: string
   name: string
   kind: 'working' | 'attention' | 'failed' | 'complete'
+  reviewReason?: string
+  question?: boolean
   revision: number
 }
 type Step = {
@@ -161,9 +163,26 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
   )`)
   const clearOutcome = state.db.prepare('DELETE FROM cobot_crew_outcomes WHERE taskId=?')
   const saveOutcome = state.db.prepare('INSERT OR REPLACE INTO cobot_crew_outcomes VALUES (?,?)')
+  const unreported = state.db.prepare(`SELECT 1 FROM cobot_dispatch d JOIN cobot_handoffs h USING(sessionId)
+    WHERE d.taskId=? AND h.reported<h.revision LIMIT 1`)
   const owned = `SELECT t.id, t.request, t.status, o.phase AS outcome FROM cobot_task_rooms r
     JOIN cobot_tasks t ON t.id=r.taskId LEFT JOIN cobot_crew_outcomes o ON o.taskId=t.id WHERE r.room=?`
   const byTask = state.db.prepare(owned + ' AND t.id=?')
+  // These hints describe the last preview, never permission to merge.
+  const reviews = new Map<string, { messageId: string; reason?: string }>()
+  function rememberReview(id: string, reason?: string) {
+    const row = ledger.find(id)
+    if (row?.messageId) reviews.set(id, { messageId: row.messageId,
+      reason: reason === 'noChanges' || reason === 'unavailable' ? undefined : reason })
+  }
+  function blockedBy(rows: ProjectRow[]) {
+    for (const row of rows) {
+      const hint = reviews.get(row.sessionId)
+      if (!hint?.reason || hint.messageId !== row.messageId) continue
+      const tree = ledger.worktree(row.sessionId)
+      if (tree && !tree.decision && !tree.cleaned) return hint.reason
+    }
+  }
   const byRoom = state.db.prepare(owned + ' ORDER BY t.created DESC, t.rowid DESC')
   const inProgress = `t.id IN (
     SELECT taskId FROM cobot_dispatch WHERE status NOT IN ('stopped','complete','failed','unsent')
@@ -324,7 +343,9 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
       const kind = phase === 'waiting' || phase === 'awaiting_user' ? 'attention' :
         phase === 'report_failed' || phase === 'failed' ? 'failed' :
         phase === 'delivered' || phase === 'complete' ? 'complete' : 'working'
-      tasks.push({ room, taskId, name: bot.name, kind, revision: phase === 'waiting' ? 0 : reports.get(taskId)?.revision ?? 0 })
+      tasks.push({ room, taskId, name: bot.name, kind,
+        ...(phase === 'awaiting_user' && { question: true, reviewReason: blockedBy(rows) }),
+        revision: phase === 'waiting' ? 0 : reports.get(taskId)?.revision ?? 0 })
     }
     return { revision, tasks }
   }
@@ -371,7 +392,15 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
       ORDER BY m.id DESC LIMIT 1`).get(request, after, room)?.id
   }
 
-  function tasks(room: string, taskIds?: string[], bot?: CrewBot, includeActive = false) {
+  // A finished dispatch can still have a newer owner turn in its native session.
+  function idleProject(row: ProjectRow) {
+    const target = ctx.agents.get(row.sessionId) as Live | undefined
+    return !isLive(row) && !row.pending && (!target || (target.status === 'idle' &&
+      !target.inbox?.nextTurn.length && !target.inbox?.nextStep.length && ctx.get('goals')?.get(target)?.phase !== 'active'))
+  }
+
+  // Only an idle private room supplies its store for owner completion controls.
+  function tasks(room: string, taskIds?: string[], bot?: CrewBot, includeActive = false, finishStore?: CrewStore) {
     const privateChat = bot?.id === room
     const includeRecent = includeActive
     if (!open() || !room || room === 'cobot' || (!includeRecent && taskIds?.length === 0)) return []
@@ -424,6 +453,8 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
         (status === 'active' || status === 'ended') && phase !== 'stopping'
       const canCancel = control && status === 'active' && origin.botId === room &&
         ['dispatching', 'executing', 'integrating', 'waiting', 'awaiting_user', 'report_failed', 'failed'].includes(phase)
+      const canFinish = finishStore && canReference && (phase === 'awaiting_user' || phase === 'report_failed') &&
+        rows.every(idleProject) && !unreported.get(id) && authorized(finishStore, owner, room, id, bot, rows)
       if ((phase === 'awaiting_user' || phase === 'summarizing') && canReference && replyId &&
           projects.some(project => project.worktree)) {
         const reviewed = previousReview(room, requestId, replyId)
@@ -431,11 +462,27 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
       }
       const question = phase === 'awaiting_user' && canReference && replyId &&
         taskReply(room, replyId, requestId, visible.map(w => w.path))
+      const reviewReason = phase === 'awaiting_user' && canReference && blockedBy(visibleRows)
+      const resuming = canReference && ['dispatching', 'executing', 'integrating', 'summarizing'].includes(phase) &&
+        (projects.some(p => p.worktree?.decision) || state.db.prepare(`SELECT 1 FROM cobot_crew_replies r
+          JOIN cobot_crew_messages m ON m.id=r.message WHERE r.request=? AND m.sender='user' LIMIT 1`).get(requestId))
       return [{ id, projects, phase, ...(replyId && { replyId }),
+        ...(reviewReason && { reviewReason }), ...(resuming && { resuming: true }),
         ...(typeof question === 'string' && { question: questionExcerpt(question) }),
         ...(canReference && { canReference: true }), ...(control && phase === 'report_failed' && { canRetryReport: true }),
-        ...(canCancel && { canCancel }), ...(typeof requestId === 'number' && { requestId }) }]
+        ...(canFinish && { canFinish }), ...(canCancel && { canCancel }), ...(typeof requestId === 'number' && { requestId }) }]
     })
+  }
+
+  // Resolve the owner's outstanding decision without publishing a new delivery
+  // or changing any session, worktree or branch.
+  function finishTask(store: CrewStore, bot: CrewBot, taskId: string) {
+    const [task] = tasks(bot.id, [taskId], bot, false, store)
+    check(state.db.isTransaction && task?.canFinish, 'task_unavailable')
+    ledger.closeTask(taskId, 'ended')
+    clearOutcome.run(taskId)
+    for (const project of task.projects) reviews.delete(project.sessionId)
+    reports.delete(taskId)
   }
 
   // Revalidate the same delivery and its visibility at expansion time. An
@@ -505,6 +552,7 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
     const projects = sessionId ? task.projects.filter(p => p.sessionId === sessionId) : task.projects
     if (!projects.length) return
     return { taskId, requestId: request.id, goal: bounded(redact(request.text), 180), phase: task.phase, origins,
+      ...(task.reviewReason && { reviewReason: task.reviewReason }), ...(task.resuming && { resuming: true }),
       ...(task.question && { question: task.question }),
       projects: projects.map(({ workspaceTitle, title, status, worktree }) => ({ workspaceTitle, title, status,
         ...(worktree && { checkout: 'worktree' }) })) }
@@ -585,6 +633,7 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
     const review = await api.projectAction({ op: 'review', sessionId: row.sessionId }, signal, bot.id)
     validate()
     check(!signal.aborted && currentProject(store, bot, row) && 'canMerge' in review, 'review_unavailable')
+    rememberReview(row.sessionId, review.reason)
     return reviewSummary(review)
   }
 
@@ -665,13 +714,14 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
     const room = bot.id
     const owner = ctx.agents.get(state.get('cobotSession', ''))
     if (!owner) return []
-    return tasks(room, taskId ? [taskId] : [], bot, !taskId).flatMap(({ id, phase, projects, question, replyId }) => {
+    return tasks(room, taskId ? [taskId] : [], bot, !taskId).flatMap(({ id, phase, projects, question, replyId, reviewReason }) => {
       if (!phase || !['dispatching', 'executing', 'integrating', 'summarizing', 'waiting', 'awaiting_user', 'report_failed'].includes(phase)) return []
       const request = store.taskRequest(room, id)
       const rows = ledger.projects(id)
       if (!request || request.id >= before || projects.length !== rows.length ||
         ledger.taskOrigin(id, owner.session)?.botId !== room || !authorized(store, owner, room, id, bot, rows)) return []
       return [{ taskId: id, requestId: request.id, goal: bounded(redact(request.text), 180), phase, ...(question && { question }),
+        ...(reviewReason && { reviewReason }),
         origins: [...store.taskOrigins(bot.id, request.id), ...rows.map(row => row.path),
           ...(question && replyId ? store.origins(replyId) : [])],
         projects: projects.map(({ workspaceTitle, title, status }) => ({ workspaceTitle, title, status })) }]
@@ -857,10 +907,9 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
           const after = ledger.crewPart(row.sessionId)?.after?.map(key => refs.get(key)).filter(Boolean)
           const receipt = await result(row, signal)
           const updated = changes.includes(row)
-          // A dirty destination may still accept all incoming paths. Reuse
-          // the same read-only check as a requested review for this receipt.
+          // A clean destination can have diverged, and local edits can be unrelated.
           const review = room === bot.id && updated && receipt.status === 'complete' &&
-            receipt.treeState === 'changes' && receipt.sourceDirty &&
+            receipt.treeState === 'changes' &&
             await reviewProject(store, bot, row, signal, validate).catch(() => undefined)
           return { ref, ...receipt, ...(review && { review }), ...(updated && { updated: true }),
             ...(after?.length && { dispatchedAfterReceipts: after }) }
@@ -930,7 +979,10 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
             (results.some(r => r.checkout === 'worktree') ?
               'A reviewed integration ran no tests. Separate checks do not prove end-to-end behavior. ' +
               'Check decision and treeState. Honor discarded results and requests to stop at review. When application is required, keep the task open until the destination is verified. ' +
-              (room === bot.id ? 'Chat attaches a review link for pending changes. Use review.canMerge and reason when available. Local edits alone do not prove a conflict. Guide the owner to confirm there or explain what is blocked. Ask only for a decision still needed. ' : '') : '') +
+              (room === bot.id ? 'Use review.canMerge and reason. Local edits alone do not prove a conflict. ' +
+                'For an intended merge with a conflict, use continue to reconcile with the current base branch and test in the isolated worktree when safe. ' +
+                'Preserve owner edits and ask only for a decision you cannot infer. Do not ask again for a choice already supplied. ' +
+                'When ready, point to the attached review for the final owner-only merge confirmation. ' : '') : '') +
             'Do not repeat a blocked attempt, approve, merge back, push or clean up.',
           input: { self: { name, role, instructions, provider: route.provider }, owner: request.text,
             ...(previousReply && { previousReply: bounded(previousReply, 800) }),
@@ -986,7 +1038,10 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
         expireReports()
         reports.set(taskId, { revision: ++revision, at: Date.now() })
       }
-      if (outcome === 'delivered') await onDelivery?.(room, taskId)
+      if (outcome === 'delivered') {
+        for (const row of rows) reviews.delete(row.sessionId)
+        await onDelivery?.(room, taskId)
+      }
     }
     return { botId: bot.id, requestId: request.id, run, valid }
   }
@@ -1020,21 +1075,41 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
     }
   }
 
-  function attentionCounts(store: CrewStore) {
-    const counts = new Map<string, number>()
-    const candidates = state.db.prepare(`SELECT r.room,t.id FROM cobot_crew_outcomes o
-      JOIN cobot_tasks t ON t.id=o.taskId JOIN cobot_task_rooms r ON r.taskId=t.id WHERE t.status='active'`).all()
-    if (candidates.length) {
-      const bots = new Map(store.bots().map(bot => [bot.id, bot]))
-      for (const { room, id } of candidates) {
-        const bot = bots.get(String(room))
-        if (bot && reference(store, bot, String(id))) counts.set(bot.id, (counts.get(bot.id) ?? 0) + 1)
+  function roomProgress(store: CrewStore) {
+    const progress = new Map<string, { taskState?: string; attentionCount?: number; reviewReason?: string }>()
+    const candidates = state.db.prepare(`SELECT r.room,t.id FROM cobot_task_rooms r JOIN cobot_tasks t ON t.id=r.taskId
+      WHERE t.status='active' AND ${inProgress}`).all()
+    if (!candidates.length) return progress
+    const bots = new Map(store.bots().map(bot => [bot.id, bot]))
+    for (const { room, id } of candidates) {
+      const bot = bots.get(String(room))
+      if (!bot) continue
+      const task = reference(store, bot, String(id))
+      if (!task) continue
+      // Rebuild a preview once after restart. Listing rooms must not wake
+      // cold sessions. Opening the task loads its tree in the normal way.
+      if (task.phase === 'awaiting_user' && task.projects.some(p => p.checkout)) {
+        for (const row of ledger.projects(task.taskId)) {
+          const tree = ledger.worktree(row.sessionId)
+          if (!tree || tree.decision || tree.cleaned || !ctx.agents.get(row.sessionId) ||
+              reviews.get(row.sessionId)?.messageId === row.messageId) continue
+          rememberReview(row.sessionId)
+          void reviewProject(store, bot, row, memory.stop.signal, () => {}).catch(() => {})
+        }
+      }
+      const prior = progress.get(bot.id)
+      if (['awaiting_user', 'waiting', 'report_failed'].includes(task.phase)) {
+        const attentionCount = (prior?.attentionCount ?? 0) + 1
+        const taskState = task.reviewReason ? 'blocked' : task.phase === 'report_failed' ? undefined : 'waiting'
+        progress.set(bot.id, { attentionCount, ...(attentionCount === 1 && { taskState, reviewReason: task.reviewReason }) })
+      } else if (!prior?.attentionCount && prior?.taskState !== 'resuming') {
+        progress.set(bot.id, { taskState: task.resuming ? 'resuming' : 'running' })
       }
     }
-    return counts
+    return progress
   }
 
-  return { checkRemoval, attentionCounts, petTasks, workspaces, sourceBusy: (path: string) => ledger.sourceBusy(path),
-    dispatch, tasks, read, activeAssignments, supplement, followUp, latestResults, reviewProject, linkReview, projectDetail,
+  return { checkRemoval, roomProgress, petTasks, rememberReview, workspaces, sourceBusy: (path: string) => ledger.sourceBusy(path),
+    dispatch, tasks, finishTask, read, activeAssignments, supplement, followUp, latestResults, reviewProject, linkReview, projectDetail,
     canArchiveSessions, continuation, continueDelivery, taskPage, reference, readResult, receiptVersion, replyWorktrees: api.replyWorktrees }
 }

@@ -103,7 +103,7 @@ test('crew RPC honors workspace grants, read-only mode, global access and the Co
   const reads = ['list', 'chat', 'memories', 'memory', 'connectors', 'skills']
   for (const action of reads) assert.equal((await crew(action, { room })).readOnly, true)
   assert.equal((await sidebar()).crew.count, 2)
-  for (const action of ['send', 'cancel', 'saveBot', 'saveGroup', 'saveNote', 'remove', 'removeMessage', 'dispatch',
+  for (const action of ['send', 'cancel', 'saveBot', 'saveGroup', 'saveNote', 'remove', 'removeMessage', 'dispatch', 'finishTask',
     'setConnector', 'setSkills', 'tags', 'pin', 'petAlerts', 'workspaces'])
     await assert.rejects(crew(action, { room }), { code: 'read_only' })
   access.owner = false
@@ -524,6 +524,7 @@ test('an accepted message survives disconnect and accepts a withdrawable turn al
   assert.equal(current.running, true)
   assert.equal((await crew('memory', { room })).running, true)
   await assert.rejects(crew('saveNote', { room, text: 'busy', version: current.note.version }), /conflict/)
+  await assert.rejects(crew('finishTask', { room, taskId: 'stale' }), /conflict/)
   assert.deepEqual(current.draft, { sender: room, text: 'token=[REDACTED]' })
   assert.equal((await sidebar()).crew.recent[0].running, true)
   const watching = crew('chat', { room, watch: true, cursor: current.cursor })
@@ -575,7 +576,7 @@ test('a quoted task stays visible through the queue and pagination without turni
     continuation: () => undefined,
     reference: (_store, bot, id, session) => visible && bot.id === room && id === task.id && (!session || session === checkout.sessionId)
       ? { taskId: id, requestId: request.id, projects: [], origins: [], goal: request.text, phase: 'executing' } : undefined,
-    attentionCounts: () => new Map([[room, 2]]),
+    roomProgress: () => new Map([[room, { attentionCount: 2 }]]),
   }, () => true, async () => {})
   const call = (action: string, args = {}) => service.call({ action, room, ...args }, new AbortController().signal)
   assert.equal((await call('list')).recent[0].attentionCount, 2)

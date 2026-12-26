@@ -1,7 +1,7 @@
 import nacl from 'tweetnacl'
 import { channel, parseOffer, relayURL, type PhoneAction } from '../../src/mobile/protocol/link.ts'
 import { bytes, challenge, contact, hex, type Contact, type PhoneIdentity } from '../../src/mobile/protocol/identity.ts'
-import { grantKey, unwrapKeys, wrapKeys, type Resume } from '../../src/mobile/protocol/resume.ts'
+import { grantKey, unwrapKeys, validGrantTime, wrapKeys, type Resume } from '../../src/mobile/protocol/resume.ts'
 import type { LiveView as Snapshot } from './LiveScreen'
 
 type Role = Snapshot['role']
@@ -17,7 +17,19 @@ export interface RelayClient {
 
 type Phase = 'opening' | 'identifying' | 'signing' | 'requesting' | 'pending' | 'resuming' | 'syncing' | 'live' | 'paused' | 'closed'
 
-// The invitation is consumed once. Only the approved, unexpired grant can
+// Closing a socket alone leaves the grant available for reconnection.
+export async function disconnectRelay(client: Pick<RelayClient, 'request' | 'close'>) {
+  try {
+    await client.request('logout', {})
+    return true
+  } catch {
+    return false
+  } finally {
+    client.close()
+  }
+}
+
+// The invitation is consumed once. Only an approved, valid grant can
 // start another transport. No command is queued or replayed on reconnection.
 export function openPhone(
   raw: string | Resume | Contact,
@@ -86,11 +98,11 @@ export function openPhone(
     }
 
     function lease(value: Resume) {
-      if (!Number.isSafeInteger(value.expiresAt) || value.expiresAt <= Date.now()) return lost()
+      if (!validGrantTime(value.expiresAt)) return lost()
       grant = value
       remember?.(value)
       clearTimeout(expiry)
-      expiry = setTimeout(lost, value.expiresAt - Date.now())
+      if (value.expiresAt !== null) expiry = setTimeout(lost, value.expiresAt - Date.now())
     }
 
     function status(value: boolean) {
@@ -101,7 +113,7 @@ export function openPhone(
 
     function pause() {
       if (phase === 'closed') return
-      if (!grant || Date.now() >= grant.expiresAt) return lost()
+      if (!grant || !validGrantTime(grant.expiresAt)) return lost()
       phase = 'paused'
       release()
       status(true)
@@ -134,7 +146,11 @@ export function openPhone(
       },
       request(action, data) {
         return new Promise((accept, deny) => {
-          if (phase !== 'live' || !ws || !codec || inflight.size >= 12) throw Error('unavailable')
+          // Reserve one slot for revocation, including while the approved
+          // session is waiting for its first snapshot.
+          const logout = action === 'logout'
+          const ready = phase === 'live' || (logout && phase === 'syncing')
+          if (!ready || !ws || !codec || inflight.size >= (logout ? 13 : 12)) throw Error('unavailable')
           const id = ++serial
           const timeout = setTimeout(() => finish(undefined, Error('timeout')), 15000)
           function finish(value: any, error?: Error) {
@@ -162,7 +178,7 @@ export function openPhone(
 
     function start() {
       if (phase !== 'paused' || !active) return
-      if (grant && Date.now() >= grant.expiresAt) return lost()
+      if (grant && !validGrantTime(grant.expiresAt)) return lost()
       clearTimeout(timer)
       phase = 'opening'
       let socket: WebSocket

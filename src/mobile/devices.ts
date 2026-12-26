@@ -23,12 +23,13 @@ type Pending = {
   expiresAt: number
   browser?: { cookie: string; claim: string }
   code: string
-  grant?: { role: Role; idleMinutes: number; shareStats: boolean; shareWorkspaces?: boolean; shareSessions?: boolean; scopes?: Scopes }
+  grant?: { role: Role; idleMinutes: number | null; shareStats: boolean; shareWorkspaces?: boolean; shareSessions?: boolean; scopes?: Scopes }
 }
 
 export type Receipt = {
   digest: string
   status: 'pending' | Outcome
+  roomId?: string
   error?: { status: number; code: string }
 }
 
@@ -47,13 +48,13 @@ export class Device {
   readonly shareWorkspaces: boolean
   readonly shareSessions: boolean
   readonly scopes?: Scopes
-  readonly idleMinutes: number
-  readonly deadline: number
+  readonly idleMinutes: number | null
+  readonly deadline: number | null
   lastActive: number
   viewing = false
   writing = false
 
-  constructor(grant: Required<Pending>['grant'], version: string, now: number, deadline: number,
+  constructor(grant: Required<Pending>['grant'], version: string, now: number, deadline: number | null,
     browser?: { session: string; csrf: string }) {
     this.version = version
     this.session = browser ? digest(browser.session) : this.id
@@ -69,14 +70,17 @@ export class Device {
   }
 
   get expiresAt() {
-    return Math.min(this.deadline, this.lastActive + this.idleMinutes * minute)
+    if (this.idleMinutes === null) return this.deadline
+    const idle = this.lastActive + this.idleMinutes * minute
+    return this.deadline === null ? idle : Math.min(this.deadline, idle)
   }
 
   info() {
     const { id, role, lastActive, expiresAt, idleMinutes, shareStats, shareWorkspaces, shareSessions } = this
     const scope = this.scopes
     return { id, role, lastActive, expiresAt, idleMinutes, shareStats, shareWorkspaces, shareSessions,
-      ...(scope && { scopes: { cobot: scope.cobot, projects: scope.projects?.length, sessions: scope.sessions?.length,
+      ...(scope && { scopes: { cobot: scope.cobot, ...(scope.crew && { crew: true }),
+        projects: scope.projects?.length, sessions: scope.sessions?.length,
         sendCoBot: role === 'control' && scope.sendCoBot, sendSession: role === 'control' && scope.sendSession,
         cancelTask: role === 'control' && scope.cancelTask, cancelReply: role === 'control' && scope.cancelReply,
         fullAccess: role === 'control' && scope.fullAccess } }) }
@@ -91,12 +95,16 @@ export class Devices {
   private sessions = new Map<string, Device>()
   private readonly now: () => number
   private readonly kind: Kind
-  private readonly deadline: number
+  private readonly deadline: number | null
 
-  constructor(kind: Kind, deadline: number, now = Date.now) {
+  constructor(kind: Kind, deadline: number | null, now = Date.now) {
     this.kind = kind
     this.deadline = deadline
     this.now = now
+  }
+
+  private cap(until: number) {
+    return this.deadline === null ? until : Math.min(until, this.deadline)
   }
 
   sweep(binding: Binding | undefined) {
@@ -106,7 +114,8 @@ export class Devices {
     if (this.pending && (this.pending.expiresAt <= now || this.pending.version !== binding?.version ||
       (this.pending.grant?.role === 'control' && !binding.control))) this.pending = undefined
     for (const device of this.sessions.values()) {
-      if (device.expiresAt <= now || device.version !== binding?.version) this.revoke(device.id)
+      const expiresAt = device.expiresAt
+      if ((expiresAt !== null && expiresAt <= now) || device.version !== binding?.version) this.revoke(device.id)
       // A later relaxation of a read-only policy cannot silently re-enable control.
       else if (!binding.control) device.role = 'view'
     }
@@ -114,11 +123,11 @@ export class Devices {
 
   invite(binding: Binding) {
     this.sweep(binding)
-    check(this.sessions.size < 3 && this.now() < this.deadline, 409, 'conflict')
+    check(this.sessions.size < 3 && (this.deadline === null || this.now() < this.deadline), 409, 'conflict')
     const invite = secret()
     this.pending = undefined
     this.invitation = {
-      hash: digest(invite), version: binding.version, expiresAt: Math.min(this.now() + 90_000, this.deadline),
+      hash: digest(invite), version: binding.version, expiresAt: this.cap(this.now() + 90_000),
     }
     return invite
   }
@@ -142,7 +151,7 @@ export class Devices {
     check(current, 401, 'unauthorized')
     this.invitation = undefined
     const code = String(randomInt(1_000_000)).padStart(6, '0')
-    const createdAt = this.now(), expiresAt = Math.min(createdAt + minute, this.deadline)
+    const createdAt = this.now(), expiresAt = this.cap(createdAt + minute)
     this.pending = {
       version: current.version, id: randomUUID(), createdAt, expiresAt,
       browser, code: digest(code),
@@ -150,7 +159,7 @@ export class Devices {
     return { code, expiresAt }
   }
 
-  approve(id: string, code: string, role: Role, idleMinutes: number, binding: Binding,
+  approve(id: string, code: string, role: Role, idleMinutes: number | null, binding: Binding,
     shareStats = false, shareWorkspaces = false, shareSessions = false, scopes?: Scopes) {
     this.sweep(binding)
     const p = this.pending
@@ -185,7 +194,8 @@ export class Devices {
     if (!p.grant) return
     this.pending = undefined
     const now = this.now()
-    const deadline = this.kind === 'lan' ? Math.min(now + 60 * minute, this.deadline) : this.deadline
+    // Older LAN approvals with an idle limit also had an absolute one-hour cap.
+    const deadline = this.kind === 'lan' && p.grant.idleMinutes !== null ? this.cap(now + 60 * minute) : this.deadline
     const device = new Device(p.grant, p.version, now, deadline, browser)
     this.sessions.set(device.session, device)
     return device
@@ -195,7 +205,6 @@ export class Devices {
     check(this.kind !== 'relay', 401, 'unauthorized')
     const device = this.sessions.get(digest(session))
     check(device && device.csrf === digest(csrf), 401, 'unauthorized')
-    device.requests.take(this.now(), 12, 1000)
     return device
   }
 

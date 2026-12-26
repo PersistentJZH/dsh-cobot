@@ -4966,6 +4966,26 @@ test('room integration links use only visible siblings, in input order, without 
   assert.deepEqual(integration(await call('taskHistory', { room })), { count: 5, sourceSessionIds: [two] })
 })
 
+test('saving a mobile to-do keeps its workspace without dispatching or duplicating it', async t => {
+  const { cobot, memory, ledger, view, config } = taskEntry(t)
+  const get = memory.ctx.get
+  memory.ctx.get = name => name === 'sandboxPolicy' ? { resolve: () => ({ mode: 'workspace-write' }) } : get(name)
+  const { project } = cobot.mobile.projects()[0]
+  const save = () => cobot.mobile.send('Check docs', () => {}, new AbortController().signal,
+    { threadId: 'mobile-thread-1234', project }, false, true, 'save-request-1234')
+  assert.deepEqual(await save(), { accepted: true })
+  assert.deepEqual(await save(), { accepted: true })
+  const { tasks } = cobot.mobile.snapshot(true)
+  assert.equal(tasks.length, 1)
+  assert.deepEqual(tasks[0].linkedWorkspaces, ['A'])
+  assert.equal(tasks[0].stage, 'proposed')
+  assert.equal(tasks[0].title, 'Check docs')
+  assert.deepEqual(ledger.activeTasks(), [])
+  assert.equal((await view()).tasks[0].id, tasks[0].id)
+  config.workspaces = ['B']
+  assert.deepEqual(cobot.mobile.snapshot(true).tasks, [])
+})
+
 test('the task center keeps dispatch, history, counts and actions in the originating chat', async t => {
   const { call, view, memory, ledger, config, cobot } = taskEntry(t)
   memory.permits = () => true
@@ -4990,6 +5010,20 @@ test('the task center keeps dispatch, history, counts and actions in the origina
   assert.equal(page.tasks[0].origin, String(chat.messages[0].id))
   assert.deepEqual(page.messages, [])
   assert.doesNotMatch(JSON.stringify(await view()), /Team brief|Private review/)
+  const overview = await call('taskOverview')
+  assert.deepEqual(ids(overview).sort(), [dm, team].sort())
+  assert.equal(overview.hasArchive, false)
+  const summary = overview.tasks.find(task => task.id === team)
+  assert.equal(summary.room, group)
+  assert.equal(summary.roomName, 'Team')
+  assert.equal(summary.roomType, 'group')
+  assert.equal(summary.origin, page.tasks[0].origin)
+  assert.equal(summary.title, 'Team brief')
+  assert.equal(summary.canCancel, false)
+  assert.deepEqual(Object.keys(summary.projects[0]).sort(), ['sessionId', 'status', 'workspace', 'workspaceTitle'])
+  assert.equal(overview.tasks.find(task => task.id === dm).roomType, 'direct')
+  await assert.rejects(call('taskOverview', { room: bot }), /task_unavailable/)
+  await assert.rejects(call('taskOverview', { sessionId: 'stale' }), /task_unavailable/)
   assert.equal(cobot.status().activeCount, 0)
   assert.equal(cobot.petStatus().activeCount, 2)
   assert.equal(cobot.petStatus().mood, 'working')
@@ -5009,6 +5043,16 @@ test('the task center keeps dispatch, history, counts and actions in the origina
   assert.equal(ledger.task(team).status, 'cancelled')
   assert.equal(ledger.task(dm).status, 'active')
   ledger.archive(team, true)
+  assert.equal((await call('taskOverview')).hasArchive, true)
+  assert.deepEqual(ids(await call('taskOverview')), [dm])
+  const allHistory = await call('taskHistory', { overview: true, query: 'Team' })
+  assert.deepEqual(ids(allHistory), [team])
+  assert.equal(allHistory.tasks[0].roomType, 'group')
+  assert.equal(allHistory.tasks[0].canCancel, false)
+  assert.deepEqual(ids(await call('taskHistory', { overview: true, source: 'group' })), [team])
+  assert.deepEqual(ids(await call('taskHistory', { overview: true, source: 'direct' })), [])
+  assert.deepEqual(ids(await call('taskHistory', { overview: true, source: 'cobot' })), [])
+  assert.deepEqual(ids(await call('taskHistory', { room: bot, overview: true })), [])
   assert.equal((await view({ room: group })).hasArchive, true)
   assert.equal((await view({ room: bot })).hasArchive, false)
   assert.deepEqual(ids(await view({ room: group })), [])
@@ -5024,14 +5068,69 @@ test('the task center keeps dispatch, history, counts and actions in the origina
   assert.deepEqual(ids(await view({ room: group })), [team])
   assert.doesNotMatch(JSON.stringify(await view()), new RegExp(team + '|' + dm))
   config.workspaces = []
+  assert.deepEqual(ids(await call('taskOverview')).sort(), [dm, team].sort())
   assert.deepEqual(ids(await view({ room: group })), [team])
   assert.deepEqual(ids(await view({ room: bot })), [dm])
   await call('crew', { action: 'workspaces', room: bot, workspaceIds: ['A'] })
+  assert.deepEqual(ids(await call('taskOverview')), [dm])
   assert.deepEqual(ids(await view({ room: group })), [])
   assert.deepEqual(ids(await view({ room: bot })), [dm])
   await call('crew', { action: 'saveBot', bot: { id: bot, workspaceIds: [] } })
+  assert.deepEqual(ids(await call('taskOverview')), [])
   assert.deepEqual(ids(await view({ room: bot })), [])
   assert.equal(ledger.projects(dm)[0].status, 'stopped')
+})
+
+test('mobile room summaries recheck original evidence and workspace access before and after archival', async t => {
+  const { call, cobot, state, memory, ledger, workspaces, config } = taskEntry(t)
+  memory.permits = () => true
+  const { id: room } = await call('crew', { action: 'saveBot', bot: { name: 'QA', workspaceIds: ['A'] } })
+  const { taskId } = await call('crew', { action: 'dispatch', room, botId: room,
+    workspaceId: 'A', requestId: 'check', team: false, worktree: false, text: 'Private review' })
+  const [task] = (await call('taskOverview')).tasks
+  const visible = () => cobot.mobile.snapshot(true, true, undefined, true).tasks.filter(t => t.id === taskId)
+  assert.equal(visible().length, 1)
+  assert.equal(cobot.mobile.snapshot(true, true).tasks.length, 0)
+  const source = state.db.prepare('INSERT OR REPLACE INTO cobot_crew_sources(message,origins) VALUES(?,?)')
+  source.run(+task.origin, JSON.stringify(['/unshared']))
+  assert.deepEqual(visible(), [])
+  await call('cancelTask', { room, taskId })
+  ledger.archive(taskId, true)
+  assert.deepEqual(visible(), [])
+  source.run(+task.origin, JSON.stringify([workspaces[0].path]))
+  assert.equal(visible().length, 1)
+  assert.equal(visible()[0].canCancel, false)
+  config.workspaces = []
+  assert.deepEqual(visible(), [])
+})
+
+test('combined task history paginates across rooms after searching and filtering without changing owner history', async t => {
+  const { call, memory, ledger } = taskEntry(t)
+  memory.permits = () => true
+  const { id: bot } = await call('crew', { action: 'saveBot', bot: { name: 'Reviewer', workspaceIds: ['A'] } })
+  const ids = new Set<string>()
+  for (let i = 0; i < 20; i++) {
+    const { id } = await call('saveTask', { requestId: 'owner-' + i, text: 'Save ' + i })
+    ledger.archive(id, true)
+    ids.add(id)
+  }
+  const { taskId } = await call('crew', { action: 'dispatch', room: bot, botId: bot, workspaceId: 'A',
+    requestId: 'private', team: false, worktree: false, text: 'Check receipts' })
+  await call('cancelTask', { room: bot, taskId })
+  ledger.archive(taskId, true)
+  const first = await call('taskHistory', { overview: true, page: 0 })
+  const second = await call('taskHistory', { overview: true, page: 1 })
+  assert.equal(first.tasks.length, 20)
+  assert.equal(first.more, true)
+  assert.equal(second.tasks.length, 1)
+  assert.equal(second.more, false)
+  assert.deepEqual(new Set([...first.tasks, ...second.tasks].map(t => t.id)), new Set([...ids, taskId]))
+  const owner = await call('taskHistory', { overview: true, source: 'cobot' })
+  assert.equal(owner.more, false)
+  assert.deepEqual(new Set(owner.tasks.map(t => t.id)), ids)
+  const botOnly = await call('taskHistory', { overview: true, query: 'Reviewer' })
+  assert.deepEqual(botOnly.tasks.map(t => t.id), [taskId])
+  assert.deepEqual((await call('taskHistory', { query: 'Reviewer' })).tasks, [])
 })
 
 test('crew receipt updates the originating card without a main chat receipt, wakeup or main alert', async t => {
@@ -5043,8 +5142,9 @@ test('crew receipt updates the originating card without a main chat receipt, wak
     workspaceId: 'A', requestId: 'dispatch', team: false, worktree: false, text: 'Private review' })
   const [row] = ledger.projects(taskId)
   const project = agents.get(row.sessionId)!
+  project.inbox!.nextTurn.length = 0
   project.session.snapshotEvents().push(start,
-    { type: 'user/message', seq: 2, data: { id: row.messageId, source: { kind: 'cobot' } } },
+    { type: 'user/message', seq: 2, data: { id: row.messageId, source: { kind: 'cobot', taskId } } },
     { type: 'assistant/message', seq: 3, data: { message: { content: [{ type: 'text', text: 'Private result.' }] } } },
     { type: 'turn/end', seq: 4, data: { reason: { kind: 'completed' } } })
   ledger.update(row, 'complete', true)
@@ -5052,6 +5152,15 @@ test('crew receipt updates the originating card without a main chat receipt, wak
   assert.equal(ledger.projects(taskId)[0].resultSeq, 3)
   assert.equal(ledger.find(row.sessionId)?.pending, 0)
   assert.equal((await view({ room })).tasks[0].projects[0].status, 'complete')
+  Object.assign(memory.ctx.get('workspaceRegistry'), { archivedSessionIds: [], pinnedSessionIds: [] })
+  const child = { session: { header: { origin: 'subagent', parentSession: row.sessionId } } }
+  Object.assign(agents, { list: () => [project, child] })
+  const result = await call('cleanupTask', { room, taskId, language: 'zh' })
+  assert.equal(result.reason, 'child_session')
+  assert.equal(result.archived, false)
+  assert.match(result.text, /子会话.*任务未归档/)
+  assert.doesNotMatch(result.text, /已回收/)
+  assert.match((await call('cleanupTask', { room, taskId, language: 'en' })).text, /child sessions.*not archived/)
   assert.deepEqual(sent, [])
   assert.deepEqual(log, [])
   assert.equal(cobot.status().notification, undefined)

@@ -7,8 +7,8 @@ import type { LiveView } from './LiveScreen'
 type Day = { date: string; input: number; output: number; reports: number }
 export type LiveStats = { workspaces: number; days?: Day[] }
 
-const number = (value: number) => value.toLocaleString('en-US')
-const total = (day: Day) => day.input + day.output
+export const number = (value: number) => value.toLocaleString('en-US')
+export const total = (day: Day) => day.input + day.output
 
 function short(value: number) {
   if (value < 1000) return String(value)

@@ -544,7 +544,7 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
     const onSettings = (tab, mode) => tab === 'recording' ? showRecording(true) : navigate('settings', { tab, mode })
     const onPermissions = () => settings.cobotEnabled ? showPermissions(true) : onSettings('general')
     useEffect(() => { if (!settings.cobotEnabled) showPermissions(false) }, [settings.cobotEnabled])
-    useEffect(() => mobile ? mobile.subscribe(() => { if (canLeave()) onSettings('mobile') }) : undefined, [view])
+    useEffect(() => mobile ? mobile.subscribe(mode => { if (canLeave()) onSettings('mobile', mode) }) : undefined, [view])
     const routes = { navigate, settings, onSettings, onPermissions, openLibrary }
     return h('div', { className: 'mb-shelf', 'data-drawer': drawer, ref: shelf },
       h(Header, { ...routes, active: view.active, tab: view.settings?.tab, drawer, display, canLeave, assistant, journal, pending: counts?.total,

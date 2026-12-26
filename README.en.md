@@ -181,6 +181,8 @@ Open the task details to see sessions grouped by workspace, including the origin
 
 With access to Feishu or GitHub, CoBot can identify items that need your attention. Ordinary notifications stay in chat. CoBot deduplicates updates from the same source and can group related messages and issues. New items await confirmation or follow-up. Recording an item never delegates work or writes to an external app. Try “Remind me tomorrow” or “Track these two together.” You can also ignore an item, mark it as resolved or explicitly ask CoBot to take it on.
 
+The main assistant’s **Task center** includes bot and group tasks. Select a bot or group task to return to its original message and take action there. Conversation overview stays scoped to the open chat.
+
 Open **Task center** at the top of chat to see what needs your attention, what’s in progress and what CoBot is following up on. Each task counts once. Ordinary worktree changes appear in the task details without creating extra to-dos. Search, filter by source, switch to a list or expand the board. Chat and the board share the available space. Drag the divider to resize them or double-click to restore the default split. In narrow windows, Task center fills the chat area and keeps your draft ready when you return.
 
 - Choose **＋ New task**, describe the work and select **Save for later**. You can also tell CoBot “Save a to-do to check the installation guide. Don’t start yet.” The same item is available in chat and on the board.
@@ -249,17 +251,17 @@ py -3 -m venv "$HOME\.dsh\cobot-pet-venv"
 
 #### Mobile access
 
-Open CoBot in **DSH Desktop**, then go to **CoBot → Connections and access → Mobile access**. Keep DSH and the computer running. All connections start off and require fresh pairing after a restart.
+Open CoBot in **DSH Desktop**, then go to **CoBot → Connections and access → Mobile access**. Choose a connection method and follow the illustrated steps. Keep DSH and the computer running. All connections start off and require fresh pairing after a restart.
 
 - **Self-hosted relay (development)** connects one phone to one computer per instance. The project operates no public relay and never switches to a public service automatically. Update the desktop plugin, relay and phone client together.
   - **Deploy** — Run `npm run pack:relay` at the repository root to create the relay-only package `cobot-relay-0.1.0.tgz` and the separate PWA package `cobot-web-0.1.0.tgz`. Follow the [relay guide](./relay/README.md) to deploy it with Docker Compose or Node.js. On the desktop, enter the deployment token and a WSS URL with your domain or public IPv4 address and the path `/v1/link`.
   - **Connect** — On your phone, open the independently hosted trusted HTTPS app. You can add it to your Home Screen before pairing. Scan the code inside the page, take a photo or paste the one-time pairing text. You can also scan in the [CoBot app](./mobile/README.md). Messages are end-to-end encrypted. When using the web client, you must also trust the server that supplies its code.
-- **LAN over HTTPS** works on a shared, trusted network. Check the suggested address and start LAN access. CoBot manages certificates locally and shows the first pairing code automatically. Advanced settings let you change the address or supply an existing PEM certificate chain and key. Each grant lasts at most 60 minutes.
+- **LAN over HTTPS** works on a shared, trusted network. Check the suggested address and start LAN access. CoBot manages certificates locally and shows the first pairing code automatically. Advanced settings let you change the address or supply an existing PEM certificate chain and key.
   - **First connection** — Expand the setup guide, show the public `.cer` file in the file manager and transfer it to the phone using AirDrop or USB. Verify its source and SHA-256 fingerprint before following the instructions to install and trust it. A trusted root affects the phone's system trust. Only trust a computer you manage and remove the root when you stop using CoBot. Never share private keys or bypass certificate warnings.
   - **Later connections** — Scan directly while the same root remains trusted. Restart LAN access if the computer's IP changes. Verify the new root when changing DSH profiles or replacing an expired root.
-- **Temporary public access on macOS** requires a recent [cloudflared installation](https://developers.cloudflare.com/tunnel/downloads/) in `/opt/homebrew/bin` or `/usr/local/bin`. Confirm the duration each time you start it. The default is 60 minutes. **Cloudflare processes pages, credentials and chat content.** Keep this off for confidential workspaces. The [Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) address expires when the tunnel closes.
+- **Temporary public access on macOS** requires a recent [cloudflared installation](https://developers.cloudflare.com/tunnel/downloads/) in `/opt/homebrew/bin` or `/usr/local/bin`. Confirm each time you start it. **Cloudflare processes pages, credentials and chat content.** Keep this off for confidential workspaces. The [Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) address expires when the tunnel closes.
 
-For LAN or temporary public access, scan with your phone's camera to open the browser. All web clients work without an Expo server. With global CoBot access, **Assistant** opens with your desktop avatar and nickname. Use the floating bar to switch between **Assistant**, **Workspaces** and **Usage**. Open **Task Center** at the top right to review pending items and track progress.
+For LAN or temporary public access, scan with your phone's camera to open the browser. All web clients work without an Expo server. With global CoBot access, the phone opens **Chats**. Use **Tasks** to filter by source or jump back to a conversation. **Workspaces** lists shared projects. **Me** shows connection details, pending task counts, token usage and display preferences.
 
 **iPhone Home Screen** — Add the LAN page or your independently hosted web app to your Home Screen. The app pairs separately from Safari. Open the icon, select **Create pairing code** on the computer and choose one of these options.
 
@@ -269,13 +271,14 @@ For LAN or temporary public access, scan with your phone's camera to open the br
 
 The QR code and its matching link or text share a single-use invitation, valid for up to 90 seconds. Select **Create pairing code** if the code is missing or expired. Check that the address on your phone matches the one on your computer, then tap **Request access** or **Confirm and request access** on the relay page.
 
-**After unlocking** — Return to the same tab or Home Screen app after locking the phone or briefly losing network access. It reconnects automatically while the grant is valid. Reconnecting does not reset the idle timer. Keep the computer connected to your relay. If that link drops, reconnect on the desktop and pair again.
+**After unlocking** — Return to the same tab or Home Screen app after locking the phone or briefly losing network access. It reconnects automatically while the grant is valid. Keep the computer connected to your relay. If that link drops, reconnect on the desktop and pair again.
 
-Pair again if you sign out, lose the tab session, restart DSH or your access expires or is revoked. LAN reuses its port when possible. Add a new icon if the computer’s IP changes. Temporary tunnel URLs change between launches.
+Pair again if you disconnect, lose the tab session, restart DSH or lose access after a permissions change. LAN reuses its port when possible. Add a new icon if the computer’s IP changes. Temporary tunnel URLs change between launches.
 
-Enter the six digits from your phone on the computer. Review the workspaces and connected apps before approving. By default, the phone can view up to 24 recent chat messages and 30 recent tasks in the current CoBot session. These can span projects. All sharing options default to off for each pairing.
+Enter the six digits from your phone on the computer. Each pairing starts with **View CoBot**, which includes up to 24 recent chat messages and 30 recent tasks in the current CoBot session. These can span projects. **Chat with CoBot** adds permission to message the main assistant. **Bots and groups** also shares workspaces, task sources and team chats, and lets the phone create bots and groups. Choose **Custom permissions** for individual grants or selected workspaces. After pairing, select the shield next to a phone under **Authorized devices** to inspect its permissions.
 
-- **Workspaces** shares project names, CoBot topics and up to 100 tasks from the desktop task center, prioritizing active work. Each workspace shows its own progress on shared tasks. CoBot topics still share the assistant’s context.
+- **Workspaces** shares project names, CoBot topics and up to 100 main assistant tasks, prioritizing active work, plus the latest 20 visible archives. Each workspace shows its own progress on shared tasks. CoBot topics still share the assistant’s context.
+- **Share bots and group chats** requires global CoBot access and workspace sharing. It includes team chats and read-only task summaries with links to their sources. Enabling **Send messages to CoBot** also allows sending team messages and creating bots and groups from the plus menu in Chats. New bots have no workspace access unless you select shared workspaces during creation.
 - **Share DSH sessions** requires workspace sharing. Open **Workspaces → project → DSH sessions** to read up to 24 recent text messages from an existing conversation. A separate **Send messages to original DSH sessions** grant lets you reply in the original context.
 - **Statistics** shares the workspace count and daily token usage for the last seven days in the computer’s time zone. Totals include all topics in the current session, follow-ups and compaction. They exclude delegated project work.
 
@@ -285,7 +288,9 @@ Enter the six digits from your phone on the computer. Review the workspaces and 
 
 **Remembered devices** on the relay require opt-in on both ends and a macOS or Linux desktop. For 30 days, select the phone on the computer and the computer on the phone to skip the QR scan. Check a fresh six-digit code and approve each new grant. **Mobile access** lists the last 200 access events and lets you revoke an active grant or forget a device.
 
-Each device signs out after 15 idle minutes by default. If a phone is lost or you notice unexpected activity, choose **Stop all mobile access** on the computer, forget any lost device and check the chat, tasks and schedules. Work already accepted by DSH can continue. See [security and privacy](./SECURITY.md#mobile-access).
+All three methods have no idle timeout or fixed duration. To disconnect one phone, open **Me**, tap the computer name and choose **Disconnect**. You can also select **Disconnect** next to the phone on the desktop. This ends a relay link. LAN and public access stay open for other devices, so select **Close access** on the computer when you finish.
+
+If a phone is lost or you notice unexpected activity, choose **Close all mobile access** on the computer, forget any lost device and check the chat, tasks and schedules. Work already accepted by DSH can continue. See [security and privacy](./SECURITY.md#mobile-access).
 
 ### Memory system
 

@@ -48,7 +48,19 @@ export function petFrame(before: Status | undefined, status: Status, copy: Recor
 
 function sameTask(task: PetTask, current: Status) {
   return current.crew?.tasks.some(item => task.taskId === item.taskId && task.room === item.room &&
-    task.revision === item.revision && task.kind === item.kind && task.name === item.name)
+    task.revision === item.revision && task.kind === item.kind && task.name === item.name &&
+    task.reviewReason === item.reviewReason && task.question === item.question)
+}
+
+// The desktop can be shared. Use only local labels, never the question,
+// project name, branch or arbitrary text supplied as a review reason.
+function taskPreview(task: PetTask, copy: Record<string, string>) {
+  let label = copy['pet.crew.' + task.kind]
+  if (task.kind === 'attention') {
+    if (task.reviewReason) label = copy['pet.crew.review.' + task.reviewReason] ?? copy['pet.crew.review.unavailable']
+    else if (task.question) label = copy['pet.crew.question']
+  }
+  return petPreviewText(label.replace('{name}', () => task.name))
 }
 
 // A task may need native approval before the Bot has posted a reply. All
@@ -57,7 +69,7 @@ function newTasks(before: Status | undefined, current: Status) {
   const prior = before?.crew
   if (!prior || !before.sessionId || before.sessionId !== current.sessionId || !current.crew) return []
   return current.crew.tasks.filter(task => task.kind !== 'working' && (task.revision > prior.revision ||
-    (task.kind === 'attention' && !task.revision &&
+    (task.kind === 'attention' && !task.revision && !task.question && !task.reviewReason &&
       !prior.tasks.some(t => t.taskId === task.taskId && t.kind === 'attention'))))
 }
 
@@ -284,7 +296,7 @@ export function desktopPet(state: State, status: () => Status, avatar: ReturnTyp
           const recent = shown && Date.now() - shown.at < 2500 && shown.task.kind === 'complete' ? shown.count : 0
           const count = kind === 'complete' ? queue.length + recent : 1
           queue.splice(0, kind === 'complete' ? queue.length : 1)
-          const preview = options.previews && petPreviewText(t['pet.crew.' + kind].replace('{name}', () => task.name))
+          const preview = options.previews && taskPreview(task, t)
           const bubble = count > 1 ? t['pet.crew.batch'].replace('{count}', String(count)) : preview || t['pet.' + kind]
           shown = { task, token: ++token, at: Date.now(), count }
           displayed = undefined

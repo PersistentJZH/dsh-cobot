@@ -154,6 +154,30 @@ test('HTTP routes DSH reads separately from writes and never treats a session as
   assert.equal((await writer.call('result', { requestId: input.requestId })).body.status, 'accepted')
 })
 
+test('HTTP requires an explicit crew grant and returns the same room handle on receipt recovery', async t => {
+  const { connect, service } = await fixture(t)
+  const input = { requestId: randomUUID(), name: 'Developer', avatar: 1 }
+  const ordinary = await connect('control', 15, false, { shareWorkspaces: true })
+  assert.equal((await ordinary.call('createBot', input)).status, 403)
+  const scopes = { cobot: true, crew: true, sendCoBot: false, sendSession: false, cancelTask: false, cancelReply: false }
+  const reader = await connect('view', 15, false, { shareWorkspaces: true, scopes })
+  assert.equal((await reader.call('createBot', input)).status, 403)
+  const writer = await connect('control', 15, false, { shareWorkspaces: true, scopes: { ...scopes, sendCoBot: true } })
+  const roomId = randomUUID()
+  service.write = async op => {
+    service.writes++
+    assert.equal(op.action, 'createBot')
+    return { status: 'accepted', roomId }
+  }
+  const receipt = { status: 'accepted', roomId }
+  assert.deepEqual((await writer.call('createBot', input)).body, receipt)
+  assert.deepEqual((await writer.call('createBot', input)).body, receipt)
+  assert.deepEqual((await writer.call('result', { requestId: input.requestId })).body, receipt)
+  assert.equal((await writer.call('createBot', { ...input, name: 'Another' })).status, 409)
+  assert.equal((await reader.call('result', { requestId: input.requestId })).status, 409)
+  assert.equal(service.writes, 1)
+})
+
 test('HTTP surface allows only the built files and exact same-origin JSON protocol', async t => {
   const { http, call, status, service } = await fixture(t)
   for (const path of ['/', '/app.js', '/app.css', '/manifest.webmanifest', '/icon.png']) {
@@ -232,7 +256,10 @@ test('only the approved original page can redeem an invitation once, defaulting 
   const finish = await call('pair/finish', claim, { cookie })
   assert.equal(finish.body.role, 'view')
   assert.equal((await status()).tunnel.devices[0].shareSessions, false)
-  assert.equal(finish.body.idleMinutes, 15)
+  assert.equal(finish.body.idleMinutes, null)
+  assert.equal(finish.body.expiresAt, null)
+  const sessionCookie = finish.headers['set-cookie']!.find(c => c.startsWith('__Host-CoBotSession='))!
+  assert.doesNotMatch(sessionCookie, /Max-Age=|Expires=/i)
   assert.ok(issued(finish, 'Pending').endsWith('='))
   assert.equal((await call('pair/finish', claim, { cookie })).status, 401)
   const session = { cookie: issued(finish, 'Session') }
@@ -330,11 +357,40 @@ test('receipts are scoped to a device and reserve a single write before any asyn
   assert.equal(service.writes, 6)
 })
 
-test('idle expiry is per device, background requests never extend it or the tunnel deadline', async t => {
+test('a default tunnel and its approved device survive prolonged inactivity until manually stopped', async t => {
+  const { advance, connect, status, manage, run } = await fixture(t)
+  const phone = await connect('control')
+  const [before] = (await status()).tunnel.devices
+  assert.equal(before.expiresAt, null)
+  advance(31 * 86_400_000)
+  const { tunnel } = await status()
+  assert.equal(tunnel.state, 'ready')
+  assert.equal(tunnel.expiresAt, null)
+  assert.deepEqual(tunnel.devices, [before])
+  assert.equal((await phone.call('view')).body.expiresAt, null)
+  assert.equal((await phone.call('send', { requestId: randomUUID(), text: 'hello' })).status, 200)
+  await manage({ op: 'stop' })
+  assert.equal((await status()).tunnel.state, 'off')
+  await run()
+  assert.equal((await phone.call('view')).status, 401)
+})
+
+test('an authenticated browser can still log out after hitting the request limit', async t => {
+  const { connect, status } = await fixture(t)
+  const phone = await connect()
+  const missing = { requestId: randomUUID() }
+  for (let i = 0; i < 12; i++) assert.equal((await phone.call('result', missing)).status, 409)
+  assert.equal((await phone.call('result', missing)).status, 429)
+  assert.equal((await phone.call('logout')).status, 200)
+  assert.deepEqual((await status()).tunnel.devices, [])
+  assert.equal((await phone.call('view')).status, 401)
+})
+
+test('explicit idle expiry is per device, background requests never extend it or the tunnel deadline', async t => {
   const { advance, connect, status, manage, run, health, closed } = await fixture(t, 30)
   const first = await connect('control', 10)
-  const second = await connect()
-  await connect()
+  const second = await connect('view', 15)
+  await connect('view', 15)
   await assert.rejects(manage({ op: 'invite' }), /conflict/)
   const until = (await status()).tunnel.expiresAt
   assert.equal(until, 100_000 + 30 * 60_000)
@@ -394,17 +450,17 @@ test('revocation interrupts outstanding reads, prevents a late commit and denies
   assert.equal((await phone.call('view')).status, 401)
 })
 
-test('grants from different endpoints are independent and LAN is capped at one hour', () => {
+test('LAN grants stay independent of tunnel grants and retain the one-hour cap only for legacy approvals', () => {
   let now = 0
-  const lan = new Devices('lan', Infinity, () => now)
+  const lan = new Devices('lan', null, () => now)
   const tunnel = new Devices('tunnel', 4 * 3600_000, () => now)
-  const apply = (devices: Devices) => {
+  const apply = (devices: Devices, idleMinutes: number | null) => {
     const invite = devices.invite(binding)
     const { cookie, body } = devices.start(invite, () => binding)
-    devices.approve(devices.status().pending!.id, body.code, 'control', 60, binding)
+    devices.approve(devices.status().pending!.id, body.code, 'control', idleMinutes, binding)
     return devices.finish(cookie, body.claim, () => binding)!
   }
-  const a = apply(lan), b = apply(tunnel)
+  const a = apply(lan, 60), b = apply(tunnel, 60), current = apply(lan, null)
   assert.throws(() => tunnel.authenticate(a.session, a.csrf), /unauthorized/)
   assert.throws(() => tunnel.authenticate(b.session, a.csrf), /unauthorized/)
   now = 30 * 60_000
@@ -412,7 +468,9 @@ test('grants from different endpoints are independent and LAN is capped at one h
   now = 3600_000
   lan.sweep(binding)
   tunnel.sweep(binding)
-  assert.equal(lan.status().devices.length, 0)
+  assert.equal(a.device.stop.signal.aborted, true)
+  assert.equal(current.device.expiresAt, null)
+  assert.deepEqual(lan.status().devices, [current.device.info()])
   assert.equal(tunnel.status().devices.length, 1)
   tunnel.sweep({ ...binding, control: false })
   assert.throws(() => tunnel.guard(b.device, binding, true), /forbidden/)
@@ -525,6 +583,10 @@ test('approval choices are desktop-only, tied to a live request, and writes requ
 test('access history survives restart, caps rows and omits poll traffic and request content', () => {
   const dir = tempDirectory('mobile-audit-')
   const audit = new MobileAudit(dir)
+  for (const action of ['session', 'room']) {
+    for (const at of [0, 3000]) audit.push({ id: randomUUID(), at, kind, action, code: 'ok', allowed: true, ms: 1 })
+  }
+  assert.deepEqual(audit.list().map(row => row.action), ['room', 'session'])
   for (let i = 0; i < 204; ++i) {
     const id = randomUUID()
     audit.push({ id, at: i, kind, action: 'send', code: 'ok', allowed: true, ms: 3,

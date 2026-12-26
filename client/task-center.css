@@ -175,6 +175,7 @@
 .mb-center-meta { min-height: 22px }
 .mb-center-meta > time, .mb-center-card time { flex: none; font-size: 11.5px; color: var(--mb-muted); font-variant-numeric: tabular-nums }
 .mb-center-card .mb-center-meta { padding-inline-end: 24px }
+.mb-center-card[data-summary] .mb-center-meta { padding-inline-end: 0 }
 .mb-center-source { font-size: 12px; font-weight: 500; color: color-mix(in srgb, var(--mb-muted) 84%, var(--mb-text)) }
 .mb-center-source > span:last-child, .mb-center-parts span > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .mb-center-brand { flex: none; border-radius: 6px; color: var(--mb-text) }
@@ -218,6 +219,7 @@
 .mb-center-card button[data-memory=task-toggle]:enabled:hover { background: transparent }
 .mb-center-list .mb-center-card button[data-memory=task-toggle]:enabled:hover { background: var(--board-bg) }
 .mb-center-list .mb-center-card .mb-center-meta { padding: 0 }
+.mb-center-list .mb-center-card[data-summary] button[data-memory=task-toggle] { padding-inline-end: 15px }
 .mb-center-list .mb-center-caption strong { margin: 0; font-size: 14px; -webkit-line-clamp: 2 }
 .mb-center-list .mb-center-caption > span { font-size: 12.5px; -webkit-line-clamp: 1 }
 .mb-center-list .mb-center-state { max-width: 170px; margin: 0 }

@@ -3,6 +3,7 @@ import { test, type TestContext } from 'node:test'
 import { join } from 'node:path'
 import { writeFileSync } from 'node:fs'
 import { createCoBotArchive } from '../src/cobot-archive.ts'
+import { actionText, type TaskAction } from '../src/cobot-actions.ts'
 import { Ledger, type Worktree } from '../src/cobot-ledger.ts'
 import { taskMaintenance } from '../src/cobot-maintenance.ts'
 import { CrewStore } from '../src/cobot-crew-store.ts'
@@ -141,13 +142,15 @@ test('cleanup rechecks owner, exact receipt, permissions, idle queues and agent 
 })
 
 test('cold assignments are checked without resuming the host, including child sessions and removed manual input', async t => {
-  const { id, archive, append, records, registry, services, splice, agents, target } = fixture(t, { cold: true })
+  const { id, archive, clean, append, records, registry, services, splice, agents, target } = fixture(t, { cold: true })
   assert.equal(await archive.eligible(id), true)
   records.push({ header: { id: 'fork', parentSession: id, createdAt: 3 } })
   assert.equal(await archive.eligible(id), false)
+  assert.deepEqual(await clean(), { archived: false, worktrees: 0, branches: 0, reason: 'child_session' })
   records.pop()
   append('agent/inbox/spliced', splice)
   assert.equal(await archive.eligible(id), false)
+  assert.deepEqual(await clean(), { archived: false, worktrees: 0, branches: 0 })
   append('agent/inbox/spliced', { ...splice, removedCount: 1, inserted: [], outcome: 'canceled' })
   assert.equal(await archive.eligible(id), true)
   agents.set(id, target)
@@ -236,10 +239,20 @@ test('protected assignments remain visible, retry the next day, and return to th
   assert.equal([...ledger.taskList(false)][0].id, task.id)
 })
 
+test('cleanup receipts distinguish partial removal from task archival', () => {
+  const change: TaskAction = { action: 'cleanup', taskId: 'task', source: 'panel', status: 'retained',
+    archived: false, worktrees: 1, branches: 0 }
+  assert.match(actionText(change, true), /任务未归档.*已回收 1 个工作树和 0 个临时分支/)
+  assert.match(actionText(change, false), /not archived.*Removed 1 worktree and 0 temporary branches/)
+  const done = { ...change, archived: true, status: 'archived', branches: 1 }
+  assert.match(actionText(done, true), /任务已归档.*已回收 1 个工作树和 1 个临时分支/)
+  assert.match(actionText(done, false), /Task archived.*Removed 1 worktree and 1 temporary branch\./)
+})
+
 test('worktree cleanup requires an unchanged Git preflight and a successful, separately checked removal', async t => {
-  const { id, tree, api, ledger, task, clean, row, maintenance } = fixture(t, { tree: true })
+  const { id, tree, api, ledger, task, clean, row, maintenance, agents, target } = fixture(t, { tree: true })
   const info = { head: tree.baseCommit, sourceDirty: true, canClean: true }
-  t.mock.method(api, 'projectAction', async () => info)
+  const inspect = t.mock.method(api, 'projectAction', async () => info)
   const reclaim = t.mock.method(api, 'reclaim', async (_row, _signal, valid) => {
     assert.ok(valid())
     ledger.saveWorktree(row, { ...tree, cleaned: true, branchRemoved: true })
@@ -252,6 +265,14 @@ test('worktree cleanup requires an unchanged Git preflight and a successful, sep
   assert.equal(reclaim.mock.callCount(), 0)
   assert.equal(ledger.task(task.id).status, 'active')
   info.head = tree.baseCommit
+  const header = { ...target.session.header, id: 'fork', parentSession: id }
+  inspect.mock.mockImplementationOnce(async () => {
+    agents.set(header.id, { ...target, id: header.id, session: { ...target.session, id: header.id, header } })
+    return info
+  })
+  assert.deepEqual(await clean(), { archived: false, worktrees: 0, branches: 0, reason: 'child_session' })
+  assert.equal(reclaim.mock.callCount(), 0)
+  agents.delete(header.id)
   assert.equal(ledger.find(id)?.pending, 1)
   assert.deepEqual(await clean(), { archived: true, worktrees: 1, branches: 1 })
   assert.equal(ledger.find(id)?.pending, 0)
@@ -274,7 +295,7 @@ test('protected branches stay in place for active schedules and inherited cold c
   const release = t.mock.fn()
   const values = { workingDirectory: row.path, worktree: [{ worktree: { path: tree.path } }] }
   services.sessionQuery.observeSession = async () => ({ projections: { values }, [Symbol.dispose]: release })
-  assert.equal(await archive.eligible(id), false)
+  assert.deepEqual(await clean(), { archived: false, worktrees: 0, branches: 0 })
   values.worktree.length = 0
   values.workingDirectory = join(tree.path, 'subdir')
   assert.equal(await archive.eligible(id), false)
@@ -338,7 +359,7 @@ test('delivery hides only the finished session, keeping its task, checkout, bran
 })
 
 test('a completed subagent is compatible with hiding its parent, unlike a fork, running team or shared checkout', async t => {
-  const { task, root, id, target, maintenance, records, ledger, agents, tree, memory, archive } =
+  const { task, root, id, target, maintenance, records, ledger, agents, tree, memory, archive, clean } =
     fixture(t, { ...privateRoom, tree: true })
   ledger.closeTask(task.id, 'ended')
   const run = () => maintenance.archiveSessions(root, task.id, () => true)
@@ -360,6 +381,13 @@ test('a completed subagent is compatible with hiding its parent, unlike a fork, 
   assert.deepEqual(await run(), { archivedSessions: 1 })
   assert.deepEqual(await maintenance.archived([id], signal), [id])
   assert.equal(await archive.eligible(id), false, 'Full resource cleanup still protects child sessions')
+  const blocked = { archived: false, worktrees: 0, branches: 0, reason: 'child_session' }
+  records.pop()
+  assert.deepEqual(await clean(), blocked, 'A loaded child need not be listed on disk yet')
+  agents.delete(child.id)
+  records.push({ header: child })
+  assert.deepEqual(await clean(), blocked, 'A completed subagent still owns a transcript after unloading')
+  assert.deepEqual(await maintenance.archived([id], signal), [id])
 })
 
 test('session archival requires an owner-bound private room, delivered receipts, idle workers and current grants', async t => {

@@ -43,6 +43,7 @@ function publish() {
 async function post(path, data, signal) {
   const response = await fetch('/mobile/v1/' + path, {
     method: 'POST', cache: 'no-store', mode: 'same-origin', redirect: 'error', credentials: 'same-origin',
+    keepalive: path === 'logout',
     // WebKit otherwise applies the page's no-referrer policy to Origin too,
     // sending "null" on same-origin POSTs. Only send the clean site root.
     referrerPolicy: 'same-origin', referrer: location.origin + '/',
@@ -137,11 +138,19 @@ async function connect() {
 }
 async function logout() {
   if (!token) return
-  const result = post('logout', {}, new AbortController().signal)
-  rescan(text('已退出', 'Logged out'))
-  try { await result } catch {
+  const ending = new AbortController()
+  const fallback = !AbortSignal.any && setTimeout(() => ending.abort(), 12000)
+  const result = post('logout', {}, ending.signal)
+  reset()
+  landing(text('正在断开连接…', 'Disconnecting…'))
+  try {
+    await result
+    rescan(text('已断开连接', 'Disconnected'))
+  } catch {
     rescan(text('已清除本页登录', 'Signed out on this page'),
-      text('无法确认服务器已注销。请在电脑上撤销此设备。', 'Could not confirm logout. Revoke this device on your computer.'))
+      text('无法确认授权已撤销，请在电脑上断开此设备。', 'Could not confirm revocation. Disconnect this device on your computer.'))
+  } finally {
+    if (fallback) clearTimeout(fallback)
   }
 }
 
@@ -149,13 +158,13 @@ export const commands = {
   ...sessionActions(() => {
     const { signal } = session
     return async (action, data) => {
-      if (signal.aborted || hidden() || !token || !view?.sessionsEnabled) throw Error('unavailable')
+      if (signal.aborted || hidden() || !token || !view) throw Error('unavailable')
       return post(action, data, signal)
     }
   }, () => crypto.randomUUID()),
   connect, logout, refresh, acceptLink,
-  send(value, context) {
-    if (value.trim()) return submit('send', { text: value, context })
+  send(value, context, saveTask) {
+    if (value.trim()) return submit('send', { text: value, context, ...(saveTask && { saveTask }) })
   },
   cancelReply() {
     if (view?.replyId) return submit('cancelReply', { replyId: view.replyId })
@@ -259,10 +268,8 @@ async function sync(full = false) {
       } else delay = result.retryAfter * 1000
     } else {
       const args = !full && view && Date.now() - lastFull < 7500 ? { cursor: view.cursor, wait: true } : {}
-      if (active) {
-        args.active = true
-        active = false
-      }
+      if (active && expiresAt != null) args.active = true
+      active = false
       const page = await post('view', args, signal)
       if (signal.aborted) return
       render(page)
@@ -303,7 +310,7 @@ export function startSession(onChange) {
   paint = onChange
   try { token = sessionStorage.getItem(key) } catch { /* An invitation still works for this page. */ }
   for (const type of ['pointerdown', 'keydown', 'input'])
-    document.addEventListener(type, event => { if (event.isTrusted && view) active = true })
+    document.addEventListener(type, event => { if (event.isTrusted && view?.expiresAt != null) active = true })
   document.addEventListener('visibilitychange', () => document.hidden ? suspend() : resume())
   window.addEventListener('pagehide', suspend)
   // pagehide can be the only suspension signal. Revalidate on the matching

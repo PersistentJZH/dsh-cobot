@@ -5,7 +5,7 @@ import { flushSync } from 'react-dom'
 import { ScrollView, Switch, Text, View, useColorScheme, useWindowDimensions } from 'react-native'
 import { LiveScreen } from '../mobile/src/LiveScreen'
 import { Icon } from '../mobile/src/art'
-import { Box, Tap, Theme, palette, styles as s, useTheme } from '../mobile/src/ui'
+import { Appearance, Box, Tap, Theme, palette, styles as s, useTheme } from '../mobile/src/ui'
 
 const zh = navigator.language.startsWith('zh')
 
@@ -33,7 +33,7 @@ function Pair({ landing, logout, photoInput, photo, setPhoto, commands }) {
       ? '申请连接'
       : 'Request access'
   const cancel = zh ? '取消配对' : 'Cancel pairing'
-  const exit = zh ? '退出' : 'Log out'
+  const exit = zh ? '断开连接' : 'Disconnect'
   return (
     <ScrollView nativeID="pair" keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 26 }}>
       <View style={{ paddingHorizontal: compact ? 15 : 20 }}>
@@ -158,8 +158,8 @@ function Pair({ landing, logout, photoInput, photo, setPhoto, commands }) {
             <Icon name="shield" size={17} color={t.sub} />
             <Text style={[s.sub, { flex: 1, color: t.sub }]}>
               {zh
-                ? '电脑批准后才能访问，随时可在电脑上撤销。'
-                : 'Your computer must approve access and can revoke it at any time.'}
+                ? '电脑批准后才能访问。随时可在手机或电脑上断开连接。'
+                : 'Your computer must approve access. You can disconnect from either device at any time.'}
             </Text>
           </View>
         )}
@@ -197,17 +197,18 @@ function Phone({ state, commands }) {
       />
       <View style={{ flex: 1, backgroundColor: t.paper }}>
         {(state.view || state.parked) && (
-          <LiveScreen
-            {...state}
-            view={state.view || state.parked}
-            suspended={!state.view}
-            actions={commands}
-            host={commands.relayHost || location.host}
-            zh={zh}
-            top={6}
-            bottom={0}
-            toggle={() => set(!t.dark)}
-          />
+          <Appearance.Provider value={{ override, set }}>
+            <LiveScreen
+              {...state}
+              view={state.view || state.parked}
+              suspended={!state.view}
+              actions={commands}
+              host={commands.relayHost || location.host}
+              zh={zh}
+              top={6}
+              bottom={0}
+            />
+          </Appearance.Provider>
         )}
         {!state.view && state.landing ? (
           <Pair

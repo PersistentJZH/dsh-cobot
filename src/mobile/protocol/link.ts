@@ -1,7 +1,8 @@
 // Shared wire format. This module intentionally has no host, Expo or network imports.
 export const upLimit = 32 * 1024
 export const downLimit = 2 * 1024 * 1024
-export const phoneActions = ['send', 'sessions', 'session', 'sendSession', 'result', 'activity', 'logout'] as const
+export const phoneActions = ['send', 'sessions', 'session', 'sendSession', 'room', 'sendRoom', 'createBot', 'createGroup',
+  'result', 'activity', 'logout'] as const
 export type PhoneAction = typeof phoneActions[number]
 
 export function relayURL(value: unknown) {

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   AppState,
+  BackHandler,
   Image,
   Keyboard,
   KeyboardAvoidingView,
@@ -18,6 +19,7 @@ import { Icon } from './art'
 import { sessionActions } from './session-actions'
 import { LiveScreen, type LiveContext, type LiveView } from './LiveScreen'
 import { connectRelay, forgetDesktop, parseOffer, rememberedDesktop, type Contact, type RelayClient } from './relay'
+import { disconnectRelay } from './relay-client'
 import { Box, Primary, Tap, styles as s, useTheme } from './ui'
 
 type Pairing = { raw: string | Contact; host: string; enroll?: boolean }
@@ -217,7 +219,7 @@ function Pair({ start }: { start: (offer: Pairing) => void }) {
   )
 }
 
-// Subscribe to the session's current snapshot. Never renew an idle lease from incoming traffic.
+// A legacy desktop may still require explicit user activity to renew its grant.
 function useSnapshot(client: RelayClient, lost: () => void) {
   const [view, setView] = useState<LiveView>()
   const [phase, setPhase] = useState<'initial' | 'hidden' | 'recovering' | 'live'>('initial')
@@ -264,16 +266,15 @@ function useSnapshot(client: RelayClient, lost: () => void) {
     nextActivity.current = Date.now() + 15000
     void client.request('activity', {}).catch(() => {})
   }
-  return { view, phase, activity }
+  return { view, phase, activity: view?.expiresAt == null ? undefined : activity }
 }
 
-type InsetProps = { top: number; bottom: number; toggle: () => void }
+type InsetProps = { top: number; bottom: number }
 function Live({
   session,
   lost,
   top,
   bottom,
-  toggle,
   logout,
 }: InsetProps & {
   session: Session
@@ -299,7 +300,7 @@ function Live({
   }, [view?.role])
 
   // An ambiguous response can only trigger a receipt lookup, never an automatic resend.
-  async function submit(draft = '', context?: LiveContext) {
+  async function submit(draft = '', context?: LiveContext, saveTask?: boolean) {
     if (!write || submitting.current || (!pending && !draft.trim())) return
     submitting.current = true
     setBusy(true)
@@ -312,7 +313,7 @@ function Live({
       }
       const result = pending
         ? await client.request('result', { requestId: id })
-        : await client.request('send', { requestId: id, text: draft.trim(), context })
+        : await client.request('send', { requestId: id, text: draft.trim(), context, ...(saveTask && { saveTask }) })
       if (result.status === 'accepted' || result.status === 'rejected') {
         if (result.status === 'accepted') clear((value) => value + 1)
         setPending(undefined)
@@ -348,7 +349,6 @@ function Live({
             top={top}
             bottom={bottom}
             zh
-            toggle={toggle}
             activity={activity}
             busy={busy}
             notice={notice}
@@ -365,20 +365,18 @@ function Live({
           <Text accessibilityLiveRegion="polite" style={[s.label, { color: t.ink }]}>
             {phase === 'recovering' ? '正在恢复连接…' : '正在同步…'}
           </Text>
-          {phase === 'recovering' && (
-            <Tap label="停止重连" onPress={logout} style={s.action}>
-              <Text style={{ color: t.accent }}>停止重连</Text>
-            </Tap>
-          )}
+          <Tap label="断开连接" onPress={logout} style={s.action}>
+            <Text style={{ color: t.accent }}>断开连接</Text>
+          </Tap>
         </View>
       )}
     </>
   )
 }
 
-export function RelayScreen({ top, bottom, onExit, toggle }: InsetProps & { onExit: () => void }) {
+export function RelayScreen({ top, bottom, onExit }: InsetProps & { onExit: () => void }) {
   const t = useTheme()
-  const [session, setSession] = useState<Session>()
+  const [session, setSession] = useState<Session | 'closing'>()
   const [code, setCode] = useState<string>()
   const [fingerprint, setFingerprint] = useState<string>()
   const [error, warn] = useState('')
@@ -393,6 +391,15 @@ export function RelayScreen({ top, bottom, onExit, toggle }: InsetProps & { onEx
     connection.current = null
   }, [])
   useEffect(() => stop, [stop])
+  useEffect(() => {
+    if (session || Platform.OS !== 'android') return
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      stop()
+      onExit()
+      return true
+    })
+    return () => sub.remove()
+  }, [session, stop, onExit])
   const lost = useCallback(() => {
     const connected = !!connection.current
     stop()
@@ -413,7 +420,7 @@ export function RelayScreen({ top, bottom, onExit, toggle }: InsetProps & { onEx
     setCode('')
     setFingerprint(undefined)
     const close = () => {
-      if (!current.signal.aborted) lost()
+      if (controller.current === current && !current.signal.aborted) lost()
     }
     try {
       const client = await connectRelay(
@@ -437,15 +444,36 @@ export function RelayScreen({ top, bottom, onExit, toggle }: InsetProps & { onEx
     }
   }
 
-  function exitSession() {
-    if (session) void session.client.request('logout', {}).catch(() => {})
-    stop()
-    onExit()
+  async function exitSession() {
+    if (!session) {
+      stop()
+      return onExit()
+    }
+    const current = controller.current
+    if (!current || session === 'closing') return
+    controller.current = null
+    setSession('closing')
+    const confirmed = await disconnectRelay(session.client)
+    current.abort()
+    if (connection.current !== session.client) return
+    connection.current = null
+    if (confirmed) return onExit()
+    setSession(undefined)
+    warn('手机上的会话已清除。无法确认授权已撤销，请在电脑上断开此设备。')
   }
+  if (session === 'closing')
+    return (
+      <View style={[s.center, { flex: 1, gap: 14, backgroundColor: t.paper }]}>
+        <ActivityIndicator color={t.accent} />
+        <Text accessibilityLiveRegion="polite" style={[s.label, { color: t.ink }]}>
+          正在断开连接…
+        </Text>
+      </View>
+    )
   if (session)
     return (
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <Live session={session} lost={lost} top={top} bottom={bottom} toggle={toggle} logout={exitSession} />
+        <Live session={session} lost={lost} top={top} bottom={bottom} logout={exitSession} />
       </KeyboardAvoidingView>
     )
   const exit = code !== undefined ? '取消申请' : '返回示例'

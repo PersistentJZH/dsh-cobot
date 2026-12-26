@@ -1,6 +1,7 @@
-import { openPhone } from '../mobile/src/relay-client.ts'
+import { disconnectRelay, openPhone } from '../mobile/src/relay-client.ts'
 import { sessionActions } from '../mobile/src/session-actions'
 import { parseOffer, relayURL } from '../src/mobile/protocol/link.ts'
+import { validGrantTime } from '../src/mobile/protocol/resume.ts'
 import { mountPhone } from './Phone'
 import { forgetDesktop, newIdentity, rememberedDesktop } from './identity'
 
@@ -18,7 +19,7 @@ const errors = new Map([
   ['invalid_input', text('请检查消息内容。', 'Check your message.')],
 ])
 
-// Keep the short-lived approved grant in this tab only. Never persist the
+// Keep the approved grant in this tab only. Never persist the
 // invitation, chat, draft or code. Storage may be unavailable in private mode.
 const storageKey = 'cobot.relay.tab.v1'
 // Only the trusted static site's HTML selects the destination. Never consult
@@ -48,7 +49,7 @@ function restore() {
     const row = JSON.parse(sessionStorage.getItem(storageKey))
     if (row?.url !== address || typeof row.room !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(row.room) ||
       typeof row.key !== 'string' || !/^[a-f0-9]{64}$/.test(row.key) ||
-      !Number.isSafeInteger(row.expiresAt) || row.expiresAt <= Date.now()) return
+      !validGrantTime(row.expiresAt)) return
     grant = { url: address, room: row.room, key: row.key, expiresAt: row.expiresAt }
     if (typeof row.requestId === 'string' && /^[0-9a-f-]{36}$/.test(row.requestId)) requestId = row.requestId
   } catch { /* No usable tab grant. */ }
@@ -127,7 +128,7 @@ async function connect(enroll = false, known = false) {
   function lost() {
     if (current !== controller) return
     const hint = text('请在电脑上重新开启中继，生成新配对码后再试。', 'Restart the relay connection on your computer and create a new code.')
-    const expired = grant && Date.now() >= grant.expiresAt
+    const expired = grant?.expiresAt != null && Date.now() >= grant.expiresAt
     reset(expired ? text('授权已到期', 'Access expired') : client ? text('连接已断开', 'Disconnected') :
       text('配对未完成', 'Pairing unsuccessful'), requestId ? hint + ' ' + uncertain : hint)
   }
@@ -182,7 +183,7 @@ async function connect(enroll = false, known = false) {
 
 // Only a receipt lookup can follow an ambiguous response. A disconnected
 // client must never resend an operation via another session.
-async function submit(value, context) {
+async function submit(value, context, saveTask) {
   const current = client
   const lookup = value === undefined
   if (!current || current.role !== 'control' || !view || hidden || document.hidden || busy) return
@@ -193,7 +194,8 @@ async function submit(value, context) {
   try {
     requestId ??= crypto.randomUUID()
     save()
-    const result = await current.request(lookup ? 'result' : 'send', lookup ? { requestId } : { requestId, text: value.trim(), context })
+    const result = await current.request(lookup ? 'result' : 'send', lookup ? { requestId } :
+      { requestId, text: value.trim(), context, ...(saveTask && { saveTask }) })
     if (current !== client) return
     if (result.status === 'accepted' || result.status === 'rejected') {
       const accepted = result.status === 'accepted'
@@ -233,7 +235,7 @@ function startSession(render) {
   update()
   for (const type of ['pointerdown', 'keydown', 'input']) {
     document.addEventListener(type, event => {
-      if (!event.isTrusted || hidden || document.hidden || !client || !view || Date.now() < nextActivity) return
+      if (!event.isTrusted || hidden || document.hidden || !client || view?.expiresAt == null || Date.now() < nextActivity) return
       nextActivity = Date.now() + 15000
       void client.request('activity', {}).catch(() => {})
     })
@@ -243,7 +245,7 @@ mountPhone(startSession, {
   ...sessionActions(() => {
     const current = client
     return (action, data) => {
-      if (!current || current !== client || hidden || document.hidden || !view?.sessionsEnabled) throw Error('unavailable')
+      if (!current || current !== client || hidden || document.hidden || !view) throw Error('unavailable')
       return current.request(action, data)
     }
   }, () => crypto.randomUUID()),
@@ -260,8 +262,19 @@ mountPhone(startSession, {
     }
   },
   send: submit, lookup: () => submit(),
-  logout() {
-    if (client) void client.request('logout', {}).catch(() => {})
-    reset(text('已断开连接', 'Disconnected'))
+  async logout() {
+    if (!client && !grant) return
+    // Forget the local grant immediately. Detach listeners but keep the
+    // authenticated channel open long enough for the revocation receipt.
+    const current = controller, connection = client
+    controller = client = view = parked = grant = requestId = undefined
+    save()
+    landing = { title: text('正在断开连接…', 'Disconnecting…') }
+    publish()
+    const confirmed = connection && await disconnectRelay(connection)
+    current?.abort()
+    if (confirmed) reset(text('已断开连接', 'Disconnected'))
+    else reset(text('已清除本页登录', 'Signed out on this page'),
+      text('无法确认授权已撤销，请在电脑上断开此设备。', 'Could not confirm revocation. Disconnect this device on your computer.'))
   },
 })

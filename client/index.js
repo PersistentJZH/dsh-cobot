@@ -241,11 +241,11 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
         return value
       } })
     }
-    function openCrew(page, room, taskId) {
+    function openCrew(page, room, target) {
       navigate({ page, room, takeTask() {
-        const id = taskId
-        taskId = undefined
-        return id
+        const value = target
+        target = undefined
+        return value
       } })
     }
     function openHub(tab, destination, back) {
@@ -256,7 +256,7 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       layout.selectPanel(hubPanel)
     }
     const mobile = 'dshDesktop' in window && createMobile?.({ ...ui, call, openHub, relayURL })
-    const crew = createCrew({ ...ui, avatars, call, openCrew, openCoBot, openHub, createCrewForms, crewTargets, comicPortraits,
+    const crew = createCrew({ ...ui, mobile, avatars, call, openCrew, openCoBot, openHub, createCrewForms, crewTargets, comicPortraits,
       createMentions, hasFileMention, createComposerMenus, explain })
     const Automations = createAutomations({ ...ui, icon: crew.icon, explain })
     const Hub = createHub({ ...ui, mobile, avatars, createLibrary, createUsage, createActivity, createDashboard, createSkills, call, openCoBot,
@@ -267,7 +267,7 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
     const openSkills = target => openHub('skills', target)
     const Receipt = createReceipts({ ...ui, call, openLibrary, openSkills, openCoBot })
     const assignmentLookup = registerAssignments({ ...ui, call, avatars, icon: crew.icon })
-    const Chat = createChat({ ...ui, avatars, Receipt, openHub, call, createMentions, hasFileMention, createComposer, createComposerMenus, createTimeline, crewIcon: crew.icon,
+    const Chat = createChat({ ...ui, mobile, avatars, Receipt, openHub, call, createMentions, hasFileMention, createComposer, createComposerMenus, createTimeline, crewIcon: crew.icon,
       parseReviewDiff, createTaskCenter, openCrew, Automations, Overview: crew.Overview, useSidebar: crew.useSidebar })
     function Assistant(props) {
       const destination = useRoute()
@@ -370,13 +370,12 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
           '+' + (shown > 0 && shown < total ? total - shown : total)))
     }
 
-    function recentRoom({ room, group, bots, at, text, imageCount, author, running, pinned = false, tags, attentionCount, inGroup },
-      selected, pin, busy, filter, readOnly, choose) {
+    function recentRoom(entry, selected, pin, busy, filter, readOnly, choose) {
+      const { room, group, bots, at, text, imageCount, author, running, pinned = false, tags, attentionCount, inGroup } = entry
       const title = group?.name || bots[0].name
       const labels = !group && tags?.join(' · ')
-      const summary = attentionCount ? t('center.attentionCount', { count: attentionCount }) :
-        running && selected !== room ? t('crew.replying') : (author ? author + ' · ' : '') +
-        (sidebarSummary(text) || (imageCount ? '[' + t('crew.image') + ']' : ''))
+      const summary = crew.taskPreview(entry) || (running && selected !== room ? t('crew.replying') :
+        (author ? author + ' · ' : '') + (sidebarSummary(text) || (imageCount ? '[' + t('crew.image') + ']' : '')))
       const action = t(pinned ? 'crew.unpin' : 'crew.pin')
       return h('div', { className: 'mb-launch-room', key: room, 'data-pinned': pinned, 'data-bot-actions': !group || undefined },
         h('button', { type: 'button', 'data-memory': 'crew-launch', 'data-room': room,
@@ -548,7 +547,6 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
           h('span', { role: 'status', 'aria-label': t('unread', { name: data.nickname || 'CoBot' }) }))
       return h('div', { className: 'mb-launch', 'data-wide': wide },
         hide, h('div', null, children),
-        mobile && h(mobile.Sidebar, { wide }),
         wide && h('div', { className: 'mb mb-launch-label' }, rooms ?
           h('button', { type: 'button', 'aria-expanded': show, onClick: () => fold(!collapsed) },
             h('span', null, t('assistantGroup')), h('span', null, '· ' + rooms.count), crew.icon('right', 13)) : t('assistantGroup'),
@@ -572,6 +570,9 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
     ctx.inject(['layout'], host => {
       layout = host.layout
       host.effect(() => avatars.connectPet(openCoBot, refresh, openHub, openCrew))
+      if (mobile) host.slots.inject('shell.overlay', () => host.slots.register({
+        name: 'shell.overlay', id: section + '/mobile-status', locale: section,
+      }, mobile.Monitor))
       host.slots.inject('main', () => host.slots.register({ name: 'main', key: panel, locale: section }, Assistant))
       host.slots.inject('main', () => host.slots.register({ name: 'main', key: hubPanel, locale: section }, Hub))
       host.slots.inject('sidebar.panellist', () => host.slots.register({

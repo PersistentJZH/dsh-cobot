@@ -3,7 +3,7 @@ import { useColorScheme, useWindowDimensions, View } from 'react-native'
 import { StatusBar } from 'expo-status-bar'
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Design } from './src/Design'
-import { palette } from './src/ui'
+import { Appearance, palette } from './src/ui'
 
 function Phone() {
   const { top, bottom, left, right } = useSafeAreaInsets()
@@ -23,13 +23,9 @@ function Phone() {
     >
       <StatusBar style={dark ? 'light' : 'dark'} />
       <View style={{ width, flex: 1, overflow: 'hidden' }}>
-        <Design
-          width={width}
-          top={Math.max(12, top)}
-          bottom={bottom}
-          dark={dark}
-          toggle={() => set(!dark)}
-        />
+        <Appearance.Provider value={{ override, set }}>
+          <Design width={width} top={Math.max(12, top)} bottom={bottom} dark={dark} />
+        </Appearance.Provider>
       </View>
     </View>
   )

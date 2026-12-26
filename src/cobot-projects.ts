@@ -368,8 +368,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     const canCancel = task.status === 'active' && projects.length === rows.length
     return { id, status, remaining, created, source, projects, canCancel }
   }
-  function tasks(ui = false, room = 'cobot') {
-    const available = eligibleWorkspaces()
+  function tasks(ui = false, room = 'cobot', available = eligibleWorkspaces()) {
     const result = new Map<string, NonNullable<ReturnType<typeof visibleTask>>>()
     for (const live of [true, false]) {
       for (const task of ledger.taskList(live, room)) {

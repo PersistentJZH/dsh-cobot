@@ -368,6 +368,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
         return { ...store.append(room, 'user', text, undefined, paths, images, selected?.requestId, referenceSessionId), taskId }
       })
     let changed = false
+    let supplemented: string | undefined
     const checks: (() => boolean)[] = []
     const run = begin(room, members.map(b => b.id), () => checks.every(test => test()),
       !parent && !images?.length && !files.length && notes.accepts(room))
@@ -403,7 +404,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
       const version = access.accessVersion()
       const available = crewTools(memory, store, { room: destination, bot, request: { ...request, images }, direct, access,
         groupDelegate: !!group && direct,
-        files, onMutation: () => { changed = true },
+        files, onMutation: () => { changed = true }, onSupplement: id => { supplemented = id },
         projects, signal, report: () => { refresh(run); return report() }, validate, automations })
       for (const path of paths) available.origins.add(path)
       checks.push(() => {
@@ -439,7 +440,12 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
       const code = modelErrorCodes.has(error?.message) ? error.message : 'model_error'
       const retry = !changed && request.id && (missing?.length || store.messages(room, 1)[0]?.id === request.id)
       errors.set(room, { code, ...(retry && { retryId: request.id, files, taskId, retryTargets: missing }) })
-    }).finally(() => finish(room, run))
+    }).finally(() => {
+      finish(room, run)
+      // A reply can unblock already delivered results. Release the room before
+      // reusing the same follow-up path as the receipt poll.
+      if (supplemented && !stopping && !signal.aborted) followUp(room, supplemented)
+    })
     return result
   }
 
@@ -451,10 +457,15 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
   }
 
   function recentRooms() {
-    const attention = projects.attentionCounts(store)
+    const progress = projects.roomProgress(store)
     return store.recent().map(({ room, text, sender, at, imageCount }) => ({
-      room, at, text, sender, ...(imageCount && { imageCount }), ...(attention.get(room) && { attentionCount: attention.get(room) }),
+      room, at, text, sender, ...(imageCount && { imageCount }), ...progress.get(room),
     }))
+  }
+
+  function taskCards(room: string, ids: string[], bot?: CrewBot, latest = false) {
+    const idleRoom = bot && !running.has(room) && !pending.get(room)
+    return projects.tasks(room, ids, bot, latest, idleRoom ? store : undefined)
   }
 
   function sidebar() {
@@ -473,6 +484,45 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
         bots: faces, author, running: running.has(room) }
     }).filter(entry => entry.bots.length)
     return { count: bots.size + groups.size, recent }
+  }
+
+  // Bot grants are independent of the coordinator. Rebuild this small index
+  // for each request so a change on the computer also invalidates old handles.
+  function mobileTeam(shared: Map<string, string>, allowed: (origin: string) => boolean, taskAllowed: (task: string) => boolean) {
+    const sharedApps = (bot: string, room: string) => apps.scoped(bot, room).origins().every(allowed)
+    const bots = new Map(store.bots([...shared.keys()]).filter(bot =>
+      (bot.workspaceIds ?? []).every(id => shared.has(id)) && sharedApps(bot.id, bot.id)).map(bot => [bot.id, bot]))
+    const groups = new Map(store.groups().filter(group =>
+      group.members.every(id => bots.has(id) && sharedApps(id, group.id))).map(group => [group.id, group]))
+    const visible = (m: CrewMessage) => (!m.taskId || taskAllowed(m.taskId)) &&
+      (!m.id || store.origins(m.id).every(allowed))
+    const busy = (id: string) => running.has(id) || !!pending.get(id)
+    const has = (id: string) => id !== 'cobot' && (bots.has(id) || groups.has(id))
+    return {
+      has, member: (id: string) => bots.has(id),
+      // Queued desktop messages can outlive a phone's grant.
+      canSend: (id: string) => has(id) && !busy(id),
+      rooms() {
+        return store.recent().filter(m => has(m.room)).map(m => {
+          const { room: id, at } = m
+          const group = groups.get(id)
+          const bot = bots.get(id)
+          const { name, pinned } = group ?? bot!
+          const members = group?.members ?? [id]
+          const workspaceIds = [...shared].filter(([key]) =>
+            members.every(id => bots.get(id)?.workspaceIds?.includes(key))).map(([, project]) => project)
+          return { id, name, at, pinned, preview: visible(m) ? m.text : undefined, workspaceIds, running: busy(id),
+            type: group ? 'group' as const : 'direct' as const, members: group?.members,
+            avatar: bot?.avatar, role: bot?.role }
+        })
+      },
+      room(id: string) {
+        // Only committed messages have a complete set of source permissions.
+        const messages = store.messages(id, 24).filter(visible)
+          .map(({ sender, text, at, taskId }) => ({ sender, text, at, taskId }))
+        return { messages, running: busy(id) }
+      },
+    }
   }
 
   // A single model call can name existing members, create missing roles and
@@ -628,7 +678,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
         return { ...item, referenceTaskId: taskId, ...(referenceSessionId && { referenceSessionId }) }
       }) : []
       if (latest && live?.reportingTaskId) ids.add(live.reportingTaskId)
-      const tasks = projects.tasks(room, [...ids], bot, latest)
+      const tasks = taskCards(room, [...ids], bot, latest)
       for (const m of messages) {
         const review = reviews.get(m.id)
         if (review && tasks.some(t => t.id === review && t.replyId === m.id)) m.referenceTaskId = review
@@ -695,6 +745,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
       }
       idle(data?.id)
       const saved = action === 'saveBot' ? store.saveBot(data, workspaceIds()) : store.saveGroup(data)
+      nextKey++
       return { id: saved.id }
     }
     const room = field(args.room)
@@ -738,6 +789,17 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     }
     check(!running.has(room) || action === 'send' && !participants(room).group, 'conflict')
     switch (action) {
+      case 'finishTask': {
+        memory.state.write(() => {
+          check(memory.writable(), 'read_only')
+          const { group, members } = participants(room)
+          check(!group, 'task_unavailable')
+          check(!pending.get(room), 'conflict')
+          projects.finishTask(store, members[0], field(args.taskId))
+        })
+        started.notify()
+        return { status: 'ended' }
+      }
       case 'retryReport': {
         check(followUp(room, field(args.taskId), true), 'task_unavailable')
         return { accepted: true }
@@ -863,6 +925,8 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
   }
 
   return { call, sidebar, stop, setup, ask, automations, owners, participants, resumeQueued, organizeRooms: notes.sweep,
+    mobileTeam, mobileRevision: () => [nextKey, running.size],
+    rememberReview: projects.rememberReview,
     usageCatalog() {
       const bots = store.bots().filter(b => b.id !== 'cobot').map(({ id, name, avatar }) => ({ id, name, avatar }))
       const rooms = [...bots.map(({ id, name }) => ({ id, name, type: 'direct' as const })),
@@ -873,11 +937,12 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
       if (room !== bot && !store.groups().some(g => g.id === room && g.members.includes(bot))) return
       return store.taskRequest(room, task)?.id
     },
+    taskOrigins: (room: string, request: number) => store.taskOrigins(room, request),
     canArchiveSessions: (room: string, id: string) => projects.canArchiveSessions(store, room, id),
     petTasks: () => projects.petTasks(store),
     taskLinks(room: string, ids: string[]) {
       const { group, members } = participants(room)
-      return projects.tasks(room, ids, group ? undefined : members[0])
+      return taskCards(room, ids, group ? undefined : members[0])
     },
     followUp,
     name: (room: string) => store.name(room) }

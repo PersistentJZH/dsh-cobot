@@ -35,7 +35,8 @@ test('mobile build serves only local assets and a clean Home Screen start URL', 
   // Check the actual application sources and exercise untrusted text below.
   for (const file of ['mobile-web/session.js', 'mobile-web/scan.js', 'mobile-web/Pairing.jsx', 'mobile-web/index.jsx',
     'mobile/src/LiveScreen.tsx', 'mobile/src/LiveOverview.tsx', 'mobile/src/LiveChat.tsx',
-    'mobile/src/LiveSheet.tsx', 'mobile/src/LiveThreads.ts', 'mobile/src/LiveUsage.tsx'])
+    'mobile/src/LiveSheet.tsx', 'mobile/src/LiveThreads.ts', 'mobile/src/LiveUsage.tsx',
+    'mobile/src/LiveTasks.tsx', 'mobile/src/LiveProfile.tsx', 'mobile/src/LiveCreate.tsx'])
     assert.doesNotMatch(read(file), /innerHTML|localStorage|serviceWorker|https?:\/\//)
   const js = read(bundle + 'app.js')
   assert.match(js, /扫码配对/)
@@ -47,13 +48,14 @@ test('mobile build serves only local assets and a clean Home Screen start URL', 
 
 function desktop(language) {
   const dict = JSON.parse(read('locale/' + language + '.json')).ui
+  const t = (key, args) => dict[key].replace(/\{(\w+)\}/g, (_, name) => args[name])
   const data = {
     addresses: ['192.168.10.41'], tunnelSupported: true,
     binding: { control: true, workspaces: 2, apps: ['GitHub'] }, audit: [],
     lan: { state: 'off', devices: [] }, tunnel: { state: 'off', devices: [] },
   }
   let slot, controls, effects
-  const slots = new Map(), writes = []
+  const slots = new Map(), writes = [], visits = []
   const rpc = { busy: false, answer: undefined }
   function call(method, args) {
     assert.equal(method, 'mobile')
@@ -63,6 +65,7 @@ function desktop(language) {
   const mobile = createMobile({
     relayURL,
     call,
+    openHub: (...args) => visits.push(args),
     date: at => new Date(at).toISOString(),
     React: {
       useState(value) {
@@ -71,6 +74,7 @@ function desktop(language) {
         return [slots.get(i), next => slots.set(i, next)]
       },
       useRef() { return this.useState({})[0] },
+      useSyncExternalStore: (_, snapshot) => snapshot(),
       useEffect(fn) { effects.push(fn) },
     },
     h(type, props, ...children) {
@@ -84,9 +88,11 @@ function desktop(language) {
       if (props?.['data-memory']) controls[props['data-memory'].slice(7)] = props
       if (type === 'details' && props?.onToggle) controls.toggleOffer = props.onToggle
       if (type === 'img') controls.qr = props.src
+      if (type === 'option') (controls.options ??= []).push(props.value)
+      if (type === 'dl') controls.details = children.join(' ')
       return children.flat(Infinity).filter(Boolean).join(' ')
     },
-    t: (key, args) => dict[key].replace(/\{(\w+)\}/g, (_, name) => args[name]),
+    t,
     useView(method, input) {
       assert.equal(method, 'mobile')
       if (input.op === 'choices') return { data: { choices: rpc.choices(input.project) } }
@@ -96,93 +102,256 @@ function desktop(language) {
     useAction: () => ({ busy: rpc.busy,
       run: (method, args) => typeof method === 'function' ? method() : call(method, args) }),
   })
-  function render(sidebar = false) {
+  function render(header = false) {
     effects = []
     controls = {}
-    const content = sidebar ? mobile.Sidebar({ wide: true }) : mobile.Settings()
+    const content = header ? mobile.Monitor() : mobile.Settings()
     for (const effect of effects) effect()
+    if (header) {
+      assert.equal(content, null)
+      mobile.Status()
+    }
     return { content, ...controls }
   }
-  return { data, render, writes, rpc }
+  return { data, render, writes, rpc, visits, label: (key, args) => t('mobile.' + key, args) }
 }
 
 test('connection modes isolate forms without hiding other devices or approvals', () => {
-  const { data, render, writes } = desktop('zh')
+  const { data, render, writes, label } = desktop('zh')
   data.relay = { state: 'off', devices: [] }
   const first = render()
   assert.ok(first['mode-lan']['aria-pressed'])
   assert.ok(first.startLan && !first.startTunnel && !first.startRelay)
   first['mode-relay'].onClick()
-  data.lan = { state: 'ready', devices: [{ id: '1234abcd', role: 'view', shareStats: true, shareWorkspaces: true, shareSessions: true }] }
+  const id = '1234abcd-private'
+  data.lan = { state: 'ready', devices: [{ id, lastActive: Date.now(), role: 'view',
+    shareStats: true, shareWorkspaces: true, shareSessions: true }] }
   data.tunnel = { state: 'ready', devices: [], pending: { id: 'new', createdAt: Date.now(), expiresAt: Date.now() + 60000 } }
   const current = render()
   assert.ok(current['mode-relay']['aria-pressed'])
   assert.ok(current.startRelay && current.approveView && current.revoke && current.stopAll)
-  assert.match(current.content, /等待核对手机.*1234abcd.*共享工作区.*DSH 会话.*共享统计/)
+  assert.ok(current.content.includes(label('pending')))
+  assert.ok(current.content.includes(id.slice(0, 8)) && !current.content.includes(id))
+  assert.equal(current.permissions['aria-expanded'], false)
+  assert.ok(current.permissions['aria-label'].includes(label('view')))
+  assert.equal(current.details, undefined)
+  current.permissions.onClick()
+  const expanded = render()
+  assert.equal(expanded.permissions['aria-expanded'], true)
+  for (const key of ['cobotData', 'workspacesTag', 'sessionsTag', 'statsTag', 'view'])
+    assert.ok(expanded.details.includes(label(key)), key)
+  expanded.permissions.onClick()
+  assert.equal(render().details, undefined)
   current.revoke.onClick()
-  assert.deepEqual(writes, [{ op: 'revoke', kind: 'lan', id: '1234abcd' }])
+  assert.deepEqual(writes, [{ op: 'revoke', kind: 'lan', id }])
   data.lan = { state: 'error', devices: [], error: 'lan_port_busy' }
   current['mode-lan'].onClick()
-  assert.match(render().content, /端口正被占用/)
+  assert.ok(render().content.includes(label('lan_port_busy')))
 })
 
-test('desktop requires fresh public consent for the exact duration and approves only the pending phone', () => {
-  const { data, render, writes } = desktop('zh')
+test('desktop device details reflect individual grants, including DSH sending and full access', () => {
+  const { data, render, writes, label } = desktop('en')
+  const scopes = { cobot: true, crew: true, sendCoBot: true, sendSession: false, cancelReply: true, cancelTask: false }
+  const device = { id: 'a1b2c3d4-full', role: 'control', lastActive: Date.now(), shareWorkspaces: true,
+    shareSessions: true, scopes }
+  data.tunnel = { state: 'ready', devices: [device] }
+  const row = render().permissions
+  assert.ok(row['aria-label'].includes(label('messaging')))
+  assert.ok(!row.className)
+  row.onClick()
+  const { details } = render()
+  for (const key of ['sessionsTag', 'sendCoBot', 'teamActions', 'cancelReply'])
+    assert.ok(details.includes(label(key)), key)
+  for (const key of ['sendSession', 'cancelTask', 'fullAccessHelp'])
+    assert.ok(!details.includes(label(key)), key)
+  device.scopes = { cobot: false, projects: 2, sessions: 3, sendSession: true, fullAccess: true }
+  const limited = render()
+  assert.ok(limited.details.includes(label('selection', { projects: 2, sessions: 3 })))
+  assert.ok(!limited.details.includes(label('cobotData')) && !limited.details.includes(label('sendCoBot')))
+  for (const key of ['sendSession', 'fullAccess', 'fullAccessHelp'])
+    assert.ok(limited.details.includes(label(key)), key)
+  limited.permissions.onClick()
+  const collapsed = render()
+  assert.equal(collapsed.details, undefined)
+  assert.ok(collapsed.permissions['aria-label'].includes(label('includesFullAccess')))
+  assert.equal(collapsed.permissions.className, 'mb-mobile-risk')
+  collapsed.revoke.onClick()
+  assert.deepEqual(writes, [{ op: 'revoke', kind: 'tunnel', id: device.id }])
+})
+
+test('desktop requires fresh public consent without a duration and approves only the pending phone', () => {
+  const { data, render, writes, label } = desktop('zh')
   render()['mode-tunnel'].onClick()
   assert.ok(render().startTunnel.disabled)
   render().consent.onChange({ target: { checked: true } })
   assert.ok(!render().startTunnel.disabled)
-  render().minutes.onChange({ target: { value: '240' } })
-  assert.ok(render().startTunnel.disabled)
-  assert.match(render().content, /Cloudflare.*240 分钟/)
-  render().consent.onChange({ target: { checked: true } })
+  assert.equal(render().minutes, undefined)
+  assert.ok(render().content.includes(label('disclosure')))
   render().startTunnel.onClick()
   assert.ok(render().startTunnel.disabled)
-  assert.deepEqual(writes.pop(), { op: 'start', kind: 'tunnel', confirmed: true, minutes: 240 })
+  assert.deepEqual(writes.pop(), { op: 'start', kind: 'tunnel', confirmed: true })
 
   const now = Date.now()
   data.tunnel = { state: 'ready', devices: [], expiresAt: now + 60000,
     pending: { id: 'phone', createdAt: now, expiresAt: now + 30000, approved: false } }
-  assert.match(render().content, /等待核对手机.*2 个工作区.*GitHub/)
+  assert.ok(render().content.includes(label('pending')))
   assert.ok(render().approveView.disabled)
   render().code.onChange({ target: { value: '001234' } })
-  assert.equal(render().shareStats.checked, false)
-  assert.equal(render().shareWorkspaces.checked, false)
-  assert.equal(render().shareSessions.checked, false)
-  assert.equal(render().shareSessions.disabled, true)
+  const initial = render()
+  assert.equal(initial.preset.value, 'view')
+  assert.deepEqual(initial.options, ['view', 'chat', 'team', 'custom'])
+  assert.ok(!initial.range && !initial.shareWorkspaces && !initial.control && !initial.idle)
+  initial.approveView.onClick()
+  assert.deepEqual(writes.pop(), { op: 'approve', kind: 'tunnel', id: 'phone', code: '001234', role: 'view' })
+  data.tunnel.pending.expiresAt = now - 1
+  assert.ok(render().approveView.disabled)
   render().approveView.onClick()
-  assert.deepEqual(writes.pop(), { op: 'approve', kind: 'tunnel', id: 'phone', code: '001234', idleMinutes: 15, role: 'view' })
-  render().shareStats.onChange({ target: { checked: true } })
-  render().approveView.onClick()
-  assert.deepEqual(writes.pop(), { op: 'approve', kind: 'tunnel', id: 'phone', code: '001234', idleMinutes: 15, role: 'view', shareStats: true })
-  render().shareStats.onChange({ target: { checked: false } })
-  render().shareWorkspaces.onChange({ target: { checked: true } })
-  render().approveView.onClick()
-  assert.deepEqual(writes.pop(), { op: 'approve', kind: 'tunnel', id: 'phone', code: '001234', idleMinutes: 15, role: 'view', shareWorkspaces: true })
-  assert.equal(render().shareSessions.disabled, false)
-  render().shareSessions.onChange({ target: { checked: true } })
-  assert.match(render().content, /共享 DSH 会话.*仅可查看/)
-  render().approveView.onClick()
-  assert.deepEqual(writes.pop(), { op: 'approve', kind: 'tunnel', id: 'phone', code: '001234', idleMinutes: 15, role: 'view',
-    shareWorkspaces: true, shareSessions: true })
-  render().control.onChange({ target: { checked: true } })
-  assert.match(render().content, /直接向原会话发送消息/)
-  const scopes = { cobot: true, sendCoBot: true, sendSession: false, cancelReply: false, cancelTask: false, fullAccess: false }
-  assert.equal(render().sendSession.checked, false)
-  render().approveControl.onClick()
-  assert.deepEqual(writes.pop(), { op: 'approve', kind: 'tunnel', id: 'phone', code: '001234', idleMinutes: 15, role: 'control', scopes,
-    shareWorkspaces: true, shareSessions: true })
-  render().shareWorkspaces.onChange({ target: { checked: false } })
-  assert.equal(render().shareSessions.checked, false)
-  assert.equal(render().shareSessions.disabled, true)
-  assert.match(render().content, /模型计费.*工具调用.*委派/)
-  render().idle.onChange({ target: { value: '30' } })
-  render().approveControl.onClick()
-  assert.deepEqual(writes.pop(), { op: 'approve', kind: 'tunnel', id: 'phone', code: '001234', idleMinutes: 30, role: 'control', scopes })
-  data.binding.control = false
-  assert.ok(render().control.disabled && !render().approveControl)
+  assert.deepEqual(writes, [])
   render().stopAll.onClick()
   assert.deepEqual(writes.pop(), { op: 'stopAll' })
+})
+
+test('desktop presets replace grants and only custom carries the selected permissions forward', () => {
+  const { data, render, writes, label } = desktop('en')
+  data.lan = { state: 'ready', devices: [], pending: { id: 'phone', createdAt: Date.now(), expiresAt: Date.now() + 60000 } }
+  const approve = { op: 'approve', kind: 'lan', id: 'phone', code: '001234' }
+  const scopes = { cobot: true, sendCoBot: true, sendSession: false, cancelReply: false, cancelTask: false, fullAccess: false }
+  const chat = { ...approve, role: 'control', scopes }
+  const team = { ...chat, shareWorkspaces: true, scopes: { ...scopes, crew: true } }
+  const choose = value => render().preset.onChange({ target: { value } })
+  const enable = key => render()[key].onChange({ target: { checked: true } })
+  render().code.onChange({ target: { value: approve.code } })
+  choose('chat')
+  assert.ok(render().content.includes(label('controlHelp')))
+  render().approveControl.onClick()
+  assert.deepEqual(writes.pop(), chat)
+  choose('team')
+  assert.ok(render().content.includes(label('teamHelp', { count: data.binding.workspaces })))
+  render().approveControl.onClick()
+  assert.deepEqual(writes.pop(), team)
+  choose('custom')
+  for (const key of ['control', 'shareWorkspaces', 'crew']) assert.equal(render()[key].checked, true)
+  for (const key of ['shareStats', 'shareSessions', 'cancelTask', 'cancelReply', 'fullAccess'])
+    assert.equal(render()[key].checked, false)
+  for (const key of ['shareStats', 'shareSessions', 'sendSession', 'cancelTask', 'cancelReply', 'fullAccess']) enable(key)
+  render().approveControl.onClick()
+  assert.deepEqual(writes.pop(), { ...team, shareStats: true, shareSessions: true,
+    scopes: { ...team.scopes, sendSession: true, cancelTask: true, cancelReply: true, fullAccess: true } })
+  choose('chat')
+  render().approveControl.onClick()
+  assert.deepEqual(writes.pop(), chat)
+  choose('view')
+  render().approveView.onClick()
+  assert.deepEqual(writes.pop(), { ...approve, role: 'view' })
+  choose('custom')
+  assert.equal(render().control.checked, false)
+  assert.equal(render().shareWorkspaces.checked, false)
+  assert.equal(render().fullAccess, undefined)
+})
+
+test('desktop read-only binding rejects sending presets and allows custom read grants', () => {
+  const { data, render, writes } = desktop('en')
+  data.lan = { state: 'ready', devices: [], pending: { id: 'phone', createdAt: Date.now(), expiresAt: Date.now() + 60000 } }
+  const view = { op: 'approve', kind: 'lan', id: 'phone', code: '001234', role: 'view' }
+  const choose = value => render().preset.onChange({ target: { value } })
+  render().code.onChange({ target: { value: view.code } })
+  choose('team')
+  data.binding.control = false
+  assert.deepEqual(render().options, ['view', 'custom'])
+  for (const mode of ['chat', 'team']) {
+    choose(mode)
+    assert.equal(render().preset.value, 'view')
+    assert.equal(render().approveControl, undefined)
+  }
+  render().approveView.onClick()
+  assert.deepEqual(writes.pop(), view)
+  data.binding.control = true
+  assert.equal(render().preset.value, 'view')
+  assert.ok(!render().approveControl)
+  data.binding.control = false
+  choose('custom')
+  render().shareWorkspaces.onChange({ target: { checked: true } })
+  render().shareSessions.onChange({ target: { checked: true } })
+  for (const key of ['control', 'sendSession', 'cancelReply', 'cancelTask']) assert.ok(render()[key].disabled)
+  assert.equal(render().fullAccess, undefined)
+  render().approveView.onClick()
+  assert.deepEqual(writes.pop(), { ...view, shareWorkspaces: true, shareSessions: true })
+})
+
+test('desktop custom sharing keeps CoBot and DSH writes independent and clears dependent grants', () => {
+  const { data, render, writes, label } = desktop('zh')
+  data.tunnel = { state: 'ready', devices: [], pending: { id: 'phone', createdAt: Date.now(), expiresAt: Date.now() + 60000 } }
+  const view = { op: 'approve', kind: 'tunnel', id: 'phone', code: '001234', role: 'view' }
+  const scopes = { cobot: true, sendCoBot: false, sendSession: false, cancelReply: false, cancelTask: false, fullAccess: false }
+  const chat = { ...view, role: 'control', scopes: { ...scopes, sendCoBot: true } }
+  const toggle = (key, checked = true) => render()[key].onChange({ target: { checked } })
+  render().code.onChange({ target: { value: view.code } })
+  render().preset.onChange({ target: { value: 'custom' } })
+  assert.equal(render().shareStats.checked, false)
+  assert.equal(render().shareWorkspaces.checked, false)
+  assert.equal(render().range.value, 'global')
+  assert.equal(render().crew, undefined)
+  assert.equal(render().shareSessions, undefined)
+  render().approveView.onClick()
+  assert.deepEqual(writes.pop(), view)
+  for (const key of ['cancelReply', 'cancelTask']) {
+    toggle(key)
+    assert.equal(render().fullAccess, undefined)
+    render().approveControl.onClick()
+    assert.deepEqual(writes.pop(), { ...view, role: 'control', scopes: { ...scopes, [key]: true } })
+    toggle(key, false)
+  }
+  toggle('shareStats')
+  render().approveView.onClick()
+  assert.deepEqual(writes.pop(), { ...view, shareStats: true })
+  toggle('shareStats', false)
+  toggle('shareWorkspaces')
+  assert.ok(render().content.includes(label('scope', { count: data.binding.workspaces })))
+  assert.ok(render().content.includes(data.binding.apps[0]))
+  render().approveView.onClick()
+  assert.deepEqual(writes.pop(), { ...view, shareWorkspaces: true })
+  assert.equal(render().crew.disabled, false)
+  toggle('crew')
+  render().approveView.onClick()
+  assert.deepEqual(writes.pop(), { ...view, shareWorkspaces: true, scopes: { ...scopes, crew: true } })
+  toggle('crew', false)
+  assert.equal(render().shareSessions.disabled, false)
+  toggle('shareSessions')
+  assert.ok(render().content.includes(label('sessionsView')))
+  render().approveView.onClick()
+  assert.deepEqual(writes.pop(), { ...view, shareWorkspaces: true, shareSessions: true })
+  toggle('control')
+  assert.ok(render().content.includes(label('sessionsView')))
+  assert.ok(!render().content.includes(label('sessionsControl')))
+  assert.equal(render().sendSession.checked, false)
+  render().approveControl.onClick()
+  assert.deepEqual(writes.pop(), { ...chat, shareWorkspaces: true, shareSessions: true })
+  toggle('crew')
+  render().approveControl.onClick()
+  assert.deepEqual(writes.pop().scopes, { ...chat.scopes, crew: true })
+  toggle('sendSession')
+  assert.ok(render().content.includes(label('sessionsControl')))
+  toggle('fullAccess')
+  toggle('shareWorkspaces', false)
+  assert.equal(render().crew, undefined)
+  assert.equal(render().shareSessions, undefined)
+  assert.equal(render().sendSession, undefined)
+  assert.equal(render().fullAccess.checked, false)
+  toggle('shareWorkspaces')
+  assert.equal(render().crew.checked, false)
+  assert.equal(render().shareSessions.checked, false)
+  toggle('shareWorkspaces', false)
+  assert.ok(render().content.includes(label('controlHelp')))
+  assert.equal(render().idle, undefined)
+  render().approveControl.onClick()
+  assert.deepEqual(writes.pop(), chat)
+  data.binding.control = false
+  assert.ok(render().control.disabled && !render().approveControl)
+  render().approveView.onClick()
+  assert.deepEqual(writes.pop(), view)
+  data.binding.control = true
+  assert.equal(render().control.checked, false)
+  assert.ok(!render().approveControl)
 })
 
 test('self-hosted relay has no default address, requires fresh consent and clears the deployment token', async () => {
@@ -212,12 +381,10 @@ test('self-hosted relay has no default address, requires fresh consent and clear
   assert.ok(render().startRelay.disabled)
   render().relayToken.onChange({ target: { value: token } })
   consent()
-  render().relayMinutes.onChange({ target: { value: '35' } })
-  assert.ok(render().startRelay.disabled)
-  consent()
+  assert.equal(render().relayMinutes, undefined)
   assert.ok(!render().startRelay.disabled)
   await render().startRelay.onClick()
-  assert.deepEqual(writes, [{ op: 'start', kind: 'relay', url, token, minutes: 35, confirmed: true }])
+  assert.deepEqual(writes, [{ op: 'start', kind: 'relay', url, token, confirmed: true }])
   assert.equal(render().relayToken.value, '')
   assert.equal(render().relayConsent.checked, false)
 })
@@ -238,13 +405,10 @@ test('configured relay needs consent for the displayed address and sends no clie
   data.configuredRelayUrl = 'wss://other.example.org/v1/link'
   assert.ok(render().startRelay.disabled && !render().relayConsent.checked)
   consent()
-  render().relayMinutes.onChange({ target: { value: '90' } })
-  assert.ok(render().startRelay.disabled)
-  assert.deepEqual(writes, [])
-  consent()
+  assert.equal(render().relayMinutes, undefined)
   render().startRelay.onClick()
   assert.deepEqual(writes, [{ op: 'start', kind: 'relay', url: data.configuredRelayUrl,
-    configured: true, minutes: 90, confirmed: true }])
+    configured: true, confirmed: true }])
   assert.ok(!render().relayConsent.checked)
 })
 
@@ -271,7 +435,7 @@ test('switching between configured and manual relay clears secrets and consent',
   assert.equal(render().relayToken.value, '')
   fill()
   render().startRelay.onClick()
-  assert.deepEqual(writes, [{ op: 'start', kind: 'relay', url, token, minutes: 60, confirmed: true }])
+  assert.deepEqual(writes, [{ op: 'start', kind: 'relay', url, token, confirmed: true }])
   assert.equal(render().relayToken.value, '')
   fill()
   delete data.configuredRelayUrl
@@ -380,6 +544,18 @@ test('startup failures show localized guidance and retry still requires consent'
     }
     data.tunnel.error = 'unexpected secret'
     assert.doesNotMatch(render().content, /unexpected secret/)
+    data.relay = { state: 'error', devices: [], expiresAt: Date.now() + 3600000 }
+    render()['mode-relay'].onClick()
+    for (const [error, message] of [
+      ['relay_network', /重试后|after retrying/], ['relay_certificate', /证书|certificate/],
+      ['relay_connect', /其他电脑|another connected desktop/],
+    ]) {
+      data.relay.error = error
+      const view = render()
+      assert.match(view.content, message)
+      assert.doesNotMatch(view.content, /剩余 60 分钟|60 min left/)
+      assert.ok(view.startRelay.disabled)
+    }
   }
 })
 
@@ -408,6 +584,25 @@ test('LAN defaults to the first address and only auto-invites once for the insta
   data.lan.inviteUntil = rpc.answer.lan.inviteUntil
   await render().replace.onClick({ type: 'click' })
   assert.deepEqual(writes.pop(), { op: 'invite', kind: 'lan' })
+})
+
+test('new tunnel and relay connections automatically offer a single pairing QR after consent', async () => {
+  for (const kind of ['tunnel', 'relay']) {
+    const { data, render, rpc, writes } = desktop('zh')
+    data.relay = { state: 'off', devices: [] }
+    data.configuredRelayUrl = 'wss://relay.example.org/v1/link'
+    render()['mode-' + kind].onClick()
+    render()[kind === 'relay' ? 'relayConsent' : 'consent'].onChange({ target: { checked: true } })
+    rpc.answer = { [kind]: { state: 'starting', instanceId: 'connection', devices: [] } }
+    await render()[kind === 'relay' ? 'startRelay' : 'startTunnel'].onClick()
+    data[kind] = rpc.answer[kind]
+    render()
+    data[kind].state = 'ready'
+    rpc.answer = { [kind]: { inviteUntil: Date.now() + 90000 }, qr: 'code' }
+    render()
+    render()
+    assert.deepEqual(writes.slice(1), [{ op: 'invite', kind, ifEmpty: 'connection' }])
+  }
 })
 
 test('automatic invitations cannot replace another session, a pending phone or an active pairing code', async () => {
@@ -519,7 +714,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
 
 // The session flow below uses mocked endpoints only.
 for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chromium, chrome]]) {
-  test(engine.name() + ' pairs into chat, syncs portraits, hides on background and looks up an interrupted submission', {
+  test(engine.name() + ' pairs into the inbox, syncs portraits, hides on background and looks up an interrupted submission', {
     timeout: 30000, skip: !existsSync(executablePath) && 'Install the corresponding browser to run this check',
   }, async t => {
     const browser = await engine.launch({ executablePath, headless: true })
@@ -585,19 +780,18 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
         .some(img => img.src === uri && img.naturalWidth > 0), avatar.uri)
     }
     const openTask = async () => {
-      assert.ok(await page.isHidden('#list') && await page.isHidden('#taskCenter'))
+      assert.ok(await page.isHidden('#taskSources') && await page.isHidden('#tabBar'))
       await page.click('#tasks')
-      await page.locator('#taskCenter').waitFor()
-      await page.locator('#list').getByText('执行中', { exact: true }).waitFor()
-      await page.locator('#list').getByText('A', { exact: true }).click()
+      await page.locator('#taskSources').waitFor()
+      await page.locator('#lane-1').getByText('进行中', { exact: true }).waitFor()
+      await page.locator('#task-0').getByText('A', { exact: true }).click()
       await page.getByText('任务详情', { exact: true }).waitFor()
     }
     const returnToChat = async () => {
+      await page.click('#taskBack')
+      await page.locator('#task-0').getByText('A', { exact: true }).waitFor()
       await page.click('#back')
-      await page.locator('#list').getByText('A', { exact: true }).waitFor()
-      await page.click('#back')
-      await page.locator('#taskCenter').waitFor({ state: 'hidden' })
-      await page.locator('#chat[aria-selected=true]').waitFor()
+      await page.locator('#history').waitFor()
       assert.ok(await page.getByText('A', { exact: true }).isHidden())
     }
     await page.goto(origin + '/#invite=' + invite)
@@ -612,26 +806,31 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     assert.ok(calls.every(call => call.action.startsWith('pair/')))
     approved = true
     await page.locator('#chat[aria-selected=true]').waitFor()
-    await page.getByText('草稿增量').waitFor()
-    assert.equal(await page.textContent('#lastReply'), html)
-    assert.equal(await page.locator('img').count(), 0)
-    assert.ok(await page.isHidden('#compose') && await page.isHidden('#stop'))
+    await page.locator('#primaryChat').waitFor()
+    assert.ok(await page.isHidden('#device') && await page.isHidden('#create'))
     assert.equal(await page.evaluate(() => document.body.scrollWidth <= window.innerWidth), true)
     assert.deepEqual(await page.locator('#tabBar [role="tab"]').evaluateAll(tabs => tabs.map(t => t.id)),
-      ['chat', 'workspaces', 'usage'])
+      ['chat', 'tasks', 'workspaces', 'mine'])
     const tab = await page.locator('#chat').boundingBox()
-    assert.ok(tab.height >= 44 && tab.height <= 50, 'Keep controls compact without shrinking their tap area')
+    assert.ok(tab.height >= 44 && tab.height <= 60, 'Keep controls compact without shrinking their tap area')
     const bar = await page.locator('#tabBar').boundingBox()
-    assert.ok(bar.x >= 10 && bar.height <= 52 && bar.y + bar.height >= page.viewportSize().height - 10)
-    assert.ok(await page.locator('#tabBar').evaluate(el => parseFloat(getComputedStyle(el).borderRadius) >= 24))
+    assert.ok(bar.x === 0 && bar.height <= 68 && bar.y + bar.height >= page.viewportSize().height - 10)
     const tasks = await page.locator('#tasks').boundingBox()
-    assert.ok(tasks.x > page.viewportSize().width / 2 && tasks.y < 80)
+    assert.ok(tasks.x > tab.x && tasks.y === tab.y)
     assert.ok(await page.isHidden('#pendingCount'), 'Running tasks alone do not require attention')
+    await page.click('#mine')
+    await page.locator('#device').waitFor()
     await page.click('#usage')
     await page.getByText('未共享', { exact: true }).waitFor()
+    await page.click('#back')
     await page.click('#workspaces')
     await page.getByText('未共享', { exact: true }).waitFor()
     await page.click('#chat')
+    await page.click('#primaryChat')
+    await page.getByText('草稿增量').waitFor()
+    assert.equal(await page.textContent('#lastReply'), html)
+    assert.equal(await page.locator('#history img').count(), 0)
+    assert.ok(await page.isHidden('#compose') && await page.isHidden('#stop'))
     await openTask()
     assert.ok(await page.isHidden('#cancelTask'))
     await returnToChat()
@@ -666,6 +865,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     // Let WebKit report the real hidden state during navigation.
     await page.evaluate(() => { delete document.hidden })
     await page.reload()
+    await page.click('#primaryChat')
     await page.locator('#lastReply').waitFor()
     assert.equal(calls.filter(c => c.action.startsWith('pair/')).length, claims)
     assert.ok(await page.isHidden('#compose'))
@@ -709,30 +909,35 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     await input.fill('hello')
     await page.waitForFunction(height => document.querySelector('#input').getBoundingClientRect().height <= height, single)
     await input.blur()
-    await page.locator('#tabBar').waitFor()
+    assert.ok(await page.isHidden('#tabBar'))
     await openTask()
     await page.locator('#cancelTask').waitFor()
     await returnToChat()
     assert.equal(await input.inputValue(), 'hello')
     assert.ok(!calls.some(c => c.action === 'send'))
+    await page.click('#back')
     await page.click('#workspaces')
     await page.getByText('3', { exact: true }).waitFor()
+    await page.click('#mine')
     await page.click('#usage')
     await page.getByText('今日 Token 用量', { exact: true }).waitFor()
     assert.equal(await page.textContent('#usageTotal'), '1,240')
     await page.getByText('近 7 天', { exact: true }).click()
     assert.equal(await page.textContent('#usageTotal'), '8,680')
-    await page.click('#chat')
+    await page.getByText('10日', { exact: true }).click()
+    assert.equal(await page.textContent('#usageTotal'), '1,240')
+    await page.click('#back')
     assert.equal(calls[at].action, 'view')
     assert.deepEqual(calls[at].body, {})
-    await page.fill('#input', 'hello')
     // A public proxy can retain a cancelled upstream request. Do not start
     // another view while this one is waiting, even on a manual refresh.
     await held.promise
     const count = calls.filter(c => c.action === 'view').length
     await page.click('#device')
     await page.click('#refresh')
-    await page.locator('#back').waitFor({ state: 'hidden' })
+    await page.locator('#closeSheet').waitFor({ state: 'hidden' })
+    await page.click('#chat')
+    await page.click('#primaryChat')
     assert.equal(await page.inputValue('#input'), 'hello')
     await page.click('#send')
     await page.click('#lookup')
@@ -775,14 +980,21 @@ test('desktop scopes each phone to selected rows, clearing incompatible grants w
   render().code.onChange({ target: { value: '123456' } })
   assert.equal(render().remember.checked, false)
   enable('remember')
-  enable('control')
+  render().preset.onChange({ target: { value: 'team' } })
+  render().preset.onChange({ target: { value: 'custom' } })
   enable('fullAccess')
   enable('shareStats')
   assert.equal(render().cancelTask, undefined)
-  render().limitedScope.onClick()
+  assert.equal(render().cancelReply, undefined)
+  render().range.onChange({ target: { value: 'limited' } })
   assert.ok(render().approveView.disabled)
-  assert.ok(!render().shareStats && !render().control && !render().fullAccess)
+  assert.ok(!render().shareStats && !render().control && !render().crew && !render().fullAccess)
   enable('project-' + project)
+  render().approveView.onClick()
+  assert.deepEqual(writes.pop(), { kind: 'relay', op: 'approve', role: 'view', remember: true,
+    id: pending.id, code: '123456', shareWorkspaces: true,
+    scopes: { projects: [project], cobot: false, sendCoBot: false, sendSession: false,
+      cancelTask: false, cancelReply: false, fullAccess: false } })
   enable('shareSessions')
   assert.ok(render().approveView.disabled)
   enable('session-' + session)
@@ -791,15 +1003,17 @@ test('desktop scopes each phone to selected rows, clearing incompatible grants w
   assert.equal(render().fullAccess.checked, false)
   render().approveControl.onClick()
   assert.deepEqual(writes.pop(), { kind: 'relay', op: 'approve', role: 'control', remember: true,
-    id: pending.id, code: '123456', idleMinutes: 15, shareWorkspaces: true, shareSessions: true,
+    id: pending.id, code: '123456', shareWorkspaces: true, shareSessions: true,
     scopes: { projects: [project], sessions: [session], sendSession: true, fullAccess: false,
       cobot: false, sendCoBot: false, cancelTask: false, cancelReply: false } })
   enable('project-' + project, false)
   assert.equal(render().approveControl.disabled, true)
-  render().globalScope.onClick()
+  render().range.onChange({ target: { value: 'global' } })
   assert.equal(render().control.checked, false)
   assert.equal(render().shareStats.checked, false)
   assert.equal(render().shareWorkspaces.checked, false)
+  assert.equal(render().sendSession, undefined)
+  assert.equal(render().remember.checked, true)
 })
 
 test('trusted device needs matching relay and fresh consent, can be forgotten while disconnected', () => {
@@ -825,6 +1039,24 @@ test('trusted device needs matching relay and fresh consent, can be forgotten wh
   assert.match(render().content, /Waiting for 1234567890abcdef/)
 })
 
+test('chat header shows only active mobile access and prioritizes pending approvals', () => {
+  const { data, render, visits } = desktop('zh')
+  const status = () => render(true).status
+  assert.equal(status(), undefined)
+  data.relay = { state: 'ready', devices: [{ id: 'private-device' }] }
+  assert.equal(status()['data-state'], 'connected')
+  assert.match(status().title, /手机访问 · 1 台设备.*自建中继/)
+  assert.doesNotMatch(status().title, /private-device/)
+  status().onClick()
+  data.tunnel = { state: 'ready', devices: [], pending: { id: 'pending' } }
+  assert.equal(status()['data-state'], 'waiting')
+  status().onClick()
+  assert.deepEqual(visits, [['assistant', { tab: 'mobile', mode: 'relay' }], ['assistant', { tab: 'mobile', mode: 'tunnel' }]])
+  data.tunnel = { state: 'off', devices: [] }
+  data.relay = { state: 'off', devices: [] }
+  assert.equal(status(), undefined)
+})
+
 test('desktop device alert contains no device details and never requests notification permission', t => {
   const { data, render } = desktop('zh')
   const original = Object.getOwnPropertyDescriptor(globalThis, 'window')
@@ -839,7 +1071,7 @@ test('desktop device alert contains no device details and never requests notific
   }
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { Notification, dshDesktop: {} } })
   data.lan = { state: 'ready', devices: [], pending: { id: 'private-ticket', createdAt: Date.now(), expiresAt: Date.now() + 60000 } }
-  assert.match(render(true).content, /等待核对手机/)
+  assert.match(render(true).status['aria-label'], /等待核对手机/)
   assert.equal(notices.length, 0)
   Notification.permission = 'granted'
   render(true)
@@ -848,47 +1080,58 @@ test('desktop device alert contains no device details and never requests notific
   assert.doesNotMatch(JSON.stringify(notices), /private-ticket|192\.168|GitHub/)
 })
 
+async function pairedPage(t, engine, executablePath, answer, reducedMotion) {
+  const browser = await engine.launch({ executablePath, headless: true })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 375, height: 760 }, isMobile: true, locale: 'zh-CN', reducedMotion })
+  page.setDefaultTimeout(5500)
+  const origin = 'https://cobot.test', errors = []
+  const expiresAt = Date.now() + 120000
+  page.on('pageerror', e => errors.push(e.message))
+  await page.route('**/*', async route => {
+    const request = route.request()
+    const { origin: target, pathname: path } = new URL(request.url())
+    if (target !== origin) return route.abort()
+    const file = { '/': ['index.html', 'text/html'], '/app.css': ['app.css', 'text/css'],
+      '/app.js': ['app.js', 'text/javascript'], '/icon.png': ['icon.png', 'image/png'],
+      '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'] }[path]
+    if (file) return route.fulfill({ contentType: file[1], body: readFileSync(new URL('../' + bundle + file[0], import.meta.url)) })
+    const action = path.split('/').at(-1)
+    const ok = json => route.fulfill({ json })
+    if (action === 'start') return ok({ code: '112233', expiresAt, claim: 'claim' })
+    if (action === 'finish') return ok({ csrf: 'token', expiresAt, role: 'control' })
+    const body = request.postDataJSON()
+    if (action === 'view' && body.wait) await new Promise(resolve => setTimeout(resolve, 250))
+    return ok(answer(action, body, expiresAt))
+  })
+  await page.goto(origin + '/#invite=' + 'a'.repeat(43))
+  await page.click('#connect')
+  t.after(() => assert.deepEqual(errors, []))
+  return page
+}
+
 for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chromium, chrome]]) {
   test(engine.name() + ' opens a scoped phone in workspaces, allows only the selected DSH reply and hides global controls', {
     timeout: 25000, skip: !existsSync(executablePath) && 'Install browser to run this check',
   }, async t => {
-    const browser = await engine.launch({ executablePath, headless: true })
-    t.after(() => browser.close())
-    const page = await browser.newPage({ viewport: { width: 375, height: 760 }, isMobile: true, locale: 'zh-CN' })
-    page.setDefaultTimeout(5500)
-    const origin = 'https://cobot.test', writes = [], errors = []
+    const writes = []
     const workspaceId = 'authorized-project', sessionId = 'authorized-session'
     const permissions = { cobot: false, sendCoBot: false, sendSession: true, cancelTask: false, cancelReply: false }
-    const expiresAt = Date.now() + 120000
-    page.on('pageerror', e => errors.push(e.message))
-    await page.route('**/*', async route => {
-      const request = route.request()
-      const { origin: target, pathname: path } = new URL(request.url())
-      if (target !== origin) return route.abort()
-      const file = { '/': ['index.html', 'text/html'], '/app.css': ['app.css', 'text/css'],
-        '/app.js': ['app.js', 'text/javascript'], '/icon.png': ['icon.png', 'image/png'],
-        '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'] }[path]
-      if (file) return route.fulfill({ contentType: file[1], body: readFileSync(new URL('../' + bundle + file[0], import.meta.url)) })
-      const action = path.split('/').at(-1)
-      const ok = json => route.fulfill({ json })
-      if (action === 'start') return ok({ code: '112233', expiresAt, claim: 'claim' })
-      if (action === 'finish') return ok({ csrf: 'token', expiresAt, role: 'control' })
+    const page = await pairedPage(t, engine, executablePath, (action, body, expiresAt) => {
       if (action === 'view') {
-        if (request.postDataJSON().wait) await new Promise(resolve => setTimeout(resolve, 250))
-        return ok({ cursor: 'scope', role: 'control', expiresAt, permissions, workspaces: [{ id: workspaceId, name: 'Project A' }],
-          sessionsEnabled: true, messages: [], running: false, draft: '', tasks: [] })
+        return { cursor: 'scope', role: 'control', expiresAt, permissions, workspaces: [{ id: workspaceId, name: 'Project A' }],
+          sessionsEnabled: true, messages: [], running: false, draft: '', tasks: [] }
       }
-      if (action === 'sessions') return ok({ sessions: [{ id: sessionId, title: 'Shared DSH', running: false }] })
-      if (action === 'session') return ok({ title: 'Shared DSH', running: false, writable: true,
-        messages: [{ role: 'assistant', text: 'Allowed content' }] })
-      writes.push([action, request.postDataJSON()])
-      return ok({ status: 'accepted' })
+      if (action === 'sessions') return { sessions: [{ id: sessionId, title: 'Shared DSH', running: false }] }
+      if (action === 'session') return { title: 'Shared DSH', running: false, writable: true,
+        messages: [{ role: 'assistant', text: 'Allowed content' }] }
+      writes.push([action, body])
+      return { status: 'accepted' }
     })
-    await page.goto(origin + '/#invite=' + 'a'.repeat(43))
-    await page.click('#connect')
     await page.getByText('仅显示电脑为此设备选择的内容').waitFor()
     assert.equal(await page.locator('#tabBar,#openWorkspace,#chat,#usage,#input').count(), 0)
-    await page.click('#openDshSessions')
+    assert.equal(await page.locator('#dshSessions').count(), 0)
+    await page.click('#workspace-0')
     await page.click('#dshSession-0')
     await page.getByText('Allowed content').waitFor()
     await page.fill('#input', 'Reply to A')
@@ -900,6 +1143,123 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     assert.equal(writes[0][1].workspaceId, workspaceId)
     await page.click('#dshBack')
     assert.equal(await page.getByText('CoBot 对话').count(), 0)
-    assert.deepEqual(errors, [])
+  })
+
+  test(engine.name() + ' follows an aggregate task to its bot and creates a new bot and group in the same inbox', {
+    timeout: 25000, skip: !existsSync(executablePath) && 'Install browser to run this check',
+  }, async t => {
+    const workspaces = [{ id: 'shared-project', name: 'Atlas' }]
+    const rooms = [{ id: 'reviewer', name: '审查助手', type: 'direct', avatar: 1 }]
+    const tasks = [{ id: 'review', title: '确认文档改动', roomId: 'reviewer', status: 'waiting', workspaceIds: ['shared-project'] }]
+    const permissions = { cobot: true, crew: true, sendCoBot: true, sendSession: false, cancelTask: true, cancelReply: false }
+    const writes = []
+    const page = await pairedPage(t, engine, executablePath, (action, body, expiresAt) => {
+      if (action === 'view') return { cursor: 'snapshot', role: 'control', expiresAt,
+        permissions, workspaces, rooms, tasks, messages: [], running: false, draft: '' }
+      if (action === 'room') return { messages: body.roomId === 'reviewer' ? [
+        { role: 'user', text: '确认文档改动', taskId: 'review' },
+        { role: 'assistant', senderId: 'reviewer', text: '文档已经整理好' },
+      ] : [], running: false }
+      writes.push({ action, ...body })
+      if (action === 'createBot' || action === 'createGroup') {
+        const id = 'created-' + rooms.length
+        rooms.push({ id, type: action === 'createGroup' ? 'group' : 'direct',
+          name: body.name, avatar: body.avatar, members: body.members })
+        return { status: 'accepted', roomId: id }
+      }
+      return { status: 'accepted' }
+    })
+    await page.locator('#room-0').waitFor()
+    assert.equal(await page.textContent('#pendingCount'), '1')
+    await page.click('#tasks')
+    assert.equal(await page.textContent('#source-0'), '审查助手')
+    await page.click('#task-0')
+    assert.ok(await page.isHidden('#cancelTask') && await page.isHidden('#followTask'))
+    await page.click('#taskSource')
+    await page.getByText('文档已经整理好').waitFor()
+    await page.fill('#input', '继续')
+    await page.click('#send')
+    await page.waitForFunction(() => document.querySelector('#input')?.value === '')
+    assert.equal(writes[0].roomId, rooms[0].id)
+    await page.click('#back')
+    await page.click('#taskBack')
+    await page.click('#chat')
+    await page.click('#create')
+    await page.click('#newBot')
+    const name = page.getByLabel('Bot 名称')
+    await name.fill('审查助手')
+    await page.getByRole('alert').waitFor()
+    await name.fill('研发助手')
+    await page.getByLabel('岗位 · 选填').fill('开发')
+    await page.getByText('关联工作区', { exact: true }).click()
+    await page.getByText('Atlas', { exact: true }).click()
+    await page.getByText('完成', { exact: true }).click()
+    await page.click('#publish')
+    await page.locator('#input').waitFor()
+    assert.deepEqual(writes[1].workspaceIds, ['shared-project'])
+    assert.equal(writes[1].name, '研发助手')
+    assert.equal(writes[1].role, '开发')
+    await page.click('#back')
+    await page.locator('#room-1').waitFor()
+    await page.click('#create')
+    await page.click('#newGroup')
+    await page.getByLabel('群聊名称').fill('发布小组')
+    await page.getByText('审查助手', { exact: true }).click()
+    await page.getByText('研发助手', { exact: true }).click()
+    await page.click('#publish')
+    await page.locator('#mention').waitFor()
+    assert.deepEqual(writes[2].members, ['reviewer', 'created-1'])
+    await page.click('#back')
+    await page.click('#create')
+    await page.click('#newTask')
+    await page.getByLabel('任务目标').fill('明天核对')
+    await page.click('#saveTask')
+    await page.locator('#taskSources').waitFor()
+    assert.deepEqual(writes.map(w => w.action), ['sendRoom', 'createBot', 'createGroup', 'send'])
+    assert.ok(writes[3].saveTask)
+    assert.equal(writes[3].text, '明天核对')
+  })
+
+  test(engine.name() + ' respects reduced motion and settles rapid tab, sheet and task transitions', {
+    timeout: 25000, skip: !existsSync(executablePath) && 'Install browser to run this check',
+  }, async t => {
+    const tasks = [
+      { id: 'review', title: '确认发布计划', status: 'waiting' },
+      { id: 'build', title: '运行构建', status: 'running' },
+    ]
+    const page = await pairedPage(t, engine, executablePath, (_action, _body, expiresAt) => ({
+      cursor: 'snapshot', role: 'view', expiresAt, tasks, messages: [], running: false, draft: '',
+    }), 'reduce')
+    await page.click('#tasks')
+    // Reduced motion should render at the resting position on the first paint.
+    const [first, next] = await page.locator('#task-0').evaluate(async card => {
+      function measure() {
+        const { x, y, width, height } = card.getBoundingClientRect()
+        let opacity = 1
+        for (let node = card; node; node = node.parentElement) opacity *= Number(getComputedStyle(node).opacity)
+        return { x, y, width, height, opacity }
+      }
+      const first = measure()
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      return [first, measure()]
+    })
+    assert.deepEqual(first, next)
+    assert.ok(first.opacity > 0 && first.y >= 0 && first.y + first.height <= page.viewportSize().height)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    for (const id of ['mine', 'chat', 'tasks', 'workspaces', 'chat', 'tasks']) await page.click('#tabBar #' + id)
+    await page.locator('#tasks[aria-selected=true]').waitFor()
+    assert.equal(await page.locator('#tabBar [aria-selected=true]').count(), 1)
+    await page.click('#taskSources')
+    await page.click('#closeSheet')
+    await page.locator('#closeSheet').waitFor({ state: 'hidden' })
+    await page.click('#lane-0')
+    await page.locator('#task-0').waitFor({ state: 'hidden' })
+    assert.ok(await page.isVisible('#task-1'))
+    await page.click('#lane-0')
+    await page.locator('#task-0').waitFor()
+    for (const task of tasks) assert.equal(await page.getByText(task.title, { exact: true }).count(), 1)
+    await page.click('#task-0')
+    await page.locator('#taskBack').waitFor()
+    await page.getByText(tasks[0].title, { exact: true }).waitFor()
   })
 }

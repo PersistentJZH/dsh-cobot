@@ -2,19 +2,94 @@
   --mb-online: color-mix(in srgb, #15936b 78%, var(--mb-text));
   --mb-danger: color-mix(in srgb, #d23e37 82%, var(--mb-text));
   --mb-soft: color-mix(in srgb, var(--mb-accent) 9%, var(--mb-paper));
-  font-size: 13px; line-height: 1.6
+  font-size: 14px; line-height: 1.6
 }
 .mb .mb-mobile button { margin: 0; gap: 7px; max-width: 100%; line-height: 1.45 }
 .mb .mb-mobile button.mb-solid { padding: 8px 15px; font-weight: 550 }
 .mb-mobile-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap }
-.mb-mobile-modes { display: flex; margin-bottom: 14px; gap: 4px; padding: 4px; border-radius: 12px; background: var(--mb-tint) }
-.mb .mb-mobile-modes button {
-  flex: 1; min-height: 36px; padding: 5px; color: var(--mb-muted); font-size: 13px;
-  background: transparent; border-radius: 9px; transition: color .12s
+.mb-mobile-choices {
+  display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; margin-bottom: 18px;
+  --mb-diagram-fill: color-mix(in srgb, var(--mb-text) 10%, var(--mb-paper))
 }
-.mb .mb-mobile-modes button:enabled:hover { background: none; color: var(--mb-text) }
-.mb .mb-mobile-modes button[aria-pressed=true], .mb .mb-mobile-modes button[aria-pressed=true]:hover {
-  color: var(--mb-accent); font-weight: 600; background: var(--mb-paper); box-shadow: 0 1px 4px #00000012, 0 0 1px #0002
+.mb .mb-mobile-choices button {
+  position: relative; display: flex; flex-direction: column; gap: 12px; padding: 19px 10px 16px;
+  background: var(--mb-paper); border: 1px solid var(--mb-line); border-radius: 14px;
+  transition: background-color .16s, border-color .16s, box-shadow .16s
+}
+.mb .mb-mobile-choices button:enabled:hover { background: var(--mb-pref-bg); border-color: var(--mb-muted) }
+.mb .mb-mobile-choices button[aria-pressed=true] {
+  background: var(--mb-pref-bg); border-color: var(--mb-text); box-shadow: inset 0 0 0 .65px var(--mb-text)
+}
+.mb-mobile-diagram { width: min(100%, 182px); height: auto; margin-top: 4px }
+.mb-mobile-diagram[data-route=lan] { --mb-route-color: #3b82e7 }
+.mb-mobile-diagram[data-route=tunnel] { --mb-route-color: #eb7925 }
+.mb-mobile-diagram[data-route=relay] { --mb-route-color: #159b82 }
+.mb-mobile-diagram { --mb-route-tint: color-mix(in srgb, var(--mb-route-color) 22%, var(--mb-paper)) }
+.mb-mobile-route { stroke: var(--mb-route-color); opacity: .8 }
+.mb [aria-pressed=true] .mb-mobile-route { animation: mb-route .9s ease-out; opacity: 1 }
+.mb-mobile-choice-text { display: grid; gap: 5px; text-align: center }
+.mb-mobile-choice-text strong { display: flex; align-items: center; justify-content: center; gap: 7px; font-size: 15px; font-weight: 600 }
+.mb-mobile-choice-text > span { color: var(--mb-muted); font-size: 13px; font-weight: 400 }
+.mb .mb-mobile-choice-text svg { display: none }
+.mb-mobile-selected {
+  position: absolute; top: 10px; right: 10px; display: grid; place-items: center; color: var(--mb-paper);
+  border-radius: 50%; width: 17px; height: 17px; background: var(--mb-text)
+}
+.mb .mb-mobile-choices[data-compact=true] button { padding: 10px 5px; border-radius: 10px }
+.mb .mb-mobile-choices[data-compact=true] :is(.mb-mobile-selected,.mb-mobile-diagram,.mb-mobile-choice-text > span) { display: none }
+.mb .mb-mobile-choices[data-compact=true] strong { font-size: 13px }
+.mb .mb-mobile-choices[data-compact=true] strong svg { display: block }
+.mb-mobile-steps {
+  display: flex; align-items: center; flex: 1 1 280px; padding: 0; margin: 0; list-style: none;
+  color: var(--mb-muted); font-weight: 500; font-size: 13px
+}
+.mb-mobile-steps li { display: flex; gap: 8px; align-items: center; line-height: 1.35 }
+.mb-mobile-steps li + li { flex: 1 }
+.mb-mobile-steps li + li::before {
+  content: ''; height: 1px; background: var(--mb-line); flex: 1; margin: 0 5px 0 14px
+}
+.mb-mobile-steps li > span {
+  display: grid; place-items: center; border-radius: 50%; background: var(--mb-tint);
+  font-size: 12px; font-variant-numeric: tabular-nums; width: 23px; height: 23px; flex: none
+}
+.mb-mobile-steps [aria-current] { color: var(--mb-text); font-weight: 600 }
+.mb-mobile-steps [aria-current] span { background: var(--mb-text); color: var(--mb-paper) }
+.mb-mobile-steps [data-done=true] span { color: var(--mb-online); background: color-mix(in srgb, currentColor 10%, transparent) }
+.mb-mobile-setup, .mb-mobile-approval, .mb-mobile-scan, .mb-mobile-custom, .mb-mobile-caption,
+.mb-mobile-details, .mb-mobile-grants { animation: mb-guide-in .2s ease-out }
+.mb-mobile-loading { display: flex; align-items: center; gap: 9px; margin-top: 18px; font-size: 14px }
+.mb-mobile-entry[data-paired=true] { border: 0; padding: 0 }
+.mb-mobile-entry[data-paired=true] .mb-mobile-head { padding: 0; margin: 0; border: 0; gap: 8px }
+.mb-mobile-entry[data-paired=true] .mb-mobile-head strong { margin-inline-end: auto }
+.mb-mobile-loading span {
+  width: 16px; height: 16px; border: 2px solid var(--mb-line); border-top-color: var(--mb-text);
+  border-radius: 50%; animation: mb-connecting .85s linear infinite
+}
+@keyframes mb-connecting { to { transform: rotate(360deg) } }
+@keyframes mb-guide-in { from { opacity: 0; transform: translateY(4px) } }
+@keyframes mb-route { from { stroke-dashoffset: 24 } to { stroke-dashoffset: 0 } }
+@media (prefers-reduced-motion: reduce) {
+  .mb-mobile *, .mb [aria-pressed=true] .mb-mobile-route { animation: none !important; transition: none !important }
+}
+@container settings (max-width: 570px) {
+  .mb-mobile-choices { gap: 7px }
+  .mb .mb-mobile-choices button { padding: 16px 7px 12px; gap: 6px }
+  .mb-mobile-choice-text strong { font-size: 14px }
+  .mb-mobile-choice-text > span { font-size: 12px }
+  .mb-mobile-selected { top: 6px; right: 6px; width: 14px; height: 14px }
+  .mb-mobile-steps li { gap: 5px }
+  .mb-mobile-steps li + li::before { margin: 0 3px 0 8px }
+}
+@container settings (max-width: 430px) {
+  .mb-mobile-choices:not([data-compact=true]) { grid-template-columns: 1fr }
+  .mb .mb-mobile-choices:not([data-compact=true]) button { flex-direction: row; padding: 8px 12px; justify-content: start; gap: 13px }
+  .mb-mobile-diagram { width: 31%; margin: 0 }
+  .mb-mobile-choice-text { text-align: start; gap: 2px }
+  .mb-mobile-choice-text strong { justify-content: start }
+  .mb-mobile-selected { position: static; margin-inline-start: auto; flex: none }
+  .mb .mb-mobile-choices[data-compact=true] strong svg { display: none }
+  .mb .mb-mobile-choices[data-compact=true] strong, .mb-mobile-steps { text-align: center; font-size: 12px }
+  .mb-mobile-steps li > span { width: 18px; height: 18px; font-size: 11px }
 }
 .mb-mobile-dot, .mb-mobile-pill::before {
   content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; flex: none;
@@ -33,15 +108,17 @@
   border: 1px solid var(--mb-line); padding: 18px 20px; border-radius: 15px
 }
 .mb .mb-mobile h3 { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 15px }
-.mb-mobile-head { min-height: 28px; gap: 8px }
+.mb-mobile-head { min-height: 28px; gap: 16px; margin-bottom: 16px; border-bottom: 1px solid var(--mb-line); padding-bottom: 15px }
 .mb .mb-mobile-head button { color: var(--mb-muted); font-size: 12.5px; min-height: 28px; padding: 4px 10px }
 .mb-mobile-origin {
   display: block; font: 13px/1.5 ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   color: var(--mb-muted); margin-top: 3px; user-select: text; overflow-wrap: anywhere
 }
-.mb .mb-mobile-listen { margin-top: 10px; user-select: text; font-weight: 500 }
-.mb .mb-mobile-entry > small { line-height: 1.7; margin: 6px 0; overflow-wrap: anywhere }
-.mb .mb-mobile-entry > button.mb-solid { margin-top: 15px }
+.mb .mb-mobile-listen { user-select: text; font-weight: 550; font-size: 15px }
+.mb .mb-mobile-hint { color: var(--mb-muted); margin-top: 6px; line-height: 1.6 }
+.mb .mb-mobile-setup > button.mb-solid { display: flex; min-height: 38px; margin: 14px 0 0 auto; font-size: 14px }
+.mb .mb-mobile-setup .mb-mobile-check { font-size: 14px }
+.mb .mb-mobile-entry .mb-mobile-origin { color: var(--mb-text); margin-top: 7px }
 .mb .mb-mobile-entry .mb-fields { padding-block: 14px 6px }
 .mb .mb-mobile-entry .mb-fields select { width: 100%; max-width: none; display: block; margin-top: 4px }
 .mb .mb-mobile [role=alert] { margin-block: 10px }
@@ -58,8 +135,9 @@
 .mb .mb-mobile summary:hover, .mb .mb-mobile [open] > summary { color: var(--mb-accent) }
 .mb-mobile-advanced .mb-line { justify-content: start; font-size: 13px }
 .mb-mobile-advanced .mb-fields label:first-child, .mb-mobile-relay label:first-child { grid-column: 1 / -1 }
-.mb-mobile-relay-source { margin: 14px 0 6px; gap: 6px }
-.mb .mb-mobile-relay-source button { color: var(--mb-accent); font-size: 12.5px }
+.mb-mobile-relay-source { gap: 6px }
+.mb .mb-mobile-setup .mb-fields:empty { display: none }
+.mb .mb-mobile-relay-source button { color: var(--mb-text); font-size: 13px }
 .mb .mb-mobile-relay input[type=password] {
   padding: 5px 8px; min-height: 34px; border: 1px solid var(--mb-line); border-radius: 8px;
   background: var(--mb-paper); font-size: 13px; color: var(--mb-text)
@@ -85,19 +163,65 @@
 .mb-mobile-certificate code span { display: inline-block; max-width: 100% }
 .mb-mobile-certificate > small { padding: 0 0 12px }
 .mb .mb-mobile-check { display: flex; align-items: center; gap: 8px; margin-top: 12px; cursor: pointer }
-.mb .mb-mobile-check input { flex: none; width: 16px; height: 16px; accent-color: var(--mb-accent) }
+.mb .mb-mobile-check input:not([role=switch]) { flex: none; width: 16px; height: 16px; accent-color: var(--mb-accent) }
 .mb-mobile :is(input,select):disabled { cursor: default }
 .mb .mb-mobile-warning {
   font-size: 13px; line-height: 1.65; background: var(--mb-pref-bg); padding: 10px 14px; border-radius: 8px; margin: 8px 0
 }
-.mb-mobile [data-memory=mobile-code] { letter-spacing: .25em; font-variant-numeric: tabular-nums }
 .mb-mobile-approval {
-  border-color: color-mix(in srgb, var(--mb-accent) 45%, var(--mb-line)); margin-bottom: 20px;
-  box-shadow: 0 0 0 3px var(--mb-soft)
+  --mb-field-label: 104px; --mb-field-width: 215px;
+  margin-bottom: 18px; font-variant-numeric: tabular-nums
 }
-.mb .mb-mobile-approval p { margin-top: 10px }
-.mb .mb-mobile-approval strong { color: var(--mb-accent); font-size: 15px; gap: 8px }
-.mb .mb-mobile-approval .mb-line { justify-content: end; padding: 15px 0 0; flex-wrap: wrap }
+.mb-mobile-approval .mb-mobile-pill { white-space: nowrap }
+.mb .mb-mobile-entry .mb-mobile-approval { border: 0; margin: 0; padding: 0 }
+.mb .mb-mobile-approval strong { font-size: 15px; gap: 8px }
+.mb .mb-mobile-approval .mb-mobile-field {
+  display: grid; align-items: center; grid-template-columns: var(--mb-field-label) minmax(0,var(--mb-field-width)) 1fr;
+  gap: 14px; margin-top: 14px; font-size: 14px; font-weight: 550
+}
+.mb .mb-mobile-approval .mb-mobile-code { margin-top: 20px }
+.mb .mb-mobile-field :is(input[type=text],select) {
+  width: 100%; max-width: none; height: 38px; padding: 6px 11px; font-size: 14px;
+  color: var(--mb-text); background-color: var(--mb-paper); border: 1px solid var(--mb-line); border-radius: 9px
+}
+.mb .mb-mobile-code input[type=text] {
+  letter-spacing: .35em; font-weight: 500; font-size: 19px; font-variant-numeric: tabular-nums; text-align: center
+}
+.mb .mb-mobile-code input::placeholder { color: color-mix(in srgb, var(--mb-muted) 55%, transparent) }
+.mb .mb-mobile-code small { margin: 0 }
+.mb .mb-mobile-permissions .mb-mobile-caption {
+  margin: 8px 0 0 calc(var(--mb-field-label) + 14px); color: var(--mb-muted); font-size: 13px
+}
+.mb .mb-mobile-permissions .mb-mobile-warning { margin: 12px 0 0; color: var(--mb-muted); padding: 8px 12px }
+.mb-mobile-approval > .mb-mobile-check { margin-inline-start: calc(var(--mb-field-label) + 14px) }
+.mb .mb-mobile-approval .mb-line {
+  justify-content: end; margin-top: 18px; border-top: 1px solid var(--mb-line);
+  padding: 16px 0 0; gap: 10px; flex-wrap: wrap
+}
+.mb .mb-mobile-approval .mb-line button { min-height: 36px; margin: 0; padding: 8px 18px }
+.mb-mobile-custom {
+  margin-top: 14px; padding: 2px 16px; border-radius: 10px; background: var(--mb-pref-bg)
+}
+.mb-mobile-writes { border-top: 1px solid var(--mb-line) }
+.mb .mb-mobile-custom > small { margin: 7px 0 10px }
+.mb-mobile-children { margin-inline-start: 9px; padding-inline-start: 18px; border-inline-start: 1px solid var(--mb-line) }
+.mb .mb-mobile-custom .mb-switch-row {
+  padding: 9px 0; margin: 0; flex-direction: row-reverse; gap: 12px; align-items: center; font-weight: 400
+}
+.mb .mb-mobile-custom input[role=switch] { transition: background-color .15s }
+.mb .mb-mobile-custom input[role=switch]:checked { background: var(--mb-text) }
+.mb .mb-mobile-custom input[role=switch]::after { transition: transform .15s }
+@container settings (max-width: 610px) {
+  .mb .mb-mobile-approval .mb-mobile-field { grid-template-columns: var(--mb-field-label) minmax(0,1fr); gap: 5px 14px }
+  .mb .mb-mobile-code small { grid-column: 2 }
+}
+@container settings (max-width: 420px) {
+  .mb .mb-mobile-approval .mb-mobile-field { grid-template-columns: 1fr }
+  .mb .mb-mobile-code small { grid-column: auto }
+  .mb .mb-mobile-permissions .mb-mobile-caption, .mb-mobile-approval > .mb-mobile-check { margin-inline-start: 0 }
+  .mb-mobile-custom { padding-inline: 11px }
+}
+.mb .mb-mobile-scan p { margin-top: 6px; line-height: 1.55 }
 .mb-mobile-scan {
   display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 16px;
   padding: 15px; background: var(--mb-pref-bg); border-radius: 11px
@@ -130,16 +254,43 @@
 .mb-mobile-device + .mb-mobile-device { border-top: 1px solid var(--mb-line) }
 .mb-mobile-device > div { flex: 1 1 160px }
 .mb-mobile-device small { font-variant-numeric: tabular-nums }
-.mb-mobile-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px }
-.mb-mobile-tags span {
-  font-size: 12px; padding: 1px 7px; font-weight: 500; border-radius: 6px;
-  background: var(--mb-tint); color: var(--mb-muted)
+.mb-mobile-grants { margin: 18px 0; border: 1px solid var(--mb-line); border-radius: 14px }
+.mb .mb-mobile-grants h3 { padding: 15px 18px }
+.mb-mobile-grant { padding: 0 18px; border-top: 1px solid var(--mb-line) }
+.mb-mobile-grant .mb-mobile-device { padding-block: 18px; gap: 10px 14px }
+.mb-mobile-grant .mb-mobile-tile[data-state] { position: relative; color: var(--mb-text); background: var(--mb-tint) }
+.mb-mobile-grant .mb-mobile-tile::after {
+  content: ''; position: absolute; right: 0; bottom: 0; width: 9px; height: 9px; border-radius: 50%;
+  background: var(--mb-muted); box-shadow: 0 0 0 2px var(--mb-paper)
 }
-.mb-mobile-tags span:first-of-type { color: var(--mb-accent); background: var(--mb-soft); margin-inline-start: 3px }
+.mb-mobile-grant .mb-mobile-tile[data-state=ready]::after { background: var(--mb-online) }
+.mb-mobile-grant .mb-mobile-tile[data-state=paused]::after { background: var(--mb-danger) }
+.mb .mb-mobile-grant [data-memory=mobile-permissions] { background: transparent; font-size: 13px; padding: 6px 8px }
+.mb .mb-mobile-grant [data-memory=mobile-permissions] svg:last-child { transition: transform .16s; color: var(--mb-muted) }
+.mb .mb-mobile-grant [aria-expanded=true] svg:last-child { transform: rotate(180deg) }
+.mb .mb-mobile-grant [data-memory=mobile-permissions][aria-expanded=true] { background: var(--mb-tint) }
+.mb .mb-mobile-grant button[data-memory=mobile-permissions]:enabled:hover { background: var(--mb-hover) }
+.mb .mb-mobile-grant button[data-memory=mobile-revoke] {
+  background: var(--mb-paper); border: 1px solid var(--mb-line); color: var(--mb-text); padding: 6px 12px; border-radius: 8px
+}
+.mb .mb-mobile-grant button[data-memory=mobile-revoke]:enabled:hover { color: var(--mb-danger) }
+.mb-mobile-details {
+  display: grid; grid-template-columns: auto 1fr; gap: 9px 18px; padding: 14px 16px; margin: 0 0 16px;
+  background: var(--mb-pref-bg); border-radius: 10px; font-size: 13px; line-height: 1.65
+}
+.mb-mobile-details dt { color: var(--mb-muted) }
+.mb-mobile-details dd { margin: 0 }
+@container settings (max-width: 580px) {
+  .mb-mobile-grant { padding-inline: 13px }
+  .mb-mobile-grant .mb-mobile-device > div { flex-basis: calc(100% - 64px) }
+  .mb .mb-mobile-grant button[data-memory=mobile-revoke] { margin-inline-start: auto }
+  .mb-mobile-details { grid-template-columns: 1fr; gap: 4px }
+  .mb-mobile-details dd + dt { margin-top: 7px }
+}
 .mb-mobile-stop { margin-top: 16px; border-top: 1px solid var(--mb-line); padding-top: 12px }
 .mb-mobile-devices + .mb-mobile-stop { margin-top: 0 }
 .mb .mb-mobile-stop small { flex: 1 1 160px; margin-top: 0 }
-.mb .mb-mobile-stop button, .mb .mb-mobile button[data-memory=mobile-revoke] {
+.mb .mb-mobile-stop button {
   color: var(--mb-danger); background: transparent; font-size: 13px; padding-inline: 8px
 }
 .mb .mb-mobile-stop button:enabled:hover, .mb .mb-mobile button[data-memory=mobile-revoke]:enabled:hover {
@@ -151,29 +302,36 @@
   .mb-mobile-entry, .mb-mobile-approval { padding: 14px }
   .mb-mobile-scan { gap: 10px; padding: 12px }
   .mb-mobile-scan > div { flex-basis: 165px }
-  .mb .mb-mobile-modes button { font-size: 13px; gap: 5px }
   .mb-mobile-scan[data-qr=true] { justify-content: center }
   .mb-mobile-scan .mb-mobile-tile { display: none }
 }
 @container settings (max-width: 390px) {
-  .mb .mb-mobile-modes button { font-size: 12px; padding-inline: 1px }
-  .mb-mobile-modes button svg, .mb-mobile-device .mb-mobile-tile { display: none }
+  .mb-mobile-device .mb-mobile-tile { display: none }
+  .mb-mobile-grant .mb-mobile-tile { display: grid; width: 35px; height: 35px }
+  .mb .mb-mobile-grant button[data-memory=mobile-permissions] { padding-inline: 2px; gap: 4px }
   .mb-mobile-device { gap: 7px }
   .mb-mobile-scan > button { width: 100% }
   .mb-mobile-certificate ol { padding-inline-start: 15px }
 }
 @media (forced-colors: active) {
-  .mb .mb-mobile-modes button[aria-pressed=true] { text-decoration: underline }
+  .mb .mb-mobile-custom input[role=switch] { appearance: auto }
+  .mb .mb-mobile-custom input[role=switch]::after { display: none }
+  .mb .mb-mobile-choices button[aria-pressed=true] { text-decoration: underline }
 }
-.mb-launch > button.mb-mobile-link {
-  color: var(--mb-accent); background: var(--mb-tint); text-align: start; margin-top: 6px;
-  font-size: 13px; font-weight: 570
+.mb .mb-mobile-status { position: relative; -webkit-app-region: no-drag }
+.mb .mb-mobile-status > span {
+  position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--mb-muted); box-shadow: 0 0 0 2px var(--mb-paper)
 }
-.mb-launch .mb-mobile-link small { display: block; font-size: 12px; color: var(--mb-muted); font-weight: 400 }
-.mb-mobile-ending { color: color-mix(in srgb, #e15d32 75%, var(--mb-text)); font-weight: 600 }
-.mb .mb-mobile-approval .mb-mobile-scope { margin: 14px 0 8px }
-.mb .mb-mobile-approval .mb-mobile-check { align-items: flex-start; line-height: 1.5 }
-.mb .mb-mobile-approval input[type=checkbox] { margin-block: 2px }
+.mb .mb-mobile-status[data-state=connected] > span { background: #19a874 }
+.mb .mb-mobile-status[data-state=waiting] > span { background: #e89412; width: 9px; height: 9px }
+.mb .mb-mobile-status:is([data-state=error],[data-state=paused]) > span { background: #d23e37 }
+@container cobot-chat (max-width: 355px) {
+  .mb .mb-chat-actions:has(.mb-mobile-status) { gap: 0; margin-inline-end: 4px }
+  .mb .mb-chat-actions:has(.mb-mobile-status) .mb-crew-tool { width: 30px; min-width: 30px }
+}
+.mb .mb-mobile-approval .mb-mobile-check:not(.mb-switch-row) { align-items: flex-start; line-height: 1.5 }
+.mb .mb-mobile-approval input[type=checkbox]:not([role=switch]) { margin-block: 2px; accent-color: var(--mb-text) }
 .mb .mb-mobile-approval .mb-mobile-check small { margin: 2px 0 0 }
 .mb-mobile-project-list, .mb-mobile-history {
   max-height: 290px; overflow-y: auto; margin-top: 10px; padding: 2px 12px 10px;
@@ -182,13 +340,11 @@
 .mb .mb-mobile-session-list { margin: 5px 0 0 14px; padding-left: 14px; border-left: 1px solid var(--mb-line) }
 .mb .mb-mobile-session-list .mb-mobile-check { font-size: 12px; margin-top: 7px }
 .mb .mb-mobile-session-list > small { padding: 7px 0 }
-.mb-mobile-rights { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--mb-line) }
-.mb .mb-mobile-rights:has([data-memory=mobile-fullAccess]:checked) .mb-mobile-warning,
-.mb .mb-mobile-risk, .mb .mb-mobile [data-memory=mobile-confirmForget],
+.mb .mb-mobile-risk { color: color-mix(in srgb, #d1830b 68%, var(--mb-text)) }
+.mb .mb-mobile [data-memory=mobile-confirmForget],
 .mb .mb-mobile-check:has([data-memory=mobile-fullAccess]) { color: var(--mb-danger) }
 .mb-mobile-device { overflow-wrap: anywhere }
 .mb-mobile-history { max-height: 390px; margin-bottom: 10px }
 .mb-mobile-history > div { padding-block: 8px }
 .mb-mobile-history > div + div { border-top: 1px solid var(--mb-line) }
 .mb .mb-mobile-history small { margin: 1px 0 }
-.mb-launch > button.mb-mobile-link[data-pending=true] { box-shadow: inset 0 0 0 1px currentColor }

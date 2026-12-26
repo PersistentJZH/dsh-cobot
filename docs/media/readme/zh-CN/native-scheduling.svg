@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="640" viewBox="0 0 940 640"
+     role="img" aria-labelledby="title desc" style="color-scheme:only light">
+  <title id="title">CoBot 如何跨工作区完成报名名单导出</title>
+  <desc id="desc">用户在一次对话中要求开发和验证 CSV 导出，并约定明早九点提醒验收。CoBot 设置独立的定时任务，按会话选择模型和推理强度。后端会话用多轮目标开发接口，前端会话启用智能体团队，两边在各自的 Git 工作树中并行开发。收到两份测试回执后，CoBot 续接前端会话验证实际下载，再回到原对话汇报。</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; fill: #17243c; font-size: 20px }
+    .strong { font-weight: 650; font-size: 23px }
+    .small { font-size: 18px; fill: #455975 }
+    .em { font-weight: 650; fill: #4444b4 }
+    .white { fill: #fff }
+    .green { fill: #006e59 }
+    .line { stroke: #5958c9; fill: none; stroke-width: 2.4; stroke-linejoin: round }
+    .icon { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round }
+  </style>
+  <defs>
+    <marker id="send" markerWidth="5" markerHeight="5" refX="4.5" refY="2.5" orient="auto">
+      <path d="M0 0 5 2.5 0 5Z" fill="#5958c9"/>
+    </marker>
+    <marker id="return" markerWidth="5" markerHeight="5" refX="4.5" refY="2.5" orient="auto">
+      <path d="M0 0 5 2.5 0 5Z" fill="#008471"/>
+    </marker>
+    <g id="git" class="icon" color="#536683">
+      <circle cx="4" cy="4" r="3"/><circle cx="18" cy="4" r="3"/><circle cx="4" cy="19" r="3"/>
+      <path d="M4 7V16M18 7C18 15 4 9 4 16"/>
+    </g>
+    <g id="check" class="icon" color="#008471">
+      <circle cx="11" cy="11" r="10" fill="#ecfaf5"/>
+      <path d="M6 11L10 15 16 8"/>
+    </g>
+    <g id="cobot">
+      <!-- CoBot mark from client/cobot-icon.svg, embedded so the diagram works on GitHub. -->
+      <rect width="1254" height="1254" rx="282" fill="white"/>
+      <g fill="#040620">
+        <!-- Antennas -->
+        <path d="M264 181 323 151 369 230 301 258ZM899 342 942 251 1005 273 965 366Z"/>
+        <g fill="#ff7c00">
+          <ellipse cx="270" cy="141" rx="73" ry="70"/>
+          <ellipse cx="995" cy="220" rx="77" ry="76"/>
+        </g>
+        <!-- Left bot -->
+        <path d="M124 473C142 348 275 208 425 208C558 208 665 300 693 435
+          C716 565 574 727 371 732C211 736 100 596 124 473Z"/>
+        <path fill="white" d="M159 464C187 353 298 246 425 246C535 246 619 314 649 415
+          C676 528 558 690 371 694C230 698 132 579 159 464Z"/>
+        <path d="M256 503C256 432 337 393 473 346C548 320 608 344 634 413
+          C659 480 617 505 497 553C336 617 319 626 277 571Q255 543 256 503Z"/>
+        <path d="M323 527C331 469 397 453 422 491M496 464C502 406 570 388 593 430"
+          fill="none" stroke="white" stroke-width="30" stroke-linecap="round"/>
+        <ellipse cx="168" cy="564" rx="71" ry="102" transform="rotate(-12 168 564)" fill="#654dfc" stroke="#040620" stroke-width="36"/>
+        <!-- Right bot -->
+        <path d="M611 575C616 493 640 404 675 358Q731 284 823 307
+          C897 325 953 342 1002 359C1107 395 1142 467 1126 596
+          Q1102 747 980 774L723 732Q619 694 611 575Z"/>
+        <path fill="#654dfc" d="M649 551C653 500 674 419 693 391Q736 323 808 341
+          C883 360 960 383 1006 402Q1109 442 1088 581
+          Q1065 728 966 738L727 672Q642 637 649 551Z"/>
+        <path d="M669 503Q692 411 790 432Q860 450 927 474Q1021 508 995 591
+          Q973 680 874 659Q786 645 723 622Q645 595 669 503Z"/>
+        <path d="M769 500 755 561M905 534 890 594" stroke="white" stroke-width="53" stroke-linecap="round"/>
+        <ellipse cx="1092" cy="613" rx="67" ry="93" transform="rotate(12 1092 613)" fill="white" stroke="#040620" stroke-width="36"/>
+        <!-- Arms and laptop -->
+        <g stroke="#040620" stroke-width="37">
+          <path fill="white" d="M330 1024C108 1024 65 743 254 742H980C1172 742 1156 1025 920 1025Z"/>
+          <rect x="178" y="1023" width="894" height="116" rx="58" fill="#654dfc"/>
+          <path fill="#654dfc" d="M324 686H916C959 686 990 725 980 767L908 1097
+            Q898 1139 857 1139H389Q349 1139 339 1097L262 766C252 724 281 686 324 686Z"/>
+        </g>
+        <!-- Pixel whale in the plane of the laptop lid -->
+        <path d="M522 811H566L568 841H583L582 811H625V850H597V873H616V887H633V902H649V924H662V937H677L678 925H691V921H681V910H666L667 864H715L714 878H722L723 864H768L766 910H750L749 925H731L729 961H717L716 975H704L703 987H693V1001H643V1012H593V1001H508L507 987H499L498 978H488L482 903H496L495 887H513V873H556L555 850H525Z"/>
+        <path fill="white" d="M532 820H557L558 840H534ZM591 820H615V840H592ZM564 850H587L588 871H565Z
+          M496 914H510L509 899H525V886H605V899H621V914H637V936H650V949H688L689 936H703L704 913H692V900H678L679 875H704V889H731L732 875H756L755 900H740L739 913H720L718 950H705V962H693L692 975H681V988H640V974H626V961H582V988H519L518 970H501Z"/>
+        <path d="M526 925H551L552 949H528Z"/>
+        <path fill="#ac84fc" d="M592 970H618V982H631V1000H603V988H592Z"/>
+      </g>
+    </g>
+  </defs>
+
+  <rect width="940" height="640" fill="#fff"/>
+  <!-- A single user request in the original chat. -->
+  <g transform="translate(24 12)">
+    <circle cx="29" cy="30" r="28" fill="#edf0f7"/>
+    <g class="icon" color="#526486">
+      <circle cx="29" cy="23" r="7"/>
+      <path d="M16 43C16 29 42 29 42 43"/>
+    </g>
+    <path d="M92 0H876Q892 0 892 16V44Q892 60 876 60H92Q76 60 76 44V38L66 30 76 22V16Q76 0 92 0Z" fill="#f0f3f9"/>
+    <text x="103" y="38" style="font-size:22px;font-weight:550">给报名页加个「导出名单」按钮，验证能下载 CSV。明早 9 点提醒我验收。</text>
+  </g>
+  <path d="M322 72V99" class="line" marker-end="url(#send)"/>
+
+  <!-- The reminder is scheduled once. It does not depend on development progress. -->
+  <rect x="24" y="102" width="596" height="96" rx="16" fill="#4847b7"/>
+  <use href="#cobot" transform="translate(43 119) scale(.04945)"/>
+  <text x="122" y="141" class="strong white">CoBot</text>
+  <text x="217" y="141" class="white">接口约定已明确，前后端可以并行</text>
+  <text x="122" y="175" style="fill:#eef0ff">分别为两个 DSH 项目会话选择模型和推理强度</text>
+  <path class="line" d="M620 150H675" stroke-dasharray="6 5" marker-end="url(#send)"/>
+  <g transform="translate(680 102)">
+    <rect width="236" height="96" rx="15" fill="#fff9ed" stroke="#e9cf99"/>
+    <g class="icon" color="#a56709" transform="translate(46 19)">
+      <circle cx="13" cy="13" r="12"/><path d="M13 6V13L18 16"/>
+    </g>
+    <text x="87" y="40" class="strong" style="fill:#865312">定时任务</text>
+    <text x="118" y="74" text-anchor="middle" style="fill:#865312">明早 9 点提醒验收</text>
+  </g>
+
+  <!-- The parallel branches are separate DSH sessions, each with its own checkout. -->
+  <path class="line" d="M322 198V220"/>
+  <path class="line" d="M322 220H251Q239 220 239 232V245" marker-end="url(#send)"/>
+  <path class="line" d="M322 220H689Q701 220 701 232V245" marker-end="url(#send)"/>
+  <g transform="translate(24 248)">
+    <rect width="430" height="164" rx="15" fill="#f6f7ff" stroke="#b8c2f5"/>
+    <text x="23" y="40" class="strong">后端工作区</text>
+    <use href="#git" x="271" y="20"/>
+    <text x="405" y="38" text-anchor="end" class="small">Git 工作树 A</text>
+    <path d="M23 58H407" stroke="#d8ddf7"/>
+    <g class="icon" color="#4948b9" transform="translate(23 78)">
+      <path d="M15 2A12 12 0 1 0 26 13M14 8A6 6 0 1 0 20 14M14 14L25 3M20 3H25V8"/>
+    </g>
+    <text x="64" y="100" class="em">多轮目标（Goal）</text>
+    <text x="405" y="100" text-anchor="end" class="small">最多 3 轮</text>
+    <text x="23" y="137">实现导出接口，校验 CSV 字段和行数</text>
+  </g>
+  <g transform="translate(486 248)">
+    <rect width="430" height="164" rx="15" fill="#f6f7ff" stroke="#b8c2f5"/>
+    <text x="23" y="40" class="strong">前端工作区</text>
+    <use href="#git" x="271" y="20"/>
+    <text x="405" y="38" text-anchor="end" class="small">Git 工作树 B</text>
+    <path d="M23 58H407" stroke="#d8ddf7"/>
+    <g class="icon" color="#4948b9" transform="translate(23 78)">
+      <circle cx="10" cy="8" r="5"/>
+      <path d="M1 25V23Q1 17 10 17T19 23V25M19 3C25 3 25 13 19 13M22 18Q27 19 27 24"/>
+    </g>
+    <text x="64" y="100" class="em">智能体团队</text>
+    <text x="405" y="100" text-anchor="end" class="small">共用任务板</text>
+    <text x="23" y="137">一个智能体开发按钮，另一个编写测试</text>
+  </g>
+
+  <!-- Each receipt is evidence for its own session, not an end-to-end check. -->
+  <g stroke="#008471" stroke-width="2.4" fill="none">
+    <path d="M239 412V454Q239 467 252 467H688Q701 467 701 454V412"/>
+    <path d="M470 467V496" marker-end="url(#return)"/>
+  </g>
+  <use href="#check" x="259" y="428"/>
+  <text x="290" y="446" class="small green">接口测试通过</text>
+  <use href="#check" x="549" y="428"/>
+  <text x="580" y="446" class="small green">页面测试通过</text>
+
+  <rect x="24" y="500" width="892" height="126" rx="16" fill="#ecf8f4" stroke="#92d5c3"/>
+  <use href="#cobot" transform="translate(44 516) scale(.04306)"/>
+  <text x="116" y="538" class="strong green">CoBot</text>
+  <text x="208" y="538">已收到两份回执，还需验证能否从报名页下载名单。</text>
+  <text x="116" y="571" class="green">续接前端会话</text>
+  <path d="M258 564H303M296 557L303 564 296 571" class="icon" color="#008471"/>
+  <text x="325" y="571" class="green">点击「导出名单」</text>
+  <path d="M499 564H544M537 557L544 564 537 571" class="icon" color="#008471"/>
+  <text x="565" y="571" class="green">核对下载的 CSV 文件</text>
+  <path d="M116 587H891" stroke="#bfe1da"/>
+  <text x="116" y="614" class="small green" style="font-weight:650">原对话汇报</text>
+  <text x="234" y="614" class="small">已从页面下载 CSV，字段和行数与报名记录一致。</text>
+</svg>

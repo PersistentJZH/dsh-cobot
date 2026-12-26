@@ -4,11 +4,15 @@
 import type nacl from 'tweetnacl'
 
 type Box = typeof nacl.secretbox
-export type Resume = { url: string; room: string; key: string; expiresAt: number }
+export type Resume = { url: string; room: string; key: string; expiresAt: number | null }
 
-export function grantKey(hex: string, expiresAt: number) {
-  if (typeof hex !== 'string' || !/^[a-f0-9]{64}$/.test(hex) || !Number.isSafeInteger(expiresAt) ||
-      expiresAt <= Date.now()) throw Error('expired')
+// Only an explicit null represents a grant without a deadline.
+export function validGrantTime(expiresAt: unknown) {
+  return expiresAt === null || (typeof expiresAt === 'number' && Number.isSafeInteger(expiresAt) && expiresAt > Date.now())
+}
+
+export function grantKey(hex: string, expiresAt: number | null) {
+  if (typeof hex !== 'string' || !/^[a-f0-9]{64}$/.test(hex) || !validGrantTime(expiresAt)) throw Error('expired')
   return Uint8Array.from(hex.match(/../g)!, byte => parseInt(byte, 16))
 }
 

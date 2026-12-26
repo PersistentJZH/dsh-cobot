@@ -4,48 +4,53 @@ import { Icon, type Glyph } from './art'
 
 const day = {
   dark: false,
-  paper: '#F8F8F8',
+  paper: '#FFFFFF',
   panel: '#FFFFFF',
-  ink: '#171717',
-  sub: '#626266',
-  quiet: '#727276',
-  line: '#E8E8EA',
-  dim: '#F0F0F1',
-  accent: '#171717',
+  ink: '#121212',
+  sub: '#676767',
+  quiet: '#757575',
+  line: '#ebebeb',
+  dim: '#f5f5f5',
+  accent: '#121212',
   onAccent: '#FFFFFF',
-  soft: '#EEEEEF',
+  soft: '#eee',
   orange: '#A44B0D',
   amber: '#FFF2DF',
   positive: '#087E65',
   mint: '#DFF6F0',
-  tint: '#F0F0F1',
+  tint: '#f5f5f5',
   tab: '#FFFFFF',
   inputBar: '#252526',
   outputBar: '#ADADB0',
 }
 const night = {
   dark: true,
-  paper: '#101010',
-  panel: '#1D1D1E',
-  ink: '#F6F6F6',
-  sub: '#B7B7BC',
-  quiet: '#A1A1A6',
-  line: '#343434',
-  dim: '#28282A',
+  paper: '#111111',
+  panel: '#1D1D1D',
+  ink: '#f7f7f7',
+  sub: '#acacac',
+  quiet: '#9a9a9a',
+  line: '#2c2c2c',
+  dim: '#202020',
   accent: '#F4F4F4',
   onAccent: '#141414',
-  soft: '#323234',
+  soft: '#303030',
   orange: '#FFBC78',
   amber: '#44311F',
   positive: '#6AD9BE',
   mint: '#193D37',
-  tint: '#29292B',
-  tab: '#202020',
+  tint: '#292929',
+  tab: '#111111',
   inputBar: '#ECECEE',
   outputBar: '#78787C',
 }
 export type Palette = typeof day
 export const palette = (dark: boolean) => (dark ? night : day)
+export const Appearance = createContext<{
+  override?: boolean
+  set: (override?: boolean) => void
+}>({ set: () => {} })
+
 export const Theme = createContext(day)
 export const useTheme = () => useContext(Theme)
 
@@ -104,7 +109,17 @@ export const styles = StyleSheet.create({
 
 export function Box({ children, style }: { children: React.ReactNode; style?: StyleProp<ViewStyle> }) {
   const t = useTheme()
-  return <View style={[styles.box, { backgroundColor: t.panel, borderWidth: StyleSheet.hairlineWidth, borderColor: t.line }, style]}>{children}</View>
+  return (
+    <View
+      style={[
+        styles.box,
+        { backgroundColor: t.panel, borderWidth: StyleSheet.hairlineWidth, borderColor: t.line },
+        style,
+      ]}
+    >
+      {children}
+    </View>
+  )
 }
 
 export function Rule() {

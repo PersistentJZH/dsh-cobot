@@ -24,10 +24,22 @@ export function relayConfig(input: Record<string, unknown>, directory?: string) 
 }
 
 export function dial(url: string) {
-  return new WebSocket(url, {
-    followRedirects: false, handshakeTimeout: 10_000, maxPayload: upLimit,
+  const options = {
+    followRedirects: false, handshakeTimeout: 15_000, closeTimeout: 2000, maxPayload: upLimit,
     perMessageDeflate: false, rejectUnauthorized: true,
-  })
+  }
+  return new WebSocket(url, options)
+}
+
+// Only return stable codes. Socket errors can contain the relay address.
+function handshakeError(error: NodeJS.ErrnoException) {
+  const code = error.code ?? ''
+  if (/CERT|SELF_SIGNED|UNABLE_TO_(GET_ISSUER|VERIFY_LEAF)|ERR_TLS/.test(code)) return 'relay_certificate'
+  if (['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH'].includes(code) ||
+    error.message === 'Opening handshake has timed out' || /^Unexpected server response: 50[234]$/.test(error.message)) {
+    return 'relay_network'
+  }
+  return 'relay_connect'
 }
 
 type Context = {
@@ -76,12 +88,14 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
   let subscription: AbortController | undefined
   let confirmation: NodeJS.Timeout | undefined
   let running = false
+  let loggingOut = false
   let ended = false
   let heartbeat: NodeJS.Timeout | undefined
   let tick = now()
   let connected!: () => void, refused!: (error: Error) => void
   const ready = new Promise<void>((resolve, reject) => { connected = resolve; refused = reject })
-  const deadline = setTimeout(fail, 12_000).unref()
+  const deadline = setTimeout(() => fail(config.token ? 'relay_network' : 'relay_connect'), 22_000).unref()
+  const abort = () => close()
   const binding = () => service.binding()
 
   function guardTrust() {
@@ -91,7 +105,7 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
     }
   }
 
-  function close() {
+  function close(reason = 'relay_connect') {
     if (ended) return
     ended = true
     clearTimeout(deadline)
@@ -100,9 +114,11 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
     key?.fill(0)
     grant?.fill(0)
     detach()
-    socket.terminate()
-    refused(Error('relay_connect'))
-    signal.removeEventListener('abort', close)
+    // Revocation is synchronous. Only a phone logout drains its acknowledgment.
+    if (loggingOut) socket.close(1000)
+    else socket.terminate()
+    refused(Error(reason))
+    signal.removeEventListener('abort', abort)
   }
 
   function detach() {
@@ -145,9 +161,9 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
     startStream(current)
   }
 
-  function fail() {
+  function fail(reason = 'relay_connect') {
     if (ended) return
-    close()
+    close(reason)
     if (running) ctx.stopped('relay_lost')
   }
 
@@ -184,12 +200,12 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
       if ('messages' in view && view.messages) {
         // Only include fields for the mobile view. Desktop cancellation
         // capabilities and cursor state never cross the relay.
-        const { messages, tasks, draft, running, stats, avatar, workspaces, activeWorkspaceId, activeThreadId } = view
-        const snapshot = { messages, draft, running, stats, avatar, workspaces, activeWorkspaceId, activeThreadId,
+        const { messages, rooms, tasks, draft, running, stats, avatar, workspaces, activeWorkspaceId, activeThreadId } = view
+        const snapshot = { messages, rooms, draft, running, stats, avatar, workspaces, activeWorkspaceId, activeThreadId,
           ...(view.permissions && { permissions: { ...view.permissions, cancelReply: false, cancelTask: false } }),
           ...(view.sessionsEnabled && { sessionsEnabled: true }),
-          tasks: tasks.map(({ id, title, status, summary, workspaceIds, workspaceStatuses, updatedAt }) =>
-            ({ id, title, status, summary, workspaceIds, workspaceStatuses, updatedAt })) }
+          tasks: tasks.map(({ id, title, status, summary, workspaceIds, workspaceStatuses, updatedAt, roomId, phase, stage, archived }) =>
+            ({ id, title, status, summary, workspaceIds, workspaceStatuses, updatedAt, roomId, phase, stage, archived })) }
         if (!isDeepStrictEqual(previous, snapshot)) delta = snapshot
         previous = snapshot
       } else if (view.append) {
@@ -219,7 +235,7 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
       ctx.record(action, operationCode(action, result), current.id)
     }
     try {
-      current.requests.take(now(), 12, 1000)
+      if (action !== 'logout') current.requests.take(now(), 12, 1000)
       if (action === 'activity') {
         current.lastActive = now()
         return respond({ expiresAt: current.expiresAt })
@@ -228,14 +244,19 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
       switch (op.action) {
         case 'logout':
           respond({})
+          loggingOut = true
           devices.revoke(current.id)
           return
         case 'result': return respond(receipt(current, op.requestId))
+        case 'room':
         case 'sessions':
         case 'session': {
           const active = AbortSignal.any([signal, current.stop.signal, subscription!.signal])
           return respond(await service.readSession(op, () => guard(), active, current))
         }
+        case 'createBot':
+        case 'createGroup':
+        case 'sendRoom':
         case 'sendSession':
         case 'send': {
           const commit = () => guard(true)
@@ -289,8 +310,8 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
     ask(devices.invite(current), true)
   }
 
-  socket.on('error', fail)
-  socket.on('close', fail)
+  socket.on('error', error => fail(config.token ? handshakeError(error) : 'relay_connect'))
+  socket.on('close', () => fail())
   socket.on('open', () => {
     if (ended) return
     socket.send(JSON.stringify({ type: 'host', token: config.token, room, resume: true }))
@@ -304,6 +325,7 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
         const reply = !binary && JSON.parse(data.toString())
         check(reply.type === 'ready' && reply.resume === true)
         clearTimeout(deadline)
+        tick = now()
         running = true
         heartbeat = setInterval(() => {
           if (now() - tick > 60_000 || socket.readyState !== WebSocket.OPEN) return fail()
@@ -351,7 +373,7 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
       void command(device, link.open(data), current).catch(() => { if (generation === current) fail() })
     } catch { fail() }
   })
-  signal.addEventListener('abort', close, { once: true })
+  signal.addEventListener('abort', abort, { once: true })
   if (signal.aborted) close()
 
   return {

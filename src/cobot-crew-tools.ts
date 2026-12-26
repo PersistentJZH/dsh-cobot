@@ -22,6 +22,7 @@ type Turn = {
   groupDelegate?: boolean
   files?: { workspace: string; path: string }[]
   onMutation?: () => void
+  onSupplement?: (taskId: string) => void
   signal: AbortSignal
   validate: () => void
   report: () => Promise<void>
@@ -37,11 +38,12 @@ const object = { type: 'object' }
 const privateTasks = ' Use results with a task ref for its projects and reports. ' +
   'Without a ref it reads the selected task or latest delivery. ' +
   'Use read with a project ref from results and optional offset to inspect the report if truncated. ' +
-  'Use supplement with an active task ref to save an update for follow-up. Sessions already running keep their instructions. ' +
+  'Use supplement with the matching active task ref for an answer or updated instructions. This resumes follow-up on completed work. ' +
   'For an adjustment, use continue directly with continueRef or a project ref marked canContinue in results. ' +
   'To inspect or apply worktree changes, use review with the project ref to check readiness. Local edits alone do not imply a conflict. ' +
   'Chat attaches a review link. Explain the next step in plain language. If ready, direct the owner there to confirm. ' +
-  'If blocked, explain why and suggest a safe next step. Ask only for a missing decision. Never claim a merge before checking decision. ' +
+  'For a merge conflict, use continue to reconcile and test in the isolated worktree when the intended result is clear. ' +
+  'Preserve local edits and leave the original checkout and final merge to the owner. Ask only for a missing decision. ' +
   'Never dispatch for a status or results question.'
 
 const delegation = ' Delegate with a stable key and short title. ' +
@@ -92,6 +94,7 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
   let currentModel: ReturnType<typeof executionModel> | undefined
   let continueRef: ((id: string) => string | undefined) | undefined
   const activeTasks: ActiveTask[] = []
+  const taskRefs = new Map<number, string>()
   let bound = false
   const origins = new Set<string>()
   const allowed = access.origins()
@@ -234,6 +237,7 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
         for (const path of sources) origins.add(path)
         const ref = [...assignments].find(([, entry]) => entry.taskId === taskId)?.[0] ?? 't' + (assignments.size + 1)
         assignments.set(ref, { taskId, requestId })
+        taskRefs.set(requestId, ref)
         const preview = items.slice(0, 4)
         if (query && items.length > preview.length) {
           const match = items.find(p => p.title?.toLowerCase().includes(query))
@@ -242,7 +246,8 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
         const projects = preview.map(item => ({ ...item, workspaceTitle: bounded(item.workspaceTitle, 32),
           ...(item.title && { title: bounded(item.title, 48) }) }))
         const moreProjects = items.length - projects.length
-        return [{ ref, goal, phase, ...(question && { question }), projects, ...(moreProjects && { moreProjects }),
+        return [{ ref, goal, phase, ...(question && { question }), ...(task.reviewReason && { reviewReason: task.reviewReason }),
+          projects, ...(moreProjects && { moreProjects }),
           ...(selected === taskId && { selected: true }) }]
       }
       function assignment(ref: unknown) {
@@ -268,7 +273,14 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
         } else {
           continueRef = resume
           const recent = projects.activeAssignments(store, bot, request.id)
-          activeTasks.push(...recent.slice(0, 10).flatMap(task => expose(task)))
+          // Keep open questions in context even when newer work is running.
+          recent.sort((a, b) => Number(b.phase === 'awaiting_user') - Number(a.phase === 'awaiting_user'))
+          for (const task of recent.slice(0, 10)) {
+            const [item] = expose(task)
+            if (!item) continue
+            if (task.phase === 'awaiting_user') item.continueRef = resume(task.taskId)
+            activeTasks.push(item)
+          }
         }
       }
       // No workspace names, paths or IDs in unrelated chat turns. Only an
@@ -353,6 +365,7 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
           projects.supplement(store, bot, target.taskId, target.requestId, request.id)
           bound = true
           turn.onMutation?.()
+          turn.onSupplement?.(target.taskId)
           return { supplemented: true, ...(reply && { [chatReply]: reply }) }
         }
         if (args.action === 'continue' && direct && privateChat && request.id) {
@@ -436,7 +449,7 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
         })
     }
   }
-  return { tools, allowed, origins, skills, activeTasks, currentModel, continueRef, linkReply(id: number) {
+  return { tools, allowed, origins, skills, activeTasks, taskRefs, currentModel, continueRef, linkReply(id: number) {
     if (taskId) memory.state.set('cobotCrewReply:' + taskId, id)
     else if (reviewed && !bound) projects.linkReview(store, bot, reviewed, id)
   } }

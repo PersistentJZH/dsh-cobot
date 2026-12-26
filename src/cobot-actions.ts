@@ -9,6 +9,7 @@ export type TaskAction = {
   status: string
   completed?: number
   archived?: boolean
+  reason?: 'child_session'
   wasFollowing?: boolean
   worktrees?: number
   branches?: number
@@ -40,11 +41,19 @@ export function actionText(change: TaskAction, zh: boolean) {
     case 'discard': return zh ? '已按你的确认放弃这项变更，原分支保持不变。' : 'Discarded this change as confirmed. The original branch is unchanged.'
     case 'cleanTree': return zh ? '已回收临时工作树。' : 'Temporary worktree removed.'
     case 'cleanup': {
-      const summary = archived
-        ? zh ? '委派会话已归档，原对话和任务记录已保留。' : 'The assignments are archived. Their conversations and task history are retained.'
-        : zh ? '仍有资源需要核对，已保留任务。' : 'The task was retained because some resources need review.'
-      return summary + (worktrees ? (zh ? ` 已回收 ${worktrees} 个工作树和 ${branches} 个临时分支。` :
-        ` Removed ${worktrees} worktrees and ${branches} temporary branches.`) : '')
+      let summary
+      if (archived) {
+        summary = zh ? '任务已归档，对话和任务记录已保留。' : 'Task archived. Conversations and task history are still available.'
+      } else if (change.reason === 'child_session') {
+        summary = zh ? '执行会话下还有子会话。为保护这些会话，已停止清理，任务未归档。'
+          : 'Cleanup stopped to protect child sessions. The task was not archived.'
+      } else {
+        summary = zh ? '未能确认所有资源都可以安全清理，任务未归档。'
+          : 'CoBot could not verify that all resources were safe to remove. The task was not archived.'
+      }
+      if (!worktrees) return summary
+      return summary + (zh ? ` 已回收 ${worktrees} 个工作树和 ${branches} 个临时分支。` :
+        ` Removed ${worktrees} ${worktrees === 1 ? 'worktree' : 'worktrees'} and ${branches} temporary ${branches === 1 ? 'branch' : 'branches'}.`)
     }
   }
 }

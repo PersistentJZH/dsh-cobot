@@ -243,9 +243,11 @@ export class Ledger {
       .iterate(room) as Iterable<Task>
   }
 
-  archiveList(room = 'cobot') {
-    return this.db.prepare(`SELECT t.* FROM ${taskOwners} JOIN cobot_retention a ON a.taskId=t.id
-      WHERE a.archived IS NOT NULL AND ${taskRoom}=? ORDER BY a.archived DESC, t.id`).iterate(room) as Iterable<Task>
+  // The owner's combined archive needs one deterministic order before pagination.
+  archiveList(room: string | null = 'cobot') {
+    return this.db.prepare(`SELECT t.*, ${taskRoom} AS room FROM ${taskOwners} JOIN cobot_retention a ON a.taskId=t.id
+      WHERE a.archived IS NOT NULL AND (? IS NULL OR ${taskRoom}=?) AND ${taskRoom} IS NOT NULL
+      ORDER BY a.archived DESC, t.id`).iterate(room, room) as Iterable<Task & { room: string }>
   }
 
   retention(id: string) {

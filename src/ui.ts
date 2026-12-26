@@ -276,7 +276,7 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, cobot: CoBot, us
         !(input.op === 'automations' && (input.action === 'list' || input.action === 'history')) &&
         !(input.op === 'crew' && typeof input.action === 'string' &&
           ['list', 'chat', 'memories', 'memory', 'connectors', 'skills', 'images', 'toolDetail'].includes(input.action)) &&
-        (typeof input.op !== 'string' || !['status', 'view', 'taskHistory', 'assignments', 'assignment'].includes(input.op)))
+        (typeof input.op !== 'string' || !['status', 'view', 'taskOverview', 'taskHistory', 'assignments', 'assignment'].includes(input.op)))
         check(!readOnly(), 'read_only')
       const view = await cobot.call(input, signal)
       // The client retains the last full view's name and model across text patches.
