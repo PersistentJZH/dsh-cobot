@@ -373,3 +373,11 @@ test('Long ranges show only the recorded days and retain every project in the dr
   assert.doesNotMatch(ui.text('drawer'), /scope-\d/)
   assert.match(ui.text('scope'), /App App \(2\) Untitled project Extra/)
 })
+
+test('overview uses the reported subtotal including coordination and project work, with no estimated or unknown inputs', () => {
+  const Usage = createUsage({})
+  const data = ['chat', 'followup', 'coord', 'compaction', 'delegated', 'extract', 'organize', 'clean', 'unknown', 'project']
+    .map(kind => row(kind, { input: 90, output: 10, context: 12 }))
+  assert.deepEqual(Usage.measured(data), { combined: 800, estimated: false, partial: false })
+  assert.deepEqual(Usage.measured([row('chat', { reports: 0 })]), { combined: null, estimated: false, partial: true })
+})

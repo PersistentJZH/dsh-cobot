@@ -31,13 +31,19 @@ export function report(value: Record<string, unknown> | undefined) {
   const hit = cacheReadTokens ?? 0
   const write = cacheWriteTokens ?? 0
   if (![base, output, hit, write].every(nonnegative)) return
-  const input = Number(base) + Number(write) + Number(hit)
-  const total = input + Number(output)
-  if (!total || !nonnegative(total) || (totalTokens != null && totalTokens !== total)) return
-  const known = nonnegative(cacheReadTokens) && (nonnegative(cacheWriteTokens) || totalTokens === total)
+  const minimum = Number(base) + Number(write) + Number(hit) + Number(output)
+  const total = totalTokens ?? minimum
+  if (!total || !nonnegative(total) || total < minimum) return
+  const readKnown = nonnegative(cacheReadTokens), writeKnown = nonnegative(cacheWriteTokens)
+  if (readKnown && writeKnown && total !== minimum) return
+  // DSH adapters may omit zero buckets. An exact total proves an omitted
+  // bucket is zero, but a positive residual with both missing has no split.
+  const input = total - Number(output)
+  const known = totalTokens != null ? readKnown || writeKnown || total === minimum : readKnown && writeKnown
+  const read = readKnown ? cacheReadTokens : total - minimum
   return {
     input, output: Number(output), reports: 1, cacheReports: Number(known),
-    hit: known ? Number(hit) : 0, miss: known ? input - Number(hit) : 0,
+    hit: known ? read : 0, miss: known ? input - read : 0,
   }
 }
 

@@ -6,6 +6,7 @@ import { test, type TestContext } from 'node:test'
 import type { Host, HostEvent, Session } from '../src/host.ts'
 import { contextKind, passages, ref } from '../src/conversation-search.ts'
 import { registerCoBot } from '../src/cobot.ts'
+import { CrewStore } from '../src/cobot-crew-store.ts'
 import { Ledger } from '../src/cobot-ledger.ts'
 import { invoke } from '../src/memory-tools.ts'
 import { ProjectMemory } from '../src/service.ts'
@@ -381,6 +382,50 @@ test('context shares ownership checks within one step and rechecks session and w
   m.ctx.get = (name) =>
     name === 'remoteAccess' ? { allows: ({ id }: { id?: string }) => id !== 'ordinary1' } : get(name)
   assert.doesNotMatch(m.context(reader), /Project summary/)
+})
+
+test('delegated memory and conversation search follow the assigning bot independently of the main assistant', async t => {
+  const { m, agent, reader, b } = cobotFixture(t)
+  const scope = m.project(b)!.id
+  const bots = new CrewStore(m.state)
+  const bot = bots.saveBot({ name: 'Reviewer', workspaceIds: ['b'] }, ['b'])
+  const ledger = new Ledger(m.state)
+  const task = ledger.start('user', 1, 'crew/review', 2, { session: agent.session, room: bot.id, botId: bot.id })
+  const { row } = ledger.reserve(task.id, 'b', b, 'review', 1)
+  ledger.delivered(row, 'message', 'work')
+  const events: HostEvent[] = [
+    { seq: 0, type: 'turn/start', data: {} },
+    { seq: 1, type: 'user/message', data: { id: 'work', source: { kind: 'cobot', taskId: task.id },
+      content: [{ type: 'text', text: 'Review changelog' }] } },
+    { seq: 2, type: 'turn/end', data: {} },
+  ]
+  const session = { ...reader.session, id: row.sessionId, snapshotEvents: () => events }
+  const delegated = { id: session.id, session }
+  const get = m.ctx.agents.get
+  m.ctx.agents.get = id => id === delegated.id ? delegated : get(id)
+  m.ctx.get('workspaceRegistry').get('b').sessionIds = [delegated.id]
+  m.state.set('preferences', { workspaces: ['a'] })
+  assert.equal(m.scope(agent, 'b'), undefined)
+  assert.equal(m.scope(delegated), scope)
+  const segment = m.history.capture(session, events[2])!
+  assert.equal(segment.source.taskId, task.id)
+  m.files.append(scope, 'session', segment.source, 'Changelog review')
+  m.files.publish(m.files.view(scope), 'Changelog review')
+  const search = async () => (await m.history.search(scope, 'changelog')).records.length
+  assert.equal(await search(), 1)
+  assert.match(m.context(reader), /Changelog review/)
+
+  m.state.set('preferences', { workspaces: ['a', 'b'] })
+  bots.setWorkspaces(bot.id, [], ['b'])
+  assert.equal(m.scope(agent, 'b'), scope)
+  assert.equal(m.scope(delegated), undefined)
+  assert.equal(m.sourceAllowed(segment.source), false)
+  assert.equal(m.history.valid(session, segment), false)
+  assert.equal(await search(), 0)
+  assert.doesNotMatch(m.context(reader), /Changelog review/)
+  bots.setWorkspaces(bot.id, ['b'], ['b'])
+  assert.equal(await search(), 1)
+  assert.match(m.context(reader), /Changelog review/)
 })
 
 test('pending corrections follow source chronology even when file names sort differently', (t) => {

@@ -1,0 +1,51 @@
+.mb-reports-scroll {
+  flex: 1; overflow: auto; min-height: 0; overscroll-behavior: contain; scrollbar-width: thin
+}
+.mb-reports {
+  width: min(100%,1160px); margin-inline: auto; padding: 22px var(--mb-pad) 32px;
+  font-variant-numeric: tabular-nums; container: reports / inline-size;
+  --reports-color: color-mix(in srgb, #7162dc 78%, var(--mb-text))
+}
+.mb .mb-reports h2 { font-size: 23px; line-height: 1.35; font-weight: 650; letter-spacing: -.025em }
+.mb-reports-controls, .mb-reports-return, .mb-reports-chips, .mb .mb-reports-history {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap
+}
+.mb-reports-controls .mb-journal-select { height: 34px; width: clamp(116px,16cqi,165px) }
+.mb .mb-reports-controls select { font-size: 13px; padding-inline: 30px 24px }
+.mb-reports-controls .mb-use-period button { padding-inline: 10px; white-space: nowrap }
+.mb-reports .mb-runs { margin-top: 16px }
+.mb-reports .mb-journal-help { font-size: 13px; padding: 12px; color: var(--mb-muted); background: var(--mb-tint); border-radius: 9px }
+.mb-reports-chips { margin-top: 12px; gap: 6px }
+.mb .mb-reports-chips button { min-height: 26px; font-size: 12.5px; padding: 3px 8px; color: var(--reports-color) }
+.mb .mb-reports-chips [data-memory=report-operations] { margin-inline-start: auto; color: var(--mb-muted); background: transparent }
+.mb .mb-reports-history { margin: 12px 0 6px; flex-wrap: nowrap; align-items: flex-start }
+.mb-reports-history svg { margin-top: 3px }
+.mb-reports-face {
+  flex: none; display: inline-grid; place-items: center; border-radius: 8px; color: var(--mb-muted); background: var(--mb-tint)
+}
+.mb-reports-return { padding: 12px var(--mb-pad) 0; flex: none }
+.mb-reports-return small { flex: 1 1 240px }
+.mb-reports-return ~ :is(.mb-usage-scroll,.mb-journal-scroll) > div { padding-top: 15px }
+.mb-report-drawer .mb-use-drawer-top h3 { flex: 1; font-size: 18px }
+.mb-report-drawer > h3, .mb-reports-explain h3 { margin: 22px 0 8px; font-size: 15px }
+.mb-reports-explain p { line-height: 1.8; color: var(--mb-muted) }
+.mb .mb-reports-item {
+  display: flex; align-items: center; gap: 10px; padding: 12px 3px; border-radius: 0; width: 100%;
+  border-bottom: 1px solid var(--mb-line); background: transparent; text-align: start; font-size: 13px
+}
+.mb-reports-item > b { margin-inline-start: auto; font-weight: 610 }
+.mb-reports-item > span + small, .mb-reports-item > img + span { flex: 1 }
+.mb .mb-reports-item > small { flex: 1; text-align: end; margin: 0 }
+.mb .mb-report-drawer [data-memory=report-locate] { width: 100%; margin-top: 18px; min-height: 38px }
+@container reports (max-width: 620px) {
+  .mb-reports-controls { flex: 1 0 100% }
+  .mb-reports-controls .mb-journal-select { flex: 1 }
+}
+@container reports (max-width: 450px) {
+  .mb-reports-controls .mb-journal-select { flex: 1 0 40% }
+  .mb-reports-controls .mb-use-period { width: 100% }
+  .mb-reports-controls .mb-use-period button { flex: 1; padding-inline: 2px }
+  .mb .mb-reports-controls select { padding-inline: 23px 18px }
+  .mb-reports-controls .mb-journal-select svg:first-child { left: 6px }
+  .mb-reports-controls .mb-journal-select svg:last-child { right: 5px }
+}

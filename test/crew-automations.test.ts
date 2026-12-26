@@ -95,7 +95,12 @@ test('a scheduled bot uses its read-only tools and posts the result with workspa
   const project = crewProjects(memory, ledger, projects(memory, ledger, open),
     async () => assert.fail('no delegation'), open, () => {})
   const inputs: unknown[] = []
-  const model: Model = async ({ input, tools }) => {
+  const runs = new Set<string>()
+  const model: Model = async ({ input, tools, usageOrigin }) => {
+    assert.equal(usageOrigin?.bot, bot)
+    assert.equal(usageOrigin.room, bot)
+    assert.equal(usageOrigin.purpose, 'followup')
+    runs.add(usageOrigin.run)
     inputs.push(input)
     assert.ok(tools && !tools.cobot_schedule && !tools.memory_note)
     if (!tools.cobot_workspace) {
@@ -128,9 +133,10 @@ test('a scheduled bot uses its read-only tools and posts the result with workspa
   receipt(id, 'third')
   await crew.automations.deliver()
   await setImmediate()
-  assert.doesNotMatch(JSON.stringify(inputs[2]), /Two updates/)
-  assert.deepEqual(store.messages(bot, 10).map(m => m.text), ['Two updates', 'No access', 'No access'])
+  assert.match(JSON.stringify(inputs[2]), /Two updates/)
+  assert.deepEqual(store.messages(bot, 10).map(m => m.text), ['Two updates', 'No access', 'Two updates'])
   assert.deepEqual(store.messages(group, 10), [])
+  assert.equal(runs.size, 3)
   await crew.stop()
 })
 

@@ -22,7 +22,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
     fill: 'M18 18 6 6m0 11V6h11',
     open: 'M5 19 19 5M6 5h13v13',
     clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
-    apps: 'M8 7V3m8 4V3M5 7h14M7 7v5a5 5 0 0 0 10 0V7m-5 10v4',
+    permissions: 'M12 3 4 6v6c0 4 3 7 8 10 5-3 8-6 8-10V6L12 3ZM9 12l2 2 4-4',
     running: 'M21 12a9 9 0 1 1-9-9',
     done: 'M4 12l5 5L20 6',
     checked: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8.5 12l2.4 2.5 4.8-5',
@@ -52,8 +52,8 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
       h('div', { className: 'mb-chat-actions' },
         enabled && h('button', { type: 'button', 'data-memory': 'chat-rooms', title: t('crew.list'),
           'aria-label': t('crew.list'), onClick: () => openCrew('list') }, icon('group', 19)),
-        enabled && h('button', { type: 'button', 'data-memory': 'chat-connectors', title: t('connectors.title'),
-          'aria-label': t('connectors.title'), 'aria-haspopup': 'dialog', onClick: () => openPanel('connectors') }, icon('apps', 18)),
+        enabled && h('button', { type: 'button', 'data-memory': 'chat-connectors', title: t('crew.capabilities'),
+          'aria-label': t('crew.capabilities'), 'aria-haspopup': 'dialog', onClick: () => openPanel('connectors') }, icon('permissions', 19)),
         enabled && h('button', { type: 'button', 'data-memory': 'chat-automations', title: t('auto.title'),
           'aria-label': t('auto.title'), 'aria-haspopup': 'dialog', onClick: () => openPanel('automations') }, icon('clock', 18)),
         enabled && h('button', { type: 'button', 'data-memory': 'chat-activity', 'aria-label': label,
@@ -252,7 +252,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
   }
 
   function Project({ sessionId, title, workspace, status, execution, worktree, actions, expanded, expand,
-    result, render, siblings }) {
+    result, render, siblings, reference }) {
     const [failed, setFailed] = useState(false)
     const node = useRef(null)
     React.useLayoutEffect(() => {
@@ -364,6 +364,8 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
             info?.head && h('small', null, treeLabel('head'), ' ', h('code', { title: info.head }, info.head.slice(0, 8))),
             !worktree.cleaned && info?.path && h('small', null, treeLabel('path'), ' ', h('code', { dir: 'ltr' }, info.path))),
           h('div', { className: 'mb-tree-actions' },
+            reference && h('button', { type: 'button', 'data-memory': 'tree-reference', disabled: actions.disabled,
+              'aria-label': t('crew.referenceSession') + ' · ' + name, onClick: reference }, t('crew.referenceSession')),
             h('button', { type: 'button', 'data-memory': worktree && settled(status) ? 'tree-report' : 'activity-project',
               title: t('openTask'), 'aria-label': view + ' · ' + name, onClick: open }, view, icon('open', 13)),
             canReview && h('button', { type: 'button', 'data-memory': 'tree-review', disabled: actions.disabled || pending,
@@ -376,7 +378,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
     done: projects.filter(project => completed(project.status)).length, count: projects.length,
   })
 
-  function Worktrees({ projects, actions, expanded, expand, closed, fold, compact }) {
+  function Worktrees({ projects, actions, expanded, expand, closed, fold, compact, reference }) {
     const first = projects[0]
     const trees = projects.filter(p => p.worktree)
     const baseBranch = trees[0]?.worktree.baseBranch
@@ -402,6 +404,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
       const sub = children.get(project)
       return h('li', { key: sessionId },
         h(Project, { ...project, actions, expanded: expanded === sessionId, siblings: compact ? projects : undefined,
+          reference: reference && (() => reference(project)),
           expand, result: actions.reports.get(sessionId), render: actions.render,
           workspace: project.workspaceTitle || project.workspace }),
         sub && h('ul', { className: 'mb-tree-level' }, sub.map(row)))
@@ -612,8 +615,12 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
     const { data, error } = useView('cobot', { op: 'view', room }, opened ? 2200 : 5000)
     const { projects, trees, model } = useTaskModel(room, data, opened)
     const [review, select] = useState()
+    const [dismissed, dismiss] = useState()
     const { busy, error: failed, run } = useAction('cobot')
-    const project = projects.get(review?.sessionId)
+    const prompt = privateRoom && data?.room === room && data.taskPrompt
+    const requested = prompt && prompt.id !== dismissed && !running && !review &&
+      model.byId.get(prompt.taskId)?.task.projects.some(p => p.sessionId === prompt.sessionId)
+    const project = projects.get(requested ? prompt.sessionId : review?.sessionId)
     const disabled = !data?.enabled || readOnly || data.readOnly || busy
     const actions = { busy, disabled, render, reports: new Map(), review: (sessionId, file) => select({ sessionId, file }), dispatch, roomName: name, ...trees,
       reference: privateRoom && reference,
@@ -632,7 +639,8 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
       panel: (target || inspecting) && h(React.Fragment, null,
         target && h(TaskCenter, { ...roomProps, key: JSON.stringify([room, target]), close, back,
           target: typeof target === 'string' ? target : undefined }),
-        inspecting && h(Review, { key: project.sessionId + project.status, room, project, file: review.file, viaChat: false, close: () => select() })) }
+        inspecting && h(Review, { key: project.sessionId + project.status, room, project, file: review?.file,
+          viaChat: !!requested, close: () => requested ? dismiss(prompt.id) : select() })) }
   }
 
   function TaskLink({ taskId, openTask }) {
@@ -796,7 +804,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
         h('div', { className: 'mb-message-body' },
           message.skill ? h(SkillSuggestion, { skill: message.skill, actions, chat: true }) :
             h(message.reveal ? ReplyText : Markdown, { text: message.summary ?? text, render: user ? null : render,
-              timing: follow && message.reveal, follow })),
+              timing: follow && message.reveal, follow, replyFiles: message.replyFiles })),
         message.project && (taskId || message.details || !message.project.worktree) && h(TaskResult, {
           project: message.project, title, workspace, status, details: message.details, render, taskId, openTask, inspect }),
         linked?.length > 0 && h(LinkedTasks, { items: linked, text, openTask }),
@@ -1068,7 +1076,7 @@ export function createChat({ ctx, React, h, t, date, avatars, Mark, Markdown, cr
         !data || (data.before && !rows.length && !replying) ? h('div', { className: 'mb-welcome' },
           error ? h(Problem, { error }) : t('loading')) :
         !data.enabled || (!rows.length && !replying) ? h(Welcome, { name, enabled: data.enabled, readOnly: data.readOnly, fill, avatar, mood }) :
-        h('div', { className: 'mb-log', role: 'log' }, rows.map(row),
+        h('div', { className: 'mb-log', role: 'log', onLoadCapture: follow }, rows.map(row),
           replying && h(StreamingReply, { key: 'foreground-reply', name, text: replyText, render: renderFactorySlot, avatar,
             timing: data.draft?.reveal, progress: data.progress, preparing: data.draft?.preparing, follow,
             taskId: liveTaskId, openTask: show }),
@@ -1124,7 +1132,7 @@ export function createReplyText({ React, h, Markdown }) {
       return { from, at: performance.now(), duration: Math.min(added * 15, running ? 120 : 600) }
   }
 
-  function ReplyText({ text, render, running, timing, follow }) {
+  function ReplyText({ text, render, running, timing, follow, replyFiles }) {
     const [now, tick] = React.useState(performance.now())
     React.useLayoutEffect(() => {
       if (!timing) return
@@ -1146,7 +1154,7 @@ export function createReplyText({ React, h, Markdown }) {
       if (/[\uD800-\uDBFF]/.test(text[end - 1])) end++
     }
     React.useLayoutEffect(() => { if (timing) follow() }, [timing, end, follow])
-    return h(Markdown, { text: text.slice(0, end), render, running: running || end < text.length })
+    return h(Markdown, { text: text.slice(0, end), render, replyFiles, running: running || end < text.length })
   }
 
   return { reveal, ReplyText }

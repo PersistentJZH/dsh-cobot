@@ -2,11 +2,13 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import type { Agent, Host, HostEvent, Message } from '../src/host.ts'
 import type { Experiments } from '../src/cobot-context.ts'
-import { hostModel, type Sdk } from '../src/model.ts'
+import { digest } from '../src/domain.ts'
+import { hostModel, memoryJobs, type Sdk } from '../src/model.ts'
 import { ProjectMemory } from '../src/service.ts'
 import { instructions } from '../src/prompts.ts'
 import { tokens } from '../src/material.ts'
 import { mobileUsage, recordConnector, recordIdle, registerUsage } from '../src/usage.ts'
+import { traceView } from '../src/usage-trace.ts'
 import { measure, report, type StreamRequest } from '../src/usage-metrics.ts'
 import { tempDirectory } from './temp-directory.ts'
 
@@ -224,6 +226,39 @@ test('one origin per request, distinguishing delegation, owner takeover, schedul
   assert.deepEqual(store.view().rows, [])
 })
 
+test('delegated usage follows the assigning bot for each visible session in a shared workspace', async t => {
+  const { memory, workspace, send, row, denied, store } = fixture(t)
+  const allowed = new Set(['delegate'])
+  memory.cobot!.taskId = id => 'task-' + id
+  memory.cobot!.workspace = () => workspace.path
+  memory.cobot!.allowed = (path, sessionId) => path === workspace.path && allowed.has(sessionId ?? 'main')
+  const submit = (sessionId: string) => send({ sessionId, messages: [input('cobot')] })
+  await submit('delegate')
+  await submit('ordinary')
+  assert.equal(row('delegated').calls, 1)
+  allowed.add('ordinary')
+  assert.equal(row('delegated').calls, 1, 'the previously denied request was not counted')
+  await submit('ordinary')
+  assert.equal(row('delegated').calls, 2)
+
+  // The stored digest resolves only to a still-visible host session, even if
+  // both assignments belong to the same project and the main assistant has access.
+  allowed.add('main')
+  allowed.delete('delegate')
+  assert.equal(row('delegated').calls, 1)
+  denied.add('ordinary')
+  assert.deepEqual(store.view({ compact: true }).rows, [])
+  denied.clear()
+  allowed.delete('ordinary')
+  assert.deepEqual(store.view().rows, [])
+  assert.deepEqual(store.view().diagnostics, [])
+  assert.deepEqual(store.view().scopes, [])
+  allowed.add('delegate')
+  assert.equal(row('delegated').calls, 1)
+  memory.state.db.prepare("UPDATE cobot_usage SET session = '' WHERE session = ?").run(digest('delegate'))
+  assert.deepEqual(store.view().rows, [])
+})
+
 test('concurrent memory jobs retain private local attribution over complete streams', async t => {
   const { memory, scope, services, stream, row, denied, store } = fixture(t)
   const sdk = {
@@ -425,4 +460,129 @@ test('daily usage recorded before turn tracking keeps its policy and counts but 
   assert.equal(rounds.length, 1)
   assert.equal(rounds[0].input, 145)
   assert.equal(restored.row('chat').input, 290)
+})
+
+test('zero cache hits and incomplete splits keep the provider total without inventing cache coverage', () => {
+  const base = { inputTokens: 50, outputTokens: 6 }
+  assert.deepEqual(report({ ...base, totalTokens: 56 }),
+    { input: 50, output: 6, hit: 0, miss: 50, reports: 1, cacheReports: 1 })
+  assert.deepEqual(report({ ...base, totalTokens: 80 }),
+    { input: 74, output: 6, hit: 0, miss: 0, reports: 1, cacheReports: 0 })
+  for (const cache of [{ cacheReadTokens: 20 }, { cacheWriteTokens: 4 }])
+    assert.deepEqual(report({ ...base, ...cache, totalTokens: 80 }),
+      { input: 74, output: 6, hit: 20, miss: 54, reports: 1, cacheReports: 1 })
+  for (const totalTokens of [55, 56.2, '56', Number.MAX_SAFE_INTEGER + 1])
+    assert.equal(report({ ...base, totalTokens }), undefined)
+  assert.equal(report({ ...base, cacheReadTokens: 3, cacheWriteTokens: 0, totalTokens: 60 }), undefined)
+})
+
+test('group coordination, speakers, memory and assignment share one run with private identities and live access', async t => {
+  const { memory, send, store, denied } = fixture(t)
+  const bot = 'PRIVATE-bot', room = 'PRIVATE-room', run = 'PRIVATE-run', task = 'PRIVATE-task'
+  const catalog = { bots: [{ id: bot, name: 'Reviewer', avatar: 3 }],
+    rooms: [{ id: room, name: 'Visible team', type: 'group' as const }] }
+  memory.cobot!.usageCatalog = () => catalog
+  memory.cobot!.usageAssignment = () => ({ bot, room, run, task })
+  for (const purpose of ['coord', undefined, 'followup', 'organize'] as const) {
+    const signal = new AbortController().signal
+    const kind = purpose === 'organize' ? 'organize' : 'chat'
+    memoryJobs.set(signal, { kind, usageOrigin: {
+      bot: purpose === 'coord' || kind === 'organize' ? 'system' : bot, room, run,
+      purpose: purpose === 'organize' ? undefined : purpose,
+    } })
+    await send({ signal, messages: [input('cobot-' + kind)] })
+  }
+  await send({ sessionId: 'delegate', messages: [input('cobot')] })
+  await send({ sessionId: 'ordinary', messages: [input('user')] })
+  await send({ messages: [input('user')] })
+  const view = store.view()
+  const entries = view.entries!
+  assert.deepEqual(entries.map(row => row.kind).sort(), ['chat', 'coord', 'delegated', 'followup', 'organize'])
+  assert.deepEqual([...new Set(entries.map(row => row.run))], [digest(run)])
+  assert.equal(entries.filter(r => r.bot === digest(bot)).length, 3)
+  assert.equal(entries.filter(r => r.roomType === 'group').length, 4)
+  assert.equal(entries.find(r => r.kind === 'delegated')?.task, digest(task))
+  assert.equal(entries.reduce((n, r) => n + r.input + r.output, 0), 825)
+  assert.ok(entries.every(r => !r.legacy && r.journal && r.chatTarget === digest(room)))
+  assert.equal(traceView(memory).target(digest(room)), room)
+  assert.doesNotMatch(JSON.stringify(view), /PRIVATE/)
+  assert.doesNotMatch(JSON.stringify(memory.state.db.prepare('SELECT * FROM cobot_usage').all()), /PRIVATE|Reviewer|Visible/)
+  const compact = store.view({ compact: true })
+  assert.deepEqual(compact.rows, view.rows)
+  assert(!compact.entries)
+  denied.add('grant')
+  assert.equal(store.view().entries!.length, 4)
+  catalog.rooms.length = 0
+  assert.deepEqual(store.view().entries, [])
+  assert.equal(traceView(memory).target(digest(room)), undefined)
+  assert.deepEqual(store.view({ compact: true }).rows.map(r => r.kind).sort(), ['project', 'unknown'])
+})
+
+test('disabled activity does not backfill on re-enable, cancellation preserves actual reported usage', async t => {
+  const { memory, store, send, stream } = fixture(t)
+  const req = { sessionId: 'cobot', messages: [input('user')] }
+  await send(req, [chunks[0], { type: 'finish', reason: { kind: 'aborted' } }])
+  memory.activity.setEnabled(false)
+  await send(req)
+  const response = stream(req, async function* () {
+    memory.activity.setEnabled(true)
+    yield* chunks
+  })
+  for await (const _ of response) { /* drain */ }
+  await send(req, [finish])
+  const entries = store.view().entries!
+  assert.equal(entries.length, 4)
+  assert.equal(entries.filter(r => r.journal).length, 2)
+  const cancelled = entries.find(r => r.cancelled)!
+  assert.deepEqual([cancelled.failed, cancelled.reports, cancelled.input], [1, 1, 145])
+  assert.equal(entries.reduce((n, r) => n + r.reports, 0), 3)
+  assert.equal(new Set(entries.map(r => r.id)).size, 4)
+})
+
+test('prior turn ledger migrates in place, without inferring historical speakers or journal steps', async t => {
+  const profile = tempDirectory('usage-trace-migrate-')
+  const { memory, send } = fixture(t, {}, profile)
+  await send({ sessionId: 'cobot', messages: [input('user')] })
+  const db = memory.state.db
+  db.exec("ALTER TABLE cobot_usage DROP COLUMN trace; UPDATE cobot_usage SET session = '', turn = '', calls = 3")
+  const restored = fixture(t, {}, profile)
+  const original = restored.store.view().entries![0]
+  assert.deepEqual([original.calls, original.input, original.legacy, original.bot, original.journal, original.run],
+    [3, 145, true, 'unassigned', false, ''])
+  await restored.send({ sessionId: 'cobot', messages: [input('user')] })
+  assert.equal(restored.store.view().entries!.length, 2)
+  assert.equal(restored.row('chat').input, 290)
+  assert.deepEqual(restored.store.view().rounds, [])
+})
+
+test('delegation survives history compaction, and worktree takeover remains a project request', async t => {
+  const { memory, workspace, agents, send, row, store } = fixture(t)
+  const agent = agents.get('delegate') as Agent
+  const tree = tempDirectory('checked-out-')
+  agent.session.header.cwd = tree
+  memory.cobot!.location = (session, source, cwd) => session === agent.id && source === workspace.path && cwd === tree
+  const events: HostEvent[] = [{ type: 'turn/start', seq: 0, data: {} }, { type: 'user/message', seq: 1, data: input('goal') }]
+  agent.session.snapshotEvents = () => events
+  await send({ sessionId: agent.id, messages: [] })
+  events.push({ type: 'user/message', seq: 2, data: input('user') })
+  await send({ sessionId: agent.id, messages: [input('goal')] })
+  assert.equal(row('delegated').calls, 1)
+  assert.equal(row('project').calls, 1)
+  assert.equal(store.view().entries!.length, 1)
+})
+
+test('validated native drafts count as delegation while new goals in the same session do not', async t => {
+  const { memory, send, row, store, agents } = fixture(t)
+  memory.cobot!.usageActor = (_, message) => message.id === 'accepted' || message.source?.goalId === 'owned'
+  const agent = agents.get('delegate') as Agent
+  agent.session.snapshotEvents = () => [{ type: 'turn/start', seq: 1, data: {} },
+    { type: 'user/message', seq: 2, data: { id: 'accepted', source: { kind: 'user' } } },
+    { type: 'user/message', seq: 3, data: { source: { kind: 'cobot-memory-context' } } }]
+  await send({ sessionId: 'delegate', messages: [] })
+  agent.session.snapshotEvents = () => []
+  for (const goalId of ['owned', 'later'])
+    await send({ sessionId: 'delegate', messages: [{ ...input('goal'), source: { kind: 'goal', goalId } }] })
+  assert.equal(row('delegated').calls, 2)
+  assert.equal(row('project').calls, 1)
+  assert.equal(store.view().entries!.length, 2)
 })

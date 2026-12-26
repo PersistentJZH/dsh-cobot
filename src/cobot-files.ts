@@ -50,6 +50,42 @@ function candidate(w: Workspace, stateDir: string, path: unknown): File | undefi
   }
 }
 
+// DSH resolves Markdown images synchronously. Supply only verified paths from
+// this speaker's grants, and keep them out of stored messages and model input.
+export function attachReplyFiles(message: { text: string; summary?: string }, roots: string[], stateDir: string, trees: string[] = []) {
+  const text = message.summary ?? message.text
+  if (!text.includes('](')) return
+  // A checkout can live under a hidden directory of its parent workspace.
+  // Check paths relative to the most specific authorized root.
+  const allowed = [...roots, ...trees].sort((a, b) => b.length - a.length)
+  const files = new Map<string, string>()
+  let unavailable = false
+  for (const match of text.matchAll(/\]\(\s*(?:<([^<>\n]+)>|([^)\n]+))\)/gu)) {
+    const raw = (match[1] ?? match[2]).split('#')[0].replace(/:\d+(?::\d+|-\d+)?$/u, '')
+    if (!raw || (!isAbsolute(raw) && /^[a-z][\w+.-]*:/iu.test(raw))) continue
+    try {
+      const path = decodeURIComponent(raw)
+      if (files.has(path)) continue
+      if (files.size >= limit) {
+        unavailable = true
+        break
+      }
+      const root = isAbsolute(path) ? allowed.find(dir => inside(dir, path)) : roots.length === 1 && roots[0]
+      check(root && path.length <= 4096, 'file_unavailable')
+      const full = resolve(root, path)
+      const relative = projectRelative(root, full)
+      check(!hidden.test(relative) && !inside(stateDir, full) && projectPath({ root }, relative) === full, 'file_unavailable')
+      const info = lstatSync(full)
+      check(info.isFile() && info.nlink === 1, 'file_unavailable')
+      files.set(path, full)
+    } catch {
+      // Keep the rest of the reply usable even when a file is no longer accessible.
+      unavailable = true
+    }
+  }
+  if (files.size || unavailable) Object.assign(message, { replyFiles: { paths: [...files], unavailable } })
+}
+
 // Only called for an explicit drop in the local pet. Never open a dropped
 // file or pass an absolute path to the model. The ordinary send path checks
 // the binding again in case a file or workspace changed while composing.
@@ -90,8 +126,11 @@ export async function searchFiles(ctx: Host, workspaces: Workspaces, stateDir: s
       // DSH requires a nonempty substring. A dot suggests files with
       // extensions on bare @ without bypassing ignore rules via readdir.
       try {
-        const result: { matches: Match[] } = await service.search({ workspaceRoot: w.path },
-          { query: needle || '.', includeHidden: false, respectGitignore: true, excludedPaths }, signal)
+        const request = { query: needle || '.', includeHidden: false, respectGitignore: true, excludedPaths }
+        // Newer DSH separates the authorized roots from the search location.
+        const result: { matches: Match[] } = service.search.length >= 4
+          ? await service.search({ roots: [{ host: { kind: 'local' }, rootDir: w.path }] }, { path: w.path }, request, signal)
+          : await service.search({ workspaceRoot: w.path }, request, signal)
         for (const { type, path } of result.matches) {
           if (type !== 'file') continue
           const name = basename(path).toLowerCase()

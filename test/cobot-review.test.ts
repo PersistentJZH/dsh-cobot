@@ -109,6 +109,23 @@ function managed(t: TestContext, finish: 'ended' | 'cancelled' | 'active' = 'end
   return { ...f, ledger, agent, agents, id, reclaim, events, action, api, registry, row }
 }
 
+test('merging rechecks the original checkout lock even after a successful review', async t => {
+  const { ledger, source, path, commit, action } = managed(t)
+  commit(path, 'file', 'ready')
+  const review = await action('review')
+  assert.ok('revision' in review && review.canMerge)
+  const task = ledger.start('user', 2, 'another assignment', 1)
+  const { row } = ledger.reserve(task.id, 'alias', source, 'local edit', 1)
+  const blocked = await action('review')
+  assert.ok('reason' in blocked && blocked.reason === 'sourceBusy' && !blocked.canMerge && !blocked.revision)
+  await assert.rejects(action('merge', review.revision), /review_unavailable/)
+  ledger.stop(row, false)
+  await assert.rejects(action('merge', review.revision), /review_unavailable/)
+  ledger.stop(row, true)
+  const unlocked = await action('review')
+  assert.ok('canMerge' in unlocked && unlocked.canMerge)
+})
+
 test('only the owner panel receives worktree paths and committed diff counts', async t => {
   const { id, path, git, commit, action, api, services } = managed(t)
   const panel = () => api.projectAction({ op: 'treeStatus', sessionId: id }, new AbortController().signal, 'cobot', true)

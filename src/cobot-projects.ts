@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { lstatSync, realpathSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { workspaceRegistry, type Agent, type HostEvent, type Message, messageText } from './host.ts'
-import { executionCapabilities, resolveExecution, selectExecution } from './cobot-execution.ts'
+import { fileReferenceHeader, workspaceRegistry, type Agent, type HostEvent, type Message, messageText } from './host.ts'
+import { executionCapabilities, resolveExecution, selectExecution, selectOwnerRequest, type OwnerRequest } from './cobot-execution.ts'
+import { supportsImages, type ImageBlock } from './cobot-images.ts'
 import type { ModelRoute } from './model.ts'
 import { evidenceEvents, human } from './conversation-search.ts'
 import { digest, inside, projectPath } from './domain.ts'
@@ -11,10 +12,11 @@ import type { Range } from './files.ts'
 import { directory, readText, writeText } from './state.ts'
 import type { ProjectMemory } from './service.ts'
 import { check, field, integrationReady, isLive, type CrewPart, type Dispatch, type Ledger, type Task, type Worktree } from './cobot-ledger.ts'
+import { botWorkspaces } from './cobot-crew-store.ts'
 import { assigned, foreignInput } from './cobot-archive.ts'
 import { assignmentInput, draftMessage, projectIssue } from './cobot-reports.ts'
 import type { Args } from './cobot-schedule.ts'
-import { replyStyle } from './cobot-voice.ts'
+import { deliveryGuide, replyStyle } from './cobot-voice.ts'
 import { redact } from './redact.ts'
 import { inspectWorktree, prepareIntegration, reviewWorktree } from './cobot-review.ts'
 import { prepareSnapshot } from './cobot-snapshot.ts'
@@ -99,6 +101,28 @@ export function directUser(agent: Agent) {
   }
 }
 
+function directRequest(args: Args, owner: HostEvent | undefined, workspace: string) {
+  const parts = owner?.data.content ?? []
+  const selected = selectOwnerRequest(args, owner && {
+    text: messageText(owner.data),
+    images: parts.filter((p): p is ImageBlock => p.type === 'image' && 'attachment' in p),
+  })
+  const refs = parts[1]?.text
+  // A file token in the original text can itself name another workspace.
+  if (selected?.text && refs?.startsWith(fileReferenceHeader)) {
+    const files: { workspace: string }[] = JSON.parse(refs.slice(fileReferenceHeader.length))
+    check(files.every(f => f.workspace === workspace), 'scoped_brief_required')
+  }
+  return selected
+}
+
+function assignmentText(brief: unknown, original?: OwnerRequest, limit = 16000) {
+  if (!original?.text) return brief === undefined && original?.images?.length ? '' : redact(field(brief, limit))
+  const text = field(original.text, 24000)
+  if (brief === undefined) return redact(text)
+  return redact('Owner request:\n' + text + '\n\nCoBot context:\n' + field(brief, 16000))
+}
+
 export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => boolean,
   itemAllowed: (id: string) => boolean = () => true) {
   const { ctx, state } = memory
@@ -126,13 +150,11 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
   }
   const readPlan = () => mainPlan(redact(readText(plan()) ?? '').slice(0, 4000))
   const clearPlan = () => writeText(plan(), '')
-  function workspaces(): Workspace[] {
+  function eligibleWorkspaces(): Workspace[] {
     if (!enabled()) return []
-    const ids = new Set(memory.settings().workspaces)
     return (registry()?.list() ?? []).filter((w: Workspace) => {
       try {
         return (
-          ids.has(w.id) &&
           ctx.get('remoteAccess')?.allows({ kind: 'workspace', id: w.id }) !== false &&
           realpathSync(w.path) === w.path
         )
@@ -141,10 +163,25 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       }
     })
   }
+  // Only the host's policy applies to the candidate directory. Main chat,
+  // each Bot and every persisted assignment have separate workspace grants.
+  function grants(owner: string) {
+    return owner === 'cobot' ? memory.settings().workspaces : botWorkspaces(state, owner)
+  }
+  function workspacesFor(owner: string) {
+    const ids = new Set(grants(owner))
+    return eligibleWorkspaces().filter(w => ids.has(w.id))
+  }
+  const workspaces = () => workspacesFor('cobot')
   const allowed = (path: string) => workspaces().some((w) => w.path === path)
-  type Target = Pick<Dispatch, 'sessionId' | 'workspace' | 'path'>
-  function permitted(row: Target, available = workspaces()) {
+  function granted(taskId: string | undefined, workspace: string) {
+    const owner = taskId === undefined ? 'cobot' : ledger.taskBot(taskId)
+    return !!owner && grants(owner).includes(workspace)
+  }
+  type Target = Pick<Dispatch, 'sessionId' | 'workspace' | 'path'> & Partial<Pick<Dispatch, 'taskId'>>
+  function permitted(row: Target, available = eligibleWorkspaces()) {
     return (
+      granted(row.taskId, row.workspace) &&
       available.some((w) => w.id === row.workspace && w.path === row.path) &&
       ctx.get('remoteAccess')?.allows({ kind: 'session', id: row.sessionId }) !== false &&
       !registry()?.archivedSessionIds?.includes(row.sessionId)
@@ -186,8 +223,8 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
   function read(agent: Agent, args: Args) {
     return readWorkspace(args, path => track(agent, path))
   }
-  function readWorkspace(args: Args, record: (path: string) => void) {
-    const workspace = workspaces().find((w) => w.id === args.workspace)
+  function readWorkspace(args: Args, record: (path: string) => void, owner = 'cobot') {
+    const workspace = workspacesFor(owner).find((w) => w.id === args.workspace)
     check(workspace, 'workspace_unavailable')
     const path = projectPath({ root: workspace.path }, field(args.path, 1500))
     check(!inside(state.directory, path), 'workspace_unavailable')
@@ -306,7 +343,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       ...(control?.action === 'pause' && { canPause: true }), ...(control?.action === 'resume' && { canResume: true }),
       ...(worktree && { worktree }), status }
   }
-  function visibleTask(task: Task, ui = false, available = workspaces(), liveOnly = false, room = 'cobot') {
+  function visibleTask(task: Task, ui = false, available = eligibleWorkspaces(), liveOnly = false, room = 'cobot') {
     if (!inRoom(task.id, room) || !itemAllowed(task.id)) return
     const rows = ledger.projects(task.id)
     const visible = rows.filter(row => permitted(row, available))
@@ -332,7 +369,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     return { id, status, remaining, created, source, projects, canCancel }
   }
   function tasks(ui = false, room = 'cobot') {
-    const available = workspaces()
+    const available = eligibleWorkspaces()
     const result = new Map<string, NonNullable<ReturnType<typeof visibleTask>>>()
     for (const live of [true, false]) {
       for (const task of ledger.taskList(live, room)) {
@@ -349,7 +386,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
   function activeDispatches(room = 'cobot') {
     const rows = ledger.activeDispatches()
     if (!rows.length) return rows
-    const available = workspaces()
+    const available = eligibleWorkspaces()
     return rows.filter(row => inRoom(row.taskId, room) && permitted(row, available))
   }
 
@@ -514,7 +551,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
         .filter((row) => row.status === 'stopping')
         .map(row => stop(row))
     )
-    return visibleTask(ledger.task(id), false, workspaces(), false, room)
+    return visibleTask(ledger.task(id), false, eligibleWorkspaces(), false, room)
   }
 
   async function stopProject(row: Dispatch) {
@@ -670,13 +707,13 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     check(!tree.decision && !merging.has(row.path), 'review_unavailable')
     if (args.op === 'discard') {
       check(!isLive(row))
-      ledger.saveWorktree(row, { ...tree, decision: 'discarded' })
+      ledger.decideWorktree(row, { ...tree, decision: 'discarded' })
       return { decision: 'discarded' }
     }
     const target = await resolve(row.sessionId)
     const valid = () => !signal.aborted && current(row, target) && !ledger.worktree(row.sessionId)?.decision &&
       !ledger.worktree(row.sessionId)?.cleaned
-    const ready = () => idle(target) && ledger.find(row.sessionId)?.status === 'complete'
+    const ready = () => idle(target) && ledger.find(row.sessionId)?.status === 'complete' && !ledger.sourceBusy(row.path)
     check(valid())
     if (args.op === 'review') {
       const report = await reviewWorktree(ctx, target, row.path, tree, signal)
@@ -684,6 +721,8 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       check(valid())
       if (stale)
         return { ...report, canMerge: false, reason: 'retest', revision: '' }
+      if (report.canMerge && ledger.sourceBusy(row.path))
+        return { ...report, canMerge: false, reason: 'sourceBusy', revision: '' }
       return { ...report, canMerge: report.canMerge && ready() }
     }
     check(args.op === 'merge' && ready() && !merging.has(row.path), 'review_unavailable')
@@ -696,7 +735,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
         checkInputs: () => inputsCurrent(tree, row.path, signal, room),
       })
       state.write(() => {
-        ledger.saveWorktree(row, { ...tree, decision: 'merged', mergedHead })
+        ledger.decideWorktree(row, { ...tree, decision: 'merged', mergedHead })
         for (const { sessionId, head } of tree.integration?.inputs ?? []) {
           const input = inputRow(sessionId, row.path)
           if (input && inRoom(input.row.taskId, room) && memory.projects.checkoutBase(input.tree.path)?.baseCommit === head)
@@ -714,8 +753,12 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       (isolated ? 'DSH already placed you in a dedicated Git worktree. Stay on this branch and in this checkout. Leave any requested edits as a local commit for review unless the user asked otherwise. Never push, change the source checkout, or merge back. If a commit is blocked, report it and keep the edits here.\n' : '')
   }
   const choiceRule = 'For a user choice, return the options and your question in this turn’s final answer. The coordinating chat will ask the user and continue this session. Do not call ask_user_question here. Respect all host approval requirements.\n'
+  const scopeRule = 'Work directly toward the requested outcome in the existing project. Respect its requirements and preserve existing edits. ' +
+    'Start with focused checks. Expand the plan, involve others or broaden verification only when that would resolve a concrete risk or gap. ' +
+    'Keep disposable verification files outside the checkout and clean up your own temporary files. ' +
+    'When done, report where and how to use the result, the evidence and any unmet requirement. Distinguish optional improvements from blockers.\n'
   function objective(brief: string, isolated: boolean) {
-    return objectivePrefix(isolated) + replyStyle + '\n' + choiceRule + brief
+    return objectivePrefix(isolated) + scopeRule + deliveryGuide + '\n' + choiceRule + brief
   }
   const teamRule = 'Use the DSH Team board. Create independent tasks with team_task_create, coordinate subagents ' +
     'with distinct owners and write scopes, and record verified outcomes with team_task_update. ' +
@@ -736,16 +779,30 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     })
     check(!changesCheckout(brief) && !conflict, 'worktree_branch_managed')
   }
-  function visibleSession(row: Dispatch, available = workspaces()) {
+  function visibleSession(row: Dispatch, available = eligibleWorkspaces()) {
     return permitted(row, available) && registry().get(row.workspace)?.sessionIds.includes(row.sessionId)
   }
+  // Only resolve checkouts from the visible projects of this particular reply.
+  // A path in model output cannot grant access to another assignment.
+  function replyWorktrees(speaker: string, projects: { sessionId: string }[]) {
+    return projects.flatMap(({ sessionId }) => {
+      const tree = ledger.worktree(sessionId)
+      if (!tree || tree.cleaned || tree.decision === 'discarded') return []
+      const row = ledger.find(sessionId)
+      if (!row || ledger.taskBot(row.taskId) !== speaker || !visibleSession(row) ||
+        !location(sessionId, row.path, tree.path)) return []
+      if (tree.managed && tree.managed.identity !== worktreeIdentity(row.path, tree)) return []
+      return [tree.path]
+    })
+  }
+
   // Only the native workspace sidebar spans rooms. Conversation callers
   // use assignments/assignment below, scoped to the main assistant by default.
   function workspaceAssignments(sessionIds: string[], room?: string) {
     const rows = ledger.assignments(sessionIds)
     const result = { sessionIds: [] as string[], pending: [] as string[] }
     if (rows.length) {
-      const available = workspaces()
+      const available = eligibleWorkspaces()
       for (const row of rows) {
         if ((room !== undefined && !inRoom(row.taskId, room)) || !visibleSession(row, available)) continue
         if (row.messageId || row.goalId) result.sessionIds.push(row.sessionId)
@@ -805,7 +862,8 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     const prefix = objectivePrefix(!!tree)
     if (text.startsWith(prefix)) {
       text = text.slice(prefix.length)
-      for (const rule of [replyStyle + '\n', choiceRule, teamRule]) {
+      // Older dispatches included the coordinator’s full writing instructions.
+      for (const rule of [replyStyle + '\n', scopeRule, deliveryGuide + '\n', choiceRule, teamRule]) {
         if (text.startsWith(rule)) text = text.slice(rule.length)
       }
     }
@@ -813,9 +871,9 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     return redact(suffix && text.endsWith(suffix) ? text.slice(0, -suffix.length) : text).trim() || undefined
   }
 
-  function createAssignment(taskId: string, text: string) {
+  function createAssignment(taskId: string, text: string, images: ImageBlock[] = []) {
     const sdk = createRequire(ctx.get('profileContext').installAnchor)('@deepseek-ai/dsh-llm')
-    return sdk.createUserMessage({ source: { kind: 'cobot', taskId }, content: [{ type: 'text', text }] })
+    return sdk.createUserMessage({ source: { kind: 'cobot', taskId }, content: [{ type: 'text', text }, ...images] })
   }
 
   // Integration is an assignment. A later owner request can use the
@@ -861,7 +919,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       const owner = follow?.seq ?? plan.seq
       if (follow) check(directUser(agent)?.seq === follow.seq, 'direct_request_required')
       const task = !follow ? plan : ledger.start('user', owner, key, memory.settings().taskBudget,
-        { session: agent.session, owner: follow, room })
+        { session: agent.session, owner: follow, room, turn: currentTurn(agent)[0]?.seq })
       check(inRoom(task.id, room), 'task_unavailable')
       const title = args.title ?? (language === 'zh' ? '整合变更' : 'Combine changes')
       try {
@@ -888,16 +946,16 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
 
   // Only the crew adapter supplies the scoped speaker and execution options.
   async function dispatch(agent: Agent, task: Task,
-    { workspace, brief, key, language }: { workspace: string; brief: string; key: string; language: string },
+    { workspace, brief, key, language }: { workspace: string; brief?: string; key: string; language: string },
     valid: () => boolean, signal: AbortSignal,
-    crew?: { name: string; role: string; worktree: boolean; team?: boolean; room: string; part?: CrewPart; automatic?: boolean }
-      & Partial<ModelRoute>) {
+    crew?: { name: string; role: string; worktree: boolean; team?: boolean; room: string; part?: CrewPart;
+      automatic?: boolean; original?: OwnerRequest; dependsOn?: string } & Partial<ModelRoute>) {
     check(valid() && !signal.aborted && task.source === 'user' && task.status === 'active' &&
       inRoom(task.id, crew?.room ?? 'cobot') && !ledger.stopPoint(task.id), 'task_unavailable')
     // A panel action does not own a chat message. Leave every real user
     // sequence available for a subsequent explicit continuation.
     return delegate(agent, task, { workspace, brief, key, title: crew?.part?.title, team: crew?.team, worktree: crew?.worktree,
-      provider: crew?.provider, model: crew?.model, reasoningEffort: crew?.reasoningEffort }, valid, signal,
+      provider: crew?.provider, model: crew?.model, reasoningEffort: crew?.reasoningEffort, dependsOn: crew?.dependsOn }, valid, signal,
       { language, owner: -1, userClick: true, crew })
   }
 
@@ -908,14 +966,20 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       language: string
       owner: number
       userClick: boolean
-      crew?: { name: string; role: string; part?: CrewPart; automatic?: boolean }
+      crew?: { name: string; role: string; part?: CrewPart; automatic?: boolean; original?: OwnerRequest }
     }) {
-    const w = workspaces().find((w) => w.id === args.workspace)
+    const w = eligibleWorkspaces().find(w => w.id === args.workspace && granted(task.id, w.id))
     check(w, 'workspace_unavailable')
     // A direct Bot assignment may use the entire owner message as its brief.
     const ownerMessage = delivery?.crew && !delivery.crew.automatic && !delivery.crew.part && !delivery.integration
-    let brief = redact(field(args.brief, ownerMessage ? 24000 : 16000))
     const direct = delivery?.userClick ? undefined : directUser(agent)
+    const original = delivery ? delivery.crew?.original : directRequest(args, direct, w.id)
+    if (!delivery && original) {
+      const source = ledger.taskOrigin(task.id, agent.session)?.owner
+      check(task.source === 'user' && direct && source?.seq === direct.seq && source.id === direct.data.id,
+        'scoped_brief_required')
+    }
+    let brief = assignmentText(args.brief, original, ownerMessage ? 24000 : 16000)
     const receipt = delivery ? { owner: delivery.owner, language: delivery.language }
       : !direct && args.dependsOn && task.source === 'user' ? { owner: task.seq, language: state.get('cobotLanguage', 'en') }
       : direct && task.source === 'user' ? {
@@ -929,6 +993,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       check(teams?.setEnabled && teams.isEnabled, 'team_unavailable')
     }
     const goal = args.goal === true
+    check(!goal || !original?.images?.length, 'images_require_message')
     if (goal) check(task.source === 'user' && task.seq === direct?.seq, 'direct_request_required')
     const rounds = goal ? Number(args.rounds ?? Math.min(task.remaining, 4)) : 1
     const key = digest(field(args.key))
@@ -955,10 +1020,16 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       route = await resolveExecution(ctx, args, signal, delivery?.crew ? undefined : agent.model?.current()?.provider)
       check(!signal.aborted && valid() && (!direct || directUser(agent)?.seq === direct.seq), 'revoked')
     }
+    if (original?.images?.length) {
+      const model = route ?? ctx.get('agentDefaultModel')?.currentSelection?.()
+      if (model) check(await supportsImages(ctx, model, signal), 'model_image_unsupported')
+      check(!signal.aborted && valid(), 'revoked')
+    }
     // Read and reserve the Git base together, after asynchronous model lookup.
     const base = args.worktree ? memory.projects.checkoutBase(w.path) : undefined
     if (args.worktree) check(base, 'worktree_requires_git_root')
     check(afterStop(agent, task), 'direct_request_required')
+    check(base || !merging.has(w.path), 'review_unavailable')
     const autonomous = task.source === 'cobot' || delivery?.crew?.automatic || (!direct && !delivery?.userClick)
     const { row, fresh } = ledger.reserve(
       task.id,
@@ -975,7 +1046,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     const { sessionId } = row
     const ready = () =>
       valid() && ledger.active(row) && permitted(row) && (!goal || directUser(agent)?.seq === task.seq) &&
-      (!args.team || !!delivery?.crew || directUser(agent)?.seq === direct?.seq) &&
+      (!(args.team || original) || !!delivery?.crew || directUser(agent)?.seq === direct?.seq) &&
       (!parent || !!inputRow(parent.row.sessionId, w.path))
     let issuing = false
     creating.add(sessionId)
@@ -1048,7 +1119,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
         const goal = goals().create(target, { objective: text, maxGoalRounds: rounds })
         ledger.delivered(row, 'goal', goal.id, receipt)
       } else {
-        const msg = createAssignment(task.id, text)
+        const msg = createAssignment(task.id, text, original?.images)
         ledger.issuing(row, creator, digest(text), receipt, msg.id)
         issuing = true
         target.followup(msg)
@@ -1201,10 +1272,14 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     return { ...item, projects: assignments }
   }
 
-  async function continueProject(row: Dispatch, instruction: unknown, valid: () => boolean, owner?: number, requireTests?: unknown,
-    bindPrivateRequest?: () => void) {
+  async function continueProject(row: Dispatch, instruction: unknown, valid: () => boolean, owner?: number,
+    options: { requireTests?: unknown; original?: OwnerRequest; bindPrivateRequest?: () => void } = {}) {
+    const { requireTests, original, bindPrivateRequest } = options
     check(requireTests === undefined || typeof requireTests === 'boolean', 'invalid_input')
     const target = await resolve(row.sessionId)
+    const model = target.model?.current()
+    if (original?.images?.length && model)
+      check(await supportsImages(ctx, model, memory.stop.signal), 'model_image_unsupported')
     const tree = ledger.worktree(row.sessionId)
     const events = target.session.snapshotEvents()
     if (owner === undefined) {
@@ -1226,11 +1301,12 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
         !events.some(e => human(e) || e.data.source?.principal !== undefined), 'open_project_session')
     }
     check(idle(target), 'still_running')
-    const brief = redact(field(instruction, 16000))
+    const brief = assignmentText(instruction, original)
     if (tree) checkBrief(brief)
     if (tree?.integration && requireTests) tree.integration.requireTests = true
     const msg = createAssignment(row.taskId, objective(tree?.integration
-      ? brief + '\n' + integrationBrief(tree, [], state.get('cobotLanguage', 'en')) : brief, !!tree) + (tree ? branchRule(tree) : ''))
+      ? brief + '\n' + integrationBrief(tree, [], state.get('cobotLanguage', 'en')) : brief, !!tree) + (tree ? branchRule(tree) : ''),
+      original?.images)
     const queued = ledger.continueWork(row, owner, msg.id, memory.settings().dailyBudget, bindPrivateRequest)
     if (queued) {
       if (tree?.integration) ledger.saveVerification(row, tree)
@@ -1258,7 +1334,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
         tasks: tasks(),
         worktreeAvailable: !!ctx.get('worktrees')?.create,
         ...await executionCapabilities(ctx, signal, agent.model?.current()?.provider),
-        workspaces: available.map(({ id, path, title }) => ({ id, path, title })),
+        workspaces: available.map(({ id, path, title }) => ({ id, path, title, ...(ledger.sourceBusy(path) && { sourceBusy: true }) })),
         plan: readPlan(),
       }
     }
@@ -1273,11 +1349,12 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       return { saved: true }
     }
     if (args.action === 'start') {
-      const seq = owner?.seq ?? currentTurn(agent)[0]?.seq
+      const turn = currentTurn(agent)[0]?.seq
+      const seq = owner?.seq ?? turn
       check(seq !== undefined)
       const request = digest([agent.id, owner?.seq ?? 'autonomous', field(args.key)].join('/'))
       return visibleTask(ledger.start(owner ? 'user' : 'cobot', seq, request, memory.settings().taskBudget,
-        { session: agent.session, owner }))
+        { session: agent.session, owner, turn }))
     }
     const task = ledger.task(field(args.taskId))
     check(visibleTask(task), 'task_unavailable')
@@ -1306,12 +1383,21 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
         check(afterStop(agent, task) && owner.seq > task.seq && directUser(agent)?.seq === owner.seq, 'direct_request_required')
         return valid()
       }
-      return continueProject(row, args.brief, authorized, owner.seq, args.requireTests)
+      return continueProject(row, args.brief, authorized, owner.seq, {
+        requireTests: args.requireTests, original: directRequest(args, owner, row.workspace),
+      })
     }
     return inspect(agent, row, args, () => valid() && afterStop(agent, task) && directUser(agent)?.seq === owner.seq, {
       seq: owner.seq,
       rounds: Number(args.rounds ?? 1),
     })
+  }
+
+  // Do not start or refresh the main assistant when changing a Bot's grants.
+  async function stopRevoked(botId: string) {
+    for (const row of ledger.watching()) {
+      if (isLive(row) && ledger.taskBot(row.taskId) === botId && !granted(row.taskId, row.workspace)) await stop(row)
+    }
   }
 
   async function reconcile() {
@@ -1387,7 +1473,11 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     manage,
     execution,
     workspaces,
+    workspacesFor,
+    eligibleWorkspaces,
+    granted,
     project,
+    replyWorktrees,
     workspaceAssignments,
     workspaceAssignment,
     assignments: (sessionIds: string[], room = 'cobot') => workspaceAssignments(sessionIds, room),
@@ -1418,6 +1508,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     rememberTitle,
     dispatch,
     reconcile,
+    stopRevoked,
     onEvent,
     clearPlan,
     roots: () => workspaces().map((w) => w.path),

@@ -1,3 +1,5 @@
+export const deliveryGuide = 'Lead with the requested result. For file deliverables, preserve verified absolute paths in Markdown links or inline previews where useful. Mention any gaps.'
+
 // CoBot can speak through a chat reply, a notification or a project's final
 // answer. Keep this shared guidance static and independent of connected apps.
 export const replyStyle = `Write to the reader like a thoughtful colleague. Honor the requested audience, format and exact wording. Lead with the answer or the change that matters and why. Connect it to earlier work only when the evidence supports that link. Organize related facts around the user's goal across sources. Skip routine status and repeated background.

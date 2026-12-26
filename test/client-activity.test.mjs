@@ -245,7 +245,7 @@ test('Search, attention and deep links use the server projection and respect eac
   assert.equal(ui.view.args.source, 'cobot')
   assert.ok(!ui.controls.detail)
   ui.click('settings')
-  assert.equal(ui.settings, 'general')
+  assert.equal(ui.settings, 'recording')
 })
 
 test('Pausing only affects logging and leaves partial results and retry details readable', () => {

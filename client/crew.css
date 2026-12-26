@@ -65,6 +65,12 @@
 .mb-crew-head [data-memory=crew-info] [data-badge] { color: var(--mb-paper); background: var(--mb-text) }
 .mb-crew-head [data-badge] { position: absolute; inset: -6px -5px auto auto }
 .mb-crew-main { display: flex; flex-direction: column; flex: 1 1 0; container: cobot-chat / inline-size }
+.mb-crew-main[data-private] { --crew-blue: var(--mb-text) }
+.mb-crew-main[data-private] .mb-message[data-author=user] {
+  color: var(--mb-text); background: var(--mb-tint); border-end-end-radius: 5px
+}
+.mb-crew-main[data-private] .mb-composer { --mb-accent: var(--mb-text) }
+.mb-crew-main[data-private] .mb-progress { color: var(--mb-muted) }
 .mb-crew-main :is(.mb-log,footer) { width: min(100% - clamp(28px, 8cqi, 68px), 736px); margin-inline: auto }
 .mb-crew-main footer { position: relative; padding-block: 12px clamp(12px, 3cqi, 24px) }
 .mb-crew-main button.mb-crew-progress {
@@ -93,7 +99,7 @@
 }
 .mb-crew-row .mb-message > button { padding: 0; overflow: hidden }
 .mb-crew .mb-crew-task {
-  width: fit-content; max-width: 100%; margin-top: 3px; display: inline-flex; gap: 5px; padding: 3px 5px;
+  width: fit-content; max-width: 100%; display: inline-flex; gap: 5px; padding: 3px 5px;
   min-height: 26px; background: transparent; color: var(--crew-blue); font-size: 13px
 }
 .mb-crew-row[data-who=assistant] > :is(.mb-crew-task,.mb-crew-task-actions) {
@@ -113,58 +119,73 @@
   .mb-crew-row[data-question] .mb-message-content { animation: mb-question 1.3s ease-out forwards }
 }
 @keyframes mb-question { to { background: transparent; box-shadow: 0 0 0 5px transparent } }
-.mb-crew-execution, .mb-crew-row > .mb-crew-steps {
-  width: min(100%, 530px); font-size: 13px; line-height: 1.55
-}
-.mb-crew-row[data-who=assistant] > :is(.mb-crew-execution,.mb-crew-steps) {
+.mb-crew-row[data-who=assistant] > :is(.mb-crew-execution,.mb-crew-project,.mb-crew-steps) {
   margin-inline-start: 42px; max-width: calc(100% - 42px)
 }
-.mb-crew-execution {
-  margin-block: 8px 4px; padding: 12px 14px 6px; border-radius: 12px; border: 1px solid var(--mb-line);
-  background: color-mix(in srgb, var(--mb-accent) 2.5%, var(--mb-paper))
+.mb-crew-execution, .mb-crew-project, .mb-crew-steps {
+  font-size: 13px; line-height: 1.55; color: var(--mb-muted)
 }
-.mb-crew-phase, .mb-crew-operation, .mb-crew-operation small, .mb-crew-steps summary, .mb-crew-task-actions {
-  display: flex; align-items: center; gap: 6px
+.mb-crew-execution { margin-block: 5px 2px }
+.mb-crew-steps { margin-block: 6px }
+.mb-crew-steps:only-child, .mb-crew-execution > .mb-crew-steps { margin-top: 0 }
+.mb-crew-operation, .mb-crew-phase, .mb-crew-project > summary, .mb-crew-repeat > summary,
+.mb-crew-task-actions, .mb-crew-operation small {
+  display: flex; align-items: center; gap: 8px
 }
-.mb-crew-phase { color: var(--crew-blue); font-weight: 600; margin-bottom: 6px }
-.mb-crew-execution[data-waiting] .mb-crew-phase { color: var(--mb-text) }
-/* When the tree is visible, keep just the phase, log and actions in chat. */
-.mb-crew-chat[data-overview] .mb-crew-execution > :is(.mb-crew-operation,small) { display: none }
-.mb-crew-chat[data-overview] .mb-crew-execution[data-phase=executing] > .mb-crew-phase { display: none }
-@media (prefers-reduced-motion: no-preference) {
-  .mb-crew-progress:not([data-waiting]) > svg,
-  .mb-crew-execution:not([data-waiting]) .mb-crew-phase svg { animation: mb-project-spin 1.2s linear infinite }
+.mb-crew-operation, .mb-crew-project > summary, .mb-crew-repeat > summary {
+  width: fit-content; max-width: 100%; min-height: 28px; overflow-wrap: anywhere
 }
-.mb-crew-operation { justify-content: space-between; min-height: 26px; gap: 12px }
-.mb-crew-operation > span {
-  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap
+.mb-crew-operation > [role=img] { display: inline-flex }
+.mb-crew-operation small, :is(.mb-crew-project,.mb-crew-repeat) > summary small {
+  flex: none; margin: 0; color: inherit; font-size: 12px; gap: 4px
 }
-.mb-crew-operation small { flex: none; gap: 3px; color: var(--mb-muted); font-size: 12px }
-.mb-crew-operation small[data-state=running] { color: var(--crew-blue) }
-.mb-crew-operation small[data-state=complete] svg { color: #289669 }
-.mb-crew-operation small[data-state=failed], .mb-crew-cancel [data-memory=crew-confirm-task] {
+.mb-crew-operation[data-state=running], .mb-crew-phase {
+  color: var(--mb-text); font-weight: 500
+}
+.mb-crew-operation[data-state=failed], :is(.mb-crew-project,.mb-crew-repeat) [data-state=failed],
+.mb-crew-cancel button[data-memory=crew-confirm-task] {
   color: color-mix(in srgb, #e04747 75%, var(--mb-text))
 }
-.mb-crew-steps { color: var(--mb-muted); margin-block: 2px }
-.mb-crew-steps summary { list-style: none; cursor: pointer; width: fit-content; min-height: 26px }
-.mb-crew-steps summary::-webkit-details-marker { display: none }
-.mb-crew-steps[open] summary svg { transform: rotate(90deg) }
-.mb-crew-steps[open] { max-height: 260px; overflow: auto; scrollbar-width: thin }
-.mb-crew-steps > div { padding: 4px 8px 4px 12px; margin-inline-start: 6px; border-inline-start: 1px solid var(--mb-line) }
-.mb-crew-steps strong { overflow-wrap: anywhere; color: var(--mb-text) }
-.mb-crew-task-actions { flex-wrap: wrap; font-size: 13px; max-width: 100% }
+:is(.mb-crew-project,.mb-crew-repeat,.mb-crew-call) > summary {
+  cursor: pointer; list-style: none; padding-inline: 5px; margin-inline-start: -5px; border-radius: 6px
+}
+:is(.mb-crew-project,.mb-crew-repeat,.mb-crew-call) > summary::-webkit-details-marker { display: none }
+:is(.mb-crew-project,.mb-crew-repeat,.mb-crew-call) > summary:hover { color: var(--mb-text); background: var(--mb-tint) }
+:is(.mb-crew-project,.mb-crew-repeat,.mb-crew-call)[open] > summary > svg:last-child { transform: rotate(90deg) }
+:is(.mb-crew-project,.mb-crew-repeat,.mb-crew-call) > div {
+  margin: 2px 0 5px; margin-inline-start: 7px; padding-inline-start: 14px; border-inline-start: 1px solid var(--mb-line)
+}
+:is(.mb-crew-project,.mb-crew-repeat) > summary > span, .mb-crew-operation > span:first-of-type,
+.mb-crew-tool-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.mb-crew-tool-id { font-size: 12px; color: var(--mb-muted); background: none; padding: 0 }
+.mb-crew-call[open] > summary { flex-wrap: wrap }
+.mb-crew-call[open] > summary :is(.mb-crew-tool-id,span) { max-width: 100%; white-space: normal; overflow-wrap: anywhere }
+.mb-crew-hint { flex-shrink: 4; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mb-text) }
+.mb-crew-call > div { min-width: 0; max-height: 18em; overflow: auto; padding-block: 2px }
+.mb-crew-output { color: var(--mb-text); user-select: text }
+.mb-crew-output > div + div { margin-top: 8px }
+.mb-crew-output small { margin-inline-end: 10px; color: var(--mb-muted); font-size: 12px }
+.mb-crew-output :is(pre,p) {
+  margin: 2px 0 0; font: inherit; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere
+}
+.mb-crew-output pre { font: 12px/1.6 ui-monospace, monospace }
+.mb-crew-repeat > summary span:first-of-type { white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums }
+.mb-crew-task-actions { flex-wrap: wrap; font-size: 13px; max-width: 100%; gap: 5px; margin-block-start: 5px }
 .mb-crew-row > .mb-crew-task-actions { width: fit-content }
-.mb-crew-execution > .mb-crew-task-actions { padding-top: 5px; margin: 5px -5px 0; border-top: 1px solid var(--mb-line) }
-.mb-crew-task-actions .mb-crew-task {
-  margin: 0 auto 0 0; max-width: 100%; flex-wrap: wrap
-}
+.mb-crew-task-actions .mb-crew-task { max-width: 100%; flex-wrap: wrap }
+.mb-crew-phase { gap: 6px; font-variant-numeric: tabular-nums }
+.mb-crew-phase::after { content: ''; border-inline-end: 1px solid var(--mb-line); height: 14px; margin-inline: 7px 1px }
 .mb-crew-task-actions button.mb-crew-link { font-size: inherit }
-.mb-crew-execution[data-prompt] {
-  --crew-blue: var(--mb-muted);
-  margin-block: 5px 0; padding: 0; background: transparent; border: none; border-radius: 0
+.mb-crew-main[data-private] .mb-crew-task, .mb-crew-task-actions button.mb-crew-stop {
+  background: transparent; color: var(--mb-muted); font-size: 13px; padding: 4px 5px; gap: 5px
 }
-.mb-crew-execution[data-prompt] > .mb-crew-task-actions { margin-inline: 0 }
+.mb-crew-task-actions button.mb-crew-stop svg { fill: currentColor; stroke: none }
+.mb-crew-main[data-private] .mb-crew-task-actions button:hover:enabled { color: var(--mb-text); background: var(--mb-tint) }
 .mb-crew-execution[data-prompt] .mb-crew-task { margin-inline-start: -5px }
+@media (prefers-reduced-motion: no-preference) {
+  .mb-crew-progress:not([data-waiting]) > svg, .mb-crew-operation[data-state=running] small svg,
+  .mb-crew-execution:not([data-waiting]) .mb-crew-phase svg { animation: mb-project-spin 1.2s linear infinite }
+}
 .mb-crew-execution[data-prompt] button[data-memory=crew-reference]:enabled {
   color: var(--mb-text); background: var(--mb-tint); font-weight: 500; padding-inline: 9px
 }
@@ -177,8 +198,7 @@
 }
 .mb-crew-queue-status button.mb-crew-link { font-size: inherit }
 @container cobot-chat (width < 460px) {
-  .mb-crew-row[data-who=assistant] > .mb-crew-execution { margin-inline-start: 0; max-width: 100% }
-  .mb-crew-execution { padding-inline: 10px }
+  .mb-crew-phase::after { margin-inline: 2px 0 }
   .mb-crew-task-actions { gap: 2px }
 }
 .mb-crew-controls { display: flex; gap: 2px }
@@ -373,8 +393,8 @@
 .mb-crew-grid.mb-crew-grants { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin }
 
 .mb-crew-preview { white-space: pre-wrap; overflow: auto; max-height: 172px; user-select: text }
-.mb-crew button.mb-crew-danger { color: color-mix(in srgb, #d63838 74%, var(--mb-text)) }
-.mb-crew button.mb-crew-danger:disabled { color: var(--mb-muted) }
+:is(.mb-crew,.mb-crew-modal) button.mb-crew-danger { color: color-mix(in srgb, #d63838 74%, var(--mb-text)) }
+:is(.mb-crew,.mb-crew-modal) button.mb-crew-danger:disabled { color: var(--mb-muted) }
 
 .mb.mb-crew-modal {
   width: min(510px, 100vw - 24px); max-height: min(92vh, 100dvh - 24px); padding: 16px 22px 18px; margin: auto;
@@ -384,6 +404,8 @@
 .mb-crew-modal[open] { display: flex; flex-direction: column }
 .mb-crew-modal::backdrop { background: #14182c4f }
 .mb-crew-modal > header.mb-crew-line { flex: none; padding: 0 0 12px }
+.mb-crew-modal[data-memory=crew-row-profile] > .mb-crew-info { width: 100%; min-height: 0; flex: 1; border: 0 }
+.mb-crew-modal[data-memory=crew-row-profile] > .mb-crew-info .mb-profile-body { padding-inline: 4px }
 .mb-crew-modal .mb-crew-tool { width: 32px; padding: 5px; background: transparent; color: var(--mb-muted) }
 .mb-crew-modal button.mb-crew-link { background: transparent; color: var(--crew-blue); width: fit-content }
 .mb-crew-form, .mb-crew-form fieldset, .mb-crew-field { display: flex; flex-direction: column; gap: 14px }

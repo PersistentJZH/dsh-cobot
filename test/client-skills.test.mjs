@@ -162,7 +162,7 @@ test('A usage receipt opens the approved version, rechecks export and respects d
   ui.settings.enabled = false
   assert.match(ui.render(), /请先开启记忆服务/)
   ui.click('settings')
-  assert.equal(ui.tab, 'general')
+  assert.equal(ui.tab, 'models')
 })
 
 test('A CoBot suggestion can only open the reviewed draft version, even when a skill name is reused', () => {

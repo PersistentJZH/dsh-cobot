@@ -1,29 +1,36 @@
 // The management panel lives inside DSH. Shortcuts are scoped to the visible
 // panel, and command results carry the same targets as ordinary navigation.
-export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, icon, Usage, Activity }) {
+export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, icon, Usage, Activity, mobile, version }) {
   const { useEffect, useRef, useState } = React
   const l = (key, args) => t('hub.' + key, args)
   const button = (name, onClick, props, ...children) =>
     h('button', { type: 'button', 'data-memory': name, onClick, ...props }, ...children)
-  const pages = [
-    ['overview', 'hub.overview', 'overview'], ['library', 'manageMemory', 'book'],
-    ['skills', 'skills.title', 'skills'],
-    ['activity', 'journal.title', 'history'], ['usage', 'usage.title', 'usage'], ['settings', 'settings', 'settings'],
+  // Search and navigation share the same destinations and host capabilities.
+  const groups = [
+    ['workbench', [['overview', 'hub.overview', 'overview'], ['library', 'manageMemory', 'book'], ['skills', 'skills.title', 'skills']]],
+    ['records', [['activity', 'journal.title', 'history', 'journal.record', 'log.settings'], ['usage', 'usage.title', 'usage']]],
+    ['preferences', [
+      ['general', 'prefs.assistant', 'bot', 'cobotTitle', 'prefs.permissions'],
+      ['models', 'modelsAndLimits', 'models', 'enabled', 'auto.memory', 'memoryModel', 'journal.memory'],
+    ], true],
+    ['connections', [
+      ['apps', 'prefs.apps', 'apps', 'connectors.github', 'connectors.feishu', 'connectors'],
+      ['mcp', 'prefs.mcp', 'mcp', 'mcpEnabled', 'mcp.targets'],
+      ...(mobile ? [['mobile', 'mobile.title', 'mobile']] : []),
+    ], true],
   ]
-  const categories = [
-    ['general', 'prefs.general', 'enabled', 'cobotTitle', 'journal.record', 'skillsEnabled'],
-    ['models', 'modelsAndLimits', 'auto.memory', 'memoryModel'],
-    ['limits', 'budget', 'dailyBudget', 'taskBudget'],
-    ['workspaces', 'prefs.workspaces', 'prefs.useMemory', 'prefs.cobotAccess', 'access'],
-    ['apps', 'prefs.apps', 'connectors.github', 'connectors.feishu', 'connectors'],
-    ['mcp', 'prefs.mcp', 'mcpEnabled', 'mcp.targets'],
-    ['appearance', 'appearance', 'desktopPet', 'chatPortrait'],
+  const subpages = [
+    ['limits', 'general', 'budget', 'dailyBudget', 'taskBudget'],
+    ['appearance', 'general', 'appearance', 'desktopPet', 'chatPortrait'],
+    ['workspaces', 'models', 'prefs.workspaces', 'prefs.useMemory'],
+    ['learning', 'models', 'prefs.learning', 'skillsEnabled'],
   ]
+  const parent = Object.fromEntries(subpages)
   const number = value => value.toLocaleString(t('language'))
   const scopeName = w => w ? w.title || w.path : t('personalMemory')
   const summary = w => ({ workspaceId: w?.id, workspacePath: w?.path, entry: 'SUMMARY.md' })
 
-  function Search({ settings, navigate, openLibrary, onSettings, close }) {
+  function Search({ settings, navigate, openLibrary, onSettings, onPermissions, close }) {
     const [text, write] = useState('')
     const [query, submit] = useState('')
     const [selected, select] = useState(0)
@@ -51,9 +58,17 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
     function match(label, detail, glyph, open, extra = '') {
       if (!needle || (label + ' ' + extra).toLowerCase().includes(needle)) rows.push({ label, detail, glyph, open })
     }
-    for (const [id, name, glyph] of pages) match(t(name), t('hubTitle'), glyph, () => navigate(id))
-    for (const [id, name, ...keywords] of categories)
-      match(t(name), t('settings'), 'settings', () => onSettings(id), keywords.map(k => t(k)).join(' '))
+    for (const [group, items, prefs] of groups) {
+      for (const [id, name, glyph, ...keywords] of items)
+        match(t(name), l(group), glyph, () => prefs ? onSettings(id) : navigate(id), keywords.map(k => t(k)).join(' '))
+    }
+    for (const [id, section, name, ...keywords] of subpages)
+      match(t(name), t(section === 'general' ? 'prefs.assistant' : 'modelsAndLimits'), 'settings',
+        () => onSettings(id), keywords.map(k => t(k)).join(' '))
+    if (mobile) for (const mode of ['lan', 'tunnel', 'relay'])
+      match(t('mobile.mode.' + mode), t('mobile.title'), 'mobile', () => onSettings('mobile', mode))
+    match(t('mainPermissions'), t('crew.primary'), 'settings', onPermissions,
+      ['access', 'crew.access', 'connectors.title', 'cobotTitle'].map(k => t(k)).join(' '))
     if (needle) {
       for (const w of [undefined, ...settings.workspaces]) {
         const label = scopeName(w)
@@ -120,52 +135,126 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
       h('div', { className: 'mb-command-keys' }, l('keys')))
   }
 
-  function Header({ active, drawer, display, assistant, journal, back, canLeave, editingSkill, pending, ...routes }) {
+  function HubDialog({ title, close, action, children }) {
+    const ref = useRef()
+    useEffect(() => {
+      const node = ref.current
+      node.showModal()
+      return () => node.close()
+    }, [])
+    return h('dialog', { ref, className: 'mb-command mb-hub-dialog', 'aria-label': title,
+      onCancel: close, onClick: e => { if (e.target === ref.current) close() } },
+      h('div', { className: 'mb-command-field' }, h('h3', null, title),
+        button(action, close, { 'aria-label': t('crew.close') }, icon('cross', 18))),
+      h('div', { className: 'mb-dialog-body' }, children))
+  }
+
+  function Header({ active, tab = 'general', drawer, display, assistant, journal, back, canLeave, editingSkill, pending, children, ...routes }) {
     const [search, show] = useState(false)
+    const [about, info] = useState(false)
+    const [collapsed, collapse] = useState(false)
+    const [menu, reveal] = useState(false)
+    const [narrow, resize] = useState(false)
     const [blocked, block] = useState(false)
     const header = useRef()
+    const rail = useRef()
+    const trigger = useRef()
+    const restoreFocus = useRef(false)
+    useEffect(() => {
+      const observer = new ResizeObserver(([entry]) => {
+        const small = entry.contentRect.width <= 760
+        resize(small)
+        if (!small) reveal(false)
+      })
+      observer.observe(header.current.parentElement)
+      return () => observer.disconnect()
+    }, [])
+    useEffect(() => {
+      if (menu) rail.current.querySelector('[aria-current=page]')?.focus()
+      else if (restoreFocus.current) {
+        restoreFocus.current = false
+        trigger.current?.focus()
+      }
+    }, [menu])
+    function dismiss() {
+      restoreFocus.current = true
+      reveal(false)
+    }
+    function openSearch() {
+      if (menu) dismiss()
+      show(true)
+    }
     useEffect(() => {
       function key(event) {
-        if (event.isComposing || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k' ||
-          event.altKey || event.shiftKey || !header.current?.getClientRects().length) return
+        if (event.isComposing || !header.current?.getClientRects().length) return
         if (!search && document.querySelector('dialog[open], [aria-modal=true]')) return
+        if (event.key === 'Escape' && menu) dismiss()
+        else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !event.altKey && !event.shiftKey) {
+          if (search) show(false)
+          else openSearch()
+        } else return
         event.preventDefault()
         event.stopPropagation()
-        show(!search)
       }
       window.addEventListener('keydown', key, true)
       return () => window.removeEventListener('keydown', key, true)
-    }, [search])
-    function tab([name, label, glyph]) {
+    }, [search, menu])
+    const current = active === 'settings' ? parent[tab] || tab : active
+    const compact = collapsed && !narrow
+    const backLabel = t(assistant || journal ? 'returnToCoBot' : 'back')
+    const toggleLabel = l(narrow ? 'hideMenu' : compact ? 'expand' : 'collapse')
+    const explorer = l(drawer ? 'reader' : 'explorer')
+    function link([name, label, glyph], settings) {
       const count = name === 'skills' && pending > 0
       const title = t(label) + (count ? ' · ' + t('skills.pending', { count: pending }) : '')
-      return button(name, () => { block(false); routes.navigate(name) }, {
-        key: name, 'aria-current': active === name ? 'page' : undefined, title, 'aria-label': title,
-      }, icon(glyph, 17), h('span', null, t(label)), count && h('b', { className: 'mb-skill-count' }, pending))
+      return button(settings ? 'nav-' + name : name, () => {
+        if (menu) dismiss()
+        block(false)
+        if (settings) routes.onSettings(name)
+        else routes.navigate(name)
+      }, { key: name, 'aria-current': current === name ? 'page' : undefined, title, 'aria-label': title },
+      icon(glyph, 18), h('span', null, t(label)), count && h('b', { className: 'mb-skill-count' }, pending))
     }
-    const backLabel = t(assistant || journal ? 'returnToCoBot' : 'back')
+    const searchButton = button('search-all', openSearch, { title: l('searchAll'), 'aria-label': l('searchAll') },
+      icon('search', 16), !narrow && h('span', null, l('search')),
+      !narrow && h('kbd', null, /Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'))
     return h(React.Fragment, null,
-      h('header', { className: 'mb-hub-title', ref: header, 'data-window-drag': true },
-        back && button(assistant ? 'open-chat' : 'hub-back', () => {
-          if (editingSkill()) { routes.navigate('skills'); block('skills.editing') }
-          else if (!canLeave()) { routes.navigate('library'); block('journal.editing') }
-          else back()
-        }, { title: backLabel, 'aria-label': backLabel }, icon('back', 20)),
-        h('h1', null, h(Mark, { size: 30 }), t('hubTitle')),
-        active === 'library' && button('explorer', () => display(!drawer), {
-          'aria-expanded': drawer, 'aria-label': t('scope'), title: t('scope') }, icon('sidebar', 18)),
-        h('nav', { className: 'mb-hub-modes', 'aria-label': t('hubTitle') }, pages.slice(0, -1).map(tab)),
-        h('div', { className: 'mb-hub-tools' },
-          button('search-all', () => show(true), { title: l('searchAll'), 'aria-label': l('searchAll') },
-            icon('search', 16), h('span', null, l('search')), h('kbd', null, /Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K')),
-          tab(pages.at(-1)))),
-      blocked && h('button', { className: 'mb-blocked', onClick: () => block(false) }, t(blocked), icon('cross')),
+      menu && h('div', { className: 'mb-hub-shade', onClick: dismiss }),
+      h('aside', { className: 'mb-hub-title', ref: rail, 'data-compact': compact, 'data-open': menu },
+        h('div', { className: 'mb-hub-brand', 'data-window-drag': true },
+          back && button(assistant ? 'open-chat' : 'hub-back', () => {
+            if (menu) dismiss()
+            if (editingSkill()) { routes.navigate('skills'); block('skills.editing') }
+            else if (!canLeave()) { routes.navigate('library'); block('journal.editing') }
+            else back()
+          }, { title: backLabel, 'aria-label': backLabel }, icon('back', 20)),
+          h('h1', null, h(Mark, { size: 34 }), t('hubTitle')),
+          button(narrow ? 'close-menu' : 'collapse-nav', narrow ? dismiss : () => collapse(!collapsed),
+            { 'aria-label': toggleLabel, title: toggleLabel }, icon(narrow ? 'cross' : 'sidebar', 18))),
+        !narrow && searchButton,
+        h('nav', { className: 'mb-hub-modes', 'aria-label': t('hubTitle') },
+          groups.map(([group, items, settings]) => h('section', { key: group },
+            h('h2', null, l(group)), items.map(item => link(item, settings))))),
+        h('footer', null, button('about', () => { if (menu) dismiss(); info(true) },
+          { title: l('about'), 'aria-label': l('about') }, icon('info', 17), h('span', null, l('about')), h('small', null, 'v' + version)))),
+      h('div', { className: 'mb-hub-content', ref: header, inert: menu || undefined },
+        h('div', { className: 'mb-hub-strip', 'data-window-drag': true },
+          narrow && button('menu', () => reveal(true), { ref: trigger, 'aria-expanded': menu, 'aria-label': l('menu') }, icon('menu', 18)),
+          narrow && h('strong', null, t('hubTitle')),
+          active === 'library' && button('explorer', () => display(!drawer), {
+            'aria-expanded': drawer, 'aria-label': explorer, title: explorer }, icon('sidebar', 17), explorer),
+          narrow && searchButton),
+        blocked && h('button', { className: 'mb-blocked', onClick: () => block(false) }, t(blocked), icon('cross')),
+        children),
+      about && h(HubDialog, { title: l('about'), action: 'about-close', close: () => info(false) },
+        h(Mark, { size: 48 }), h('strong', null, t('hubTitle') + ' v' + version), h('small', null, 'MIT')),
       search && h(Search, { ...routes, close: () => show(false) }))
   }
 
+  const usageTotal = (data, rows) => data.measured ? Usage.measured(rows) : Usage.summarize(rows)
   function Sparkline({ data }) {
     const fill = React.useId()
-    const values = data.dates.map(date => Usage.summarize(data.rows.filter(r => r.date === date)).combined)
+    const values = data.dates.map(date => usageTotal(data, data.rows.filter(r => r.date === date)).combined)
     if (values.length < 2 || values.some(v => v == null) || !values.some(Boolean)) return null
     const high = Math.max(...values)
     const points = values.map((v, i) => [2 + i * 120 / (values.length - 1), 44 - 38 * v / high])
@@ -179,7 +268,7 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
       h('circle', { cx: 122, cy: points.at(-1)[1], r: 3.5, fill: 'currentColor' }))
   }
 
-  function Overview({ settings, navigate, openLibrary, onSettings }) {
+  function Overview({ settings, navigate, openLibrary, onSettings, onPermissions }) {
     const { enabled, cobotEnabled, workspaces, currentWorkspace } = settings
     const current = workspaces.find(w => w.id === currentWorkspace)
     const scopes = [...(current ? [current] : []), undefined, ...workspaces.filter(w => w !== current)].slice(0, 5)
@@ -195,12 +284,14 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
       return item?.path === w.path ? item : undefined
     }
     const count = workspaces.filter(w => project(w)?.enabled).length
-    const total = usage.data && Usage.summarize(usage.data.rows)
+    const granted = cobotEnabled ? workspaces.filter(w => w.path && w.granted).length : 0
+    const total = usage.data && usageTotal(usage.data, usage.data.rows)
     const amount = total?.combined == null ? '—' : (total.estimated ? '≈ ' : '') + number(total.combined)
     const usageLabel = t(total?.partial ? 'usage.partialSum' : total?.estimated ? 'usage.sum' : 'usage.total')
     const status = value => h('span', { className: 'mb-live', 'data-on': value }, l(value ? 'on' : 'off'))
     const stat = (id, mark, title, state, value, unit, note, click) =>
-      button('overview-' + id, click, { className: 'mb-stat' },
+      button('overview-' + id, click, { className: 'mb-stat',
+        'aria-haspopup': id === 'cobot' && cobotEnabled ? 'dialog' : undefined },
         h('span', { className: 'mb-stat-heading' }, h('span', { className: 'mb-stat-icon' }, mark),
           title, state, icon('next', 14)),
         h('span', { className: 'mb-stat-value' }, h('b', null, value), h('span', null, unit)),
@@ -219,10 +310,10 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
         h('div', { className: 'mb-stats' },
           stat('memory', icon('projects', 20), t('journal.memory'), status(enabled),
             !enabled ? 0 : projects.data ? count : '—', l('projectCount', { total: workspaces.length }),
-            enabled ? l('access') : t('prefs.goGeneral'), () => onSettings(enabled ? 'workspaces' : 'general')),
+            enabled ? l('access') : t('prefs.goMemory'), () => onSettings(enabled ? 'workspaces' : 'models')),
           stat('cobot', h(avatars.Avatar, { avatar, size: 26, still: true }), t('cobotTitle'), status(cobotEnabled),
-            cobotEnabled ? workspaces.filter(w => w.granted).length : 0, l('grants'),
-            cobotEnabled ? l('apps') : t('prefs.goGeneral'), () => onSettings(cobotEnabled ? 'apps' : 'general')),
+            granted, l(granted === 1 ? 'grant' : 'grants'),
+            cobotEnabled ? t('mainPermissions') : t('prefs.goAssistant'), onPermissions),
           stat('usage', icon('usage', 18), t('usage.title'), null, amount, h('span', { className: 'mb-stat-period' }, t('usage.days7')),
             t('usage.heading', { period: t('usage.days7'), name: usageLabel }),
             () => navigate('usage', { days: 7 }))),
@@ -233,7 +324,7 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
               log.data?.attention > 0 && button('attention', () => navigate('activity', { status: 'attention' }),
                 { title: l('exceptions') }, icon('skipped', 14), l('attention', { count: log.data.attention })),
               open('all', t('viewAll'), () => navigate('activity', { source: 'all' }))),
-            log.data?.enabled === false && open('logging', l('loggingOff'), () => onSettings('general')),
+            log.data?.enabled === false && open('logging', l('loggingOff'), () => navigate('activity')),
             log.error ? h(Problem, { error: log.error }) : !recent?.length &&
               h('p', null, t(recent ? 'journal.empty' : 'loading')),
             recent?.map(row => {
@@ -264,5 +355,5 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
                 paused && h('small', null, l('paused')), icon('next', 14))
             })))))
   }
-  return { Header, Overview }
+  return { Header, Overview, HubDialog }
 }

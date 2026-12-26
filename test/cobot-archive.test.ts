@@ -5,6 +5,7 @@ import { writeFileSync } from 'node:fs'
 import { createCoBotArchive } from '../src/cobot-archive.ts'
 import { Ledger, type Worktree } from '../src/cobot-ledger.ts'
 import { taskMaintenance } from '../src/cobot-maintenance.ts'
+import { CrewStore } from '../src/cobot-crew-store.ts'
 import { projects } from '../src/cobot-projects.ts'
 import type { ProjectMemory } from '../src/service.ts'
 import type { HostEvent, Session } from '../src/host.ts'
@@ -22,7 +23,9 @@ function fixture(t: TestContext, options: {
   const ledger = new Ledger(state)
   const root = { id: 'root', header: { createdAt: 1 }, inheritedEventCount: 0, snapshotEvents: () => [] }
   state.set('cobotSession', root.id)
-  const task = ledger.start('user', 2, 'key', 4, { session: root, room: options.room, botId: options.botId })
+  const botId = options.botId && new CrewStore(state).saveBot({ name: options.botId, workspaceIds: ['w'] }, ['w']).id
+  const room = options.room === options.botId ? botId : options.room
+  const task = ledger.start('user', 2, 'key', 4, { session: root, room, botId })
   const path = tempDirectory('archive-workspace-')
   const { row } = ledger.reserve(task.id, 'w', path, 'delegate', 1)
   const id = row.sessionId
@@ -318,8 +321,8 @@ test('delivery hides only the finished session, keeping its task, checkout, bran
   assert.equal(registry.archiveSession.mock.callCount(), 0)
   assert.deepEqual(ledger.worktree(id), checkout)
   assert.deepEqual(ledger.retention(task.id), prior)
-  assert.deepEqual([...ledger.taskList(false, 'reviewer')].map(t => t.id), [task.id])
-  assert.deepEqual([...ledger.archiveList('reviewer')], [])
+  assert.deepEqual([...ledger.taskList(false, ledger.taskRoom(task.id)!)].map(t => t.id), [task.id])
+  assert.deepEqual([...ledger.archiveList(ledger.taskRoom(task.id)!)], [])
   assert.equal(state.get('cobotArchiveRevision', 0), 1)
   assert.equal(notify.mock.callCount(), 1)
   const reopened = taskMaintenance(memory, ledger, api, notify)

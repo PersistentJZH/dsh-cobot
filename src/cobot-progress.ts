@@ -1,8 +1,8 @@
 import { human } from './conversation-search.ts'
 import { messageText, type HostEvent } from './host.ts'
 
-// Only these fixed labels may cross the chat boundary. A tool name can
-// itself be model-generated. Never forward arguments, ids or result text.
+// Progress labels are always fixed. Private bot chat selects display fields
+// separately in cobot-crew-details, without changing the main chat stream.
 const tools = new Set([
   'web_search', 'web_fetch', 'memory_search', 'conversation_search', 'memory_read', 'memory_note',
   'memory_skill', 'cobot_workspace', 'cobot_connector', 'cobot_task', 'cobot_schedule', 'cobot_notify', 'cobot_crew',
@@ -20,7 +20,7 @@ function taskAction(args?: string) {
 
 export function progressTool(name?: string, action?: string) {
   return { name: name && tools.has(name) ? name : 'other',
-    ...(name === 'cobot_task' && { action: ['read', 'await_user', ...taskActions].find(item => item === action) }) }
+    ...(name === 'cobot_task' && { action: ['read', 'wait', 'await_user', ...taskActions].find(item => item === action) }) }
 }
 
 type Call = {

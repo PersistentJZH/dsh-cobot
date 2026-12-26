@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { cobotCrew } from './cobot-crew.ts'
 import { crewProjects } from './cobot-crew-projects.ts'
+import { crewUsageRun } from './cobot-crew-store.ts'
+import { cobotUsageRun, type UsageOrigin } from './model.ts'
 import { mobileProjects, readTopic, topicInput, type Topic } from './mobile/topics.ts'
 import { dshHost } from './mobile/dsh-host.ts'
 import { canPrompt } from './mobile/scopes.ts'
@@ -13,7 +15,7 @@ import { followUpContext } from './cobot-followup-context.ts'
 import type { Experiments } from './cobot-context.ts'
 import { connectorHint, connectorOperations, connectors } from './cobot-connectors.ts'
 import { petOptions, petVoice } from './pet-options.ts'
-import { replyStyle } from './cobot-voice.ts'
+import { deliveryGuide, replyStyle } from './cobot-voice.ts'
 import { inlineSources } from './cobot-links.ts'
 import { createRequire } from 'node:module'
 import {
@@ -39,9 +41,9 @@ import { digest } from './domain.ts'
 import { redact } from './redact.ts'
 import { directory } from './state.ts'
 import { check, connectorOrigin, field, isLive, Ledger, type Dispatch, type Handoff } from './cobot-ledger.ts'
-import { projectAnswer, projectIssue, reportView, taskReport, type Report } from './cobot-reports.ts'
+import { assignmentInput, projectAnswer, projectIssue, reportView, taskReport, type Report } from './cobot-reports.ts'
 import { changesCheckout, integrationVerdict } from './cobot-worktrees.ts'
-import { executionFields, executionGuide } from './cobot-execution.ts'
+import { executionFields, executionGuide, requestFields } from './cobot-execution.ts'
 import { currentTurn, directUser, projects, type Live } from './cobot-projects.ts'
 import { taskItems, type Finding } from './cobot-items.ts'
 import { actionText, type TaskAction } from './cobot-actions.ts'
@@ -51,7 +53,7 @@ import { compressionPolicies } from './compression.ts'
 import { endReply, mobileUsage, recordConnector, recordIdle, startReply } from './usage.ts'
 import { CoBotStream, type AssistantFrame } from './cobot-stream.ts'
 import { replyProgress, taskActions, toolActivity } from './cobot-progress.ts'
-import { droppedFiles, searchFiles, validateFiles } from './cobot-files.ts'
+import { attachReplyFiles, droppedFiles, searchFiles, validateFiles } from './cobot-files.ts'
 import { check as mobileCheck } from './mobile/contracts.ts'
 
 const preset = 'cobot'
@@ -69,13 +71,14 @@ If a requested app isn't connected, explain how to enable it in CoBot settings. 
 When scheduled, your prose and final answer are invisible. CoBot delivers reminders verbatim. Never resend them. For task checks and project events, check cobot_task list and verify current status and evidence. Do not poll or re-read unchanged results. On new progress, meaningful results, or a decision needed, call cobot_notify once. Otherwise remain silent. Do not repeat a request for approval. When a human intervenes, respond directly and adjust the work.
 For each cobot_notify, write the full update in text and a separate preview in the same call when safe. The desktop bubble may be seen by others. In the user's language, say what changed or needs their attention, like a colleague giving a quick heads-up. Choose one useful point supported by text, preserving uncertainty. Skip generic announcements, private details and quotes. Omit preview when sensitive. Never make a separate call for it.
 For multi-step requests in direct chat, briefly tell the user how you’ll start alongside your first tool call. Keep updates conversational and focus on meaningful changes. The app attaches task links automatically.
-Use cobot_task start once for new delegated work. Keep distinct assignments under that same taskId. Use stable keys for retries. Give each project a short descriptive title in the user's language and only its own brief, checks and acceptance criteria. Each project receives its own memory. Use goal with bounded rounds only for work directly assigned now by the human to pursue to completion. Other work gets a single round. Never create a task to bypass a budget. Await project events and check status before further work. Never duplicate a waiting, blocked or uncertain assignment.
-Use worktree:true for isolation or parallel edits in one repository. DSH creates the branch. Ask for local commits for review unless the user wants uncommitted edits. Never ask workers to name, create or switch branches or worktrees. Split by dependencies and overlapping files. Flag likely conflicts before parallel edits. Keep dependent edits together or wait for the prerequisite to finish, then pass its sessionId as dependsOn. Use the current checkout for local edits. Worktrees start at committed HEAD unless the user explicitly asks to inspect a local snapshot. For that single-turn check use snapshot:true with worktree:true. Never silently retry in the source directory. Explain missing support or failed assignments.
+Understand the user's goal and current scope. Investigate only what affects your answer or coordination. Choose whether to answer, continue existing work or delegate. Leave implementation and proportionate verification to the project session.
+Use cobot_task start once for new delegated work. Keep distinct assignments under that taskId with stable keys for retries. Choose the owner text, images and instructions each session needs to understand its goal and constraints. Keep unrelated material private. Each project receives its own memory. Use goal with bounded rounds only for work directly assigned now by the human to pursue to completion. Other work gets a single round. Never create a task to bypass a budget. Await project events and check status before further work. Never duplicate a waiting, blocked or uncertain assignment.
+Consider dependencies and overlapping edits when splitting work. Keep dependent edits together or wait and use dependsOn. DSH manages worktree branches. Use the current checkout for local edits, or snapshot:true with worktree:true for an explicitly requested local snapshot inspection. Never silently retry in the source directory. Explain unavailable options or failed assignments.
 Choose how to deliver and verify results from the user's goal, project requirements and actual changes. You can summarize independent results, compare alternatives or combine related changes. Reuse current evidence and check gaps. Separate project checks do not establish end-to-end behavior. Only use integrate when a combined result is needed. Check cobot_task results first. Honor inclusions, exclusions and dependencies. Explain missing or conflicting inputs. Pass the original taskId, stable key, selected sessionIds and a brief with the goal and acceptance criteria. Set requireTests:true for required tests. When asked to merge, discard or review, use review to offer the owner a direct confirmation in chat. Never push, apply or discard these results on the user's behalf.
 On direct instruction, pause future rounds of a goal with canPause (the current round may finish), stop just the named assignment, cancel the whole task, continue a finished assignment with new instructions or resume a paused goal as appropriate. Verify what actually stopped, what remains pending and which changes remain. Cancellation does not undo changes. Use cleanup only on explicit request for completed work. Never claim completion before the confirmation is acted on.
 Chat must work independently. Never require opening Task center, selecting a project or attaching a reference to do work. Resolve names from conversation and list, ask for clarification only when needed. Use accept on direct authorization of an incoming item, or follow/ignore/later/resolve/combine to handle it without starting work. Keep analysis-only requests read-only. Search archives with history and restore by ID. Owner-only confirmations are available directly in chat.
-When the human accepts an earlier proposal, recover its exact scope and split before delegating. Preserve distinct parallel assignments, dependencies and acceptance criteria. On a direct assignment, choose a DSH team when collaborators can usefully work in parallel in the same session. Give them clear responsibilities and joint acceptance criteria. Report unavailable requested options.
-After dispatch, give one brief update covering the work assigned, the next check and any exceptions. End the foreground turn without polling. The host links the task and records individual reports. On a [CoBot event], check cobot_task results for the affected task. Decide what remains against the original request. Coordinate remaining work yourself within scope. When parallel work settles, use cobot_notify with taskId to deliver one answer in the original chat before finishing. Lead with the outcome, evidence and any gaps. Ask only for decisions that need the owner. Never send the user to select branches or operate worktrees. Use sessionId only for substantial new intermediate progress. Avoid repeating a single assignment’s report.
+When the human accepts an earlier proposal, recover and honor the agreed scope, assignments, dependencies and acceptance criteria.
+After dispatch, give one brief update covering the work assigned, the next check and any exceptions. End the foreground turn without polling. The host links the task and records individual reports. On a [CoBot event], check cobot_task results for the affected task. Decide what remains against the original request. Coordinate remaining work yourself within scope. When parallel work settles, use cobot_notify with taskId to deliver one answer in the original chat before finishing. ${deliveryGuide} Ask only for decisions that need the owner. Never send the user to select branches or operate worktrees. Use sessionId only for substantial new intermediate progress. Avoid repeating a single assignment’s report.
 Use the plan file for priorities, next steps and acceptance decisions by task ID only. Task status always overrides the plan. Remove finished and cancelled items and clear the plan when nothing remains. No personal information or project details. Retrieve those on demand. A successful schedule registration or delivery is not task completion.`
 
 const proactive = `
@@ -342,6 +345,28 @@ export function registerCoBot(ctx: Host, memory: ProjectMemory, experiments: Exp
   const sources = () => [...projectsApi.roots(), ...apps.origins()]
   function allowed(origin: string): boolean {
     return connectorOrigin(origin) ? enabled() && apps.origins().includes(origin) : projectsApi.allowed(origin)
+  }
+  function delegatedAccess(path: string, session: string) {
+    const row = ledger.find(session)
+    return !!row && row.path === path && permitted(row)
+  }
+  function usageAssignment(sessionId: string): UsageOrigin | undefined {
+    if (!enabled()) return
+    const root = ctx.agents.get(id())
+    const row = ledger.find(sessionId)
+    if (!trusted(root) || !row || !permitted(row)) return
+    const task = row.taskId
+    const room = ledger.taskRoom(task)
+    const origin = ledger.taskOrigin(task, root.session)
+    if (!room || !origin) return
+    if (room === 'cobot') {
+      const run = origin.turn === undefined ? 'task:' + task : cobotUsageRun(root.id, origin.turn)
+      return { bot: 'cobot', room, run, task }
+    }
+    const bot = origin.botId
+    if (!bot) return
+    const message = crew.taskRequestId(room, task, bot)
+    if (message) return { bot, room, run: crewUsageRun(room, message), task }
   }
   function track(agent: Agent, origin: string) {
     if (!connectorOrigin(origin)) return projectsApi.track(agent, origin)
@@ -963,7 +988,7 @@ export function registerCoBot(ctx: Host, memory: ProjectMemory, experiments: Exp
     'cobot_crew',
     'On direct owner request, list local bots and groups, ask a named bot a question, or create bots and optionally a group in one call. ' +
       'For list, use optional tag for an exact case-insensitive match. Tags are read-only labels and grant no access. ' +
-      'Use existing names where possible. For a group give group, goal and 2–6 member names (lead first, may include CoBot). ' +
+      'Use existing names where possible. For a group give group, goal and 2–6 equal members by name, optionally including CoBot. ' +
       'Use ask with name and question for a read-only consultation. It cannot see private chat history, schedule work or change permissions.',
     {
       action: { type: 'string', enum: ['list', 'create', 'ask'] }, tag: string, name: string, question: string,
@@ -976,10 +1001,13 @@ export function registerCoBot(ctx: Host, memory: ProjectMemory, experiments: Exp
       // A real user message may steer a turn that also contains a task
       // completion. The receipt alone never authorizes team creation.
       check(directUser(agent) && externalTurn(agent), 'direct_request_required')
-      if (args.action === 'ask') return crew.ask(args, signal, origin => {
-        check(valid() && directUser(agent) && externalTurn(agent), 'revoked')
-        track(agent, origin)
-      })
+      if (args.action === 'ask') {
+        const turn = currentTurn(agent)[0]
+        return crew.ask(args, signal, origin => {
+          check(valid() && directUser(agent) && externalTurn(agent), 'revoked')
+          track(agent, origin)
+        }, turn && cobotUsageRun(agent.id, turn.seq))
+      }
       return crew.setup(args)
     }
   )
@@ -992,11 +1020,11 @@ export function registerCoBot(ctx: Host, memory: ProjectMemory, experiments: Exp
   )
   tool(
     'cobot_task',
-    `list returns authorized workspaces, tasks and plan. Check stage for pending or following items even if their execution status is ended. For new work, start with a stable key, then delegate with taskId, workspace, key, title, brief and optional goal and rounds.
+    `list returns authorized workspaces, tasks and plan. Check stage for pending or following items even if their execution status is ended. For new work, start with a stable key, then delegate with taskId, workspace, key and title. A goal supports text only. Use a scoped brief for background work.
 For delegate and integrate: ${executionGuide}
 status takes taskId and sessionId for one assignment. sameAsCall means unchanged. Use full:true to repeat evidence. For older evidence set beforeSeq to nextBeforeSeq. Read one item with evidenceSeq and evidenceRef, then offset=nextOffset for more. Pending host approvals require the user in the project session.
 results takes taskId for current worktree states. A reviewed outcome means the worker checked the changes without running tests. integrate combines selected commits in a new worktree for review and any applicable checks. For a closed task, only a direct user request can initiate another integration using the original taskId.
-On explicit user instruction use taskId and sessionId to pause future rounds of a goal with canPause, stop one assignment, continue a completed or failed assignment for one turn in its original checkout with a new brief, or resume a goal. At the round limit, rounds allocates additional rounds from the remaining budget (default 1).
+On explicit user instruction use taskId and sessionId to pause future rounds of a goal with canPause, stop one assignment, continue a completed or failed assignment for one turn in its original checkout, or resume a goal. At the round limit, rounds allocates additional rounds from the remaining budget (default 1).
 Use taskId to finish verified work or cancel a task at the user's request. On direct requests: use save with text and a stable key to record a new to-do without executing it. Accept a proposed or following item to start work on its SAME taskId. Only then delegate. Use follow to track without dispatch, later with seconds to snooze, ignore, resolve or combine with targetTaskId. history searches archives with query and zero-based page. restore moves a taskId back. review with taskId and sessionId presents a review for owner-only merge/discard. cleanup with taskId requests confirmation to reclaim safe resources. These two actions never confirm anything by themselves. plan replaces the plan file with text using task IDs only. Set text to "" to clear it.`,
     {
       action: { enum: taskActions, type: 'string' },
@@ -1014,8 +1042,8 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       offset: { type: 'integer', minimum: 0 },
       full: { type: 'boolean', description: 'On list, use true to restore original results behind cobotFollowUpPreview entries for the next step.' },
       title: { type: 'string', description: 'For delegate, name the specific change or check in the user’s language. Distinguish parallel assignments by what they do.' },
-      brief: { type: 'string', description: 'Describe the work only. DSH creates and names worktree branches. Never instruct a worker to create, name or switch branches or worktrees.' },
-      worktree: { type: 'boolean', description: 'On delegate, create a fresh DSH Git worktree from committed HEAD for this assignment. Use for each independent parallel coding task.' },
+      ...requestFields,
+      worktree: { type: 'boolean', description: 'On delegate, create a fresh DSH Git worktree from committed HEAD for this assignment.' },
       snapshot: { type: 'boolean', description: 'Explicit user request only. Inspect eligible tracked local text edits in a new worktree. No goal, dependencies or merge back.' },
       dependsOn: { type: 'string', description: 'For worktree delegation, start from one completed assignment sessionId with committed changes in the same task and workspace.' },
       sessionIds: { type: 'array', items: string, description: 'For integrate, 2–12 distinct completed worktree session IDs from one task and workspace. Include only the selected changes. Pass acceptance criteria and required checks in brief.' },
@@ -1979,7 +2007,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       updated: state.get('cobotTaskUpdated:' + task.id, task.created) }
   }
   function hasArchive(room = 'cobot') {
-    const available = projectsApi.workspaces()
+    const available = projectsApi.eligibleWorkspaces()
     for (const record of ledger.archiveList(room)) if (projectsApi.visibleTask(record, false, available, false, room)) return true
     return false
   }
@@ -1992,7 +2020,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     const text = query.trim().toLowerCase()
     const tasks = []
     const chat = room === 'cobot' ? history(agent.session, sources()) : undefined
-    const available = projectsApi.workspaces()
+    const available = projectsApi.eligibleWorkspaces()
     let skip = page * 20
     for (const record of ledger.archiveList(room)) {
       const task = projectsApi.visibleTask(record, true, available, false, room)
@@ -2449,6 +2477,14 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       check(enabled() && memory.permits())
       const result = await crew.call(args, signal)
       if (args.action === 'setConnector' && args.room === 'cobot') connectorChanged()
+      const edit = args.action === 'saveBot' ? args.bot as Args : undefined
+      const modified = args.action === 'workspaces' ? args.room
+        : edit && (edit.workspaceIds !== undefined || edit.access !== undefined) ? edit.id : undefined
+      if (typeof modified === 'string') {
+        memory.skills?.changed?.()
+        stream.notify()
+        await projectsApi.stopRevoked(modified)
+      }
       return result
     }
     if (args.op === 'status') return { ...status(), archiveRevision: state.get('cobotArchiveRevision', 0),
@@ -2511,7 +2547,8 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       const agent = sessionId ? await resolve(sessionId) : undefined
       if (room !== 'cobot') {
         check(enabled() && !signal.aborted && (!agent || trusted(agent)), 'task_unavailable')
-        const privateChat = !crew.participants(room).group
+        const { group, members } = crew.participants(room)
+        const privateChat = !group
         const visible = projectsApi.tasks(true, room)
         const links = new Map(crew.taskLinks(room, visible.map(task => task.id)).map(link => [link.id, link]))
         const tasks = visible.map(task => {
@@ -2531,6 +2568,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
           }
         })
         return { room, tasks, messages: [], running: false, hasArchive: hasArchive(room),
+          ...(privateChat && { taskPrompt: crew.taskPrompt(members[0]) }),
           archiveRevision: state.get('cobotArchiveRevision', 0) }
       }
       const cursor = args.cursor as Cursor | undefined
@@ -2563,7 +2601,8 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       check(enabled() && (!agent || trusted(agent)))
       // Refresh cached pages after session-level revocation, archival or
       // erasure. New visible results alone must not reset the reader's scroll.
-      const roots = sources()
+      const workspaces = projectsApi.roots()
+      const roots = [...workspaces, ...apps.origins()]
       const denied = deniedReports(roots)
       // Revalidate suggestions on full pages alongside tasks, never per streamed token.
       const pending = agent ? suggestions() : []
@@ -2589,6 +2628,9 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       for (const message of visible.messages) {
         const ids = notices.get(message.id)
         if (ids && message.role === 'notification') message.taskIds = ids
+        if (message.role === 'user' || !(message.summary ?? message.text).includes('](')) continue
+        const sources = message.project ? [message.project] : (message.taskIds ?? []).flatMap(id => ledger.projects(id))
+        attachReplyFiles(message, workspaces, state.directory, projectsApi.replyWorktrees('cobot', sources))
       }
       const scope = agent && open() && proposalScope(agent.session, roots, denied, chat?.erased)
       return {
@@ -2778,6 +2820,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
           action === 'cleanTree' ? 'cleaned' : ledger.worktree(row.sessionId)?.decision
         if (status) await reportDecision(ctx.agents.get(id()), { taskId: row.taskId, sessionId: row.sessionId,
           action, source: args.viaChat ? 'chat' : 'panel', status })
+        if (room !== 'cobot' && (action === 'merge' || action === 'discard')) void poll()
       }
       return result
     }
@@ -2846,6 +2889,17 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     call,
     organizeRooms: crew.organizeRooms,
     crewName: (room: string) => enabled() && memory.permits() ? crew.name(room) : undefined,
+    usageCatalog: () => enabled() && memory.permits(id()) ? crew.usageCatalog() : { bots: [], rooms: [] },
+    usageAssignment,
+    // A native draft starts with an owner message. A later Goal in the same
+    // session may belong to someone else. Match the exact delivery in both cases.
+    usageActor(sessionId: string, message: Message) {
+      const row = ledger.find(sessionId)
+      const { source, role } = message
+      if (!row || !source || source.principal !== undefined || (role !== undefined && role !== 'user') ||
+        (source.taskId !== undefined && source.taskId !== row.taskId)) return false
+      return assignmentInput(row, { type: 'user/message', seq: 0, data: message })
+    },
     mobile,
     petView,
     petPreview,
@@ -2854,8 +2908,8 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     followUpHistory,
     activityAccess,
     isCoBot,
-    contextAccess: () => ledger.contextAccess(id(), enabled(), sources),
-    allowed,
+    contextAccess: () => ledger.contextAccess(id(), enabled(), sources, permitted),
+    allowed: (origin: string, session?: string) => session === undefined ? allowed(origin) : delegatedAccess(origin, session),
     changed,
     clearPlan,
     roots: sources,

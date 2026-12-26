@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert'
 import { linkSync, mkdirSync, renameSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { droppedFiles, searchFiles, validateFiles } from '../src/cobot-files.ts'
+import { attachReplyFiles, droppedFiles, searchFiles, validateFiles } from '../src/cobot-files.ts'
 import type { Host } from '../src/host.ts'
 import { tempDirectory } from './temp-directory.ts'
 
@@ -39,6 +39,52 @@ function fixture() {
   const drop = (paths: unknown) => droppedFiles(() => grants, state, paths)
   return { repo, other, grants, rows, host, file, calls, controller, search, validate, drop }
 }
+
+test('Markdown file previews stay within the speaker’s grants and leave reply text intact', () => {
+  const { repo, other, file } = fixture()
+  const state = join(repo.path, 'profile', 'cobot')
+  const page = file('docs/index.html')
+  const image = file('docs/示例 1.png')
+  const outside = file('other.png', other)
+  const link = join(repo.path, 'link.png')
+  if (process.platform !== 'win32') symlinkSync(outside, link)
+  const blocked = [outside, link, file('profile/cobot/hidden.png'), file('.git/secret.png'), '%zz', 'https://example.org/a.png']
+  const text = ['[Open](<' + page + '>)', '**14 → 13 px**', '![preview](<' + image + '>)',
+    '[notes](docs/index.html#L12)', ...blocked.map(path => '![blocked](<' + path + '>)')].join('\n\n')
+  const message = { text }
+  attachReplyFiles(message, [repo.path], state)
+  assert.deepEqual(message, { text, replyFiles: { paths: [[page, page], [image, image], ['docs/index.html', page]], unavailable: true } })
+  const ambiguous = { text: '[notes](docs/index.html)' }
+  attachReplyFiles(ambiguous, [repo.path, other.path], state)
+  assert.deepEqual(ambiguous.replyFiles, { paths: [], unavailable: true })
+  const web = { text: '[remote](https://example.org/%zz) · [email](mailto:user@example.org) · [anchor](#content)' }
+  attachReplyFiles(web, [], state)
+  assert.ok(!('replyFiles' in web))
+})
+
+test('A reply can preview its own nested worktree without exposing hidden files or other checkouts', () => {
+  const { repo, file } = fixture()
+  const state = join(repo.path, 'profile', 'cobot')
+  const dir = '.agents/worktrees/preview'
+  const tree = join(repo.path, dir)
+  file(dir + '/.git')
+  const image = file(dir + '/docs/概览 1.png')
+  const page = file(dir + '/docs/index.html')
+  const text = '[Open](<' + page + '>)\n\n![Preview](<' + image + '>)'
+  const preview = (body: string, trees: string[] = []) => {
+    const message = { text: body }
+    attachReplyFiles(message, [repo.path], state, trees)
+    return message.replyFiles
+  }
+  assert.deepEqual(preview(text), { paths: [], unavailable: true })
+  assert.deepEqual(preview(text, [tree]), { paths: [[page, page], [image, image]], unavailable: false })
+  for (const path of [dir + '/.env', dir + '/.secret/data.png', '.agents/worktrees/sibling/docs/index.html']) {
+    const blocked = file(path)
+    assert.deepEqual(preview('[File](<' + blocked + '>)', [tree]), { paths: [], unavailable: true })
+  }
+  renameSync(image, image + '.old')
+  assert.deepEqual(preview(text, [tree]), { paths: [[page, page]], unavailable: true })
+})
 
 test('Desktop drops bind only explicit files in authorized roots and revalidate on send', () => {
   const { repo, other, file, grants, drop, validate } = fixture()
@@ -85,6 +131,20 @@ test('CoBot suggests relative paths, prioritizes filenames and binds quoted ment
   assert.equal(calls[2].query, 'docs/re')
   assert.deepEqual((await search('make')).files.map(f => f.token), ['@blog/Makefile'])
   assert.deepEqual(validate('mail@example.com'), [])
+})
+
+test('Scoped DSH file searches pass only the selected grant and its local directory', async () => {
+  const { repo, host, file, search } = fixture()
+  file('guide.md')
+  const original = host.search
+  Object.assign(host, {
+    search(scope, location, request, signal) {
+      assert.deepEqual(scope.roots, [{ host: { kind: 'local' }, rootDir: repo.path }])
+      assert.deepEqual(location, { path: repo.path })
+      return original({ workspaceRoot: location.path }, request, signal)
+    },
+  })
+  assert.deepEqual((await search('blog/guide')).files.map(f => f.path), ['guide.md'])
 })
 
 test('Bare @ applies ignore rules and skips hidden, sensitive, linked, private and oversized files', async () => {

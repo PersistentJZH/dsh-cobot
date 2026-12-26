@@ -83,6 +83,11 @@ exports.apply = (ctx, config) => {
       const first = req.messages[0]?.source?.kind
       if (first === 'cobot-chat') {
         const { group, self, note, owner, scheduledAt, files, results, supplements, activeTasks = [] } = JSON.parse(req.messages[0].content[0].text)
+        if (group && !self) {
+          if (owner !== 'Check the release with Reviewer' || group.lead || req.tools?.length)
+            throw Error('Unexpected group speaker selection')
+          return yield* reply('{"speakers":["CoBot"]}')
+        }
         if (results) {
           if (owner === 'Review private documents')
             await waitForRelease(spec.release.project + '.private', req.signal)
@@ -104,13 +109,17 @@ exports.apply = (ctx, config) => {
           if (owner !== spec.crewExample.request) return yield* reply('Review complete.')
           if (supplements?.length !== 1 || supplements[0] !== spec.crewExample.supplement)
             throw Error('Expected the owner’s supplement on the original assignment, received ' + JSON.stringify(supplements))
-          // Select the combined check only after seeing the reports and the latest owner input.
+          // The archive can finish before either input. Only the two
+          // worktree reports are prerequisites for this combined check.
+          const inputs = results.filter(r => r.checkout === 'worktree' && !r.integration)
+          if (inputs.length !== 2) throw Error('Expected two independent worktrees')
+          if (inputs.some(r => !r.answer)) return yield* call('cobot_task', { action: 'wait' })
           if (results.length === 3 && req.messages.length === 1) {
-            const refs = results.filter(r => r.branch).map(r => r.ref)
-            if (refs.length !== 2) throw Error('Expected both committed inputs')
+            const refs = inputs.map(r => r.ref)
             return yield* call('cobot_task', { action: 'integrate', refs, brief: 'Verify links and style together',
               requireTests: true, reply: '' })
           }
+          if (results.some(r => !r.answer)) return yield* call('cobot_task', { action: 'wait' })
           const combined = results.find(p => p.integration)
           if (results.length !== 4 || combined?.integration.outcome !== 'passed' || combined.answer !== 'Verified both changes.')
             throw Error('Expected all three project receipts and the verified integration, received ' + JSON.stringify(results))
@@ -162,10 +171,16 @@ exports.apply = (ctx, config) => {
             throw Error('Missing image or file reference')
           if (req.messages.length === 1) return yield* call('cobot_workspace', { workspace: files[0].workspace, path: files[0].path })
           if (result().text !== 'Getting started') throw Error('Missing file contents')
-          return yield* reply('Checked the image and guide.')
+          const docs = join(realpathSync(spec.repo), 'docs')
+          return yield* reply([
+            'Checked the image and guide.',
+            `[Open prototype](<${join(docs, 'settings.html')}>) · **14 → 13 px**`,
+            `![Settings preview](<${join(docs, 'settings preview.png')}>)`,
+            `![Remote preview](${spec.crewExample.remoteImage})`,
+          ].join('\n\n'))
         }
         if (owner === '@Reviewer Check the feedback forms' || owner === 'Review private documents') {
-          if (self.name !== 'Reviewer' || !has('cobot_task')) throw Error('Incorrect dispatch recipient')
+          if (self.name !== 'Reviewer' || !has('cobot_task') || has('ask_member')) throw Error('Incorrect dispatch recipient')
           if (req.messages.length === 1) return yield* call('cobot_task', { action: 'delegate', workspace: workspaceId, worktree: true })
           if (!result().dispatched) throw Error('Dispatch failed')
           return yield* reply('Review started.')

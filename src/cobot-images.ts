@@ -8,6 +8,14 @@ export type ImageBlock = {
   attachment: { attachmentId: string; mediaType: string; bytes: number; width: number; height: number }
 }
 
+export async function supportsImages(ctx: Host, { provider, model }: ModelRoute, signal: AbortSignal) {
+  signal.throwIfAborted()
+  try {
+    const info = await ctx.get('llm')?.resolveModelInfo?.(provider, model, signal)
+    return !info?.inputModalities || info.inputModalities.includes('image')
+  } catch (error) { throw Error(modelErrorCode(error)) }
+}
+
 // Accept uploads only. A client-provided attachment ID could reference a
 // different conversation. DSH validates, normalizes and stores the whole batch.
 export async function admitImages(ctx: Host, images: unknown, signal: AbortSignal,
@@ -28,14 +36,7 @@ export async function admitImages(ctx: Host, images: unknown, signal: AbortSigna
   })
   const attachments = ctx.get('attachments')
   check(attachments?.admitPromptContent, 'image_unavailable')
-  const llm = ctx.get('llm')
-  for (const { provider, model } of routes) {
-    signal.throwIfAborted()
-    let info
-    try { info = await llm?.resolveModelInfo?.(provider, model, signal) }
-    catch (error) { throw Error(modelErrorCode(error)) }
-    check(!info?.inputModalities || info.inputModalities.includes('image'), 'model_image_unsupported')
-  }
+  for (const route of routes) check(await supportsImages(ctx, route, signal), 'model_image_unsupported')
   signal.throwIfAborted()
   try {
     const blocks = await attachments.admitPromptContent(parts)

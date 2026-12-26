@@ -475,10 +475,11 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
             !events.length && h('small', null, label('noEvents'))))))
   }
 
-  function Connections({ data }) {
+  function Connections({ data, mode }) {
     const available = kinds.filter(kind => data[kind])
     const [choice, select] = useState(available.find(kind => data[kind].pending) ||
       available.find(kind => active(data[kind])) || available.find(kind => data[kind].error) || 'lan')
+    useEffect(() => { if (kinds.includes(mode)) select(mode) }, [mode])
     const selected = available.includes(choice) ? choice : available[0]
     const devices = available.flatMap(kind => data[kind].devices.map(device => ({ kind, device })))
     return h(React.Fragment, null,
@@ -500,7 +501,7 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
       data.trusted?.length > 0 && h(TrustedList, { devices: data.trusted }))
   }
 
-  function Settings() {
+  function Settings({ mode } = {}) {
     const { data, error } = useView('mobile', { op: 'status' }, 1000)
     // Keep emergency stop independent from pending entry actions.
     const action = useAction('mobile')
@@ -508,7 +509,7 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
     return h('div', { className: 'mb-mobile' },
       (error || action.error) && issue(error?.code || action.error?.code || 'unavailable'),
       data && !data.binding && h('p', { className: 'mb-pref-notice' }, label('initialize')),
-      data && h(Connections, { data }),
+      data && h(Connections, { data, mode }),
       (opened || error) && h('div', { className: 'mb-mobile-row mb-mobile-stop' },
         h('small', null, label('stopHelp')), button('stopAll', action.busy, () => action.run('mobile', { op: 'stopAll' }))),
       data && h(History, { rows: data.audit, failed: data.auditFailed }))

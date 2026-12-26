@@ -1,35 +1,73 @@
-/* Fit the native panel, not the surrounding DSH window. */
-.mb-hub-title, .mb-hub-title h1, .mb-hub-modes, .mb-hub-tools,
+/* Size the rail against the host panel and each page against the remaining width. */
+.mb-hub-title {
+  --rail-pad: clamp(13px, 1.3cqw, 18px);
+  width: clamp(202px, 19.3cqw, 244px); flex: none; display: flex; flex-direction: column;
+  background: color-mix(in srgb, var(--mb-text) 2.5%, var(--mb-paper)); border-inline-end: 1px solid var(--mb-line);
+  padding: min(44px, var(--dsh-frame-leading-clearance, 0px)) var(--rail-pad) 0;
+  white-space: nowrap; overflow: hidden
+}
+.mb-hub-brand, .mb-hub-brand h1, .mb-hub-strip,
 .mb-home-title, .mb-home-head, .mb-stat-heading, .mb-stat-value, .mb-result, .mb-command-field {
   display: flex; align-items: center; gap: 10px
 }
-.mb-hub-title {
-  flex: none; min-height: 64px; padding-inline: max(24px, var(--dsh-frame-leading-clearance, 0px)) 24px;
-  border-bottom: 1px solid var(--mb-line); -webkit-app-region: drag; white-space: nowrap
-}
-.mb-hub-title h1 {
-  margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -.65px; gap: 8px; overflow: hidden
-}
-.mb-hub-modes, .mb-hub-tools { -webkit-app-region: no-drag; align-self: stretch; gap: 1.8cqw }
-.mb-hub-modes { margin-inline-start: 2.5cqw }
-.mb-hub-tools { margin-inline-start: auto; flex: none }
-.mb-hub-title button { font-size: 14px; color: var(--mb-muted); padding: 5px 2px; background: transparent }
-.mb-hub-title button:enabled:hover { color: var(--mb-text); background: transparent }
-.mb-hub-title :is(nav, .mb-hub-tools) button:not([data-memory=search-all]) {
-  position: relative; height: 100%; border-radius: 0
-}
-.mb-hub-title button[aria-current=page], .mb-hub-title button[aria-current=page]:hover { color: var(--mb-blue); font-weight: 600 }
-.mb-hub-title button[aria-current=page]::after {
-  content: ""; position: absolute; inset: auto 0 -1px; height: 3px; background: currentColor; border-radius: 2px 2px 0 0
-}
+.mb-hub-brand { padding: 23px 0 21px 5px; gap: 3px; -webkit-app-region: drag }
+.mb-hub-brand h1 { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -.8px; gap: 7px }
+.mb-hub-brand button:last-child, .mb-hub-title :is(kbd, small), .mb-hub-strip [data-memory=search-all] { margin-inline-start: auto }
+.mb-hub-title button, .mb-hub-strip button { padding: 6px; color: var(--mb-muted); background: transparent }
 .mb-hub-title [data-memory=search-all] {
-  border: 1px solid var(--mb-line); padding: 4px 9px; background: color-mix(in srgb, var(--mb-text) 2%, transparent);
-  font-size: 13px; font-weight: 400; border-radius: 8px
+  margin: 0 2px; height: 36px; flex: none; padding: 0 10px; gap: 9px; justify-content: start;
+  background: var(--mb-paper); border: 1px solid var(--mb-line); box-shadow: 0 1px 2px #00000006; font-weight: 400
 }
-.mb-hub-title [data-memory=search-all]:hover { background: var(--mb-tint) }
-.mb-hub-title kbd {
-  border: 1px solid var(--mb-line); background: var(--mb-paper); border-radius: 4px; margin-inline-start: 2cqw;
-  padding: 0 5px; font: inherit; font-size: 11.5px
+.mb-hub-title kbd { border: 1px solid var(--mb-line); border-radius: 5px; padding: 0 5px; font: inherit; font-size: 11px }
+.mb-hub-modes { flex: 1; overflow-y: auto; scrollbar-width: thin; padding: 0 0 18px; overscroll-behavior: contain }
+.mb-hub-modes > section { display: flex; flex-direction: column }
+.mb-hub-modes h2 { font-size: 12px; color: var(--mb-muted); margin: 24px 12px 8px; font-weight: 500; letter-spacing: .45px }
+.mb-hub-modes button, .mb-hub-title [data-memory=about] {
+  width: 100%; min-height: 40px; justify-content: start; padding: 0 11px; gap: 11px;
+  border-radius: 8px; font-size: 14px; font-weight: 500; margin-bottom: 3px;
+  color: color-mix(in srgb, var(--mb-text) 65%, var(--mb-muted))
+}
+.mb-hub-modes button[aria-current=page] {
+  background: color-mix(in srgb, var(--mb-text) 8%, transparent); color: var(--mb-text); font-weight: 600
+}
+.mb-hub-title footer { border-top: 1px solid var(--mb-line); padding: 10px 0 12px }
+.mb-hub-title [data-memory=about] { font-size: 13px; margin: 0; gap: 8px; color: var(--mb-muted) }
+.mb-hub-title small { margin-block: 0; font-size: 12px }
+.mb-hub-title[data-compact=true] { width: 68px; --rail-pad: 10px }
+.mb-hub-title[data-compact=true] :is(h1,h2,span,kbd,small) { display: none }
+.mb-hub-title[data-compact=true] .mb-hub-brand { flex-direction: column; padding: 15px 0 }
+.mb-hub-title[data-compact=true] button { position: relative; justify-content: center; margin-inline: 0 }
+.mb-hub-title[data-compact=true] .mb-skill-count { position: absolute; right: 0; top: 0 }
+.mb-hub-title[data-compact=true] nav section { margin-top: 12px }
+.mb-hub-title[data-compact=true] nav section + section { padding-top: 12px; border-top: 1px solid var(--mb-line) }
+.mb-hub-strip {
+  display: none; padding: 7px 14px; border-bottom: 1px solid var(--mb-line); -webkit-app-region: drag
+}
+.mb-hub-dialog.mb-command { width: min(430px, 94cqw); margin: auto }
+.mb-hub-dialog .mb-command-field { color: var(--mb-text); justify-content: space-between; padding-block: 10px }
+.mb-dialog-body { display: flex; align-items: center; gap: 12px; padding: 20px }
+.mb-dialog-body > small { margin: 0 0 0 auto }
+@container manager (max-width: 760px) {
+  .mb-hub-title { display: none; position: absolute; inset: 0 auto 0 0; width: min(260px, 92%); z-index: 5 }
+  .mb-hub-title[data-open=true] { display: flex }
+  .mb-hub-brand { padding-block: 12px }
+  .mb-hub-modes { padding-bottom: 8px }
+  .mb-hub-modes h2 { margin-block: 13px 5px }
+  .mb-hub-modes section:first-child h2 { margin-top: 4px }
+  .mb-hub-modes button { min-height: 36px; margin-bottom: 1px }
+  .mb-hub-title footer { padding-block: 5px }
+  .mb-hub-strip { display: flex; padding-inline-start: max(14px, var(--dsh-frame-leading-clearance, 0px)) }
+  .mb-hub-shade { position: absolute; inset: 0; z-index: 4; background: #0004 }
+}
+@container hub (max-width: 735px) {
+  .mb-hub-strip:has([data-memory=explorer]) { display: flex }
+}
+@container hub (width > 735px) {
+  .mb-hub-strip [data-memory=explorer] { display: none }
+}
+.mb-overview, .mb-usage {
+  --mb-blue: color-mix(in srgb, #6965d9 85%, var(--mb-text));
+  --mb-selection: color-mix(in srgb, var(--mb-blue) 11%, transparent)
 }
 .mb-overview { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin }
 .mb-home-body { width: min(1160px, 100%); padding: 36px 40px 44px; margin: auto }
@@ -104,22 +142,12 @@
 .mb-command [role=option] small { margin: 0 0 0 auto; max-width: 45%; font-size: 12px }
 .mb-command p { padding: 12px 18px }
 .mb-command-keys { text-align: end; padding: 10px 18px; color: var(--mb-muted); font-size: 12px; border-top: 1px solid var(--mb-line) }
-@container hub (max-width: 1120px) {
-  .mb-hub-title [data-memory=search-all] :is(span, kbd) { display: none }
-}
 @container hub (max-width: 990px) {
   .mb-stat .mb-spark { display: none }
   .mb-stat:has(.mb-spark) .mb-stat-value { padding-right: 0 }
-  .mb-hub-title { gap: 7px; padding-inline: max(16px, var(--dsh-frame-leading-clearance, 0px)) 16px }
-  .mb-hub-title h1 { font-size: 17px }
-  .mb-hub-modes { gap: 1.4cqw; margin-inline-start: 1cqw }
   .mb-home-body { padding: 28px }
   .mb-home-body .mb-home-row { gap: 10px }
   .mb-stat-heading { gap: 6px; font-size: 14px }
-}
-@container hub (max-width: 940px) {
-  .mb-hub-modes button svg { display: none }
-  .mb-hub-title button { font-size: 13px }
 }
 @container hub (max-width: 850px) {
   .mb-stat-heading > svg, .mb-home-row > svg:last-child { display: none }
@@ -129,11 +157,6 @@
   .mb-home-columns { gap: 30px }
 }
 @container hub (max-width: 735px) {
-  .mb-hub-title { flex-wrap: wrap; padding-top: 8px; gap: 4px }
-  .mb-hub-modes { flex: 1 0 100%; order: 5; margin: 0; gap: 3px; height: 42px }
-  .mb-hub-modes button { flex: 1 1 auto }
-  .mb-hub-tools { gap: 12px; align-self: center }
-  .mb-hub-title .mb-hub-tools [aria-current=page]::after { display: none }
   .mb-home-title h2 { font-size: 24px }
   .mb-home-columns { grid-template-columns: 1fr; margin-top: 24px }
   .mb-home-body { padding: 24px 18px }
@@ -148,11 +171,17 @@
   .mb-home-body .mb-home-row { padding-block: 13px }
   .mb-command-keys { display: none }
 }
+@container hub (min-width: 736px) and (max-width: 990px) {
+  .mb-stat .mb-spark { display: block; width: 25%; height: auto; bottom: 24px }
+  .mb-stat:has(.mb-spark) .mb-stat-value { padding-right: 25% }
+  .mb-stats .mb-stat { padding: 20px 14px }
+  .mb-stat-heading .mb-stat-icon { width: 30px; height: 30px }
+  .mb-home-columns { grid-template-columns: 1.58fr 1fr; gap: 26px }
+  .mb-home-body .mb-home-row { font-size: 14px; gap: 8px }
+  .mb-home-body .mb-home-row strong { white-space: normal; overflow-wrap: anywhere }
+}
 @container hub (max-width: 475px) {
-  .mb-hub-title h1 { font-size: 16px; letter-spacing: -.45px; gap: 5px }
-  .mb-hub-title h1 .mb-cobot-mark { width: 24px; height: 24px }
-  .mb-hub-tools [data-memory=settings] span, .mb-stat-heading .mb-stat-icon, .mb-result svg { display: none }
-  .mb-hub-modes button { font-size: 12.5px }
+  .mb-stat-heading .mb-stat-icon, .mb-result svg { display: none }
   .mb-stat .mb-stat-heading { font-size: 13px }
   .mb-live { font-size: 11px }
   .mb-stats .mb-stat { padding: 12px }
@@ -160,11 +189,4 @@
   .mb-home-body .mb-home-row { gap: 8px }
   .mb-home-row time { width: 37px; min-width: 0; font-size: 11px }
   .mb-home-row .mb-stat-icon { width: 29px; height: 29px }
-}
-@container hub (max-width: 520px) {
-  .mb-hub-modes button svg { display: block }
-  .mb-hub-modes button span { display: none }
-}
-@container hub (max-width: 370px) {
-  .mb-hub-title h1 .mb-cobot-mark { display: none }
 }

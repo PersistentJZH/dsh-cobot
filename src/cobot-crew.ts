@@ -1,8 +1,9 @@
 import { connectors } from './cobot-connectors.ts'
+import { grantKey, toolDetail, toolIdentifier, toolOutput, type ToolDetail, type Workspace } from './cobot-crew-details.ts'
 import { crewSkills, crewTools } from './cobot-crew-tools.ts'
 import { crewReply, crewTargets } from './cobot-crew-chat.ts'
-import { searchFiles, validateFiles } from './cobot-files.ts'
-import { admitImages, readImages, type ImageBlock } from './cobot-images.ts'
+import { attachReplyFiles, searchFiles, validateFiles } from './cobot-files.ts'
+import { admitImages, readImages, supportsImages, type ImageBlock } from './cobot-images.ts'
 import type { crewProjects } from './cobot-crew-projects.ts'
 import { botAllows, changeGrants, content, crewModel, CrewStore, crewTag, type CrewBot, type CrewMessage } from './cobot-crew-store.ts'
 import { digest } from './domain.ts'
@@ -18,8 +19,14 @@ import { modelErrorCodes } from './model-errors.ts'
 import { bounded, redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
 
-type ToolStep = ReturnType<typeof progressTool> & { state: 'running' | NonNullable<ModelProgress['result']> }
-type Trace = { requestId: number; steps: ToolStep[] }
+type ToolStep = ReturnType<typeof progressTool> & {
+  state: 'running' | NonNullable<ModelProgress['result']>
+  tool?: string
+  retry?: true
+  afterId?: number
+  detail?: ToolDetail
+}
+type Trace = { requestId: number; steps: ToolStep[]; spaces?: Workspace[]; retry?: boolean }
 const stepLimit = 30
 
 type Run = {
@@ -38,11 +45,14 @@ type Run = {
 type Files = ReturnType<typeof validateFiles>
 type ReplyOptions = {
   id?: number
+  usageRun?: string
   queued?: number
   taskId?: string
+  referenceSessionId?: string
   retryTargets?: string[]
   files?: Files
   images?: ImageBlock[]
+  imageMembers?: string[]
   parent?: AbortSignal
   scheduledAt?: string
   coordinator?: (origin: string) => void
@@ -65,19 +75,28 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
   const pending = db.prepare('SELECT id FROM cobot_crew_outbox WHERE room=? AND failed=0 ORDER BY id LIMIT 1')
   const dequeue = db.prepare('DELETE FROM cobot_crew_outbox WHERE room=? AND id=?')
   const waiting = db.prepare(`SELECT id,text,failed,json_array_length(payload,'$.images') AS imageCount,
-    json_extract(payload,'$.taskId') AS taskId
+    json_extract(payload,'$.taskId') AS taskId, json_extract(payload,'$.referenceSessionId') AS referenceSessionId
     FROM cobot_crew_outbox WHERE room=? ORDER BY id`)
   let stopping = 0
   const byMessage = db.prepare('SELECT message, steps FROM cobot_crew_steps WHERE message IN (SELECT value FROM json_each(?))')
+  // Public updates commit before their tool starts. Follow-ups use the same
+  // request, even after a restart. Never anchor a call to an owner's supplement.
+  const lastReply = db.prepare(`SELECT r.message FROM cobot_crew_replies r
+    JOIN cobot_crew_messages m ON m.id=r.message WHERE r.request=? AND m.room=? AND m.sender=m.room
+    ORDER BY r.message DESC LIMIT 1`)
   const saveSteps = db.prepare(`INSERT OR REPLACE INTO cobot_crew_steps(message,steps)
     SELECT id,? FROM cobot_crew_messages WHERE id=? AND room=? AND sender='user'`)
   const replyTasks = db.prepare(`SELECT id,taskId FROM cobot_crew_messages
     WHERE id IN (SELECT value FROM json_each(?)) AND room=? AND sender='user' AND taskId IS NOT NULL`)
   const workspaceIds = () => projects.workspaces().map(w => w.id)
+  store.migrateWorkspaces()
   // Older versions had one broad switch. Freeze its current scope once the
   // host registry is ready, so future workspaces never join it automatically.
   if (store.bots().some(b => b.id !== 'cobot' && b.access === 'work' && b.workspaceIds === undefined)) {
-    const migrate = () => store.migrateWorkspaces(open() ? workspaceIds() : memory.settings().workspaces)
+    const migrate = () => {
+      const ids = memory.settings().workspaces
+      store.migrateWorkspaces(open() ? workspaceIds().filter(id => ids.includes(id)) : ids)
+    }
     if (memory.ctx.get('workspaceRegistry')) migrate()
     else memory.ctx.inject(['workspaceRegistry'], migrate)
   }
@@ -98,7 +117,8 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
   function participants(room: string) {
     const group = store.groups().find(g => g.id === room)
     const ids = group?.members ?? [room]
-    const members = store.bots().filter(b => ids.includes(b.id))
+    const members = store.bots(ids.includes('cobot') ? memory.settings().workspaces : undefined)
+      .filter(b => ids.includes(b.id))
     check(room !== 'cobot' && members.length === ids.length, 'invalid_input')
     return { group, members }
   }
@@ -126,8 +146,12 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     const result = new Map<number, ToolStep[]>()
     if (ids.length) for (const row of byMessage.all(JSON.stringify(ids))) {
       const items: ToolStep[] = JSON.parse(String(row.steps))
-      result.set(Number(row.message), items.slice(-stepLimit).map(({ name, action, state }) => ({
+      const requestId = Number(row.message)
+      result.set(requestId, items.slice(-stepLimit).map(({ name, action, state, afterId, detail, tool, retry }) => ({
         ...progressTool(name, action), state: state === 'done' || state === 'failed' ? state : 'ended',
+        ...(tool && { tool: toolIdentifier(tool) }), ...(retry && { retry: true }),
+        ...(detail && (name === 'cobot_workspace' || name === 'cobot_task') && { detail }),
+        ...(afterId !== undefined && Number.isSafeInteger(afterId) && afterId >= requestId && { afterId }),
       })))
     }
     return result
@@ -135,7 +159,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
 
   // One indexed read per visible page. Keep this projection out of memory,
   // search, sidebar previews and the conversation passed to the next model.
-  function attachSteps(messages: CrewMessage[], tasks: { requestId?: number }[], trace?: Trace) {
+  function attachSteps(bot: CrewBot, messages: CrewMessage[], tasks: { requestId?: number }[], trace?: Trace) {
     const targets = new Map<number, object>()
     for (const message of messages) if (message.sender === 'user') targets.set(message.id, message)
     // A recent reply or a live task may be the only part of this turn on
@@ -144,9 +168,18 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
       if (task.requestId && !targets.has(task.requestId)) targets.set(task.requestId, task)
     }
     const saved = savedSteps([...targets.keys()])
+    let grants: Set<string> | undefined
     for (const [id, target] of targets) {
-      const live = trace?.requestId === id ? trace.steps.map(step => ({ ...step })) : []
-      const steps = [...(saved.get(id) ?? []), ...live].slice(-stepLimit)
+      const live = trace?.requestId === id ? trace.steps : []
+      const steps = [...(saved.get(id) ?? []), ...live].slice(-stepLimit).map(({ detail, ...step }) => {
+        if (!detail) return step
+        grants ??= new Set(projects.workspaces(bot).map(grantKey))
+        if (!detail.grants?.length || !detail.grants.every(key => grants!.has(key))) return step
+        const { path, title, query, scope, workspace, model, offset, kind } = detail
+        return { ...step, detail: { path, title, query, scope, workspace, model, offset, kind,
+          ...(step.state !== 'running' && (detail.brief || detail.output !== undefined || detail.status) &&
+            { id: detail.id, message: id, room: bot.id }) } }
+      })
       if (steps.length) Object.assign(target, { steps })
     }
   }
@@ -178,17 +211,36 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     run.updates.notify()
   }
 
-  function progress(run: Run, sender: string, step: ModelProgress, requestId?: number) {
+  function progress(run: Run, sender: string, step: ModelProgress, requestId?: number, value?: unknown) {
     if (run.controller.signal.aborted) return
     if (run.draft?.sender !== sender) run.draft = undefined
     const tool = step.name && progressTool(step.name, step.action)
     if (run.trace) {
-      const { steps } = run.trace
+      const { steps, requestId } = run.trace
       const last = steps.at(-1)
-      if (last?.state === 'running')
+      if (last?.state === 'running') {
         last.state = step.result === 'done' || step.result === 'failed' ? step.result : 'ended'
+        if (last.detail && last.state !== 'ended') {
+          // A missing preview must never turn a successful tool into a failed call.
+          try { toolOutput(last.detail, last.name, last.action, value) }
+          catch { delete last.detail }
+        }
+      }
       if (tool) {
-        steps.push({ ...tool, state: 'running' })
+        const afterId = Number(lastReply.get(requestId, sender)?.message ?? requestId)
+        const item: ToolStep = { ...tool, state: 'running', afterId }
+        if (tool.name === 'other' && step.name !== 'other') item.tool = toolIdentifier(step.name)
+        if (!steps.length && run.trace.retry) item.retry = true
+        if (value && (tool.name === 'cobot_task' || tool.name === 'cobot_workspace')) {
+          try {
+            if (!run.trace.spaces) {
+              const bot = store.bots().find(b => b.id === sender)
+              run.trace.spaces = bot ? projects.workspaces(bot) : []
+            }
+            item.detail = toolDetail(tool.name, value, run.trace.spaces)
+          } catch { /* Keep the call label if its workspace is no longer available. */ }
+        }
+        steps.push(item)
         if (steps.length > stepLimit) steps.shift()
       }
     }
@@ -228,7 +280,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     if (next.botId === room) {
       run.trace = { requestId: next.requestId, steps: [] }
     }
-    const update = (step: ModelProgress) => progress(run, next.botId, step, run.trace?.requestId)
+    const update = (step: ModelProgress, value?: unknown) => progress(run, next.botId, step, run.trace?.requestId, value)
     update({})
     run.done = next.run(run.controller.signal, spendWakeup, text => draft(run, next.botId, text), update).finally(() => {
       finish(room, run)
@@ -251,12 +303,12 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
       ...bot, model: bot.model ?? memory.route(bot.id === 'cobot' ? 'cobot' : 'default'),
     }))
     const targets = group ? crewTargets(text, group, members, files) : [room]
-    check(targets.length, 'invalid_input')
-    const routes = targets.map(id => {
+    const routes = targets.length ? targets.map(id => {
       const model = members.find(bot => bot.id === id)?.model
       check(model, 'model_unavailable')
       return model
-    })
+    }) : members.flatMap(bot => bot.model ?? [])
+    check(routes.length, 'model_unavailable')
     return { group, members, targets, routes, identity: identityOf(team) }
   }
 
@@ -277,7 +329,8 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
         const payload = JSON.parse(String(row.payload))
         const files = validateFiles(() => sharedWorkspaces(room), memory.state.directory, text, payload.files)
         check(payload.recipient === recipient(room, text, files), 'conflict')
-        void respond(room, text, { queued: Number(row.id), files, images: payload.images, taskId: payload.taskId })
+        void respond(room, text, { queued: Number(row.id), files, images: payload.images, taskId: payload.taskId,
+          referenceSessionId: payload.referenceSessionId })
         return
       } catch {
         // Leave invalidated messages visible for withdrawal without blocking later turns.
@@ -295,36 +348,47 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
   // A submitted message outlives its HTTP request and its mounted panel. One
   // run owns a room until it settles. Other rooms can reply independently.
   function respond(room: string, text: string, options: ReplyOptions = {}) {
-    const { parent, scheduledAt, coordinator, id, files = [], images, taskId, retryTargets } = options
+    const { parent, scheduledAt, coordinator, id, files = [], images, taskId, referenceSessionId, retryTargets } = options
     check(open() && !running.has(room), 'conflict')
     parent?.throwIfAborted()
     const { group, members, targets, routes, identity } = speakers(room, text, files)
     check(!group || !parent, 'invalid_input')
     const paths = files.length ? projects.workspaces().filter(w => files.some(f => f.workspace === w.id)).map(w => w.path) : []
-    const selected = taskId && !group && !parent ? projects.reference(store, members[0], taskId) : undefined
-    check(!taskId || selected, 'task_unavailable')
-    if (retryTargets) check(group && targets.length > 1 && retryTargets.every(id => targets.includes(id)), 'conflict')
-    const request = parent ? { text, scheduledAt } : id ? { id, text, taskId }
+    const selected = taskId && !group && !parent ? projects.reference(store, members[0], taskId, referenceSessionId) : undefined
+    check(selected || (!taskId && !referenceSessionId), 'task_unavailable')
+    if (retryTargets) check(group && targets.length !== 1 &&
+      retryTargets.every(id => (targets.length ? targets : options.imageMembers ?? group.members).includes(id)), 'conflict')
+    const request = parent ? { text, scheduledAt } : id ? { id, text, taskId, referenceSessionId }
       : memory.state.write(() => {
         if (options.queued) check(dequeue.run(room, options.queued).changes, 'conflict')
-        return { ...store.append(room, 'user', text, undefined, paths, images, selected?.requestId), taskId }
+        return { ...store.append(room, 'user', text, undefined, paths, images, selected?.requestId, referenceSessionId), taskId }
       })
     let changed = false
     const checks: (() => boolean)[] = []
     const run = begin(room, members.map(b => b.id), () => checks.every(test => test()),
       !parent && !images?.length && !files.length && notes.accepts(room))
-    if (!group && !parent && request.id) run.trace = { requestId: request.id, steps: [] }
+    if (!group && !parent && request.id) run.trace = { requestId: request.id, steps: [], retry: !!id }
     const signal = parent ? AbortSignal.any([parent, run.controller.signal]) : run.controller.signal
     if (scheduledAt) {
       const root = memory.state.get('cobotSession', '')
       checks.push(() => root === memory.state.get('cobotSession', '') && memory.permits(root) &&
         memory.writable(memory.ctx.agents.get(root)?.session))
     }
+    // A targeted speaker does not depend on a bystander's grants. Files
+    // attached to the group message still require consent from every member.
+    const recipients = retryTargets ?? targets
+    const speakersInTurn = recipients.length ? members.filter(b => recipients.includes(b.id)) : members
+    checks.push(() => {
+      const current = store.bots(members.some(b => b.id === 'cobot') ? memory.settings().workspaces : undefined)
+      return members.every(bot => {
+        const live = current.find(b => b.id === bot.id)
+        return !!live && files.every(file => botAllows(live, file.workspace)) &&
+          (!speakersInTurn.includes(bot) || !bot.workspaceIds?.some(id => !botAllows(live, id)))
+      })
+    })
     const validate = () => {
       signal.throwIfAborted()
-      const current = participants(room)
-      check(open() && identity === identityOf(current), 'conflict')
-      check(members.every((bot, i) => !bot.workspaceIds?.some(id => !botAllows(current.members[i], id))), 'revoked')
+      check(open() && identity === identityOf(participants(room)), 'conflict')
       check(run.valid(), 'revoked')
     }
     // The coordinator may ask a specialist a question. Only shared sources
@@ -333,8 +397,8 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     function capabilities(bot: CrewBot, direct: boolean) {
       const access = apps.scoped(bot.id, destination)
       const version = access.accessVersion()
-      const available = crewTools(memory, store, { room: destination, bot, request, direct, access,
-        groupDelegate: !!group && targets.length === 1 && direct,
+      const available = crewTools(memory, store, { room: destination, bot, request: { ...request, images }, direct, access,
+        groupDelegate: !!group && direct,
         files, onMutation: () => { changed = true },
         projects, signal, report: () => { refresh(run); return report() }, validate, automations })
       for (const path of paths) available.origins.add(path)
@@ -343,7 +407,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
         if (available.skills.length && !(memory.settings().skillsEnabled && memory.active('global'))) return false
         const paths = [...available.origins].filter(path => !connectorOrigin(path))
         if (!paths.length) return true
-        const allowed = new Set(projects.workspaces(bot).map(w => w.path))
+        const allowed = new Set(projects.workspaces(bot, !!coordinator).map(w => w.path))
         return paths.every(path => allowed.has(path))
       })
       return available
@@ -351,11 +415,11 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     if (!coordinator) errors.delete(room)
     let missing: string[] | undefined
     const result = crewReply(store, {
-      retryTargets, failedMembers: ids => { missing = ids },
-      room: destination, members, group, targets, model: memory.model, signal, check: validate, capabilities,
+      retryTargets, imageMembers: options.imageMembers, failedMembers: ids => { missing = ids },
+      room: destination, usageRun: options.usageRun, members, group, targets, model: memory.model, signal, check: validate, capabilities,
       taskStatus: (id, bot) => projects.tasks(room, [id], bot)[0]?.projects.map(p => p.status).join(', '),
       draft: (sender, text) => { if (!parent) draft(run, sender, text) },
-      progress: (sender, step) => { if (!parent) progress(run, sender, step, request.id) },
+      progress: (sender, step, value) => { if (!parent) progress(run, sender, step, request.id, value) },
     }, { ...request, files, images }).then(reply => {
       validate()
       if (coordinator) reply.origins.forEach(coordinator)
@@ -375,10 +439,10 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     return result
   }
 
-  async function ask(args: Args, signal: AbortSignal, track: (origin: string) => void) {
+  async function ask(args: Args, signal: AbortSignal, track: (origin: string) => void, usageRun?: string) {
     const bot = store.bots().find(b => b.name === args.name && b.id !== 'cobot')
     check(bot, 'member_unavailable')
-    const reply = await respond(bot.id, redact(field(args.question, 4000)), { parent: signal, coordinator: track })
+    const reply = await respond(bot.id, redact(field(args.question, 4000)), { parent: signal, coordinator: track, usageRun })
     return { name: bot.name, text: bounded(reply.text, 3000) }
   }
 
@@ -392,6 +456,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
   function sidebar() {
     const bots = new Map(store.bots().map(bot => [bot.id, bot]))
     const groups = new Map(store.groups().map(group => [group.id, group]))
+    const members = new Set([...groups.values()].flatMap(group => group.members))
     const recent = recentRooms().map(({ sender, ...item }) => {
       const { room } = item
       const group = groups.get(room)
@@ -400,6 +465,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
         .map(({ id, name, avatar }) => ({ id, name, avatar }))
       const author = group && faces.find(b => b.id === sender)?.name
       return { ...item, tags, pinned, group: group && { name: group.name, members: group.members },
+        ...(!group && members.has(room) && { inGroup: true }),
         bots: faces, author, running: running.has(room) }
     }).filter(entry => entry.bots.length)
     return { count: bots.size + groups.size, recent }
@@ -500,11 +566,9 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     if (action === 'list' || action === 'chat') {
       const workspaces = projects.workspaces()
       const allowed = new Set(workspaces.map(w => w.id))
-      const bots = store.bots().map(bot => {
-        if (bot.id !== 'cobot') {
-          bot.workspaceIds = (bot.workspaceIds ?? []).filter(id => allowed.has(id))
-          bot.access = bot.workspaceIds.length ? 'work' : 'chat'
-        }
+      const bots = store.bots(memory.settings().workspaces).map(bot => {
+        bot.workspaceIds = (bot.workspaceIds ?? []).filter(id => allowed.has(id))
+        bot.access = bot.workspaceIds.length ? 'work' : 'chat'
         return bot
       })
       const directory = { bots, groups: store.groups(), workspaces }
@@ -543,14 +607,27 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
         }
       }
       const latest = !!bot && args.before === undefined
-      const queued = latest ? waiting.all(room).map(({ taskId, ...item }) => {
+      const queued = latest ? waiting.all(room).map(({ taskId, referenceSessionId, ...item }) => {
         if (typeof taskId !== 'string' || !requestOf(taskId)) return item
         ids.add(taskId)
-        return { ...item, referenceTaskId: taskId }
+        return { ...item, referenceTaskId: taskId, ...(referenceSessionId && { referenceSessionId }) }
       }) : []
       if (latest && live?.reportingTaskId) ids.add(live.reportingTaskId)
       const tasks = projects.tasks(room, [...ids], bot, latest)
-      if (bot) attachSteps(messages, tasks, live && run?.trace)
+      for (const m of [...messages, ...queued]) {
+        if (m.referenceSessionId && !tasks.some(t => t.id === m.referenceTaskId &&
+          t.projects.some(p => p.sessionId === m.referenceSessionId))) delete m.referenceSessionId
+      }
+      if (bot) attachSteps(bot, messages, tasks, live && run?.trace)
+      for (const message of messages) {
+        if (!message.text.includes('](')) continue
+        const sender = bots.find(b => b.id === message.sender)
+        if (!sender) continue
+        const roots = workspaces.filter(w => botAllows(sender, w.id)).map(w => w.path)
+        const task = tasks.find(t => t.replyId === message.id || (message.replyTo && t.requestId === message.replyTo))
+        const trees = task ? projects.replyWorktrees(sender.id, task.projects) : []
+        attachReplyFiles(message, roots, memory.state.directory, trees)
+      }
       const host = memory.route('default')
       return { ...directory, messages, more, tasks, note: store.note(room), autoMemory: notes.status(room), running: !!run,
         ...(queued.length && { queued }),
@@ -558,6 +635,33 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
         ...(args.before === undefined && { cursor: cursor(run) }),
         ...live,
         error: errors.get(room)?.code, retryId: errors.get(room)?.retryId }
+    }
+    if (action === 'toolDetail') {
+      // Resolve the original call, even when later reports have shifted its index.
+      const room = field(args.room)
+      const message = args.message
+      const bot = store.bots().find(b => b.id === room)
+      check(bot && open() && typeof args.id === 'string', 'unavailable')
+      if (args.sessionId !== undefined) {
+        check(/^\d+$/.test(args.id), 'unavailable')
+        return projects.projectDetail(store, bot, field(args.sessionId), Number(args.id))
+      }
+      check(typeof message === 'number' && Number.isSafeInteger(message) && db.prepare(
+        "SELECT 1 FROM cobot_crew_messages WHERE room=? AND id=? AND sender='user'"
+      ).get(room, message), 'unavailable')
+      const run = running.get(room)
+      const live = run?.trace?.requestId === message && preview(run) ? run.trace.steps : []
+      const steps = [...(savedSteps([message]).get(message) ?? []), ...live].slice(-stepLimit)
+      const call = steps.find(s => s.state !== 'running' && s.detail?.id === args.id)
+      const detail = call?.detail
+      const grants = new Set(projects.workspaces(bot).map(grantKey))
+      check(detail && detail.grants?.length && detail.grants.every(key => grants.has(key)), 'unavailable')
+      const { brief, output, nextOffset, receipt, status } = detail
+      if (receipt) check(projects.reference(store, bot, receipt.taskId) &&
+        projects.receiptVersion(receipt.taskId) === receipt.version, 'unavailable')
+      const { workspace, path, scope, query, title, model, offset } = detail
+      const parameters = JSON.stringify({ action: call?.action, workspace, path, scope, query, title, model, offset }, null, 2)
+      return { brief, output, nextOffset, status, ...(parameters !== '{}' && { parameters }) }
     }
     if (action === 'images')
       return { images: await readImages(memory.ctx, store.images(field(args.room), args.id as number), signal) }
@@ -585,7 +689,8 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     if (action === 'files') return searchFiles(memory.ctx, () => sharedWorkspaces(room), memory.state.directory, args.query, signal)
     if (action === 'workspaces') {
       const revoked = memory.state.write(() => store.setWorkspaces(room, args.workspaceIds, workspaceIds(), args.changes))
-      if (revoked) for (const run of running.values()) if (run.members.includes(room)) run.controller.abort()
+      if (revoked) for (const run of running.values())
+        if (run.members.includes(room) && !run.valid()) run.controller.abort()
       return {}
     }
     if (action === 'pin' || action === 'tags') {
@@ -623,17 +728,30 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
         const raw = previous ? previous.text : args.text ?? ''
         const text = typeof raw === 'string' && !raw.trim() ? '' : field(raw, 24000)
         const taskId = failed ? failed.taskId : args.taskId === undefined ? undefined : field(args.taskId)
+        const referenceSessionId = previous ? previous.referenceSessionId :
+          args.referenceSessionId === undefined ? undefined : field(args.referenceSessionId)
+        check(!referenceSessionId || taskId, 'task_unavailable')
         if (taskId) {
           const team = participants(room)
-          check(!team.group && projects.reference(store, team.members[0], taskId), 'task_unavailable')
+          check(!team.group && projects.reference(store, team.members[0], taskId, referenceSessionId), 'task_unavailable')
         }
         const refs = failed ? failed.files : args.files
         const files = validateFiles(() => sharedWorkspaces(room), memory.state.directory, text, refs)
         let images: ImageBlock[] = []
+        let imageMembers: string[] | undefined
         if (previous?.imageCount) images = store.images(room, previous.id)
-        if (!previous && args.images !== undefined) {
-          const { routes, identity } = speakers(room, text, files)
-          images = await admitImages(memory.ctx, args.images, signal, routes)
+        if ((!previous && args.images !== undefined) || images.length) {
+          const { members, targets, routes, identity } = speakers(room, text, files)
+          // An open image post only needs a capable speaker. An explicit
+          // mention still requires every named member to support images.
+          if (!targets.length && (images.length || Array.isArray(args.images) && args.images.length)) {
+            imageMembers = []
+            for (const bot of members) {
+              if (bot.model && await supportsImages(memory.ctx, bot.model, signal)) imageMembers.push(bot.id)
+            }
+            check(imageMembers.length, 'model_image_unsupported')
+          }
+          if (!previous) images = await admitImages(memory.ctx, args.images, signal, targets.length ? routes : [])
           signal.throwIfAborted()
           check(open() && memory.writable(), 'read_only')
           check(identity === identityOf(participants(room)), 'conflict')
@@ -644,14 +762,15 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
         if (run || pending.get(room)) {
           check(!previous && !participants(room).group, 'conflict')
           check(open() && memory.writable(), 'read_only')
-          const payload = JSON.stringify({ files, images, taskId, recipient: recipient(room, text, files) })
+          const payload = JSON.stringify({ files, images, taskId, referenceSessionId, recipient: recipient(room, text, files) })
           const result = db.prepare('INSERT INTO cobot_crew_outbox(room,text,payload) VALUES (?,?,?)')
             .run(room, content(text, 24000), payload)
           if (run) refresh(run)
           else drain(room)
           return { accepted: true, queued: true, id: Number(result.lastInsertRowid) }
         }
-        void respond(room, text, { id: previous?.id, files, images, taskId, retryTargets: failed ? failed.retryTargets : undefined })
+        void respond(room, text, { id: previous?.id, files, images, imageMembers, taskId, referenceSessionId,
+          retryTargets: failed ? failed.retryTargets : undefined })
         return { accepted: true }
       }
       case 'saveNote': {
@@ -720,7 +839,18 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
   }
 
   return { call, sidebar, stop, setup, ask, automations, owners, participants, resumeQueued, organizeRooms: notes.sweep,
+    usageCatalog() {
+      const bots = store.bots().filter(b => b.id !== 'cobot').map(({ id, name, avatar }) => ({ id, name, avatar }))
+      const rooms = [...bots.map(({ id, name }) => ({ id, name, type: 'direct' as const })),
+        ...store.groups().map(({ id, name }) => ({ id, name, type: 'group' as const }))]
+      return { bots, rooms }
+    },
+    taskRequestId(room: string, task: string, bot: string) {
+      if (room !== bot && !store.groups().some(g => g.id === room && g.members.includes(bot))) return
+      return store.taskRequest(room, task)?.id
+    },
     canArchiveSessions: (room: string, id: string) => projects.canArchiveSessions(store, room, id),
+    taskPrompt: (bot: CrewBot) => projects.taskPrompt(store, bot),
     taskLinks(room: string, ids: string[]) {
       const { group, members } = participants(room)
       return projects.tasks(room, ids, group ? undefined : members[0])

@@ -1,0 +1,128 @@
+.mb-runs {
+  --run-accent: color-mix(in srgb, #7462df 78%, var(--mb-text));
+  --run-fill: color-mix(in srgb, var(--run-accent) 4%, var(--mb-paper));
+  container: runs / inline-size; font-variant-numeric: tabular-nums
+}
+.mb-run-tools, .mb-run-tools > div, .mb-run-head, .mb-run-footer, .mb-run-footer > div {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap
+}
+.mb-run-tools, .mb-run-footer { justify-content: space-between }
+.mb-run-tools { border-bottom: 1px solid var(--mb-line); padding-bottom: 14px }
+.mb-run-tools > div { gap: 2px }
+.mb-run-tools button, .mb-run-head button, .mb-run-footer button {
+  gap: 5px; color: var(--mb-muted); background: transparent; padding: 4px 9px; border-radius: 7px
+}
+.mb-run-tools button[aria-pressed=true] {
+  color: var(--run-accent); background: color-mix(in srgb, var(--run-accent) 11%, transparent)
+}
+.mb-run-tools button span { font-size: 12px }
+.mb-run-tools label { display: flex; align-items: center; position: relative; color: var(--mb-muted) }
+.mb-run-tools label svg { position: absolute; left: 10px; pointer-events: none }
+.mb-run-tools label svg:last-child { left: auto; right: 9px; transform: rotate(90deg) }
+.mb .mb-run-tools select {
+  appearance: none; border: 1px solid var(--mb-line); border-radius: 8px; font-size: 12.5px;
+  height: 33px; padding-inline: 32px 28px; background: var(--mb-paper); color: var(--mb-text)
+}
+.mb-run-head { margin: 18px 0 7px }
+.mb .mb-run-head h3 { font-size: 14px }
+.mb-run-head button { margin-left: auto; font-size: 12.5px; padding-inline: 6px }
+.mb-runs small { margin: 0; display: inline }
+.mb-run-day { border: 1px solid var(--mb-line); border-radius: 13px; overflow: hidden; background: var(--mb-paper) }
+.mb-run-day article + article { border-top: 1px solid var(--mb-line) }
+.mb .mb-run-row, .mb .mb-run-step {
+  display: grid; background: transparent; width: 100%; text-align: start; font-weight: 400;
+  grid-template-columns: 52px 33px minmax(0,1fr) max-content max-content 16px;
+  gap: 13px; padding: 15px 19px; border-radius: 0
+}
+.mb .mb-run-row:focus-visible, .mb .mb-run-step:focus-visible { outline-offset: -2px }
+.mb .mb-run-row[aria-expanded=true], .mb-run-trace { background: var(--run-fill) }
+.mb-run-row > svg, .mb-run-step > svg, .mb-run-row time, .mb-run-duration, .mb-run-purpose,
+.mb-run-missing { color: var(--mb-muted) }
+.mb-run-row > svg { transform: rotate(90deg) }
+.mb-run-row[aria-expanded=true] > svg { transform: rotate(-90deg); color: var(--run-accent) }
+.mb-run-icon, .mb-run-mark, .mb-run-face { display: grid; place-items: center }
+.mb-run-icon {
+  width: 33px; height: 33px; border-radius: 9px; color: var(--run-accent);
+  background: color-mix(in srgb, currentColor 10%, transparent)
+}
+.mb-run-icon[data-room=project] { color: color-mix(in srgb, #bc8133 80%, var(--mb-text)) }
+.mb-run-icon[data-room=background] { color: color-mix(in srgb, #268d80 80%, var(--mb-text)) }
+.mb-run-text { display: grid; gap: 4px }
+.mb-run-text > span, .mb-run-purpose { display: flex; gap: 9px; align-items: center }
+.mb-run-text strong, .mb-run-text small, .mb-run-name { white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
+.mb-run-text strong { font-weight: 590; font-size: 14.5px; letter-spacing: -.15px }
+.mb-run-duration, .mb-run-amount { text-align: end; white-space: nowrap }
+.mb-run-amount { font-weight: 610; min-width: 104px; font-size: 14px }
+.mb-run-amount small { font-size: 12px }
+.mb-run-amount sup, .mb-run-head sup { color: var(--run-accent); font-size: 10px }
+.mb-run-state {
+  display: inline-flex; gap: 4px; align-items: center; font-size: 11.5px; font-weight: 540;
+  border-radius: 6px; padding: 2px 6px; white-space: nowrap; flex: none;
+  background: color-mix(in srgb, currentColor 10%, transparent); color: var(--mb-muted)
+}
+.mb-run-state[data-status=done] { color: color-mix(in srgb, #15966c 77%, var(--mb-text)) }
+.mb-run-state[data-status=partial] { color: color-mix(in srgb, #c57a14 77%, var(--mb-text)) }
+.mb-run-state[data-status=failed] { color: color-mix(in srgb, #dd3547 80%, var(--mb-text)) }
+.mb-run-trace { padding: 0 48px 11px 130px }
+.mb-run-steps {
+  padding: 6px 12px; background: var(--mb-paper); border: 1px solid var(--mb-line);
+  border-radius: 10px; position: relative; isolation: isolate
+}
+.mb-run-steps::before {
+  content: ""; position: absolute; top: 28px; bottom: 28px; left: 31px; border-left: 1px solid var(--mb-line); z-index: -1
+}
+.mb .mb-run-step {
+  grid-template-columns: 25px minmax(108px,16%) minmax(0,1fr) auto minmax(68px,auto) 14px; gap: 9px;
+  min-height: 40px; padding: 5px 6px; border-radius: 6px
+}
+.mb-run-face { background: var(--mb-paper); box-shadow: 0 0 0 3px var(--mb-paper) }
+.mb-run-name { font-weight: 530 }
+.mb-run-purpose { flex-wrap: wrap; gap: 4px }
+.mb-run-step .mb-run-amount { min-width: 0; font-size: 13px; font-weight: 560 }
+.mb-run-step .mb-run-duration { font-size: 12px }
+.mb-run-footer { padding: 8px 0 0 2px; row-gap: 2px }
+.mb-run-footer button { color: var(--run-accent); font-size: 12.5px; padding-inline: 6px }
+.mb-runs [data-memory=run-more] { display: flex; margin: 12px auto }
+@container runs (max-width: 900px) {
+  .mb-run-tools button { padding-inline: 7px }
+  .mb .mb-run-row { gap: 10px; padding: 14px; grid-template-columns: 41px 33px minmax(0,1fr) max-content max-content 16px }
+  .mb-run-trace { padding-inline: 24px }
+}
+@container runs (max-width: 660px) {
+  .mb-run-tools { gap: 7px }
+  .mb-run-tools button { font-size: 12px; padding-inline: 6px; gap: 3px }
+  .mb .mb-run-row { grid-template-columns: 33px minmax(0,1fr) auto 16px; gap: 4px 8px; padding: 13px 11px }
+  .mb-run-mark { grid-area: 1/1/3 }
+  .mb-run-text { grid-area: 1/2/3 }
+  .mb-run-text > span { gap: 5px; flex-wrap: wrap }
+  .mb-run-text strong { font-size: 13px; white-space: normal }
+  .mb-run-row time { grid-area: 1/3; text-align: end; font-size: 11px }
+  .mb-run-row > .mb-run-amount { grid-area: 2/3; min-width: 0; font-size: 13px }
+  .mb-run-row > .mb-run-duration, .mb-run-amount small { display: none }
+  .mb-run-row > svg { grid-area: 1/4/3 }
+  .mb-run-trace { padding-inline: 12px }
+  .mb-run-steps { padding: 4px }
+  .mb-run-steps::before { left: 20px }
+  .mb .mb-run-step {
+    grid-template-columns: 25px minmax(0,1fr) auto minmax(44px,auto) 14px; gap: 2px 6px;
+    min-height: 53px; padding: 6px 4px
+  }
+  .mb-run-face { grid-area: 1/1/3 }
+  .mb-run-purpose { grid-area: 2/2; font-size: 11px }
+  .mb-run-step .mb-run-duration { grid-area: 1/3/3 }
+  .mb-run-step .mb-run-amount { grid-area: 1/4/3 }
+  .mb-run-step > svg { grid-area: 1/5/3 }
+  .mb-run-head { gap: 6px }
+  .mb .mb-run-head h3 { font-size: 13px }
+  .mb-runs small, .mb-run-head button { font-size: 11px }
+  .mb-run-footer > div { gap: 2px }
+  .mb-run-footer button { font-size: 11.5px }
+}
+@container runs (max-width: 390px) {
+  .mb-run-tools button { padding-inline: 4px; gap: 2px }
+  .mb-run-trace { padding-inline: 6px }
+  .mb-run-step .mb-run-duration { grid-area: 2/3; font-size: 11px }
+  .mb-run-step .mb-run-amount { grid-area: 1/3 }
+  .mb .mb-run-step { grid-template-columns: 25px minmax(0,1fr) auto 14px }
+  .mb-run-step > svg { grid-area: 1/4/3 }
+}

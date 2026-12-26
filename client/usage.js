@@ -489,5 +489,9 @@ export function createUsage({ React, h, t, Problem, useView, icon }) {
   }
 
   Usage.summarize = summarize
+  Usage.measured = rows => {
+    const total = sum(rows, [...assistant, ...maintenance, 'coord', 'delegated'])
+    return { combined: tokens(total), partial: missing(total), estimated: false }
+  }
   return Usage
 }

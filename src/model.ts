@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Host, Message } from './host.ts'
 import type { ImageBlock } from './cobot-images.ts'
 import { modelErrorCode, modelErrorCodes } from './model-errors.ts'
@@ -20,15 +21,19 @@ export type Tool = {
   run: (input: Record<string, string>) => unknown
 }
 export type ModelProgress = { preparing?: true; name?: string; action?: string; result?: 'done' | 'failed' | 'ended' }
+export type UsageOrigin = { bot: string; room: string; run: string; purpose?: 'coord' | 'followup'; task?: string }
+export const cobotUsageRun = (sessionId: string, seq: number) => 'cobot:' + sessionId + ':' + seq
 export type Request = {
   kind: 'extract' | 'organize' | 'clean' | 'chat'
   draft?: (text: string) => void
   update?: (text: string) => void
   // One chance to complete a missing tool decision within the same turn and budget.
   onPlainReply?: () => string | undefined
-  progress?: (step: ModelProgress) => void
+  // The optional second argument stays local to the observer, outside the status payload.
+  progress?: (step: ModelProgress, value?: unknown) => void
   /** Local bookkeeping only. Never add the storage id to the provider input. */
   scope?: string
+  usageOrigin?: UsageOrigin
   route: ModelRoute
   system: string
   input: unknown
@@ -45,9 +50,9 @@ export const chatReply = Symbol('chatReply')
 
 // A job can issue multiple streams and jobs in different scopes overlap.
 // Associate the local scope with its private abort signal, not the prompt.
-export const memoryJobs = new WeakMap<AbortSignal, Pick<Request, 'kind' | 'scope'>>()
+export const memoryJobs = new WeakMap<AbortSignal, Pick<Request, 'kind' | 'scope' | 'usageOrigin'>>()
 
-function parse(text: string) {
+export function parseModelObject(text: string) {
   const value = JSON.parse(text.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi, ''))
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('invalid_response')
   return value
@@ -56,7 +61,7 @@ function parse(text: string) {
 function invocation(call: Block, available: Record<string, Tool>, chat: boolean) {
   if (!call.name || !Object.hasOwn(available, call.name)) throw Error('unknown_tool')
   const tool = available[call.name]
-  const args = chat ? JSON.parse(call.arguments ?? '') : parse(call.arguments ?? '')
+  const args = chat ? JSON.parse(call.arguments ?? '') : parseModelObject(call.arguments ?? '')
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw Error('invalid_arguments')
   if (!tool.fields.every((field) => typeof args[field] === 'string' && (!chat || args[field].trim())))
     throw Error('invalid_arguments')
@@ -77,7 +82,7 @@ function invocation(call: Block, available: Record<string, Tool>, chat: boolean)
       throw Error('invalid_arguments')
   }
   return (progress?: Request['progress']) => {
-    progress?.({ name: call.name, action: args.action })
+    progress?.({ name: call.name, action: args.action }, args)
     return tool.run(args)
   }
 }
@@ -94,7 +99,7 @@ async function toolResult(call: Block, tools: Record<string, Tool>, chat: boolea
     const value = JSON.stringify(output)
     if (chat && !value) throw Error('model_tool_failed')
     const reply = chat && output && typeof output === 'object' && chatReply in output ? output[chatReply] : undefined
-    return { value, reply, isError: chat && !!output && typeof output === 'object' && 'error' in output }
+    return { value, reply, output, isError: chat && !!output && typeof output === 'object' && 'error' in output }
   } catch (error) {
     if (!chat) throw error
     if (error instanceof Error && modelErrorCodes.has(error.message)) throw error
@@ -115,9 +120,11 @@ function invalidToolArguments(error: any) {
 
 // Each request has its own transcript. Only the supplied tools are visible.
 export function hostModel(ctx: Host, sdk: Sdk): Model {
-  return async ({ kind, scope, route, system, input, images = [], tools = {}, signal: caller, check, draft, update, progress, onPlainReply }) => {
+  return async ({ kind, scope, usageOrigin, route, system, input, images = [], tools = {}, signal: caller, check,
+    draft, update, progress, onPlainReply }) => {
     if (caller.aborted) throw Error('model_cancelled')
-    const signal = AbortSignal.any([caller, AbortSignal.timeout(120_000)])
+    const timeout = new AbortController()
+    const signal = AbortSignal.any([caller, timeout.signal])
     const interrupted = () => Error(caller.aborted ? 'model_cancelled' : 'model_timeout')
     const adapterError = (error: unknown) => signal.aborted ? interrupted() : Error(modelErrorCode(error))
     const text = JSON.stringify(input)
@@ -147,10 +154,20 @@ export function hostModel(ctx: Host, sdk: Sdk): Model {
     // Calls execute serially. Only an invocation that passed validation can
     // settle, including when cancellation wins the race with a slow tool.
     let inTool = false
-    function settleTool(result: NonNullable<ModelProgress['result']>) {
+    function settleTool(result: NonNullable<ModelProgress['result']>, output?: unknown) {
       if (!inTool) return
       inTool = false
-      progress?.({ result })
+      progress?.({ result }, output)
+    }
+    // Bound each chat model call and each tool independently. A completed
+    // step must not eat into the time left for the next one. Maintenance
+    // keeps its original overall deadline, as do any caller-owned limits.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    function startStep() {
+      signal.throwIfAborted()
+      if (timer && kind !== 'chat') return
+      clearTimeout(timer)
+      timer = setTimeout(() => timeout.abort(), 120_000).unref()
     }
     const run = async () => {
       const chat = kind === 'chat'
@@ -158,7 +175,7 @@ export function hostModel(ctx: Host, sdk: Sdk): Model {
       let correction = false
       for (let step = 0; step < maxSteps; step++) {
         const final = chat && (step === maxSteps - 1 || toolBytes >= toolBudget)
-        signal.throwIfAborted()
+        startStep()
         check()
         if (step) progress?.({})
         const config = { ...route, maxTokens: 8192 }
@@ -235,7 +252,7 @@ export function hostModel(ctx: Host, sdk: Sdk): Model {
               sdk.createDeveloperMessage({ content: [{ type: 'text', text: reminder }] }))
             continue
           }
-          return kind === 'chat' ? { text: reply } : parse(reply)
+          return kind === 'chat' ? { text: reply } : parseModelObject(reply)
         }
         if (final && calls.length) throw Error('model_tool_limit')
         if (finish !== 'tool-calls' || !calls.length || (!chat && calls.length > 32)) throw Error('incomplete_response')
@@ -258,20 +275,21 @@ export function hostModel(ctx: Host, sdk: Sdk): Model {
         messages.push(sdk.createAssistantMessage({ source, content: blocks }))
         // Commit the speaker's text once, when the first validated call starts.
         // Rejected batches, reasoning and tool arguments never become messages.
-        const onCall = (step: ModelProgress) => {
+        const onCall = (step: ModelProgress, args?: unknown) => {
           if (chat && reply.trim()) update?.(reply)
           reply = ''
-          progress?.(step)
+          progress?.(step, args)
           inTool = chat
         }
         let batchFailed = false
         for (const [index, call] of calls.entries()) {
-          signal.throwIfAborted()
+          startStep()
           check()
           let response: { value: string; isError: boolean; reply?: unknown } = { value: '{"error":"not_run"}', isError: true }
           if (!chat || toolBytes < toolBudget) {
-            response = await toolResult(call, tools, chat, onCall)
-            settleTool(signal.aborted ? 'ended' : response.isError ? 'failed' : 'done')
+            const result = await toolResult(call, tools, chat, onCall)
+            response = result
+            settleTool(signal.aborted ? 'ended' : result.isError ? 'failed' : 'done', signal.aborted ? undefined : result.output)
             check()
             toolBytes += Buffer.byteLength(response.value)
             if (!chat && toolBytes > toolBudget) throw Error('tool_input_limit')
@@ -299,10 +317,14 @@ export function hostModel(ctx: Host, sdk: Sdk): Model {
       abort = () => reject(interrupted())
       signal.addEventListener('abort', abort, { once: true })
     })
-    memoryJobs.set(signal, { kind, scope })
+    // A single maintenance job can span several model calls around tool
+    // results. Keep these together without joining concurrent jobs by scope.
+    if (!usageOrigin && kind !== 'chat') usageOrigin = { bot: 'system', room: 'system', run: randomUUID() }
+    memoryJobs.set(signal, { kind, scope, usageOrigin })
     try {
       return await Promise.race([run(), stopped])
     } finally {
+      clearTimeout(timer)
       memoryJobs.delete(signal)
       signal.removeEventListener('abort', abort)
       settleTool(signal.aborted ? 'ended' : 'failed')

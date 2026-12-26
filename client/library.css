@@ -1,9 +1,9 @@
-/* Hub pages share a header but scroll independently. */
+/* Hub pages share a sidebar but scroll independently. */
 .mb-hub, .mb-library, .mb-shelf {
   width: 100%; height: 100%; min-height: 0; flex: 1 1 0; display: flex; overflow: hidden;
   background: var(--mb-paper)
 }
-.mb-hub { container: hub / inline-size }
+.mb-hub { container: manager / inline-size }
 .mb-hub [hidden] { display: none !important }
 .mb-library button { gap: 6px; max-width: 100% }
 .mb-library .mb-line { flex-wrap: wrap }
@@ -14,9 +14,13 @@
 }
 .mb-shelf {
   --mb-pad: clamp(20px, 3cqw, 46px);
-  --mb-blue: color-mix(in srgb, var(--mb-accent) 90%, var(--mb-text));
+  --mb-accent: var(--mb-text); --mb-blue: var(--mb-text);
   --mb-selection: color-mix(in srgb, var(--mb-accent) 12%, transparent);
-  flex-direction: column
+  position: relative
+}
+.mb-hub-content {
+  display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden;
+  container: hub / inline-size
 }
 .mb-library .mb-quiet, .mb-toolbar button { background: transparent; padding-inline: 6px; color: var(--mb-muted) }
 .mb-library [data-memory=explorer] { display: none }
@@ -268,7 +272,7 @@
   .mb-context h3 { flex-wrap: wrap }
 }
 @container hub (max-width: 735px) {
-  .mb-shelf { --mb-pad: 16px }
+  .mb-hub-content > section { --mb-pad: 16px }
   .mb-bookcase { grid-template-columns: minmax(0, 1fr) }
   .mb-shelf[data-drawer=false] .mb-explorer, .mb-shelf[data-drawer=true] .mb-reader { display: none }
   .mb-explorer { border: 0; padding-inline: var(--mb-pad) }

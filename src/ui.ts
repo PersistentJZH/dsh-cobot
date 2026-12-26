@@ -7,6 +7,7 @@ import { petOptions } from './pet-options.ts'
 import type { Host } from './host.ts'
 import { workspaceRegistry } from './host.ts'
 import { library, libraryCounts, searchLibrary } from './library.ts'
+import { traceView } from './usage-trace.ts'
 import { receipts } from './receipts.ts'
 import type { ProjectMemory, SettingsUpdate } from './service.ts'
 
@@ -274,7 +275,7 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, cobot: CoBot, us
       if (!(input.op === 'skillSuggestion' && input.action === 'review') &&
         !(input.op === 'automations' && (input.action === 'list' || input.action === 'history')) &&
         !(input.op === 'crew' && typeof input.action === 'string' &&
-          ['list', 'chat', 'memories', 'memory', 'connectors', 'skills', 'images'].includes(input.action)) &&
+          ['list', 'chat', 'memories', 'memory', 'connectors', 'skills', 'images', 'toolDetail'].includes(input.action)) &&
         (typeof input.op !== 'string' || !['status', 'view', 'taskHistory', 'assignments', 'assignment'].includes(input.op)))
         check(!readOnly(), 'read_only')
       const view = await cobot.call(input, signal)
@@ -334,7 +335,12 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, cobot: CoBot, us
     } else if (method === 'usage') {
       check(usage, 'unavailable')
       check(input.days === undefined || input.days === 1 || input.days === 7 || input.days === 30)
-      result = await usage.view({ days: input.days ?? 7, ...(input.compact === true && { compact: true }) })
+      if (input.op === 'target') {
+        check(memory.permits(), 'unavailable')
+        const room = traceView(memory).target(field(input.room))
+        check(room, 'unavailable')
+        result = { room }
+      } else result = await usage.view({ days: input.days ?? 7, ...(input.compact === true && { compact: true }) })
     } else if (method === 'receipts') {
       const id = field(input.sessionId)
       const agent = host.agents.get(id)

@@ -3,6 +3,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { Ledger } from '../src/cobot-ledger.ts'
+import { CrewStore } from '../src/cobot-crew-store.ts'
 import { projects } from '../src/cobot-projects.ts'
 import type { Agent, Session } from '../src/host.ts'
 import type { ProjectMemory } from '../src/service.ts'
@@ -30,8 +31,10 @@ function fixture(t: TestContext) {
     files: { observedRanges: () => [] }, hidden: () => false,
   } as unknown as ProjectMemory
   const api = projects(memory, ledger, () => true)
+  const bot = new CrewStore(state).saveBot({ name: 'Reviewer', workspaceIds: ['w'] }, ['w'])
   function assign(room: string) {
-    const task = ledger.start('user', 1, 'request/' + room, 4, { session: root.session, room })
+    const task = ledger.start('user', 1, 'request/' + room, 4, { session: root.session, room,
+      ...(room !== 'cobot' && { botId: bot.id }) })
     const tree = { path: tempDirectory('room-checkout-'), baseCommit: 'a'.repeat(40), branch: room }
     const { row } = ledger.reserve(task.id, 'w', workspace.path, 'run', 1, undefined, undefined, tree)
     ledger.saveWorktree(row, tree)

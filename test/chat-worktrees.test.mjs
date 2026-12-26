@@ -159,7 +159,9 @@ async function panel(t, reports, language = 'zh') {
     const roomTasks = ui.room && Chat.useRoomTasks({
       room: ui.room, name: 'Review group', target: ui.target,
       privateRoom: ui.privateRoom, visible: ui.privateRoom && !ui.target, readOnly: ui.readOnly,
-      reference: (task, options) => { ui.reference = task.id; ui.locate = options?.locate }, running: ui.running,
+      reference: (task, options) => {
+        ui.reference = task.id; ui.locate = options?.locate; ui.project = options?.project
+      }, running: ui.running,
       locateTask: ui.selected && { id: ui.selected }, selectTask: id => { ui.selected = id },
       back: () => { ui.target = false; ui.returned = true },
       showTasks: target => { ui.target = target },
@@ -854,6 +856,16 @@ test('task center and private overview share explicit reply and report retry cap
   ui.running = true
   await ui.render()
   assert.equal(ui.overviewButton('retry'), undefined)
+  ui.running = false
+  Object.assign(task, { status: 'ended', phase: 'delivered', canRetryReport: false })
+  await ui.enterRoom('qa', task.id, true)
+  ui.control('task-reference').onClick()
+  assert.equal(ui.reference, task.id)
+  assert.equal(ui.locate, undefined)
+  ui.control('tree-toggle').onClick()
+  await ui.render()
+  ui.control('tree-reference').onClick()
+  assert.equal(ui.project.sessionId, task.projects[0].sessionId)
 })
 
 test('a group task remains active during integration and summarization without a chat-page link', async t => {
@@ -1606,6 +1618,31 @@ test('owner can review a chat request, inspect and explicitly approve without th
   assert.deepEqual(ui.actions, [])
   await ui.click('confirm')
   assert.deepEqual(ui.actions, [{ room: 'cobot', op: 'merge', sessionId: 'filter', revision: 'rev', viaChat: true }])
+})
+
+test('a requested private review uses the existing owner dialog once, never merges from a model request', async t => {
+  const ui = await panel(t, { filter: { state: 'changes' } })
+  ui.data.room = 'bot'
+  ui.data.tasks[0].room = 'bot'
+  ui.data.taskPrompt = { id: 3, taskId: 'another', sessionId: 'filter' }
+  ui.review = { canMerge: true, diff: '+filter', revision: 'v1' }
+  await ui.overview('bot')
+  assert.equal(ui.control('tree-merge'), undefined)
+  ui.data.taskPrompt.taskId = 'task'
+  ui.running = true
+  await ui.render()
+  assert.equal(ui.control('tree-merge'), undefined)
+  ui.running = false
+  await ui.render()
+  assert.ok(ui.control('tree-merge'))
+  await ui.click('keep')
+  assert.equal(ui.control('tree-merge'), undefined)
+  ui.data.taskPrompt.id++
+  await ui.render()
+  await ui.click('merge')
+  assert.deepEqual(ui.actions, [])
+  await ui.click('confirm')
+  assert.deepEqual(ui.actions, [{ room: 'bot', op: 'merge', sessionId: 'filter', revision: 'v1', viaChat: true }])
 })
 
 test('early cleanup is a separate owner confirmation in the main chat', async t => {

@@ -1,9 +1,15 @@
 // This module is bundled into the offline DSH client. The server resolves every
 // workspace, session and entry again, including on edits and restores.
 export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem, Status, Preferences, createUsage, createActivity,
-  call, avatars, mobile, useView, useAction, openCoBot, getRequest, consume, createDashboard, createSkills, memoryIssue, crewIcon }) {
+  createReports, createUsageReport, createRunLog, Face, openCrew,
+  call, avatars, mobile, useView, useAction, openCoBot, getRequest, consume, createDashboard, createSkills, memoryIssue, crewIcon, Permissions, ActivitySetting, version }) {
   const { useState, useEffect } = React
   const paths = {
+    menu: 'M3 5h18M3 12h18M3 19h18',
+    models: 'M3 6h7m4 0h7M3 12h12m4 0h2M3 18h3m4 0h11M10 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M15 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
+    apps: 'M8 7V3m8 4V3M5 7h14M7 7v5a5 5 0 0 0 10 0V7m-5 10v4',
+    mobile: 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM10 18h4',
+    mcp: 'M4 3h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm0 11h16a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1Zm3-7.5h.5M7 17.5h.5',
     skills: 'M4 5a2 2 0 1 1 4 0 2 2 0 1 1-4 0ZM4 19a2 2 0 1 1 4 0 2 2 0 1 1-4 0ZM16 12a2 2 0 1 1 4 0 2 2 0 1 1-4 0ZM6 7v10m2-12h3c4 0 2 7 5 7-3 0-1 7-5 7H8',
     overview: 'M3 3h7v7H3zM14 3h7v10h-7zM3 14h7v7H3zM14 17h7v4h-7z',
     cross: 'M6 6l12 12M18 6 6 18',
@@ -494,7 +500,9 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
   const Usage = createUsage({ React, h, t, Problem, useView, icon })
   const Skills = createSkills({ React, h, t, date, Problem, useView, useAction, call, icon, Source, Text })
   const Activity = createActivity({ React, h, t, Problem, useView, useAction, icon, call, avatars, openCoBot, memoryIssue })
-  const { Header, Overview } = createDashboard({ React, h, t, Mark, Problem, useView, avatars, icon, Usage, Activity })
+  const { Header, Overview, HubDialog } = createDashboard({ React, h, t, Mark, Problem, useView, avatars, icon, Usage, Activity, mobile, version })
+  const Reports = createReports?.({ React, h, t, icon, useView, Problem, Usage, Activity, Face, call, openCoBot, openCrew,
+    UsageReport: createUsageReport({ React, h, t, icon }), RunLog: createRunLog({ React, h, t, icon }) })
   function destination(target, settings) {
     if (target?.room) return { room: target.room }
     return {
@@ -515,6 +523,8 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
     const prefs = view.active === 'settings'
     const library = view.active === 'library'
     const [drawer, display] = useState(false)
+    const [recording, showRecording] = useState(false)
+    const [permissions, showPermissions] = useState(false)
     const [place, move] = useState(() => destination(initial, settings))
     const shelf = React.useRef()
     const { data: counts } = useView(settings.enabled && settings.skillsEnabled ? 'skills' : null, { op: 'counts' }, 30000)
@@ -531,22 +541,31 @@ export function createLibrary({ ctx, React, h, t, date, Mark, Markdown, Problem,
       navigate('library')
       return true
     }
-    const onSettings = tab => navigate('settings', { tab })
+    const onSettings = (tab, mode) => tab === 'recording' ? showRecording(true) : navigate('settings', { tab, mode })
+    const onPermissions = () => settings.cobotEnabled ? showPermissions(true) : onSettings('general')
+    useEffect(() => { if (!settings.cobotEnabled) showPermissions(false) }, [settings.cobotEnabled])
     useEffect(() => mobile ? mobile.subscribe(() => { if (canLeave()) onSettings('mobile') }) : undefined, [view])
-    const routes = { navigate, settings, onSettings, openLibrary }
+    const routes = { navigate, settings, onSettings, onPermissions, openLibrary }
     return h('div', { className: 'mb-shelf', 'data-drawer': drawer, ref: shelf },
-      h(Header, { ...routes, active: view.active, drawer, display, canLeave, assistant, journal, pending: counts?.total,
+      h(Header, { ...routes, active: view.active, tab: view.settings?.tab, drawer, display, canLeave, assistant, journal, pending: counts?.total,
         editingSkill: () => !!shelf.current?.querySelector('[data-memory=skill-editor]'),
-        back: request?.back && (assistant && !request.destination?.room ? openCoBot : request.back) }),
-      view.active === 'overview' && h(Overview, routes),
-      view.library && h(Bookcase, { settings, session, initial, render, place, move, display, hidden: !library }),
-      view.skills && h(Skills, { settings, session, render, counts, onSettings, active: view.active === 'skills',
-        initial: first === 'skills' ? request.destination : undefined }),
-      view.activity && h(Activity, { active: view.active === 'activity', initialSource: journal ? 'cobot' : 'all',
-        openLibrary, canLeave, cobotEnabled: settings.cobotEnabled, request: view.activity, onSettings }),
-      view.usage && h(Usage, { active: view.active === 'usage', request: view.usage }),
-      view.settings && h('section', { className: 'mb-prefs-scroll', 'aria-label': t('settings'), hidden: !prefs },
-        h(Preferences, { settings, sessionId: session?.id, assistant, active: prefs, request: view.settings })))
+        back: request?.back && (assistant && !request.destination?.room ? openCoBot : request.back) },
+        view.active === 'overview' && h(Overview, routes),
+        view.library && h(Bookcase, { settings, session, initial, render, place, move, display, hidden: !library }),
+        view.skills && h(Skills, { settings, session, render, counts, onSettings, active: view.active === 'skills',
+          initial: first === 'skills' ? request.destination : undefined }),
+        Reports && (view.activity || view.usage) && h(Reports, { view, navigate, openLibrary, canLeave, onSettings,
+          cobotEnabled: settings.cobotEnabled, initialSource: journal ? 'cobot' : 'all' }),
+        !Reports && view.activity && h(Activity, { active: view.active === 'activity', initialSource: journal ? 'cobot' : 'all',
+          openLibrary, canLeave, cobotEnabled: settings.cobotEnabled, request: view.activity, onSettings }),
+        !Reports && view.usage && h(Usage, { active: view.active === 'usage', request: view.usage }),
+        view.settings && h('section', { className: 'mb-prefs-scroll', 'aria-label': t('settings'), hidden: !prefs },
+          h(Preferences, { settings, sessionId: session?.id, assistant, active: prefs, request: view.settings, onSettings, onPermissions,
+            onSkills: () => navigate('skills') }))),
+      recording && h(HubDialog, { title: t('log.settings'), action: 'record-close', close: () => showRecording(false) },
+        h(ActivitySetting, { disabled: settings.readOnly })),
+      permissions && settings.cobotEnabled && h(Permissions, { room: 'cobot', name: t('crew.primary'), settings,
+        readOnly: settings.readOnly, onSettings, close: () => showPermissions(false) }))
   }
 
   function CrewFiles({ room, query, select }) {

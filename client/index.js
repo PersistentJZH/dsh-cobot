@@ -1,17 +1,23 @@
 export function loadMemoryClient(dictionaries, styles, createHub, createChat, createLibrary, createReceipts, registerAssignments,
   createMentions, hasFileMention, createAvatars, createCatalog, createComposer, createComposerMenus, createTimeline, createUsage, createActivity,
   createDashboard, parseReviewDiff, createSkills, createMobile, relayURL, createTaskCenter,
-  createCrew, createCrewForms, crewTargets, createAutomations, comicPortraits, createReplyText, logo) {
+  createCrew, createCrewForms, crewTargets, createAutomations, comicPortraits, createReplyText, logo, version,
+  createReports, createUsageReport, createRunLog) {
   const section = 'dsh-cobot'
   window.__ModuleLoader__.load({
     id: section,
     factory(require) {
       const React = require('react')
-      return { inject: ['connection', 'slots', 'locale', 'sessions', 'uiWorkspace'], apply: ctx => apply(ctx, React) }
+      let MarkdownDelegateProvider
+      try {
+        MarkdownDelegateProvider = require('@deepseek-ai/dsh-client-ui-primitives/client').MarkdownDelegateProvider
+      } catch { /* Older hosts still supply the Markdown slot. */ }
+      return { inject: ['connection', 'slots', 'locale', 'sessions', 'uiWorkspace'],
+        apply: ctx => apply(ctx, React, MarkdownDelegateProvider) }
     },
   })
 
-  function apply(ctx, React) {
+  function apply(ctx, React, MarkdownDelegateProvider) {
     const { createElement: h, useState, useEffect } = React
     const changes = new EventTarget()
     const refresh = () => changes.dispatchEvent(new Event('refresh'))
@@ -104,7 +110,7 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
           }
         }
         const update = event => {
-          if (!event?.detail || event.detail === method) void load()
+          if (!event?.detail || event.detail === method || (event.detail === 'activity' && method === 'usage')) void load()
         }
         changes.addEventListener('refresh', update)
         const off = generation?.subscribe(() => { previous = earlier = undefined; set({}); update() })
@@ -159,11 +165,51 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
         h('circle', { cx: 8, cy: 2, r: 1, stroke: 'none', fill: 'currentColor' }),
         h('path', { d: 'M6 8v2m4-2v2', strokeWidth: 1.25 }))
     }
-    function Markdown({ text, render, running = false }) {
-      // Memory may contain untrusted tool output. Never load an embedded image on preview.
+    let desktopFiles
+    ctx.inject(['remote', 'remote:desktopFiles'], host => {
+      desktopFiles = host.remote?.desktopFiles
+      return () => { desktopFiles = undefined }
+    })
+    const imagePath = /\.(png|jpe?g|gif|webp|avif|bmp)$/i
+    function ReplyFiles({ files, children }) {
+      const [failed, setFailed] = useState(false)
+      const paths = new Map(files.paths)
+      const fileDrag = ctx.get('fileDrag')?.actions
+      const fileImages = fileDrag && {
+        fileDrag,
+        labels: { dialog: t('crew.image'), open: t('previewImage'), close: t('crew.close'),
+          loading: t('loading'), failed: t('imageFailed') },
+        resolve(path) {
+          const full = paths.get(path)
+          if (full && imagePath.test(full))
+            return new URL('api/file?path=' + encodeURIComponent(full), document.baseURI).href
+        },
+      }
+      async function openFile(path) {
+        const full = paths.get(path)
+        try {
+          // The CoBot panel has no session sidebar. Use the host desktop's
+          // viewer for documents and reveal other files without launching them.
+          const reveal = !imagePath.test(full) && !/\.(html?|pdf|txt|md)$/i.test(full)
+          const result = full && await desktopFiles?.open({ path: full, ...(reveal && { action: 'reveal' }) })
+          setFailed(!result?.ok)
+        } catch { setFailed(true) }
+      }
+      const content = MarkdownDelegateProvider && paths.size
+        ? h(MarkdownDelegateProvider, { openFile, fileImages }, children) : children
+      return h(React.Fragment, null, content,
+        (files.unavailable || !MarkdownDelegateProvider || failed) && h('small', { role: 'alert' }, t('openFileFailed')))
+    }
+    function Markdown({ text, render, running = false, replyFiles }) {
       const fallback = h('div', { className: 'mb-plain' }, text)
-      return render && !text.includes('![') && !/<img\b/i.test(text)
-        ? render('conversation.chat.reasoning.content', { text, running }, { fallback }) : fallback
+      if (!render) return fallback
+      // DSH fetches remote images even without a file delegate. Keep external
+      // and reference-style images as links, without flattening the message.
+      const body = text.includes('![') && /https?|&#/i.test(text)
+        ? text.replace(/!\[(?![^[\]\n]*\]\(\s*<?(?:\/|[a-z]:[\\/]|[\p{L}\d_ .-]+[/.]))/giu, '[')
+        : text
+      const content = render('conversation.chat.reasoning.content', { text: body, running }, { fallback })
+      return replyFiles && !running ? h(ReplyFiles, { files: replyFiles }, content) : content
     }
     const ui = { ctx, React, h, section, t, date, Mark, Markdown, createReplyText, Problem, useView, useAction }
     const avatars = createAvatars({ ...ui, call, createCatalog })
@@ -179,9 +225,12 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       return () => listeners.delete(listener)
     }
     const useRoute = () => React.useSyncExternalStore(subscribe, () => route)
-    function navigate(next) {
+    function setRoute(next) {
       route = next
       for (const listener of listeners) listener()
+    }
+    function navigate(next) {
+      setRoute(next)
       layout.selectPanel(panel)
     }
     function openCoBot(text) {
@@ -205,7 +254,9 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       createMentions, hasFileMention, createComposerMenus, explain })
     const Automations = createAutomations({ ...ui, icon: crew.icon, explain })
     const Hub = createHub({ ...ui, mobile, avatars, createLibrary, createUsage, createActivity, createDashboard, createSkills, call, openCoBot,
-      crewIcon: crew.icon, getRequest: () => request, consume: current => { if (request === current) request = undefined } })
+      createReports, createUsageReport, createRunLog, Face: crew.Face, openCrew,
+      version, crewIcon: crew.icon, Permissions: crew.Connectors, AssistantPermissions: crew.AssistantPermissions,
+      getRequest: () => request, consume: current => { if (request === current) request = undefined } })
     const openLibrary = target => openHub('manage', target)
     const openSkills = target => openHub('skills', target)
     const Receipt = createReceipts({ ...ui, call, openLibrary, openSkills, openCoBot })
@@ -313,14 +364,15 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
           '+' + (shown > 0 && shown < total ? total - shown : total)))
     }
 
-    function recentRoom({ room, group, bots, at, text, imageCount, author, running, pinned = false, tags, attentionCount }, selected, pin, busy, filter) {
+    function recentRoom({ room, group, bots, at, text, imageCount, author, running, pinned = false, tags, attentionCount, inGroup },
+      selected, pin, busy, filter, readOnly, choose) {
       const title = group?.name || bots[0].name
       const labels = !group && tags?.join(' · ')
       const summary = attentionCount ? t('center.attentionCount', { count: attentionCount }) :
         running && selected !== room ? t('crew.replying') : (author ? author + ' · ' : '') +
         (sidebarSummary(text) || (imageCount ? '[' + t('crew.image') + ']' : ''))
       const action = t(pinned ? 'crew.unpin' : 'crew.pin')
-      return h('div', { className: 'mb-launch-room', key: room, 'data-pinned': pinned },
+      return h('div', { className: 'mb-launch-room', key: room, 'data-pinned': pinned, 'data-bot-actions': !group || undefined },
         h('button', { type: 'button', 'data-memory': 'crew-launch', 'data-room': room,
           'aria-current': selected === room ? 'page' : undefined, 'aria-label': title,
           'aria-description': labels ? [labels, summary].filter(Boolean).join(' · ') : summary,
@@ -335,10 +387,13 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
         pin ? h('button', { type: 'button', className: 'mb-launch-pin', 'data-memory': 'crew-pin', 'data-room': room,
           title: action, 'aria-label': action + ' ' + title, 'aria-pressed': pinned, 'aria-disabled': busy,
           onClick: () => pin('cobot', { op: 'crew', action: 'pin', room, pinned: !pinned }) }, crew.icon('pin', 14)) :
-          pinned && h('span', { className: 'mb-launch-pin', title: t('crew.pin') }, crew.icon('pin', 14)))
+          pinned && h('span', { className: 'mb-launch-pin', title: t('crew.pin') }, crew.icon('pin', 14)),
+        !group && h(crew.BotMenu, { bot: { id: room, name: title },
+          blocked: readOnly ? t('error.read_only') : inGroup ? t('crew.inGroup') : running ? t('crew.replying') : undefined,
+          choose: (kind, id) => choose({ kind, id, name: title }) }))
     }
 
-    function RoomList({ recent, current, readOnly, filter }) {
+    function RoomList({ recent, current, readOnly, filter, choose }) {
       const { run, busy, error } = useAction('cobot')
       const list = React.useRef(null)
       const index = recent.findIndex(entry => entry.room === current)
@@ -372,7 +427,7 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       }, [current, index, recent.length, firstUnpinned])
       return h('section', { className: 'mb mb-launch-rooms', ref: list, 'aria-label': t('crew.list'),
         onScroll: event => edges(event.currentTarget) },
-        recent.map(entry => recentRoom(entry, current, !readOnly && run, busy, filter)), h(Problem, { error }))
+        recent.map(entry => recentRoom(entry, current, !readOnly && run, busy, filter, readOnly, choose)), h(Problem, { error }))
     }
 
     function Launcher({ wide, children, usePanelInfo }) {
@@ -469,13 +524,29 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       const fullRow = !!(recent || (rooms && rooms.recent.length))
       const show = !rooms || !collapsed
       const [creating, create] = useState()
+      const [target, choose] = useState()
+      const listSearch = React.useRef(null)
+      function removed(id) {
+        choose()
+        if (route.page === 'chat' && route.room === id) setRoute({ page: 'list' })
+        requestAnimationFrame(() => listSearch.current?.focus({ preventScroll: true }))
+      }
+      const primaryRow = show && h('button', { type: 'button', 'data-memory': 'cobot-launch', onClick: openCoBot, title,
+        'aria-current': active ? 'page' : undefined, 'aria-label': title,
+        'aria-description': [primary, summary].filter(Boolean).join(' · '), 'data-recent': fullRow },
+        h(avatars.Sidebar, { size: fullRow ? sidebarAvatarSize : 25 }),
+        recent ? h('span', { className: 'mb-chat-preview' }, label,
+          h('time', { title: date(recent.at) }, elapsed(recent.at)),
+          h('span', { className: 'mb-chat-snippet', dir: 'auto' }, summary)) : label,
+        !active && data?.enabled && data.latest > seen &&
+          h('span', { role: 'status', 'aria-label': t('unread', { name: data.nickname || 'CoBot' }) }))
       return h('div', { className: 'mb-launch', 'data-wide': wide },
         hide, h('div', null, children),
         mobile && h(mobile.Sidebar, { wide }),
         wide && h('div', { className: 'mb mb-launch-label' }, rooms ?
           h('button', { type: 'button', 'aria-expanded': show, onClick: () => fold(!collapsed) },
             h('span', null, t('assistantGroup')), h('span', null, '· ' + rooms.count), crew.icon('right', 13)) : t('assistantGroup'),
-          rooms && h('button', { type: 'button', 'data-memory': 'crew-list', title: t('crew.search'),
+           rooms && h('button', { type: 'button', ref: listSearch, 'data-memory': 'crew-list', title: t('crew.search'),
             'aria-label': t('crew.list'), 'aria-current': selected === panel && page === 'list' ? 'page' : undefined,
             onClick: () => navigate({ page: 'list', focusSearch: true }) }, crew.icon('search', 16)),
           rooms && !data.readOnly && h(crew.CreateMenu, { choose: create })),
@@ -485,16 +556,11 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
           openCrew('chat', id)
         } }),
         show && tags.size > 0 && h(RoomTags, { tags, selected: selectedTag, choose: setFilter }),
-        show && h('button', { type: 'button', 'data-memory': 'cobot-launch', onClick: openCoBot, title,
-          'aria-current': active ? 'page' : undefined, 'aria-label': title,
-          'aria-description': [primary, summary].filter(Boolean).join(' · '), 'data-recent': fullRow },
-          h(avatars.Sidebar, { size: fullRow ? sidebarAvatarSize : 25 }),
-          recent ? h('span', { className: 'mb-chat-preview' }, label,
-            h('time', { title: date(recent.at) }, elapsed(recent.at)),
-            h('span', { className: 'mb-chat-snippet', dir: 'auto' }, summary)) : label,
-          !active && data?.enabled && data.latest > seen &&
-            h('span', { role: 'status', 'aria-label': t('unread', { name: data.nickname || 'CoBot' }) })),
-        show && visible?.length > 0 && h(RoomList, { key: selectedTag, filter: selectedTag, recent: visible, current, readOnly: data.readOnly }))
+        show && (rooms ? h('div', { className: 'mb mb-launch-room', 'data-bot-actions': true }, primaryRow,
+          h(crew.BotMenu, { bot: { id: 'cobot', name: title }, blocked: t('crew.mainRemoveBlocked'),
+            choose: () => openHub('assistant', { room: 'cobot' }) })) : primaryRow),
+        show && visible?.length > 0 && h(RoomList, { key: selectedTag, filter: selectedTag, recent: visible, current, readOnly: data.readOnly, choose }),
+        wide && target && h(crew.RoomAction, { key: target.id, target, close: () => choose(), removed }))
     }
 
     ctx.inject(['layout'], host => {
