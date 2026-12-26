@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.1.0](https://github.com/PersistentJZH/dsh-cobot/compare/v3.0.0...v3.1.0) (2026-12-26)
+
+
+### Features
+
+* **cobot:** improve bot dispatch, group replies, and activity reports ([#60](https://github.com/PersistentJZH/dsh-cobot/issues/60)) ([ec34aae](https://github.com/PersistentJZH/dsh-cobot/commit/ec34aae65da1f1ddfb9a3f09959b3dfd4ae0541a))
+* **ui:** introduce the CoBot logo and a monochrome sidebar icon ([#58](https://github.com/PersistentJZH/dsh-cobot/issues/58)) ([dd0ee92](https://github.com/PersistentJZH/dsh-cobot/commit/dd0ee9236b625d47b03255af457a833695b90e76))
+
 ## [3.0.0](https://github.com/PersistentJZH/dsh-cobot/compare/v2.0.1...v3.0.0) (2026-12-25)
 
 
