@@ -50,9 +50,9 @@
 .mb-run-text { display: grid; gap: 4px }
 .mb-run-text > span, .mb-run-purpose { display: flex; gap: 9px; align-items: center }
 .mb-run-text strong, .mb-run-text small, .mb-run-name { white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
-.mb-run-text strong { font-weight: 590; font-size: 14.5px; letter-spacing: -.15px }
+.mb-run-text strong { font-weight: 550; font-size: 13px; letter-spacing: -.15px }
 .mb-run-duration, .mb-run-amount { text-align: end; white-space: nowrap }
-.mb-run-amount { font-weight: 610; min-width: 104px; font-size: 14px }
+.mb-run-amount { font-weight: 600; min-width: 104px; font-size: 13px }
 .mb-run-amount small { font-size: 12px }
 .mb-run-amount sup, .mb-run-head sup { color: var(--run-accent); font-size: 10px }
 .mb-run-state {

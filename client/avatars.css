@@ -28,7 +28,7 @@
 .mb-avatar-grid button:only-child { grid-column: 1 / -1 }
 .mb .mb-avatar-grid button {
   justify-content: flex-start; gap: 10px; padding: 11px 12px; min-height: 64px;
-  background: transparent; border: 1px solid var(--mb-line); border-radius: 14px; font-size: 14px
+  background: transparent; border: 1px solid var(--mb-line); border-radius: 14px; font-size: 13px
 }
 .mb .mb-avatar-grid button[aria-pressed=true] {
   background: color-mix(in srgb, var(--mb-primary) 8%, transparent);
@@ -46,7 +46,7 @@
 
 .mb-look-options {
   border: 1px solid var(--mb-line); border-radius: 14px;
-  padding-inline: 16px; font-size: 14px
+  padding-inline: 16px; font-size: 13px
 }
 .mb-look-options > .mb-switch-row, .mb-pet-options > :is(.mb-switch-row, .mb-pet-scale, .mb-pet-actions) {
   min-height: 44px; gap: 12px; font-weight: 500; border-top: 1px solid var(--mb-line)

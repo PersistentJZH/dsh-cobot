@@ -33,7 +33,7 @@
 .mb-report-metrics button span { display: flex; align-items: center; gap: 7px; color: var(--mb-muted); font-weight: 550 }
 .mb-report-metrics button[aria-pressed=true] span { color: var(--report-accent) }
 .mb-report-metrics svg { color: color-mix(in srgb,var(--hue) 85%,var(--mb-text)) }
-.mb-report-metrics strong { font-size: clamp(20px,2.6cqi,26px); font-weight: 650; line-height: 1.24; letter-spacing: -.025em }
+.mb-report-metrics strong { font-size: clamp(18px,2.6cqi,21px); font-weight: 600; line-height: 1.24; letter-spacing: -.025em }
 .mb .mb-report-metrics small { font-size: 11.7px; line-height: 1.45 }
 
 .mb-report-trend { border-top: 1px solid var(--mb-line); padding: 16px 16px 15px }

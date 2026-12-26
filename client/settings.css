@@ -7,10 +7,9 @@
 }
 .mb-pref-body {
   container: settings / inline-size; width: 100%; max-width: 960px;
-  margin-inline: auto; padding: 37px 40px 55px
+  margin-inline: auto; padding: 30px 40px 55px
 }
-.mb .mb-pref-body > h2 { font-size: 27px; font-weight: 640; letter-spacing: -.02em; line-height: 1.35 }
-.mb .mb-pref-description { font-size: 14px; color: var(--mb-muted); margin: 9px 0 22px }
+.mb .mb-pref-description { font-size: 13px; color: var(--mb-muted); margin: 7px 0 18px }
 .mb-pref-body > small { margin-bottom: 16px }
 .mb-pref-notice {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 14px; margin-bottom: 18px;
@@ -19,15 +18,15 @@
 .mb .mb-pref-notice button { background: transparent; margin-inline-start: auto; padding: 0 5px; color: var(--mb-primary) }
 .mb-pref-sections {
   display: flex; align-items: stretch; flex-wrap: wrap; gap: 0 26px;
-  margin-bottom: 24px; border-bottom: 1px solid var(--mb-line)
+  margin-bottom: 20px; border-bottom: 1px solid var(--mb-line)
 }
 .mb .mb-pref-sections button {
-  font-size: 14px; color: var(--mb-muted); border-radius: 0; min-height: 42px;
+  font-size: 13px; color: var(--mb-muted); border-radius: 0; min-height: 38px;
   padding: 5px 2px 10px; background: transparent; position: relative
 }
 .mb .mb-pref-sections button:enabled:hover,
 .mb .mb-pref-sections button[aria-pressed=true] { background: transparent; color: var(--mb-text) }
-.mb .mb-pref-sections button[aria-pressed=true] { font-weight: 600 }
+.mb .mb-pref-sections button[aria-pressed=true] { font-weight: 550 }
 .mb-pref-sections button[aria-pressed=true]::after {
   content: ''; position: absolute; inset-inline: 0; bottom: -1px;
   height: 2px; background: currentColor; border-radius: 2px
@@ -35,16 +34,16 @@
 .mb-pref-box, .mb-pref-assistants {
   border: 1px solid var(--mb-line); border-radius: 12px; padding-inline: 19px
 }
-.mb .mb-pref-box > .mb-switch-row { padding-block: 17px }
+.mb .mb-pref-box > .mb-switch-row { padding-block: 14px }
 .mb-pref-box > .mb-switch-row + .mb-switch-row, .mb-model-settings > div { border-top: 1px solid var(--mb-line) }
-.mb-pref-box .mb-switch-row small, .mb-model-settings small { font-size: 13px; line-height: 1.65 }
+.mb-pref-box .mb-switch-row small, .mb-model-settings small { font-size: 12px; line-height: 1.65 }
 .mb-model-settings > div { padding-block: 9px 18px }
 .mb-model-settings > small { margin-bottom: 16px }
 .mb-model-settings .mb-line { font-weight: 500 }
 .mb-pref-assistants { padding: 0; overflow: hidden; margin-top: 14px }
 .mb .mb-pref-assistant {
-  display: flex; align-items: center; gap: 13px; width: 100%; min-height: 79px;
-  font-size: 14px; padding: 12px 18px; text-align: start; background: transparent; border-radius: 0
+  display: flex; align-items: center; gap: 13px; width: 100%; min-height: 68px;
+  font-size: 13px; padding: 12px 18px; text-align: start; background: transparent; border-radius: 0
 }
 .mb .mb-pref-assistant:focus-visible { outline-offset: -3px }
 .mb .mb-pref-assistant:enabled:hover { background: var(--mb-pref-bg) }
@@ -53,7 +52,7 @@
   margin-inline-start: auto; display: flex; align-items: center; color: var(--mb-muted);
   font-size: 13px; gap: 6px; flex: none; max-width: 40%
 }
-.mb-pref-assistant strong { font-weight: 580 }
+.mb-pref-assistant strong { font-weight: 550 }
 .mb-pref-assistant small { margin-top: 2px }
 .mb-bot-permissions .mb-crew-capability { padding-block: 10px }
 .mb-bot-permissions .mb-crew-capability + .mb-crew-capability { border-top: 1px solid var(--mb-line) }
@@ -67,9 +66,9 @@
 .mb .mb-pref-workspaces small { margin: 0 }
 .mb-budget-fields label {
   display: flex; align-items: center; justify-content: space-between; gap: 16px;
-  font-weight: 500; padding-block: 16px; border-bottom: 1px solid var(--mb-line)
+  font-weight: 500; padding-block: 14px; border-bottom: 1px solid var(--mb-line)
 }
-.mb-budget-fields small { font-size: 13px }
+.mb-budget-fields small { font-size: 12px }
 .mb-budget-fields input { width: 90px; flex: none; font-variant-numeric: tabular-nums }
 .mb-switch-row { display: flex; align-items: center; gap: 12px; padding-block: 10px; font-weight: 500 }
 .mb-switch-row > span { flex: 1 1 auto }
@@ -92,7 +91,7 @@
 .mb-confirm-off { margin-bottom: 16px; padding: 14px; background: var(--mb-tint); border-radius: 12px }
 .mb-confirm-off button + button { margin-inline-start: 8px }
 .mb .mb-confirm-off [data-memory=confirm-disable-cobot] { color: white; background: #bd3933 }
-.mb-pref-group { margin-top: 28px }
+.mb-pref-group { margin-top: 22px }
 .mb-pref-group:first-child { margin-top: 0 }
 .mb .mb-pref-group h3 {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -117,7 +116,7 @@
    separate project memory switch above it. */
 .mb .mb-workspace-name {
   display: grid; grid-area: 1 / 1 / 2 / -1; grid-template-columns: var(--mb-cols); gap: 0;
-  min-height: 100%; text-align: start; padding: 10px 0; font-size: 14px; background: transparent
+  min-height: 100%; text-align: start; padding: 10px 0; font-size: 13px; background: transparent
 }
 .mb .mb-workspace-name:enabled:hover { background: transparent }
 .mb-workspace-name > span { display: flex; align-items: center; gap: 10px }
@@ -156,19 +155,16 @@
 .mb .mb-settings .mb-fields label input { display: block; width: 100%; max-width: none; margin-top: 4px }
 .mb-settings :not(.mb-access-actions) > .mb-solid { margin-block: 9px 4px }
 @container hub (max-width: 880px) {
-  .mb-pref-body { padding: 30px 24px 44px }
+  .mb-pref-body { padding: 26px 24px 44px }
 }
 @container hub (max-width: 735px) {
   .mb-pref-body { padding: 25px 18px 48px }
-  .mb .mb-pref-body > h2 { font-size: 23px }
 }
 @container settings (max-width: 520px) {
   .mb-pref-sections { gap: 0 17px }
-  .mb .mb-pref-sections button { font-size: 13px }
-  .mb .mb-pref-assistant { padding: 12px; gap: 8px; font-size: 13px }
+  .mb .mb-pref-assistant { padding: 12px; gap: 8px }
   .mb-pref-assistant > span:last-child { font-size: 12px; gap: 0 }
   .mb-pref-box { padding-inline: 13px }
-  .mb-pref-group { margin-top: 22px }
   .mb-project-details { padding-left: 12px }
   .mb-workspaces { --mb-cols: minmax(0,1fr) 77px 26px }
   .mb-workspace-head, .mb-workspace-row { padding-inline: 10px 5px; min-height: 54px }

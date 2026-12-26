@@ -4,7 +4,6 @@
   --use-purple: color-mix(in srgb,#6965d9 85%,var(--mb-text));
   --use-green: color-mix(in srgb,#168c7b 85%,var(--mb-text));
 }
-.mb .mb-usage h2 { font-size: 23px; line-height: 1.35; font-weight: 650; letter-spacing: -.025em }
 .mb-use-bar, .mb-use-line { display: flex; align-items: center; justify-content: space-between; gap: 8px }
 .mb-use-bar { flex-wrap: wrap }
 .mb-use-heading, .mb-use-modes, .mb-use-period { display: flex; align-items: center; gap: 6px }
@@ -46,7 +45,7 @@
   box-shadow: inset 0 -2px var(--hue); background: color-mix(in srgb,var(--hue) 6%,var(--mb-paper))
 }
 .mb .mb-use-card h3 { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--mb-muted); font-weight: 510 }
-.mb-use-card strong { font-size: clamp(19px,2.55cqi,24px); font-weight: 630; line-height: 1.2; letter-spacing: -.035em }
+.mb-use-card strong { font-size: clamp(18px,2.55cqi,21px); font-weight: 600; line-height: 1.2; letter-spacing: -.035em }
 .mb .mb-use-card small { margin: 0; font-size: 12px; line-height: 1.4 }
 .mb-use-dot { width: 9px; height: 9px; display: inline-block; border-radius: 50%; flex: none }
 .mb-use-trend { padding: 12px 20px 10px; border-top: 1px solid var(--mb-line) }
@@ -85,7 +84,7 @@
 .mb-use-day:is(:hover,:focus-visible) .mb-use-tip { display: block }
 .mb-use-plot:has(:hover) .mb-use-day:not(:hover) .mb-use-tip { display: none }
 .mb-use-details { margin-top: 18px; scroll-margin-block: 14px }
-.mb .mb-use-details h3 { font-size: 17px; align-items: center }
+.mb .mb-use-details h3 { font-size: 16px; align-items: center }
 .mb .mb-use-details h3 small { margin: 0; font-size: 12px }
 .mb .mb-use-details h3 button, .mb .mb-use-modes button {
   font-size: 13px; color: var(--mb-muted); background: none; font-weight: 500; padding: 5px 11px; border-radius: 7px
@@ -196,7 +195,6 @@ div.mb-use-row > span:last-child { padding-inline-end: 24px; font-weight: 450 }
 }
 @container usage (max-width: 620px) {
   .mb .mb-use-period button { font-size: 12px; padding: 3px 8px }
-  .mb .mb-usage h2 { font-size: 20px }
   .mb-use-heading { gap: 2px }
   .mb .mb-use-board button { padding: 10px }
   .mb-use-trend { padding-inline: 12px }

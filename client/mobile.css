@@ -9,7 +9,7 @@
 .mb-mobile-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap }
 .mb-mobile-modes { display: flex; margin-bottom: 14px; gap: 4px; padding: 4px; border-radius: 12px; background: var(--mb-tint) }
 .mb .mb-mobile-modes button {
-  flex: 1; min-height: 36px; padding: 5px; color: var(--mb-muted); font-size: 14px;
+  flex: 1; min-height: 36px; padding: 5px; color: var(--mb-muted); font-size: 13px;
   background: transparent; border-radius: 9px; transition: color .12s
 }
 .mb .mb-mobile-modes button:enabled:hover { background: none; color: var(--mb-text) }

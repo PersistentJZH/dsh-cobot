@@ -3,7 +3,14 @@
   width: 100%; height: 100%; min-height: 0; flex: 1 1 0; display: flex; overflow: hidden;
   background: var(--mb-paper)
 }
-.mb-hub { container: manager / inline-size }
+.mb-hub { container: manager / inline-size; font-size: 13px }
+/* Target page headers, not headings in rendered documents or dialogs. */
+.mb-hub :is(.mb-home-title, .mb-use-heading, .mb-pref-body, .mb-skills-body > .mb-line) > h2 {
+  color: var(--mb-text); font-size: 22px; font-weight: 600; letter-spacing: -.02em; line-height: 1.35
+}
+@container hub (max-width: 735px) {
+  .mb-hub :is(.mb-home-title, .mb-use-heading, .mb-pref-body, .mb-skills-body > .mb-line) > h2 { font-size: 20px }
+}
 .mb-hub [hidden] { display: none !important }
 .mb-library button { gap: 6px; max-width: 100% }
 .mb-library .mb-line { flex-wrap: wrap }
@@ -38,7 +45,7 @@
   border-bottom: 1px solid var(--mb-line); padding: 8px var(--mb-pad);
   background: var(--mb-paper); position: sticky; top: 0; z-index: 2
 }
-.mb-toolbar > button { padding-inline: 9px; font-size: 14px }
+.mb-toolbar > button { padding-inline: 9px; font-size: 13px }
 .mb-toolbar > button[data-memory=back] { padding-inline: 6px; margin-left: -6px }
 .mb-toolbar .mb-read-only { margin: 0 5px; flex: none }
 .mb-file-actions { position: relative; flex: none }
@@ -51,7 +58,7 @@
 }
 .mb-file-menu > button {
   color: var(--mb-text); width: 100%; padding: 9px 11px; justify-content: flex-start; text-align: start;
-  border-radius: 6px; font-size: 14px; font-weight: 450; gap: 9px
+  border-radius: 6px; font-size: 13px; font-weight: 450; gap: 9px
 }
 .mb-file-menu > small { margin: 4px 11px; font-size: 12px }
 .mb-file-menu .mb-confirm { margin: 0; padding: 10px 12px }
@@ -79,7 +86,7 @@
 .mb-folders { margin-inline: -5px; padding: 3px 5px 14px }
 .mb-folders button {
   width: 100%; justify-content: start; background: transparent; padding: 7px 6px;
-  border-radius: 7px; gap: 8px; min-height: 37px; font-size: 14px; white-space: nowrap; text-align: start
+  border-radius: 7px; gap: 8px; min-height: 36px; font-size: 13px; white-space: nowrap; text-align: start
 }
 .mb-folders button:focus-visible { outline-offset: -2px }
 .mb-folders :is([data-memory=expand], [data-memory=projects], [data-memory=crew-folder], [data-memory=folder])[aria-expanded=true] > svg:first-child,
@@ -91,11 +98,11 @@
 .mb-file-branch button[data-memory=expand] { width: 23px; padding-inline: 0; justify-content: center; color: var(--mb-muted) }
 .mb-file-branch button + button { flex: 1 1 0; padding-left: 3px }
 .mb-folders > button, .mb-folders > [data-branch] > .mb-file-branch button, .mb-file-branch [aria-current] { font-weight: 600 }
-.mb-folders > button, .mb-folders > [data-branch] > .mb-file-branch button { min-height: 41px; font-size: 15px }
+.mb-folders > button, .mb-folders > [data-branch] > .mb-file-branch button { min-height: 38px; font-size: 14px }
 .mb-folders > [data-branch], .mb-folders > button { margin-bottom: 3px }
 .mb-children { margin: 2px 0 4px 11px; padding-left: 6px; border-left: 1px solid var(--mb-line) }
-.mb-children [data-memory=summary] { padding-left: 26px; font-size: 13.5px }
-.mb-folder button[data-memory=folder] { font-size: 14px; gap: 7px }
+.mb-children [data-memory=summary] { padding-left: 26px; font-size: 13px }
+.mb-folder button[data-memory=folder] { font-size: 13px; gap: 7px }
 .mb-folder [data-memory=folder] > svg:first-child { color: var(--mb-muted) }
 .mb-folder .mb-count { flex: none; margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums }
 .mb-files { margin: 2px 0 4px 11px; padding-left: 9px; border-left: 1px solid var(--mb-line) }
@@ -116,8 +123,8 @@
   padding-block: clamp(30px, 5cqw, 56px) 60px
 }
 .mb-page-body > small + .mb-status:empty { margin-bottom: 15px }
-.mb-paper h2 { font-size: clamp(22px, 4.8cqw, 26px); letter-spacing: -.015em; font-weight: 650; line-height: 1.35 }
-.mb-paper .mb-subtitle { margin-top: 7px; color: var(--mb-muted); font-size: 14px; line-height: 1.65 }
+.mb-paper h2 { font-size: clamp(20px, 4.8cqw, 22px); letter-spacing: -.015em; font-weight: 600; line-height: 1.35 }
+.mb-paper .mb-subtitle { margin-top: 7px; color: var(--mb-muted); font-size: 13px; line-height: 1.65 }
 .mb-pathline {
   display: flex; gap: 5px; align-items: center; flex: 1;
   color: var(--mb-muted); -webkit-app-region: no-drag
@@ -218,7 +225,7 @@
   color: var(--mb-muted); background: var(--mb-tint); align-self: flex-start
 }
 .mb-caption { flex: 1 }
-.mb-library [data-memory=entry] strong { display: block; color: var(--mb-text); margin: 3px 0; font-size: 14.5px; font-weight: 550 }
+.mb-library [data-memory=entry] strong { display: block; color: var(--mb-text); margin: 3px 0; font-size: 13px; font-weight: 500 }
 .mb-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; color: var(--mb-muted); font-size: 12.5px }
 .mb-meta small { margin: 0; font-size: 12px }
 .mb-state { margin-left: auto; font-size: 12px; color: var(--mb-muted) }
