@@ -119,7 +119,9 @@ CoBot 用 SQLite 保存任务进度，重启后会核对原会话，避免重复
 
 ### 记忆架构
 
-**常用结论自动带入，细节按需回查。** CoBot 将新增对话整理成本地 Markdown，无需部署向量数据库。新会话自动带入的个人总摘要和项目总摘要各限约 2,500 Token。摘要更新前，助手就能使用新便签和近期会话引用。
+CoBot 的记忆系统借鉴了 [Claude Code 的自动记忆设计](https://code.claude.com/docs/en/memory#auto-memory)，用本地 Markdown 文件分层保存记忆，无需部署向量数据库。在此基础上，CoBot 加入了**自动整理、摘要长度控制和来源追溯**三项能力。
+
+新会话自动带入个人总摘要和项目总摘要，每份上限约为 2,500 Token。即使摘要尚未更新，助手也能使用新便签和近期会话引用。CoBot 只在需要时回查细节，力求以尽可能低的 Token 开销提供精准、可追溯的长期记忆。
 
 <p align="center">
   <a href="./docs/media/readme/zh-CN/memory-flow.drawio.svg">

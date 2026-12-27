@@ -119,7 +119,9 @@ CoBot saves task progress in SQLite and checks the original sessions after a res
 
 ### Memory architecture
 
-**New sessions start with key decisions and look up details as needed.** CoBot organizes new conversations into local Markdown files. There’s no vector database to deploy. Each new session automatically loads a personal summary and a project summary, each capped at about 2,500 tokens. Even before the summaries update, the assistant can use fresh notes and references to recent sessions.
+Inspired by [Claude Code’s auto memory](https://code.claude.com/docs/en/memory#auto-memory), CoBot organizes memories in a hierarchy of local Markdown files. There’s no vector database to deploy. CoBot builds on this design with **automatic consolidation, summary length limits, and source tracing**.
+
+New sessions automatically load your personal and project summaries, each capped at about 2,500 tokens. Even before the summaries update, the assistant can use fresh notes and references to recent sessions. By looking up details only when needed, CoBot keeps token use low while retrieving relevant memories you can trace back to their sources.
 
 <p align="center">
   <a href="./docs/media/readme/en/memory-flow.drawio.svg">
