@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const output = process.argv[2] || root
+const skill = process.argv[2] === '--skill'
+const output = skill ? join(root, 'skills/cobot-relay-deploy/dist') : process.argv[2] || root
 const temp = mkdtempSync(join(tmpdir(), 'cobot-relay-'))
 const version = JSON.parse(readFileSync(join(root, 'relay/package.json'), 'utf8')).version
 function include(bundle, src, name) {
@@ -18,6 +19,15 @@ function include(bundle, src, name) {
   copyFileSync(join(root, src), path)
 }
 try {
+  if (skill) {
+    // Keep the bundled skill usable without a source checkout or npm on the desktop.
+    mkdirSync(output, { recursive: true })
+    await build({
+      absWorkingDir: root, platform: 'node', target: 'node22', format: 'esm', bundle: true,
+      entryPoints: { configure: 'scripts/configure-mobile-relay.mjs', host: 'src/mobile/protocol/link.ts' },
+      outdir: output, outExtension: { '.js': '.mjs' },
+    })
+  }
   for (const bundle of ['relay', 'phone']) {
     for (const name of ['LICENSE', 'NOTICE.md']) include(bundle, name, name)
     for (const file of ['README.md', 'setup.sh', 'tls/ip.caddy', 'tls/domain.caddy', 'tls/internal.caddy'])
@@ -39,7 +49,7 @@ try {
     banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url)" },
   })
   for (const [bundle, name] of [['relay', 'relay'], ['phone', 'web']]) {
-    const archive = join(output, 'cobot-' + name + '-' + version + '.tgz')
+    const archive = join(output, skill ? name + '.tgz' : 'cobot-' + name + '-' + version + '.tgz')
     execFileSync('tar', ['-czf', archive, '-C', temp, bundle], { env: { ...process.env, COPYFILE_DISABLE: '1' } })
     console.log(archive)
   }

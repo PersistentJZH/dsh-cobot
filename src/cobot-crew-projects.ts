@@ -1,6 +1,7 @@
 import { projectToolOutput, receiptSources, toolIdentifier } from './cobot-crew-details.ts'
 import { assignmentFields, assignmentPart, executionOptions } from './cobot-crew-tools.ts'
 import { coordinationGuide, executionFields, type OwnerRequest } from './cobot-execution.ts'
+import { dispatchGuide, dispatchPolicy } from './cobot-dispatch-policy.ts'
 import { deliveryGuide } from './cobot-voice.ts'
 import { botAllows, crewUsageRun, type CrewBot, type CrewStore } from './cobot-crew-store.ts'
 import { foreignInput } from './cobot-archive.ts'
@@ -795,6 +796,7 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
       const canAsk = room === bot.id && !pending
       let canFinish = false
       const canContinue = !reportOnly && !!task.remaining && changes.some(ready) && rows.some(row => ledger.crewPart(row.sessionId))
+      const policy = canContinue ? dispatchPolicy(state, bot.id) : null
       // Scope is set by the original assignment, not by the contents of
       // receipts. It covers the assigned directories and conditional grants.
       const related = new Set(rows.flatMap(row => ledger.crewPart(row.sessionId)?.related ?? []))
@@ -820,7 +822,8 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
           'If the goal needs a combined change, use integrate with refs for two or more committed parts in one workspace. ' +
           'Set requireTests:true for tests required by the owner or project. Continuing can add this requirement but cannot remove it. ' +
           'Include the goal and relevant checks in brief. ' +
-          'Both run in the background and return results here. Reuse an existing integration for fixes or further checks.' : '') },
+          'Both run in the background and return results here. Reuse an existing integration for fixes or further checks.' : '') +
+          (canContinue ? dispatchGuide(policy) : '') },
         page: true, fields: ['action'],
         properties: { action: { type: 'string', enum: actions }, ref: { type: 'string' },
           ...(next.length && { ...assignmentFields, dependsOn: { type: 'string' } }),
@@ -911,7 +914,7 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
           const review = room === bot.id && updated && receipt.status === 'complete' &&
             receipt.treeState === 'changes' &&
             await reviewProject(store, bot, row, signal, validate).catch(() => undefined)
-          return { ref, ...receipt, ...(review && { review }), ...(updated && { updated: true }),
+          return { ref, ...receipt, ...(policy && { execution: api.execution(row) }), ...(review && { review }), ...(updated && { updated: true }),
             ...(after?.length && { dispatchedAfterReceipts: after }) }
         })))
         validate()

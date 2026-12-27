@@ -276,7 +276,7 @@
   --board-ink: var(--mb-text); --board-danger: color-mix(in srgb, #d43c3c 76%, var(--mb-text));
   --mb-line: color-mix(in srgb, var(--mb-text) 11%, transparent);
 }
-.mb-crew-overview[hidden], .mb-capabilities [hidden], .mb-crew-info .mb-profile-body[hidden] { display: none }
+.mb-crew-overview[hidden], .mb-crew-overview > [hidden], .mb-capabilities [hidden], .mb-crew-info .mb-profile-body[hidden] { display: none }
 .mb-crew-overview .mb-profile-bar { padding-inline: 18px 12px; border-color: var(--mb-line); gap: 6px }
 .mb-crew-overview button.mb-crew-identity {
   display: flex; text-align: start; justify-content: flex-start; gap: 10px; min-width: 0; max-width: calc(100% - 76px);

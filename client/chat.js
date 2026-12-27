@@ -577,7 +577,7 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
   }
 
   const TaskCenter = createTaskCenter({ React, h, t, icon, crewIcon, Mark, date, Problem, Worktrees, TaskResults, SkillSuggestion,
-    openHub, settled, completed, integrationReady, progress, branchHint, useView })
+    openHub, settled, completed, integrationReady, progress, branchHint, useView, useAction })
 
   function useTaskModel(room, data, opened) {
     const tasks = React.useMemo(() => (data?.tasks || []).filter(task => (task.room ?? 'cobot') === room),
@@ -589,6 +589,15 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
     const model = React.useMemo(() => TaskCenter.summarize(tasks, trees.states, data?.readOnly),
       [tasks, trees.states, data?.readOnly])
     return { projects, trees, model }
+  }
+
+  function taskOverview(props) {
+    const { room, name, actions } = props
+    return {
+      all: h(TaskCenter.OverviewTasks, props),
+      tree: configure => h(TaskCenter.DispatchTree, { ...props, configure }),
+      policy: back => h(TaskCenter.DispatchPolicy, { key: room, room, name, disabled: actions.disabled, back }),
+    }
   }
 
   function taskAction(run, room) {
@@ -643,10 +652,7 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
     const roomProps = { ...props, room, name, origin, privateRoom, data: data || { tasks: [] } }
     const inspecting = !disabled && project?.worktree && !project.worktree.decision && !project.worktree.cleaned
     return { model, loading: props.loading, reviewLinks,
-      overview: visible && {
-        all: h(TaskCenter.OverviewTasks, roomProps),
-        tree: h(TaskCenter.DispatchTree, { ...props, locateTask, selectTask, showTasks }),
-      },
+      overview: visible ? taskOverview({ ...roomProps, locateTask, selectTask, showTasks }) : undefined,
       panel: (target || inspecting) && h(React.Fragment, null,
         target && h(TaskCenter, { ...roomProps, key: JSON.stringify([room, target]), close, back,
           target: typeof target === 'string' ? target : undefined }),
@@ -1048,7 +1054,9 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
     React.useEffect(() => {
       const text = destination?.takeDraft?.()
       if (text) fill(text)
-    }, [destination])
+      const task = destination?.takeTask?.()
+      if (task) show(task)
+    }, [destination, show])
     async function send(text, files) {
       if (disabled || missing || !text.trim()) return false
       const sent = await perform('send', { text, files, requestId: crypto.randomUUID(),
@@ -1141,10 +1149,7 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
       data?.enabled && visible && h(Overview, { room: { id: 'cobot', name: title, role: t('crew.primary') },
         data, Automations, open, toggle: toggleRow, hidden: !details,
         settings: () => openHub('assistant'), close: () => setDetails(false),
-        overview: {
-          all: h(TaskCenter.OverviewTasks, { ...taskProps, showTasks: show }),
-          tree: h(TaskCenter.DispatchTree, { ...taskProps, showTasks: show }),
-        } }),
+        overview: taskOverview({ ...taskProps, showTasks: show }) }),
       data?.enabled && !data.readOnly && selected?.worktree && !selected.worktree.decision && !selected.worktree.cleaned &&
         h(Review, { key: selected.sessionId + selected.status, room: 'cobot', project: selected,
           viaChat: review.viaChat, file: review.file, close: () => select(undefined) }))

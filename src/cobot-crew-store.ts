@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { lstatSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
+import { setDispatchPolicy } from './cobot-dispatch-policy.ts'
 import { check, field } from './cobot-ledger.ts'
 import type { ImageBlock } from './cobot-images.ts'
 import type { ModelRoute } from './model.ts'
@@ -345,6 +346,7 @@ export class CrewStore {
       this.state.set('crewManaged:' + id, undefined)
       this.state.set('crewPaused:' + id, undefined)
       this.state.set('crewSkills:' + id, undefined)
+      setDispatchPolicy(this.state, id, null)
       fileOperation(() => {
         const stat = lstatSync(path, { throwIfNoEntry: false })
         if (!stat) return

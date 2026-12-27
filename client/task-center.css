@@ -404,6 +404,9 @@
   margin-top: 6px; color: var(--mb-text); background: var(--mb-paper); font-size: 14px; font-weight: 400; line-height: 1.55
 }
 .mb-center-compose textarea { resize: vertical; min-height: 80px }
+.mb-center-destination { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); column-gap: 12px }
+.mb-center-destination label { min-width: 0 }
+.mb-center-destination select { text-overflow: ellipsis }
 .mb-center-compose small { display: block; margin-top: 8px; line-height: 1.6; color: var(--mb-muted) }
 .mb-center-workspaces { margin-top: 12px; max-height: 42dvh; overflow-y: auto; border: 1px solid var(--mb-line); border-radius: 10px }
 .mb-center-workspaces button {
@@ -516,12 +519,102 @@
 }
 
 /* Private bot overview. Each task roots its own workspace and dependency tree. */
-.mb-overview-title, .mb-overview-title h3, .mb-overview-heading, .mb-overview-heading small {
+.mb-overview-title, .mb-dispatch-title, .mb-overview-title h3, .mb-overview-heading, .mb-overview-heading small {
   display: flex; align-items: center; gap: 4px
 }
 .mb-overview-title { justify-content: space-between; gap: 10px }
 .mb-overview-title h3 { flex: none }
 .mb-overview-title small { text-align: end; font-variant-numeric: tabular-nums }
+.mb-overview-title button[data-memory=dispatch-policy] {
+  background: transparent; color: var(--mb-muted);
+  width: 28px; min-height: 28px; padding: 5px; border-radius: 7px
+}
+.mb-dispatch-settings { flex: 1; min-height: 0; display: flex; flex-direction: column }
+.mb-dispatch-settings .mb-profile-bar button { margin-inline-start: -8px }
+.mb-crew-info .mb-dispatch-settings .mb-profile-bar h2 { font-size: 15px; line-height: 21px }
+.mb-dispatch-settings .mb-crew-line small {
+  margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px
+}
+.mb-dispatch-body {
+  display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 20px; padding: 18px;
+  overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain
+}
+.mb-dispatch-body > :not(.mb-dispatch-pool) { flex: none }
+.mb-dispatch-body strong { font-size: 13.5px; font-weight: 550; line-height: 20px }
+.mb-dispatch-body .mb-center-modes { position: relative; margin: 0; flex-wrap: nowrap; border-radius: 9px }
+.mb-dispatch-body .mb-center-modes button {
+  min-height: 30px; line-height: 1.3; border-radius: 7px; font-size: 13px; color: var(--mb-muted)
+}
+.mb-dispatch-body .mb-center-modes button[aria-pressed=true] { color: var(--mb-text); font-weight: 550 }
+.mb-dispatch-body strong + .mb-center-modes { margin-top: 8px }
+.mb-dispatch-body .mb-center-modes + small { margin-block-start: 7px }
+.mb-dispatch-choice { flex: 1; position: relative; display: flex; justify-content: center; border-radius: 7px }
+.mb-dispatch-choice:hover { background: var(--mb-hover) }
+.mb-dispatch-choice:has([aria-pressed=true]) { background: var(--mb-paper); box-shadow: 0 1px 3px #171a4417 }
+.mb-dispatch-body .mb-center-modes .mb-dispatch-choice button {
+  flex: 0 1 auto; background: transparent; box-shadow: none; padding-inline: 4px 0
+}
+.mb-dispatch-choice button[aria-pressed]::after { content: ""; position: absolute; inset: 0 }
+.mb-dispatch-body .mb-center-modes .mb-dispatch-choice .mb-dispatch-help {
+  position: relative; flex: none; min-width: 22px; padding-inline: 0; color: var(--mb-muted)
+}
+.mb-dispatch-help:is(:hover,:focus-visible) svg { color: var(--mb-text) }
+.mb-dispatch-hint {
+  position: absolute; z-index: 2; bottom: calc(100% + 7px); inset-inline: 0; pointer-events: none;
+  padding: 9px 12px; font-size: 12.5px; line-height: 1.6; border: 1px solid var(--mb-line);
+  background: var(--mb-paper); box-shadow: 0 4px 18px #1015261c; border-radius: 10px
+}
+.mb-dispatch-pool {
+  display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--mb-line)
+}
+.mb-dispatch-pool:has([aria-expanded=true]) { min-height: 156px }
+.mb-dispatch-pool button.mb-crew-line {
+  min-height: 38px; gap: 6px; margin-inline: -8px; padding: 6px 8px; background: transparent;
+  font-variant-numeric: tabular-nums
+}
+.mb-dispatch-pool strong { margin-inline-end: auto }
+.mb-dispatch-pool svg { color: var(--mb-muted) }
+.mb-dispatch-pool [aria-expanded=true] svg { transform: rotate(180deg) }
+.mb-dispatch-models {
+  min-height: 0; border: 1px solid var(--mb-line); border-radius: 10px;
+  overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; scroll-padding-block: 30px 4px
+}
+.mb-dispatch-provider { padding-block-end: 4px }
+.mb-dispatch-provider + .mb-dispatch-provider { border-top: 1px solid var(--mb-line) }
+.mb-dispatch-provider > div {
+  position: sticky; top: 0; z-index: 1; padding: 6px 12px; margin-bottom: 3px; font-size: 12px; line-height: 17px;
+  font-weight: 500; color: var(--mb-muted); background: color-mix(in srgb, var(--mb-text) 3.5%, var(--mb-paper))
+}
+.mb-dispatch-option {
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 13px;
+  line-height: 19px; cursor: pointer
+}
+.mb-dispatch-option:hover { background: var(--mb-tint) }
+.mb-dispatch-option > span { flex: 1; overflow-wrap: anywhere }
+.mb-dispatch-option > small { margin: 0; font-size: 12px }
+.mb-dispatch-option input {
+  appearance: none; flex: none; display: grid; place-items: center; width: 16px; height: 16px; padding: 0; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--mb-text) 26%, transparent); border-radius: 5px; background: var(--mb-paper)
+}
+.mb-dispatch-option input:checked { border-color: var(--mb-text); background: var(--mb-text) }
+.mb-dispatch-option input:checked::after {
+  content: ""; width: 4px; height: 8px; transform: translateY(-1px) rotate(45deg);
+  border: solid var(--mb-paper); border-width: 0 1.75px 1.75px 0
+}
+@media (forced-colors: active) {
+  .mb-dispatch-option input { appearance: auto }
+  .mb-dispatch-option input:checked::after { display: none }
+}
+.mb-dispatch-select { position: relative }
+.mb-dispatch-settings .mb-crew-field .mb-dispatch-select select { appearance: none; padding-inline-end: 34px }
+.mb-dispatch-select svg {
+  position: absolute; top: 50%; inset-inline-end: 11px; transform: translateY(-50%); pointer-events: none; color: var(--mb-muted)
+}
+.mb-dispatch-settings .mb-crew-submit { padding: 13px 18px; border-top: 1px solid var(--mb-line); gap: 8px }
+.mb-dispatch-settings .mb-crew-submit button { min-height: 33px; padding-inline: 16px; border-radius: 8px }
+.mb-dispatch-settings button[data-memory=dispatch-reset] {
+  margin-inline-end: auto; padding-inline: 0; background: transparent; color: var(--mb-muted)
+}
 .mb-overview-empty {
   position: relative; padding-block: 6px 4px; padding-inline-start: 33px;
   font-size: var(--overview-caption); line-height: 20px; color: var(--mb-muted)

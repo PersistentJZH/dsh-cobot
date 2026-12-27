@@ -7,6 +7,7 @@ import { admitImages, readImages, supportsImages, type ImageBlock } from './cobo
 import type { crewProjects } from './cobot-crew-projects.ts'
 import { botAllows, changeGrants, content, crewModel, CrewStore, crewTag, type CrewBot, type CrewMessage } from './cobot-crew-store.ts'
 import { digest } from './domain.ts'
+import { dispatchPolicy, setDispatchPolicy, validateDispatchPolicy } from './cobot-dispatch-policy.ts'
 import { resolveExecution } from './cobot-execution.ts'
 import { crewAutomations } from './crew-automations.ts'
 import { crewMemory } from './crew-memory.ts'
@@ -44,6 +45,7 @@ type Run = {
 }
 type Files = ReturnType<typeof validateFiles>
 type ReplyOptions = {
+  assignedWorkspace?: string
   id?: number
   usageRun?: string
   queued?: number
@@ -109,7 +111,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
   const running = new Map<string, Run>()
   const started = new CoBotUpdates()
   let nextKey = 0
-  const errors = new Map<string, { code: string; retryId?: number; files?: Files; taskId?: string; retryTargets?: string[] }>()
+  const errors = new Map<string, { code: string; retryId?: number; files?: Files; taskId?: string; retryTargets?: string[]; assignedWorkspace?: string }>()
   const notes = crewMemory(memory, store, open, room => running.has(room))
 
   const automations = crewAutomations(memory, store, open, {
@@ -323,6 +325,20 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     return digest(JSON.stringify([identity, routes]))
   }
 
+  function enqueue(room: string, text: string, options: ReplyOptions) {
+    check(open() && memory.writable(), 'read_only')
+    const payload = JSON.stringify({ ...options, recipient: recipient(room, text, options.files ?? []) })
+    const result = db.prepare('INSERT INTO cobot_crew_outbox(room,text,payload) VALUES (?,?,?)')
+      .run(room, content(text, 24000), payload)
+    return Number(result.lastInsertRowid)
+  }
+
+  function deliver(room: string) {
+    const run = running.get(room)
+    if (run) refresh(run)
+    else drain(room)
+  }
+
   function drain(room: string) {
     if (stopping || running.has(room) || !open() || !memory.writable()) return
     for (;;) {
@@ -334,7 +350,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
         const files = validateFiles(() => sharedWorkspaces(room), memory.state.directory, text, payload.files)
         check(payload.recipient === recipient(room, text, files), 'conflict')
         void respond(room, text, { queued: Number(row.id), files, images: payload.images, taskId: payload.taskId,
-          referenceSessionId: payload.referenceSessionId })
+          referenceSessionId: payload.referenceSessionId, assignedWorkspace: payload.assignedWorkspace })
         return
       } catch {
         // Leave invalidated messages visible for withdrawal without blocking later turns.
@@ -356,6 +372,12 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     check(open() && !running.has(room), 'conflict')
     parent?.throwIfAborted()
     const { group, members, targets, routes, identity } = speakers(room, text, files)
+    // Narrow this request's snapshot only. The Bot's profile stays intact.
+    if (options.assignedWorkspace) {
+      const target = options.assignedWorkspace
+      check(!group && !files.length && projects.workspaces(members[0]).some(w => w.id === target), 'workspace_unavailable')
+      members[0].workspaceIds = [target]
+    }
     check(!group || !parent, 'invalid_input')
     const paths = files.length ? projects.workspaces().filter(w => files.some(f => f.workspace === w.id)).map(w => w.path) : []
     const selected = taskId && !group && !parent ? projects.reference(store, members[0], taskId, referenceSessionId) : undefined
@@ -439,7 +461,8 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
       if (coordinator || signal.aborted) return
       const code = modelErrorCodes.has(error?.message) ? error.message : 'model_error'
       const retry = !changed && request.id && (missing?.length || store.messages(room, 1)[0]?.id === request.id)
-      errors.set(room, { code, ...(retry && { retryId: request.id, files, taskId, retryTargets: missing }) })
+      errors.set(room, { code, ...(retry && { retryId: request.id, files, taskId, retryTargets: missing,
+        assignedWorkspace: options.assignedWorkspace }) })
     }).finally(() => {
       finish(room, run)
       // A reply can unblock already delivered results. Release the room before
@@ -560,6 +583,21 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
 
   async function call(args: Args, signal: AbortSignal): Promise<Record<string, unknown>> {
     const { action } = args
+    if (action === 'dispatchPolicy' || action === 'saveDispatchPolicy') {
+      const room = field(args.room)
+      const isBot = () => room === 'cobot' || !!db.prepare("SELECT 1 FROM cobot_crew_rooms WHERE id=? AND kind='bot'").get(room)
+      check(isBot(), 'invalid_input')
+      if (action === 'dispatchPolicy') return { policy: dispatchPolicy(memory.state, room) }
+      check(open() && memory.writable(), 'read_only')
+      const policy = await validateDispatchPolicy(memory.ctx, args.policy, signal)
+      return memory.state.write(() => {
+        signal.throwIfAborted()
+        check(open() && memory.writable(), 'read_only')
+        check(isBot(), 'invalid_input')
+        setDispatchPolicy(memory.state, room, policy)
+        return { policy }
+      })
+    }
     if (action === 'skills' || action === 'setSkills') {
       const room = field(args.room)
       return memory.state.write(() => {
@@ -812,6 +850,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
         if (action === 'retry') check(failed && failed.retryId === args.id && previous?.id === args.id &&
           previous?.sender === 'user' && !previous.taskId, 'conflict')
         const raw = previous ? previous.text : args.text ?? ''
+        const assignedWorkspace = failed ? failed.assignedWorkspace : undefined
         const text = typeof raw === 'string' && !raw.trim() ? '' : field(raw, 24000)
         const taskId = failed ? failed.taskId : args.taskId === undefined ? undefined : field(args.taskId)
         const referenceSessionId = previous ? previous.referenceSessionId :
@@ -844,18 +883,13 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
           if (files.length) validateFiles(() => sharedWorkspaces(room), memory.state.directory, text, files)
         }
         check(text || images.length, 'invalid_input')
-        const run = running.get(room)
-        if (run || pending.get(room)) {
+        if (running.has(room) || pending.get(room)) {
           check(!previous && !participants(room).group, 'conflict')
-          check(open() && memory.writable(), 'read_only')
-          const payload = JSON.stringify({ files, images, taskId, referenceSessionId, recipient: recipient(room, text, files) })
-          const result = db.prepare('INSERT INTO cobot_crew_outbox(room,text,payload) VALUES (?,?,?)')
-            .run(room, content(text, 24000), payload)
-          if (run) refresh(run)
-          else drain(room)
-          return { accepted: true, queued: true, id: Number(result.lastInsertRowid) }
+          const id = enqueue(room, text, { files, images, taskId, referenceSessionId })
+          deliver(room)
+          return { accepted: true, queued: true, id }
         }
-        void respond(room, text, { id: previous?.id, files, images, imageMembers, taskId, referenceSessionId,
+        void respond(room, text, { id: previous?.id, files, images, imageMembers, taskId, referenceSessionId, assignedWorkspace,
           retryTargets: failed ? failed.retryTargets : undefined })
         return { accepted: true }
       }
@@ -925,6 +959,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
   }
 
   return { call, sidebar, stop, setup, ask, automations, owners, participants, resumeQueued, organizeRooms: notes.sweep,
+    enqueue, deliver,
     mobileTeam, mobileRevision: () => [nextKey, running.size],
     rememberReview: projects.rememberReview,
     usageCatalog() {

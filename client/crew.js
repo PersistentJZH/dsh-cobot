@@ -336,10 +336,22 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
 
   function Overview({ room, data, settings, close, overview, Automations, open, toggle, hidden }) {
     const region = React.useId()
+    const [editing, edit] = useState(false)
+    const trigger = useRef(null)
+    useLayoutEffect(() => {
+      if (!editing && trigger.current) {
+        trigger.current.focus({ preventScroll: true })
+        trigger.current = null
+      }
+    }, [editing])
+    function configure(event) {
+      trigger.current = event?.currentTarget
+      edit(true)
+    }
     const main = room.id === 'cobot'
     const title = main ? t('assistantSettings') : label('botInfo')
     return h('aside', { className: 'mb-crew-info mb-crew-overview', hidden, 'aria-label': label('overview') },
-      h('div', { className: 'mb-crew-line mb-profile-bar' },
+      h('div', { className: 'mb-crew-line mb-profile-bar', hidden: editing },
         h('button', { type: 'button', 'data-memory': 'crew-identity', className: 'mb-crew-identity',
           'aria-label': title + ' · ' + room.name, title, onClick: settings },
           h(Face, { bot: room, size: 36 }),
@@ -347,16 +359,17 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
             room.role && h('small', { dir: 'auto', title: room.role }, room.role))),
         tool('settings', 'settings', title, settings, main && { 'data-memory': 'chat-settings' }),
         tool('close', 'close', t('log.close'), close)),
-      h('div', { className: 'mb-overview-body' }, overview?.all,
+      h('div', { className: 'mb-overview-body', hidden: editing }, overview?.all,
         h('section', { className: 'mb-capabilities' },
           h('button', { type: 'button', className: 'mb-overview-label', 'data-memory': 'crew-capabilities', 'aria-expanded': !open.folded,
             'aria-controls': region, onClick: () => toggle('folded') },
             icon('controls'), label('capabilities'), icon('down', 15)),
           h('div', { id: region, hidden: !!open.folded },
-            h(AccessState.Provider, { value: { open, toggle, visible: !hidden && !open.folded } },
+            h(AccessState.Provider, { value: { open, toggle, visible: !hidden && !editing && !open.folded } },
               h(Access, { room, data, Section }),
               h(Automations.Inline, { owner: room.id, name: room.name, readOnly: data.readOnly, Section })))),
-        overview?.tree))
+        overview?.tree(configure)),
+      editing && overview?.policy(() => edit(false)))
   }
 
   function SettingsTabs({ id, memory, select, changed }) {

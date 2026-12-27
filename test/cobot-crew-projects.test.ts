@@ -8,6 +8,7 @@ import { crewProjects } from '../src/cobot-crew-projects.ts'
 import { toolDetail, toolOutput } from '../src/cobot-crew-details.ts'
 import { CrewStore } from '../src/cobot-crew-store.ts'
 import { crewTools } from '../src/cobot-crew-tools.ts'
+import { setDispatchPolicy, type DispatchPolicy } from '../src/cobot-dispatch-policy.ts'
 import { taskItems } from '../src/cobot-items.ts'
 import { Ledger } from '../src/cobot-ledger.ts'
 import { projects, type Live } from '../src/cobot-projects.ts'
@@ -113,10 +114,11 @@ function fixture(t: TestContext) {
   return { state, ledger, api, crew, input, send, owner, workspace, agents, teams, access, config, services, memory, controller }
 }
 
-function planner(t: TestContext, text = 'Deliver both features and run the combined checks', group = false) {
+function planner(t: TestContext, text = 'Deliver both features and run the combined checks', group = false, policy?: DispatchPolicy) {
   const f = fixture(t)
   const store = new CrewStore(f.state)
   const bot = store.saveBot({ name: 'Cafe', workspaceIds: ['demo'] }, f.config.workspaces)
+  if (policy) setDispatchPolicy(f.state, bot.id, policy)
   const room = group ? store.saveGroup({ name: 'Release', members: [bot.id, 'cobot'] }).id : bot.id
   const request = store.append(room, 'user', text)
   const { tools } = crewTools(f.memory, store, { bot, room, groupDelegate: group, direct: true, request, projects: f.crew,
@@ -125,7 +127,7 @@ function planner(t: TestContext, text = 'Deliver both features and run the combi
   const run = (args: any) => tools.cobot_task.run({ workspace: 'demo', ...args })
   const delegate = (key: string, overrides = {}) => run({ action: 'delegate', key, title: key, brief: 'Implement ' + key,
     worktree: true, team: key === 'pricing', ...overrides })
-  return { ...f, store, room, bot, request, delegate, run }
+  return { ...f, store, room, bot, request, delegate, run, taskTool: tools.cobot_task }
 }
 
 function finish(f: ReturnType<typeof planner>, sessionId: string, text: string) {
@@ -1225,10 +1227,7 @@ test('model tools expose only the speaker’s workspaces, including consultation
   assert.equal(turn('cobot').tools.cobot_workspace, undefined)
 })
 
-test('bot assignments and receipt-based integration prefer the speaker’s provider even when the owner uses another', async t => {
-  const f = planner(t)
-  f.bot.model = { provider: 'speaker', model: 'planner' }
-  f.owner.model = { current: () => ({ provider: 'owner', model: 'planner' }) }
+function modelCatalog(f: ReturnType<typeof planner>) {
   Object.assign(f.services, { llm: {
     listProviders: () => [{ id: 'owner' }, { id: 'speaker' }],
     listModels: () => [{ id: 'shared' }],
@@ -1242,6 +1241,74 @@ test('bot assignments and receipt-based integration prefer the speaker’s provi
     f.agents.get(input.sessionId)!.model = { current: () => selected, select: route => { selected = route } }
     return result
   }
+}
+
+test('a group uses the accepting bot’s choices, even when the owner has a different fixed model', async t => {
+  const allowed = { provider: 'speaker', model: 'shared' }
+  const outside = { provider: 'owner', model: 'shared' }
+  const f = planner(t, 'Group request', true, { mode: 'auto', models: [allowed], preference: 'economy' })
+  modelCatalog(f)
+  setDispatchPolicy(f.state, 'cobot', { mode: 'fixed', models: [outside], preference: 'balanced' })
+  assert.match(f.taskTool.description, /Favor lower cost/)
+  assert.doesNotMatch(f.taskTool.description, /before upgrading|stronger model/i)
+  const list = await f.run({ action: 'list', scope: 'models' })
+  assert.deepEqual(list.executionModels.map(m => m.provider), ['speaker'])
+  assert.deepEqual(await f.delegate('outside', outside), { error: 'model_unavailable' })
+  assert.equal(f.workspace.sessionIds.length, 0)
+  await f.delegate('inside', allowed)
+  assert.deepEqual(f.workspace.sessionIds.map(id => f.agents.get(id)!.model!.current()), [allowed])
+})
+
+test('the default smart planner can select models across providers without a saved policy', async t => {
+  const f = planner(t)
+  modelCatalog(f)
+  assert.match(f.taskTool.description, /fit each new assignment from all available models/)
+  assert.doesNotMatch(f.taskTool.description, /before upgrading|stronger model/i)
+  const list = await f.run({ action: 'list', scope: 'models' })
+  assert.deepEqual(list.executionModels.map(m => m.provider).sort(), ['owner', 'speaker'])
+})
+
+test('neutral dispatch leaves the choice of model and optional reasoning effort to the planner', async t => {
+  const a = { provider: 'owner', model: 'shared' }
+  const b = { provider: 'speaker', model: 'shared' }
+  const f = planner(t, 'Private request', false, { mode: 'auto', models: [a, b], preference: 'balanced' })
+  modelCatalog(f)
+  assert.match(f.taskTool.description, /fit each new assignment/)
+  assert.doesNotMatch(f.taskTool.description, /\bcost\b|\bquality\b/i)
+  await f.delegate('first', b)
+  await f.delegate('second', { ...a, reasoningEffort: 'high' })
+  assert.deepEqual(f.workspace.sessionIds.map(id => f.agents.get(id)!.model!.current()), [
+    b, { ...a, reasoningEffort: 'high' },
+  ])
+})
+
+test('a pinned model still accepts a supported effort without requiring one', async t => {
+  const route = { provider: 'speaker', model: 'shared' }
+  const f = planner(t, 'Private request', false, { mode: 'fixed', models: [route], preference: 'balanced' })
+  modelCatalog(f)
+  await f.delegate('first', { reasoningEffort: 'low' })
+  await f.delegate('second')
+  assert.deepEqual(f.workspace.sessionIds.map(id => f.agents.get(id)!.model!.current()), [
+    { ...route, reasoningEffort: 'low' }, route,
+  ])
+})
+
+test('a pinned route ignores incompatible tool choices and never falls back when it disappears', async t => {
+  const route = { provider: 'speaker', model: 'shared' }
+  const f = planner(t, 'Private request', false, { mode: 'fixed', models: [route], preference: 'balanced' })
+  modelCatalog(f)
+  await f.delegate('first', { provider: 'owner', model: 'shared', reasoningEffort: 'high' })
+  assert.deepEqual(f.workspace.sessionIds.map(id => f.agents.get(id)!.model!.current()), [route])
+  f.memory.ctx.get('llm').isModelInCatalog = provider => provider === 'owner'
+  assert.deepEqual(await f.delegate('second'), { error: 'model_unavailable' })
+  assert.equal(f.workspace.sessionIds.length, 1)
+})
+
+test('bot assignments and receipt-based integration prefer the speaker’s provider even when the owner uses another', async t => {
+  const f = planner(t)
+  f.bot.model = { provider: 'speaker', model: 'planner' }
+  f.owner.model = { current: () => ({ provider: 'owner', model: 'planner' }) }
+  modelCatalog(f)
   const list = await f.run({ action: 'list', scope: 'models' })
   assert.equal(list.preferredProvider, 'speaker')
   assert.deepEqual(list.executionModels.map(m => m.provider), ['speaker', 'owner'])

@@ -1,0 +1,4 @@
+interface:
+  display_name: "CoBot 自建中继部署"
+  short_description: "一键部署 CoBot 手机访问中继和可选的独立网页，并验证连接"
+  default_prompt: "请用 $cobot-relay-deploy 帮我部署 CoBot 自建中继并检查连接。"

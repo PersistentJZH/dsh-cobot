@@ -37,7 +37,7 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       if (error?.code === 'task_unavailable') return t('center.unavailable')
       if (error?.code === 'workspace_unavailable') return t('error.project_unavailable')
       const specific = ['invalid_input', 'model_unavailable', 'read_only', 'project_unavailable', 'file_unavailable', 'draft_unavailable',
-        'task_in_progress', 'already_delegated',
+        'task_in_progress', 'already_delegated', 'handoff_empty', 'handoff_workspace', 'handoff_unavailable', 'assignment_too_long',
         'image_limit', 'image_invalid', 'image_unavailable', 'unsupported_reasoning_effort',
         'team_unavailable', 'worktree_requires_git_root', 'worktree_not_sent', 'worktree_unavailable', 'worktree_branch_managed',
         'review_changed', 'review_unavailable', 'clean_unavailable', 'worktree_branch_changed',
@@ -242,7 +242,7 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       } })
     }
     function openCrew(page, room, target) {
-      navigate({ page, room, takeTask() {
+      navigate({ page: room === 'cobot' ? undefined : page, room, takeTask() {
         const value = target
         target = undefined
         return value
@@ -566,6 +566,41 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
         show && visible?.length > 0 && h(RoomList, { key: selectedTag, filter: selectedTag, recent: visible, current, readOnly: data.readOnly, choose }),
         wide && target && h(crew.RoomAction, { key: target.id, target, close: () => choose(), removed }))
     }
+
+    // The native header menu owns the session ID. Opening the menu alone
+    // must not read the conversation or trigger a model request.
+    ctx.inject(['contextMenus'], host => {
+      const menus = host.contextMenus
+      const key = section + '.handoff'
+      const pending = new Set()
+      async function handoff(sessionId) {
+        if (pending.has(sessionId)) return
+        pending.add(sessionId)
+        try {
+          menus.notify(t('handoff.pending'))
+          const { taskId } = await call('cobot', { op: 'handoff', sessionId })
+          changes.dispatchEvent(new CustomEvent('refresh', { detail: 'cobot' }))
+          menus.notify(t('handoff.saved'), true, {
+            label: t('crew.viewTask'), failureLabel: t('center.unavailable'),
+            run: () => openCrew('chat', 'cobot', taskId),
+          })
+        } catch (error) {
+          menus.notify(explain(error))
+        } finally {
+          pending.delete(sessionId)
+        }
+      }
+      host.slots.inject('contextMenu.icon', () => host.slots.register({
+        name: 'contextMenu.icon', key,
+      }, () => crew.icon('tasks', 16)))
+      host.effect(() => menus.register({
+        id: key, target: 'sessionHeader', order: 300, observe: () => [ctx.locale],
+        resolve: ({ sessionId }) => [{
+          id: 'handoff', label: t(pending.has(sessionId) ? 'handoff.pending' : 'handoff.label'), icon: { key },
+          separatorBefore: true, disabled: pending.has(sessionId), run: () => handoff(sessionId),
+        }],
+      }))
+    })
 
     ctx.inject(['layout'], host => {
       layout = host.layout

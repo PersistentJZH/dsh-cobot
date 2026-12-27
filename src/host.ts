@@ -179,6 +179,7 @@ export function registerConditionalTool<T extends { name: string }>(
 }
 export const fileReferenceHeader = '\n[CoBot file references]\n'
 export const taskReferenceHeader = '\n[CoBot task reference]\ntaskId='
+export const taskWorkspaceHeader = '\n[CoBot assigned workspace]\nworkspaceId='
 export const mobileReferenceHeader = '\n[CoBot mobile topic]\n'
 
 // Only the separate routing block on a phone-originated owner input is
@@ -192,11 +193,19 @@ export function mobileReference(message?: Message) {
   return parts[1].text.slice(mobileReferenceHeader.length)
 }
 
+// A workspace is selected by the task panel, never by matching words in a
+// pasted prompt. Keep this block separate from the optional task reference.
+export function taskWorkspace(message?: Message) {
+  const block = message?.content?.[1]
+  if (message?.source?.kind === 'user' && block?.type === 'text' && block.text?.startsWith(taskWorkspaceHeader))
+    return block.text.slice(taskWorkspaceHeader.length)
+}
+
 export function taskReference(message?: Message) {
   const parts = message?.content
   if (message?.source?.kind !== 'user' || !parts || parts[0]?.type !== 'text' ||
     !(parts.length === 2 || (parts.length === 3 && parts[1].type === 'text' &&
-      parts[1].text?.startsWith(fileReferenceHeader)))) return
+      (parts[1].text?.startsWith(fileReferenceHeader) || taskWorkspace(message))))) return
   const last = parts.at(-1)!
   if (last.type === 'text' && last.text?.startsWith(taskReferenceHeader))
     return last.text.slice(taskReferenceHeader.length)
@@ -207,7 +216,7 @@ export function messageText(message: Message | undefined) {
   // conversation history, user quotations and memory extraction.
   const parts = message?.content
   if (message?.source?.kind === 'user' && parts?.[0]?.type === 'text' &&
-    (taskReference(message) || mobileReference(message) !== undefined || parts.length === 2 && parts[1].type === 'text' &&
+    (taskReference(message) || taskWorkspace(message) || mobileReference(message) !== undefined || parts.length === 2 && parts[1].type === 'text' &&
       parts[1].text?.startsWith(fileReferenceHeader))) return parts[0].text ?? ''
   return (message?.content ?? [])
     .filter((block) => block.type === 'text')

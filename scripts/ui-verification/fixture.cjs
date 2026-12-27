@@ -58,6 +58,7 @@ exports.apply = (ctx, config) => {
   const crewChecks = [], crewWorkers = new Set()
   const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim()
   let crewStep = 0
+  let handoffStep = 0, handoffTask
   let crewTest
   let readingFile = false, simulateFailure = true
   class Offline extends LlmAdapter {
@@ -82,7 +83,25 @@ exports.apply = (ctx, config) => {
     async *simulate(req) {
       const first = req.messages[0]?.source?.kind
       if (first === 'cobot-chat') {
+        if (req.system?.includes('Write one concise task handoff')) {
+          const { messages } = JSON.parse(req.messages[0].content[0].text)
+          if (req.tools?.length || !messages.some(m => m.role === 'user' && m.text === 'Open the example.'))
+            throw Error('Expected a read-only handoff of the visible DSH conversation')
+          return yield* reply(JSON.stringify({ title: 'Continue checking the release',
+            summary: 'Goal: verify the release.\nTried: checked the documentation.\nNext: run the tests.' }))
+        }
         const { group, self, note, owner, scheduledAt, files, results, supplements, activeTasks = [] } = JSON.parse(req.messages[0].content[0].text)
+        if (owner?.includes('Tried: checked the documentation.')) {
+          if (results) {
+            if (results[0]?.answer !== 'Reviewed the handoff.') throw Error('Missing delegated project report')
+            if (req.messages.length === 1) return yield* call('cobot_task', { action: 'finish' })
+            return yield* reply('The handoff checks passed.')
+          }
+          if (self?.name !== 'Reviewer' || owner.includes('Open the example.')) throw Error('Expected only the assigned brief')
+          if (req.messages.length === 1) return yield* call('cobot_task', { action: 'delegate',
+            key: 'check', title: 'Review the handoff', brief: 'Inspect the assigned handoff.', workspace: workspaceId })
+          return yield* reply('Review started.')
+        }
         if (group && !self) {
           if (owner !== 'Check the release with Reviewer' || group.lead || req.tools?.length)
             throw Error('Unexpected group speaker selection')
@@ -259,6 +278,16 @@ exports.apply = (ctx, config) => {
       }
       const incoming = req.messages.findLast(m => ['schedule', 'user', 'cobot'].includes(m.source?.kind))
       if (incoming?.source.kind === 'cobot' && req.tools?.length) {
+        if (incoming.content.some(b => b.text?.includes('Inspect the assigned handoff.'))) {
+          const cwd = ctx.workingDirectory.get(ctx.agents.get(req.sessionId).session)
+          if (realpathSync(cwd) !== realpathSync(spec.repo)) throw Error('Reviewer used the wrong workspace')
+          return yield* reply('Reviewed the handoff.')
+        }
+        if (handoffTask && incoming.source.taskId === handoffTask) {
+          const cwd = ctx.workingDirectory.get(ctx.agents.get(req.sessionId).session)
+          if (realpathSync(cwd) !== realpathSync(spec.archive)) throw Error('Handoff reached the wrong checkout')
+          return yield* reply('Verified in the selected workspace.')
+        }
         if (incoming.content.some(item => item.text?.includes('Check the glossary independently'))) {
           await waitForRelease(spec.release.project + '.glossary', req.signal, 60000)
           return yield* reply('Glossary verified.')
@@ -326,6 +355,26 @@ exports.apply = (ctx, config) => {
         return
       }
       const text = incoming?.content.map(b => b.text).join('')
+      if (text?.includes('[CoBot assigned workspace]') && req.tools?.length) {
+        const { archiveWorkspaceId } = JSON.parse(readFileSync(spec.marker, 'utf8'))
+        if (!text.includes('workspaceId=' + archiveWorkspaceId)) throw Error('Missing handoff destination')
+        if (++handoffStep === 1) return yield* call('cobot_task', { action: 'list' })
+        const result = ctx.agents.get(req.sessionId).session.snapshotEvents().findLast(e => e.type === 'tool/result')
+        const data = JSON.parse(result.data.message.content[0].text)
+        if (handoffStep === 2) {
+          const [task] = data.tasks
+          if (data.tasks.length !== 1 || task.stage !== 'proposed' || !task.summary?.includes('checked the documentation') ||
+            !text.includes('taskId=' + task.id) || data.workspaces.length !== 1 || data.workspaces[0].id !== archiveWorkspaceId)
+            throw Error('Expected the same pending task, its brief and only the chosen workspace')
+          handoffTask = task.id
+          return yield* call('cobot_task', { action: 'accept', taskId: handoffTask })
+        }
+        if (handoffStep === 3 && data.stage === 'approved')
+          return yield* call('cobot_task', { action: 'delegate', key: 'handoff', taskId: handoffTask,
+            workspace: archiveWorkspaceId, brief: 'Run the remaining tests.' })
+        if (!data.sessionId) throw Error('Expected a new assigned session')
+        return yield* reply('The verification is underway.')
+      }
       if (text === 'Ask Reviewer to check the plan') {
         const events = ctx.agents.get(req.sessionId).session.snapshotEvents()
         const result = events.findLast(e => e.type === 'tool/result')
@@ -480,6 +529,10 @@ exports.apply = (ctx, config) => {
     if (creator?.provider !== 'dsh-cobot' || !creator.content.includes('scripts/create.mjs') ||
         !existsSync(join(creator.resourceBase.path, 'scripts', 'pack.mjs')))
       throw Error('The bundled CoBot avatar creator is missing from the DSH skills catalog')
+    const deployer = await ctx.get('skills')?.get('cobot-relay-deploy')
+    if (deployer?.provider !== 'dsh-cobot' || !deployer.content.includes('scripts/deploy.mjs') ||
+        !existsSync(join(deployer.resourceBase.path, 'scripts', 'deploy.mjs')))
+      throw Error('The bundled CoBot relay deployment skill is missing from the DSH skills catalog')
     await ctx.settings.mutate('ui-settings-general', [{
       op: 'set', path: ['welcomeNoticeVersion'], value: '2026-09-28.1',
     }])

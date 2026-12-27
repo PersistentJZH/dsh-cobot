@@ -1,0 +1,219 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="808" viewBox="0 0 1080 808"
+     role="img" aria-labelledby="title desc">
+  <title id="title">How CoBot schedules native DSH project sessions using each bot’s dispatch preference</title>
+  <desc id="desc">Each bot has a dispatch preference of Economy, Smart (the default) or Quality. You can limit which models the bot can choose from or set a fixed model. CoBot schedules work by dependency and selects a model and reasoning effort for each new session. Independent tasks can run in parallel across workspaces. Sessions use DSH tools, sandboxing and approvals, with optional multi-turn goals, agent teams and Git worktrees. CoBot uses the results to decide whether to resume a session, assign more work or report back in the original chat. Resumed sessions keep their original model.</desc>
+  <style>
+    svg {
+      --bg:#f7f9fd; --surface:#fff; --line:#d5deeb; --subtle:#e2e8f1; --ink:#111d35; --muted:#4c5e79;
+      --purple:#5542c9; --violet-line:#7863da; --blue:#215cad; --blue-line:#88abd8;
+      --blue-bg:#edf5ff; --blue-edge:#bbd2ee; --base:#dfecfb; --green:#02776a; --green-line:#189180;
+      --dots:#d6deec
+    }
+    @media (prefers-color-scheme:dark) {
+      svg {
+        --bg:#10151f; --surface:#1b2332; --line:#354157; --subtle:#323e54; --ink:#f2f6ff; --muted:#b8c5db;
+        --purple:#b7a7ff; --violet-line:#af98ff; --blue:#88baff; --blue-line:#587eaf;
+        --blue-bg:#142337; --blue-edge:#345274; --base:#1c314b; --green:#61d9c1; --green-line:#54c4ae;
+        --dots:#283043
+      }
+    }
+    text { font: 20px -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,"Liberation Sans",sans-serif; fill:var(--ink) }
+    .heading { font-size:28px; font-weight:650; letter-spacing:.1px }
+    .label { font-size:22px; font-weight:600 }
+    .note { font-size:19px; fill:var(--muted) }
+    .blue { fill:var(--blue) }
+    .violet { fill:var(--purple) }
+    .teal { fill:var(--green) }
+    .wire { fill:none; stroke-width:2.5; stroke-linecap:round; stroke-linejoin:round }
+    .edge { stroke:var(--line); stroke-width:1.5; fill:var(--surface) }
+    .icon { stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; fill:none }
+    .native { color:var(--blue) }
+  </style>
+  <defs>
+    <linearGradient id="indigo" x1="0" y1="0" x2="1" y2=".55">
+      <stop stop-color="#29245e"/><stop offset="1" stop-color="#413292"/>
+    </linearGradient>
+    <pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse">
+      <circle cx="9" cy="9" r="1.05" fill="var(--dots)"/>
+    </pattern>
+    <marker id="assign" markerWidth="6" markerHeight="6" refX="5.8" refY="3" orient="auto">
+      <path d="M0 0L6 3 0 6 1.3 3Z" fill="var(--violet-line)"/>
+    </marker>
+    <marker id="reply" markerWidth="6" markerHeight="6" refX="5.8" refY="3" orient="auto">
+      <path d="M0 0L6 3 0 6 1.3 3Z" fill="var(--green-line)"/>
+    </marker>
+    <g id="session" class="icon native">
+      <rect x="1" y="1" width="34" height="30" rx="5"/>
+      <path d="M1 10H35M7 5.5H8M13 5.5H14M9 16L14 20.5 9 25M19 25H26"/>
+    </g>
+    <g id="model" class="icon native">
+      <path d="M12 1L22 6.5V17.5L12 23 2 17.5V6.5ZM2 6.5L12 12 22 6.5M12 12V23"/>
+    </g>
+    <g id="cobot">
+      <!-- CoBot mark from client/cobot-icon.svg, embedded so the diagram works on GitHub. -->
+      <rect width="1254" height="1254" rx="282" fill="white"/>
+      <g fill="#040620">
+        <!-- Antennas -->
+        <path d="M264 181 323 151 369 230 301 258ZM899 342 942 251 1005 273 965 366Z"/>
+        <g fill="#ff7c00">
+          <ellipse cx="270" cy="141" rx="73" ry="70"/>
+          <ellipse cx="995" cy="220" rx="77" ry="76"/>
+        </g>
+        <!-- Left bot -->
+        <path d="M124 473C142 348 275 208 425 208C558 208 665 300 693 435
+          C716 565 574 727 371 732C211 736 100 596 124 473Z"/>
+        <path fill="white" d="M159 464C187 353 298 246 425 246C535 246 619 314 649 415
+          C676 528 558 690 371 694C230 698 132 579 159 464Z"/>
+        <path d="M256 503C256 432 337 393 473 346C548 320 608 344 634 413
+          C659 480 617 505 497 553C336 617 319 626 277 571Q255 543 256 503Z"/>
+        <path d="M323 527C331 469 397 453 422 491M496 464C502 406 570 388 593 430"
+          fill="none" stroke="white" stroke-width="30" stroke-linecap="round"/>
+        <ellipse cx="168" cy="564" rx="71" ry="102" transform="rotate(-12 168 564)" fill="#654dfc" stroke="#040620" stroke-width="36"/>
+        <!-- Right bot -->
+        <path d="M611 575C616 493 640 404 675 358Q731 284 823 307
+          C897 325 953 342 1002 359C1107 395 1142 467 1126 596
+          Q1102 747 980 774L723 732Q619 694 611 575Z"/>
+        <path fill="#654dfc" d="M649 551C653 500 674 419 693 391Q736 323 808 341
+          C883 360 960 383 1006 402Q1109 442 1088 581
+          Q1065 728 966 738L727 672Q642 637 649 551Z"/>
+        <path d="M669 503Q692 411 790 432Q860 450 927 474Q1021 508 995 591
+          Q973 680 874 659Q786 645 723 622Q645 595 669 503Z"/>
+        <path d="M769 500 755 561M905 534 890 594" stroke="white" stroke-width="53" stroke-linecap="round"/>
+        <ellipse cx="1092" cy="613" rx="67" ry="93" transform="rotate(12 1092 613)" fill="white" stroke="#040620" stroke-width="36"/>
+        <!-- Arms and laptop -->
+        <g stroke="#040620" stroke-width="37">
+          <path fill="white" d="M330 1024C108 1024 65 743 254 742H980C1172 742 1156 1025 920 1025Z"/>
+          <rect x="178" y="1023" width="894" height="116" rx="58" fill="#654dfc"/>
+          <path fill="#654dfc" d="M324 686H916C959 686 990 725 980 767L908 1097
+            Q898 1139 857 1139H389Q349 1139 339 1097L262 766C252 724 281 686 324 686Z"/>
+        </g>
+        <!-- Pixel whale in the plane of the laptop lid -->
+        <path d="M522 811H566L568 841H583L582 811H625V850H597V873H616V887H633V902H649V924H662V937H677L678 925H691V921H681V910H666L667 864H715L714 878H722L723 864H768L766 910H750L749 925H731L729 961H717L716 975H704L703 987H693V1001H643V1012H593V1001H508L507 987H499L498 978H488L482 903H496L495 887H513V873H556L555 850H525Z"/>
+        <path fill="white" d="M532 820H557L558 840H534ZM591 820H615V840H592ZM564 850H587L588 871H565Z
+          M496 914H510L509 899H525V886H605V899H621V914H637V936H650V949H688L689 936H703L704 913H692V900H678L679 875H704V889H731L732 875H756L755 900H740L739 913H720L718 950H705V962H693L692 975H681V988H640V974H626V961H582V988H519L518 970H501Z"/>
+        <path d="M526 925H551L552 949H528Z"/>
+        <path fill="#ac84fc" d="M592 970H618V982H631V1000H603V988H592Z"/>
+      </g>
+    </g>
+  </defs>
+
+  <rect x="1" y="1" width="1078" height="806" rx="20" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/>
+  <rect x="6" y="12" width="1068" height="401" rx="16" fill="url(#grid)"/>
+
+  <!-- The accepting Bot supplies preferences for new sessions, not a model ranking. -->
+  <g transform="translate(32 32)">
+    <rect width="472" height="228" rx="16" class="edge"/>
+    <g transform="translate(26 24)" class="icon" color="var(--purple)">
+      <path d="M1 5H7M15 5H29M1 15H17M25 15H29M1 25H7M15 25H29"/>
+      <circle cx="11" cy="5" r="4"/><circle cx="21" cy="15" r="4"/><circle cx="11" cy="25" r="4"/>
+    </g>
+    <text x="70" y="49" class="heading">Dispatch preference</text>
+    <text x="445" y="47" text-anchor="end" class="note">Per bot</text>
+    <path d="M159 82V145M313 82V145" stroke="var(--subtle)" stroke-width="1.5"/>
+    <g text-anchor="middle">
+      <text x="82" y="105" class="label">Economy</text>
+      <text x="82" y="139" class="note">Lower cost</text>
+      <text x="236" y="105" class="label violet">Smart <tspan font-size="16" font-weight="500">(default)</tspan></text>
+      <text x="236" y="139" class="note">Fits the task</text>
+      <text x="390" y="105" class="label">Quality</text>
+      <text x="390" y="139" class="note">Better results</text>
+    </g>
+    <path d="M26 166H446" stroke="var(--subtle)" stroke-width="1.5"/>
+    <text x="236" y="204" text-anchor="middle" class="note">Auto-select from your list or use a fixed model</text>
+  </g>
+  <path d="M504 146H571" class="wire" stroke="var(--violet-line)" marker-end="url(#assign)"/>
+
+  <!-- One planner uses task requirements and receipts to choose what to run next. -->
+  <g transform="translate(576 32)">
+    <rect width="472" height="228" rx="16" fill="url(#indigo)" stroke="#6960b6"/>
+    <use href="#cobot" transform="translate(26 22) scale(.04465)"/>
+    <text x="99" y="60" class="heading" style="fill:white">CoBot dispatch</text>
+    <g class="wire" stroke="#a798f6" stroke-width="2">
+      <path d="M331 50H353C377 50 367 29 391 29H427M353 50C377 50 367 71 391 71H427M343 50H427" opacity=".7"/>
+      <g fill="#cbbdff" stroke="none">
+        <circle cx="331" cy="50" r="5"/><circle cx="391" cy="29" r="5"/>
+        <circle cx="408" cy="50" r="5"/><circle cx="427" cy="71" r="5"/>
+      </g>
+    </g>
+    <g style="fill:#c6b8ff">
+      <circle cx="36" cy="111" r="3.8"/><circle cx="36" cy="152" r="3.8"/><circle cx="36" cy="193" r="3.8"/>
+    </g>
+    <g>
+      <text x="55" y="118" style="fill:white">Splits tasks and maps dependencies</text>
+      <text x="55" y="159" style="fill:white">Selects a model and reasoning effort</text>
+      <text x="55" y="200" style="fill:white">Continues, adds tasks or reports back</text>
+    </g>
+  </g>
+
+  <!-- Dispatch flows down. The feedback path has its own direction and line style. -->
+  <path d="M670 260V302Q670 316 656 316H319Q305 316 305 330V370" class="wire"
+        stroke="var(--violet-line)" marker-end="url(#assign)"/>
+  <rect x="337" y="292" width="310" height="48" rx="8" fill="var(--bg)"/>
+  <text x="492" y="323" class="label violet" text-anchor="middle">Run in dependency order</text>
+  <path d="M923 374V264" class="wire" stroke="var(--green-line)" marker-end="url(#reply)" stroke-dasharray="7 7"/>
+  <rect x="742" y="293" width="166" height="46" rx="8" fill="var(--bg)"/>
+  <text x="890" y="323" class="label teal" text-anchor="end">Return results</text>
+
+  <!-- Workspaces contain native sessions. A and B illustrate independent model choices. -->
+  <g transform="translate(32 374)">
+    <rect width="1016" height="402" rx="16" fill="var(--blue-bg)" stroke="var(--blue-edge)" stroke-width="1.6"/>
+    <g class="icon native" transform="translate(28 24)">
+      <path d="M1 9L18 1 35 9 18 17ZM1 17L18 25 35 17M1 25L18 33 35 25"/>
+    </g>
+    <text x="80" y="51" class="heading">Native DSH project sessions</text>
+    <text x="986" y="49" text-anchor="end" class="note">Independent tasks can run in parallel across workspaces</text>
+    <g transform="translate(28 80)">
+      <rect width="463" height="81" rx="12" class="edge"/>
+      <use href="#session" x="23" y="25"/>
+      <text x="68" y="49" class="label" style="font-size:19px">Workspace A · Session 1</text>
+      <path d="M315 21V60" stroke="var(--subtle)" stroke-width="1.5"/>
+      <use href="#model" x="332" y="29"/>
+      <text x="365" y="48" class="blue">Model A</text>
+    </g>
+    <g transform="translate(525 80)">
+      <rect width="463" height="81" rx="12" class="edge"/>
+      <use href="#session" x="23" y="25"/>
+      <text x="68" y="49" class="label" style="font-size:19px">Workspace B · Session 2</text>
+      <path d="M315 21V60" stroke="var(--subtle)" stroke-width="1.5"/>
+      <use href="#model" x="332" y="29"/>
+      <text x="365" y="48" class="blue">Model B</text>
+    </g>
+    <!-- The host capabilities can be combined as needed in either session. -->
+    <g fill="none" stroke="var(--blue-line)" stroke-width="2">
+      <path d="M259 161V202M757 161V202M180 240V214Q180 202 192 202H824Q836 202 836 214V240M508 202V240"/>
+      <g fill="var(--blue-line)" stroke="none">
+        <circle cx="259" cy="202" r="4"/><circle cx="757" cy="202" r="4"/>
+      </g>
+    </g>
+    <rect x="328" y="181" width="360" height="40" rx="6" fill="var(--blue-bg)"/>
+    <text x="508" y="209" class="blue label" text-anchor="middle">Native DSH features on demand</text>
+    <g transform="translate(44 253)">
+      <g transform="translate(0 6) scale(1.45)" class="icon native">
+        <path d="M19 2A15 15 0 1 0 31 14M17 9A8 8 0 1 0 24 16M16 17L30 3M24 3H30V9"/>
+        <circle cx="16" cy="17" r="1.5" fill="var(--blue)"/>
+      </g>
+      <text x="68" y="21" class="label">Multi-turn goals</text>
+      <text x="68" y="54" class="note">Check progress each turn</text>
+    </g>
+    <g transform="translate(376 253)">
+      <g transform="translate(0 6) scale(1.45)" class="icon native">
+        <circle cx="16" cy="8" r="6"/><path d="M6 30V27Q6 18 16 18T26 27V30M4 7A5 5 0 0 0 6 16M28 7A5 5 0 0 1 26 16M0 28V26Q0 21 5 21M32 28V26Q32 21 27 21"/>
+      </g>
+      <text x="68" y="21" class="label">Agent teams</text>
+      <text x="68" y="54" class="note">Split work within a session</text>
+    </g>
+    <g transform="translate(704 253)">
+      <g transform="translate(0 6) scale(1.45)" class="icon native">
+        <circle cx="6" cy="6" r="4.5"/><circle cx="26" cy="6" r="4.5"/><circle cx="6" cy="27" r="4.5"/>
+        <path d="M6 10.5V22.5M26 10.5C26 23 6 14 6 22.5"/>
+      </g>
+      <text x="68" y="21" class="label">Git worktrees</text>
+      <text x="68" y="54" class="note">Isolate parallel changes</text>
+    </g>
+    <path d="M1 338H1015V386Q1015 401 1000 401H16Q1 401 1 386Z" fill="var(--base)"/>
+    <g class="icon native" transform="translate(238 356)">
+      <path d="M14 1L25 5V13Q25 22 14 28Q3 22 3 13V5ZM9 14L13 18 20 10"/>
+    </g>
+    <text x="283" y="378" class="blue" style="font-weight:550">All sessions use DSH tools, sandboxing and approvals</text>
+  </g>
+</svg>

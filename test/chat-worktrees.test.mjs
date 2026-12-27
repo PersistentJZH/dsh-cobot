@@ -37,7 +37,7 @@ async function panel(t, reports, language = 'zh') {
   t.after(() => { globalThis.IntersectionObserver = previous })
   const hooks = new Map()
   const mounted = new Set()
-  const scopes = new Set(['OverviewTasks', 'DispatchTree', 'TaskCenter', 'Archive', 'Assignment', 'Review'])
+  const scopes = new Set(['Overview', 'OverviewTasks', 'DispatchTree', 'DispatchPolicy', 'TaskCenter', 'Archive', 'Assignment', 'Review'])
   let scope = 'chat'
   let index, effects, controls
   function slot() {
@@ -97,11 +97,13 @@ async function panel(t, reports, language = 'zh') {
     useView(method, args, interval, merge) {
       if (merge) ui.merge = merge
       if (!method) return {}
+      if (method === 'models') return { data: ui.models }
       ui.requests.push(args)
       assert.equal(args.room, ui.room || 'cobot')
+      if (args.action === 'dispatchPolicy') return { data: { policy: ui.dispatchPolicy ?? null } }
       if (args.op === 'taskOverview') return { data: ui.summaries }
       if (args.op === 'taskHistory') return { data: ui.history(args) }
-      if (args.op === 'taskWorkspaces') return { data: { workspaces: ui.workspaces || [] } }
+      if (args.op === 'taskWorkspaces') return { data: { workspaces: ui.workspaces || [], bots: ui.bots } }
       return { data: args.op === 'view' ? ui.data : ui.review }
     },
     useAction: () => ({ busy: false, run: async (method, args) => {
@@ -184,9 +186,10 @@ async function panel(t, reports, language = 'zh') {
       dispatch: () => { ui.dispatch = ui.room },
     })
     ui.all = roomTasks?.overview?.all
-    ui.tree = roomTasks?.overview?.tree
     ui.reviewLinks = roomTasks?.reviewLinks
-    const text = ui.room ? [ui.all, ui.tree, roomTasks.panel].filter(Boolean).join(' ') : Chat({})
+    const sidebar = roomTasks?.overview && props.h(crew.Overview, { room: { id: ui.room, name: 'Review group' },
+      data: ui.data, open: {}, overview: roomTasks.overview, Automations: { Inline: () => '' } })
+    const text = ui.room ? [sidebar, roomTasks.panel].filter(Boolean).join(' ') : Chat({})
     for (const key of hooks.keys()) if (!mounted.has(key)) hooks.delete(key)
     for (const fn of effects) fn()
     await new Promise(resolve => setImmediate(resolve))
@@ -283,6 +286,130 @@ test('main chat uses the bot overview and opens the full task center for proposa
   await ui.render()
   assert.equal(ui.control('chat-info'), undefined)
   assert.ok(ui.control('chat-settings'))
+})
+
+test('empty dispatch trees keep manual model choices separate from the chat model and group tasks', async t => {
+  const ui = await panel(t, { worker: {} })
+  ui.control('chat-back').onClick()
+  await ui.render()
+  ui.data.tasks = []
+  ui.data.cobotModel = { provider: 'other', model: 'chat' }
+  const first = { provider: 'a', model: 'fast' }
+  const second = { provider: 'b', model: 'fast' }
+  ui.models = [{ ...first, name: 'Fast' }, { ...second, name: 'Other' }]
+  ui.control('chat-info').onClick()
+  assert.match(await ui.render(), /暂无正在调度的会话/)
+  assert.equal(ui.requests.some(r => r.action === 'dispatchPolicy'), false)
+  const field = (key, index) => ui.control('dispatch-' + key, index)
+  field('policy').onClick()
+  const settings = await ui.render()
+  assert.match(settings, /调度偏好.*节省.*智能.*质量.*可用模型.*已选 2 个/)
+  assert.doesNotMatch(settings, /Fast|Other|均衡|按需选择|质量优先|推理强度|自动升级|先询问你|暂无正在调度的会话/)
+  assert.deepEqual(ui.requests.at(-1), { op: 'crew', action: 'dispatchPolicy', room: 'cobot' })
+  assert.equal(field('auto')['aria-pressed'], true)
+  assert.equal(field('balanced')['aria-pressed'], true)
+  assert.equal(field('upgrade'), undefined)
+  const pool = () => ui.regions.get(field('pool')['aria-controls'])
+  assert.equal(field('pool')['aria-expanded'], false)
+  assert.equal(pool().hidden, true)
+  field('pool').onClick()
+  assert.match(await ui.render(), /Fast.*Other/)
+  assert.equal(field('pool')['aria-expanded'], true)
+  assert.equal(pool().hidden, false)
+  assert.equal(field('model').checked, true)
+  assert.equal(field('model', 1).checked, true)
+  assert.equal(field('save').disabled, false)
+  field('model').onChange()
+  assert.match(await ui.render(), /已选 1 个/)
+  field('pool').onClick()
+  const collapsed = await ui.render()
+  assert.match(collapsed, /可用模型.*已选 1 个/)
+  assert.doesNotMatch(collapsed, /Fast|Other/)
+  field('pool').onClick()
+  await ui.render()
+  assert.equal(field('model').checked, false)
+  assert.equal(field('model', 1).checked, true)
+  field('model').onChange()
+  await ui.render()
+  field('economy').onClick()
+  assert.match(await ui.render(), /已选 2 个/)
+  assert.equal(field('save').disabled, false)
+  await field('save').onClick()
+  await ui.render()
+  assert.equal(field('panel'), undefined)
+  assert.deepEqual(ui.actions, [{ op: 'crew', room: 'cobot', action: 'saveDispatchPolicy', policy: {
+    mode: 'auto', models: [second, first], preference: 'economy',
+  } }])
+  assert.deepEqual(ui.composer.model, ui.data.cobotModel)
+
+  ui.dispatchPolicy = { mode: 'auto', models: [second], preference: 'quality' }
+  await ui.overview('qa')
+  field('policy').onClick()
+  await ui.render()
+  assert.equal(field('panel')['data-owner'], 'qa')
+  assert.equal(field('quality')['aria-pressed'], true)
+  assert.equal(field('pool')['aria-expanded'], false)
+  field('pool').onClick()
+  await ui.render()
+  assert.equal(field('model').checked, false)
+  assert.equal(field('model', 1).checked, true)
+  field('fixed').onClick()
+  await ui.render()
+  for (const key of ['pool', 'model', 'balanced', 'quality', 'economy']) assert.equal(field(key), undefined)
+  assert.equal(field('save').disabled, true)
+  field('single').onChange({ target: { value: JSON.stringify(['a', 'fast']) } })
+  await ui.render()
+  await field('save').onClick()
+  assert.deepEqual(ui.actions.at(-1), { op: 'crew', room: 'qa', action: 'saveDispatchPolicy', policy: {
+    mode: 'fixed', models: [first], preference: 'balanced',
+  } })
+  await ui.enterRoom('group')
+  assert.equal(field('policy'), undefined)
+})
+
+test('smart dispatch follows the whole catalog until edited, including beyond 64 models', async t => {
+  const ui = await panel(t, { worker: {} })
+  ui.models = []
+  await ui.overview('qa')
+  const field = (key, index) => ui.control('dispatch-' + key, index)
+  field('policy').onClick()
+  await ui.render()
+  assert.equal(field('save').disabled, true)
+  const routes = Array.from({ length: 66 }, (_, i) => ({ provider: 'local', model: 'model-' + i }))
+  ui.models = [...routes, routes[0]].map(route => ({ ...route, name: 'Label' }))
+  assert.match(await ui.render(), /已选 66 个/)
+  field('pool').onClick()
+  await ui.render()
+  assert.ok(routes.every((_, i) => field('model', i).checked))
+  field('model', 65).onChange()
+  assert.match(await ui.render(), /已选 65 个/)
+  assert.equal(field('model', 65).disabled, false)
+  field('model', 65).onChange()
+  await ui.render()
+  await field('save').onClick()
+  assert.deepEqual(ui.actions.at(-1).policy, { mode: 'auto', preference: 'balanced', models: routes })
+})
+
+test('an unavailable dispatch model can be replaced or reset without silently falling back', async t => {
+  const ui = await panel(t, { worker: {} }, 'en')
+  ui.dispatchPolicy = { mode: 'fixed', models: [{ provider: 'old', model: 'gone' }], preference: 'balanced' }
+  ui.models = [{ provider: 'other', model: 'gone' }]
+  await ui.overview('qa')
+  ui.control('dispatch-policy').onClick()
+  assert.match(await ui.render(), /old.*gone.*A selected model is unavailable/)
+  assert.equal(ui.control('dispatch-save').disabled, true)
+  ui.control('dispatch-cancel').onClick()
+  await ui.render()
+  assert.deepEqual(ui.actions, [])
+  ui.models = []
+  ui.control('dispatch-policy').onClick()
+  assert.match(await ui.render(), /No models available/)
+  assert.equal(ui.control('dispatch-save').disabled, true)
+  await ui.control('dispatch-reset').onClick()
+  assert.deepEqual(ui.actions, [{ op: 'crew', action: 'saveDispatchPolicy', room: 'qa', policy: null }])
+  ui.readOnly = true
+  await ui.render()
+  assert.equal(ui.control('dispatch-policy').disabled, true)
 })
 
 test('Only the owner board aggregates room summaries and opens the original chat without exposing actions', async t => {
@@ -2042,9 +2169,91 @@ test('Finished work without an original chat can start a new brief, without gues
   ui.control('task-assign-cobot').onClick()
   assert.match(await ui.render(), /找不到可引用的原对话/)
   assert.ok(ui.control('task-submit').disabled)
+  assert.equal(ui.control('task-workspace').value, 'app')
+  ui.control('task-workspace').onChange({ target: { value: '' } })
   ui.control('task-brief').onChange({ target: { value: '检查帮助文档' } })
   await ui.render()
   await ui.control('task-submit').onClick()
   assert.equal(ui.actions[0].op, 'send')
   assert.equal(ui.actions[0].taskId, undefined)
+})
+
+test('A handoff links to its session and can be reassigned without copying its transcript into the request', async t => {
+  const ui = await panel(t, { seed: { status: 'running' } })
+  ui.data.tasks = [{ id: 'task', origin: '2', stage: 'proposed', status: 'ended', title: '下载名单',
+    summary: '目标：实现 CSV 下载\n已尝试：接口已通过测试', updated: 10, projects: [],
+    handoff: { sessionId: 'original', workspace: 'api' } }]
+  ui.workspaces = [{ id: 'api', title: 'Backend' }, { id: 'web', title: 'Frontend' }]
+  ui.bots = [{ id: 'designer', name: '设计助手', workspaces: [ui.workspaces[1]] }]
+  assert.match(await ui.render(), /打开原会话/)
+  await ui.control('task-origin').onClick()
+  assert.equal(ui.opened, 'original')
+  ui.control('task-assign-cobot').onClick()
+  await ui.render()
+  assert.equal(ui.control('task-assignee').value, '')
+  assert.equal(ui.control('task-workspace').value, 'api')
+  assert.ok(!ui.control('task-submit').disabled)
+  ui.control('task-assignee').onChange({ target: { value: 'designer' } })
+  const dialog = (await ui.render()).split('执行助手').at(-1)
+  assert.match(dialog, /Frontend/)
+  assert.doesNotMatch(dialog, /Backend/)
+  assert.ok(ui.control('task-submit').disabled)
+  await ui.control('task-submit').onClick()
+  assert.deepEqual(ui.actions, [])
+  ui.control('task-workspace').onChange({ target: { value: 'web' } })
+  await ui.render()
+  assert.ok(!ui.control('task-submit').disabled)
+  await ui.control('task-submit').onClick()
+  const [{ requestId, ...request }] = ui.actions
+  assert.ok(requestId)
+  assert.deepEqual(request, { room: 'cobot', op: 'delegateTask', taskId: 'task', updated: 10,
+    botId: 'designer', workspace: 'web', text: '' })
+  assert.match(await ui.render(), /已委派给 设计助手/)
+})
+
+test('New tasks can target a Bot with automatic workspace selection, preserving the brief when switching modes', async t => {
+  const ui = await panel(t, { seed: { status: 'running' } }, 'en')
+  ui.workspaces = [{ id: 'app', title: 'App' }]
+  ui.bots = [{ id: 'review', name: 'Reviewer', workspaces: ui.workspaces }]
+  ui.control('task-new').onClick()
+  await ui.render()
+  ui.control('task-brief').onChange({ target: { value: 'Check the docs' } })
+  ui.control('task-assignee').onChange({ target: { value: 'review' } })
+  ui.control('task-mode-workspace').onClick()
+  await ui.render()
+  assert.equal(ui.control('task-workspace').value, 'app')
+  assert.equal(ui.control('task-assignee'), undefined)
+  ui.control('task-mode-cobot').onClick()
+  await ui.render()
+  assert.equal(ui.control('task-workspace').value, '')
+  assert.equal(ui.control('task-assignee').value, 'review')
+  await ui.control('task-submit').onClick()
+  const [{ requestId, ...request }] = ui.actions
+  assert.ok(requestId)
+  assert.deepEqual(request, { room: 'cobot', op: 'delegateTask', botId: 'review', text: 'Check the docs' })
+})
+
+test('A failed task can target a new workspace, but an active assignment only accepts supplements', async t => {
+  const ui = await panel(t, { docs: { status: 'running' } })
+  ui.workspaces = [{ id: 'app', title: 'App' }, { id: 'web', title: 'Web' }]
+  Object.assign(ui.data.tasks[0], { origin: '0', updated: 20 })
+  await ui.render()
+  ui.control('task-assign-cobot').onClick()
+  await ui.render()
+  assert.equal(ui.control('task-workspace'), undefined)
+  ui.control('task-dismiss').onClick()
+  ui.projects[0].status = 'failed'
+  await ui.render()
+  ui.control('task-assign-cobot').onClick()
+  await ui.render()
+  assert.equal(ui.control('task-workspace').value, 'app')
+  assert.ok(ui.control('task-submit').disabled)
+  ui.control('task-brief').onChange({ target: { value: '请重试' } })
+  ui.control('task-workspace').onChange({ target: { value: 'web' } })
+  await ui.render()
+  await ui.control('task-submit').onClick()
+  const [{ requestId, ...request }] = ui.actions
+  assert.ok(requestId)
+  assert.deepEqual(request, { room: 'cobot', op: 'delegateTask', taskId: 'task', updated: 20,
+    workspace: 'web', text: '请重试' })
 })

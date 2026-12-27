@@ -78,7 +78,7 @@ export function evidenceDesk() {
 // Only source digests and journal coordinates live in SQLite. The actual
 // title and summary share the notification's erasure and permission boundary.
 export function taskItems(state: State, ledger: Ledger, allowed: (origin: string) => boolean,
-  hidden: (session: Session, seq: number) => boolean) {
+  hidden: (session: Session, event: HostEvent) => boolean) {
   const { db } = state
   const desk = evidenceDesk()
   const entry = db.prepare('SELECT * FROM cobot_items WHERE taskId=?')
@@ -95,7 +95,7 @@ export function taskItems(state: State, ledger: Ledger, allowed: (origin: string
     let latest: Pick<Finding, 'title' | 'summary'> | undefined
     const readNotice = (seq: number) => {
       const event = session.eventAt ? session.eventAt(seq) : session.snapshotEvents()[seq]
-      if (event?.type !== 'plugin:cobot/notification' || event.seq !== seq || hidden(session, seq)) return
+      if (event?.type !== 'plugin:cobot/notification' || event.seq !== seq || hidden(session, event)) return
       const notice = event.data as Attachment
       if (!notice.workspaces.every(allowed)) return
       notice.workspaces.forEach(origin => origins.add(origin))
@@ -167,7 +167,7 @@ export function taskItems(state: State, ledger: Ledger, allowed: (origin: string
   }
   function record(session: Session, event: HostEvent) {
     const { items, workspaces } = event.data as Attachment
-    if (!items?.length || !workspaces.every(allowed) || hidden(session, event.seq)) return
+    if (!items?.length || !workspaces.every(allowed) || hidden(session, event)) return
     state.write(() => {
       for (const [slot, item] of items.entries()) {
         const existing = new Set(item.sources.flatMap(s => {
@@ -204,7 +204,7 @@ export function taskItems(state: State, ledger: Ledger, allowed: (origin: string
   function save(session: Session, event: HostEvent, key: string) {
     return state.write(() => {
       const note = event.data as Attachment
-      check(note.savedTask && note.workspaces.every(allowed) && !hidden(session, event.seq), 'task_unavailable')
+      check(note.savedTask && note.workspaces.every(allowed) && !hidden(session, event), 'task_unavailable')
       const task = ledger.start('cobot', event.seq, key, 0, { session })
       if (!ledger.stage(task.id)) {
         ledger.closeTask(task.id, 'ended')
@@ -264,6 +264,11 @@ export function taskItems(state: State, ledger: Ledger, allowed: (origin: string
           db.prepare("UPDATE cobot_tasks SET source='user',seq=?,remaining=?,status='active' WHERE id=?")
             .run(owner.seq, budget, id)
         }
+        set(id, 'approved')
+      } else if (decision === 'forward') {
+        // The receiving Bot owns its conversation and project receipts.
+        // Keep the original brief without claiming the work is complete.
+        check(current && pending(current.stage) && task.status === 'ended', 'task_unavailable')
         set(id, 'approved')
       } else if (decision === 'combine') {
         check(owner && current?.evidence?.length && pending(current.stage) && !rows.length && targetId && targetId !== id &&

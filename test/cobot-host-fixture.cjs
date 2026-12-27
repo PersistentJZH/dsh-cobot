@@ -64,6 +64,9 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       answers.push(JSON.parse(event.data.message.content[0].text))
   })
   class Offline extends LlmAdapter {
+    async listModels(provider) {
+      return Promise.all(['scripted', 'worker'].map(id => this.resolveModel(provider, id)))
+    }
     async resolveModel(provider, id) {
       if (compression) return { provider, id, name: id, context: { contextWindow: 1_048_576 }, defaultMaxTokens: 256_000 }
       return { provider, id, name: id, ...(worktrees && { inputModalities: ['text', 'image'] }) }
@@ -90,6 +93,11 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
           assert.ok(system.includes(replyStyle), 'The shared reply guidance reaches the CoBot model')
           latest = req.messages
           call = actions.shift()?.()
+          if (worktrees && call?.[1].key === 'parallel') {
+            const task = req.tools.find(tool => tool.name === 'cobot_task')
+            assert.match(task.description, /fit each new assignment/)
+            assert.match(task.description, /cobot-offline.*worker/)
+          }
         } else if (worktrees && JSON.stringify(req.messages).includes('COBOT_TEST')) {
           const full = JSON.stringify(req.messages).includes('Run failing check')
           const key = req.sessionId + full
@@ -273,6 +281,10 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
     }
     if (worktrees) {
       assert.ok(ctx.get('worktrees')?.create)
+      const policy = (room, value) => cobot.call({ op: 'crew', action: 'saveDispatchPolicy', room, policy: value }, signal)
+      const worker = { provider: 'cobot-offline', model: 'worker' }
+      const planner = { provider: 'cobot-offline', model: 'scripted' }
+      await policy('cobot', { mode: 'auto', models: [planner, worker], preference: 'balanced' })
       const base = git(a.path, 'rev-parse', 'HEAD')
       const before = git(a.path, 'status', '--porcelain')
       // Batch the three completions into one real project event. Otherwise
@@ -283,7 +295,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       actions.push(() => ['cobot_task', { action: 'start', key: 'parallel' }])
       for (const key of ['search', 'pet', 'settings']) actions.push(() => ['cobot_task', {
         action: 'delegate', taskId: answers[0].id, workspace: a.id, key, worktree: true, team: key === 'search',
-        title: key, brief: 'Write a result for ' + key,
+        title: key, brief: 'Write a result for ' + key, ...(key === 'pet' ? worker : planner),
       }])
       await send('Run three independent development tasks in parallel, without touching my edits. Use a DSH team for search.')
       await until(() => answers.length === 4, 'worktree dispatches')
@@ -317,6 +329,10 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       assert.deepEqual(summaries[0].covers, messages.filter(m => m.kind === 'complete').map(m => m.id))
       assert.equal(messages.filter(m => m.role === 'user').length, 1)
       assert.equal(tasks[0].projects.length, 3)
+      for (const project of tasks[0].projects)
+        assert.equal(project.execution.model, project.sessionId === assignments[1].sessionId ? worker.model : planner.model)
+      assert.equal(root.model.current().model, planner.model)
+      await policy('cobot', null)
       assert.equal(tasks[0].origin, messages.find(m => m.role === 'user').id)
       assert.match(tasks[0].title, /^Run three independent/)
       assert.equal(messages.filter(m => m.kind === 'delegated' && m.project.worktree).length, 3)
@@ -481,6 +497,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       // turns. No extra owner input and no receipt in the main CoBot thread.
       const crew = args => cobot.call({ op: 'crew', ...args }, signal)
       const { id: room } = await crew({ action: 'saveBot', bot: { name: 'Engineering', workspaceIds: [a.id, b.id] } })
+      await policy(room, { mode: 'fixed', models: [worker], preference: 'balanced' })
       const chat = () => crew({ action: 'chat', room })
       const requests = []
       const replies = []
@@ -526,6 +543,10 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       assert.ok(replies.every(r => r.dispatched))
       assert.equal(final.tasks.length, 1)
       assert.equal(final.tasks[0].projects.length, 2)
+      for (const project of final.tasks[0].projects)
+        assert.equal(ctx.agents.get(project.sessionId).model.current().model, worker.model)
+      assert.equal(root.model.current().model, planner.model)
+      await policy(room, null)
       assert.equal(final.tasks[0].replyId, final.messages.at(-1).id)
       assert.doesNotMatch(JSON.stringify((await view()).messages), /Contracts match|Checking compatibility|Ready for review/)
 

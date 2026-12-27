@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module'
-import { registerAvatarSkill } from './avatar-skill.ts'
+import { registerBundledSkills } from './bundled-skills.ts'
 import { registerCoBot } from './cobot.ts'
 import { checkReferences, projectTools, pruneTools, shouldMoveContext, type Experiments } from './cobot-context.ts'
 import { contextSafety } from './context-safety.ts'
@@ -172,7 +172,7 @@ export function apply(ctx: Host, config: { experiments?: Experiments } = {}) {
     warn: code => ctx.logger.warn('CoBot mobile: ' + code),
   })
   registerMemoryTools(memory)
-  registerAvatarSkill(ctx)
+  registerBundledSkills(ctx)
   registerLearnedSkills(ctx, memory)
   registerUI(ctx, memory, memory.cobot, registerUsage(memory, experiments))
   memory.mcp.sync()

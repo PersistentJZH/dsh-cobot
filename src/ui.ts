@@ -275,7 +275,7 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, cobot: CoBot, us
       if (!(input.op === 'skillSuggestion' && input.action === 'review') &&
         !(input.op === 'automations' && (input.action === 'list' || input.action === 'history')) &&
         !(input.op === 'crew' && typeof input.action === 'string' &&
-          ['list', 'chat', 'memories', 'memory', 'connectors', 'skills', 'images', 'toolDetail'].includes(input.action)) &&
+          ['list', 'chat', 'memories', 'memory', 'connectors', 'skills', 'images', 'toolDetail', 'dispatchPolicy'].includes(input.action)) &&
         (typeof input.op !== 'string' || !['status', 'view', 'taskOverview', 'taskHistory', 'assignments', 'assignment'].includes(input.op)))
         check(!readOnly(), 'read_only')
       const view = await cobot.call(input, signal)

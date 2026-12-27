@@ -184,7 +184,7 @@ function panel(page = 'chat', room = 'team') {
       close() { ui.closed = true }, removed(id) { ui.removed = id } })
     if (page === 'overview') return Overview({ room: { id: room, name: '小鱼', role: '主助手' }, data,
       Automations, open: ui.open, toggle: key => { ui.open[key] = !ui.open[key] },
-      overview: { all: 'all-tasks', tree: 'task-overview' },
+      overview: { all: 'all-tasks', tree: () => 'task-overview' },
       settings: () => { ui.selected = 'assistant' }, close: () => { ui.closed = true } })
     if (room === 'cobot') return Connectors({ room, name: 'CoBot', close() {}, settings: ui.hubSettings, onSettings: ui.onSettings })
     const text = Panel({ page, room, Automations, takeTask: ui.takeTask, useRoomTasks(options) {
@@ -192,7 +192,7 @@ function panel(page = 'chat', room = 'team') {
       const tasks = (data.tasks || []).filter(task => !task.room || task.room === room)
       const model = summarize(tasks.map(task => ({ ...task, room })), new Map(), data.readOnly)
       return { model, reviewLinks: ui.reviewLinks, panel: options.target && 'room-tasks', empty: !data.tasks?.length,
-        overview: options.visible && { all: 'all-tasks', tree: 'task-overview' } }
+        overview: options.visible ? { all: 'all-tasks', tree: () => 'task-overview' } : undefined }
     } })
     // Leaving settings unmounts its editors. Switching tabs only hides them.
     for (const name of ['Details:', 'Editor:bot', 'BotNote:']) {

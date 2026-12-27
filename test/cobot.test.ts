@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { Ledger } from '../src/cobot-ledger.ts'
 import { CrewStore } from '../src/cobot-crew-store.ts'
+import { setDispatchPolicy } from '../src/cobot-dispatch-policy.ts'
 import { crewAutomations } from '../src/crew-automations.ts'
 import { searchScope } from '../src/cobot-discovery.ts'
 import { projects, type Live } from '../src/cobot-projects.ts'
@@ -4483,6 +4484,28 @@ test('main bot prefers its active provider for a shared model and honors explici
   }
 })
 
+test('main dispatch asks the planner to resolve ambiguous choices and rechecks changes during model lookup', async t => {
+  const { p, task, memory, root, ledger } = isolatedProject(t)
+  const a = { provider: 'one', model: 'shared' }
+  const b = { provider: 'two', model: 'shared' }
+  setDispatchPolicy(memory.state, 'cobot', { mode: 'auto', models: [a, b], preference: 'quality' })
+  const get = memory.ctx.get
+  const llm = {
+    isModelInCatalog: () => true,
+    resolveCallConfig(choice) {
+      setDispatchPolicy(memory.state, 'cobot', { mode: 'fixed', models: [b], preference: 'balanced' })
+      return choice
+    },
+  }
+  memory.ctx.get = name => name === 'llm' ? llm : get(name)
+  const send = (choice = {}) => p.manage(root, { action: 'delegate', taskId: task.id, workspace: 'A',
+    key: 'web', brief: 'Implement and test', goal: true, rounds: 1, ...choice }, () => true)
+  for (const choice of [{}, { model: 'shared' }, { ...a, provider: 'outside' }, a])
+    await assert.rejects(send(choice), /model_unavailable/)
+  assert.equal(ledger.task(task.id).remaining, 3)
+  assert.deepEqual(ledger.projects(task.id), [])
+})
+
 test('delegation selects the new root before work and the tree retains only its effective request settings', async t => {
   const { p, task, memory, root, controls, agents, ledger, goals, config } = isolatedProject(t)
   const route = { provider: 'local', model: 'developer' }
@@ -5519,4 +5542,222 @@ test('automation switches mute selected apps without revoking grants or spending
   await toggle('github', true)
   await toggle('feishu', true)
   assert.deepEqual(state.get('cobotConnectors', {}), grants)
+})
+
+async function handoffEntry(t: TestContext) {
+  const f = taskEntry(t)
+  const { memory, controls, call } = f
+  const sessionId = 'native-session'
+  await controls.create({ workspaceId: 'A', sessionId })
+  const source = nativeProject(f, sessionId)
+  const inputs: unknown[] = []
+  const route = { provider: 'local', model: 'source' }
+  const task = { title: 'Fix export', summary: 'Goal: export CSV\nTried: cleared cache\nNext: check permissions' }
+  Object.assign(memory.history, { provenance: () => ({ route }) })
+  Object.assign(memory, { permits: () => true, foreignTurn: new WeakSet(),
+    model: async req => {
+      assert.deepEqual(req.route, route)
+      inputs.push(req.input)
+      return { text: JSON.stringify(task) }
+    } })
+  const handoff = () => call('handoff', { sessionId, language: 'zh' })
+  return { ...f, sessionId, source, handoff, inputs, task }
+}
+
+test('session handoff saves a single pending task per snapshot without dispatching or changing the source', async t => {
+  const { source, sessionId, handoff, inputs, task, view, ledger, agents, root } = await handoffEntry(t)
+  source.send('first', 'Export CSV')
+  source.finish('Clearing cache did not help')
+  const original = structuredClone(source.agent.session.snapshotEvents())
+  const [one, two] = await Promise.all([handoff(), handoff()])
+  assert.deepEqual(one, two)
+  assert.deepEqual(await handoff(), one)
+  assert.equal(inputs.length, 1)
+  assert.match(JSON.stringify(inputs), /Export CSV.*Clearing cache/)
+  assert.doesNotMatch(JSON.stringify(inputs), /Private context/)
+  const { tasks, messages } = await view()
+  assert.deepEqual(tasks.map(x => x.id), [one.taskId])
+  assert.deepEqual(messages.map(m => m.taskIds), [[one.taskId]])
+  assert.deepEqual(tasks[0].handoff, { sessionId, workspace: 'A' })
+  assert.equal(tasks[0].stage, 'proposed')
+  assert.equal(tasks[0].title, task.title)
+  assert.equal(tasks[0].summary, task.summary)
+  assert.deepEqual(ledger.projects(one.taskId), [])
+  assert.deepEqual(ledger.activeTasks(), [])
+  assert.deepEqual([...agents.keys()], [root.id, sessionId])
+  assert.deepEqual(source.agent.session.snapshotEvents(), original)
+  source.send('next', 'Also check the download link')
+  source.finish('That link is broken')
+  assert.notEqual((await handoff()).taskId, one.taskId)
+  assert.equal(inputs.length, 2)
+})
+
+test('session handoff can be assigned in place to a different workspace with its original brief', async t => {
+  const { controls, agents, root, tools, log, config, source, sessionId, handoff, call, view, ledger, workspaces } = await handoffEntry(t)
+  source.send('first', 'Export CSV')
+  source.finish('Clearing cache did not help')
+  const { taskId } = await handoff()
+  const { updated } = (await view()).tasks[0]
+  const assign = (revision = updated) => call('delegateTask', { taskId, updated: revision, requestId: 'move', text: '', workspace: 'B' })
+  await assert.rejects(assign(updated - 1), /task_unavailable/)
+  config.workspaces = ['A']
+  await assert.rejects(assign(), /workspace_unavailable/)
+  config.workspaces.push('B')
+  Object.assign(controls, { prompt: ({ content, mode }) => {
+    assert.equal(mode, 'queue')
+    log.push({ ...start, seq: log.length }, { ...user, seq: log.length + 1, data: { ...user.data, content, id: 'move' } })
+    return { accepted: true }
+  } })
+  assert.equal((await assign()).accepted, true)
+  const tool = tools.flatMap(p => p.getAll(root)).find(t => t.name === 'cobot_task')
+  const run = async (action, fields = {}) => JSON.parse(await tool.execute({ action, ...fields }, { agent: root }))
+  const list = await run('list')
+  assert.deepEqual(list.workspaces.map(w => w.id), ['B'])
+  assert.equal(list.tasks[0].id, taskId)
+  assert.match(list.tasks[0].summary, /cleared cache/)
+  assert.doesNotMatch(JSON.stringify(list), /native-session/)
+  assert.equal((await run('start', { key: 'other' })).error, 'accept_existing_task')
+  assert.equal((await run('accept', { taskId })).stage, 'approved')
+  const delegate = workspace => run('delegate', { taskId, workspace, key: 'csv', brief: 'Check permissions' })
+  assert.equal((await delegate('A')).error, 'workspace_unavailable')
+  const result = await delegate('B')
+  assert.ok(result.sessionId, JSON.stringify(result))
+  assert.deepEqual(workspaces[0].sessionIds, [sessionId])
+  assert.deepEqual(workspaces[1].sessionIds, [result.sessionId])
+  assert.equal(ledger.projects(taskId).length, 1)
+  assert.doesNotMatch(JSON.stringify(agents.get(result.sessionId)!.inbox!.nextTurn), /Private context|native-session/)
+  assert.equal((await view()).tasks[0].handoff.sessionId, sessionId)
+  assert.notEqual((await handoff()).taskId, taskId)
+})
+
+test('session handoff sends only the brief to a selected Bot with a per-request workspace', async t => {
+  const { source, handoff, call, view, memory, workspaces, ledger } = await handoffEntry(t)
+  source.send('first', 'Private source transcript')
+  source.finish('Private source reply')
+  const { taskId } = await handoff()
+  const { updated } = (await view()).tasks[0]
+  const save = (name, workspaceIds) => call('crew', { action: 'saveBot', bot: { name, workspaceIds } })
+  const { id: botId } = await save('Reviewer', ['B', 'C'])
+  await save('Chat only', [])
+  const { bots } = await call('taskWorkspaces')
+  assert.deepEqual(bots.map(b => b.id), [botId])
+  assert.deepEqual(bots[0].workspaces.map(w => w.id), ['B', 'C'])
+  const assign = workspace => call('delegateTask', { taskId, updated, botId, workspace, text: 'Check the export', requestId: 'review' })
+  await assert.rejects(assign('A'), /workspace_unavailable/)
+  await assert.rejects(assign('B'), /model_unavailable/)
+  assert.equal(ledger.stage(taskId), 'proposed')
+  let received
+  const done = Promise.withResolvers<void>()
+  memory.route = () => ({ provider: 'local', model: 'source' })
+  memory.active = () => false
+  Object.assign(memory, { model: async req => {
+    try {
+      received = req.input.owner
+      const task = req.tools.cobot_task
+      const list = await task.run({ action: 'list', scope: 'workspaces' })
+      assert.deepEqual(list.workspaces.map(w => w.id), ['B'])
+      const delegate = workspace => task.run({ action: 'delegate', key: 'review', title: 'CSV', brief: 'Check export', workspace })
+      assert.equal((await delegate('C')).error, 'workspace_unavailable')
+      const ok = await delegate('B')
+      assert.equal(ok.dispatched, true, JSON.stringify(ok))
+      done.resolve()
+    } catch (e) { done.reject(e) }
+    return { text: 'Assigned' }
+  } })
+  const deliveries = await Promise.all([assign('B'), assign('B')])
+  assert.ok(deliveries.every(result => result.accepted))
+  await done.promise
+  const chat = await call('crew', { action: 'chat', room: botId })
+  assert.equal(chat.messages.filter(m => m.sender === 'user').length, 1)
+  assert.equal(chat.queued?.length ?? 0, 0)
+  assert.match(received, /Check the export[\s\S]+cleared cache/)
+  assert.doesNotMatch(received, /Private source|native-session/)
+  assert.equal(ledger.stage(taskId), 'approved')
+  assert.equal(workspaces[1].sessionIds.length, 1)
+  assert.equal(workspaces[2].sessionIds.length, 0)
+  assert.equal(ledger.taskRoom(ledger.find(workspaces[1].sessionIds[0])!.taskId), botId)
+  assert.deepEqual((await call('taskWorkspaces')).bots, bots)
+})
+
+test('session handoff respects source revocation during generation and after saving, including erasure', async t => {
+  const { source, sessionId, handoff, memory, view, config, log } = await handoffEntry(t)
+  source.send('request', 'Export CSV')
+  source.finish('Ready')
+  const model = memory.model
+  Object.assign(memory, { model: async req => {
+    memory.permits = id => id !== sessionId
+    return model(req)
+  } })
+  await assert.rejects(handoff(), /handoff_unavailable/)
+  assert.deepEqual(log, [])
+  memory.permits = () => true
+  Object.assign(memory, { model })
+  await handoff()
+  const hidden = async () => {
+    const { tasks, messages } = await view()
+    assert.deepEqual(tasks, [])
+    assert.deepEqual(messages, [])
+  }
+  memory.permits = id => id !== sessionId
+  await hidden()
+  await assert.rejects(handoff(), /handoff_unavailable/)
+  memory.permits = () => true
+  config.workspaces = ['B']
+  await hidden()
+  await assert.rejects(handoff(), /handoff_workspace/)
+  config.workspaces = ['A']
+  assert.equal((await view()).tasks.length, 1)
+  const end = source.agent.session.snapshotEvents().find(e => e.type === 'assistant/message')!.seq
+  memory.ranges = scope => scope === 'scope-A' ? [{ sessionId, start: end, end }] : []
+  await hidden()
+  await assert.rejects(handoff(), /handoff_unavailable/)
+})
+
+test('session handoff can retry a failed model or journal flush without duplicating the summary', async t => {
+  const { source, handoff, inputs, memory, view, log } = await handoffEntry(t)
+  source.send('request', 'Export CSV')
+  source.finish('Still checking')
+  const model = memory.model
+  Object.assign(memory, { model: async () => { throw Error('model_network') } })
+  await assert.rejects(handoff(), /model_network/)
+  assert.deepEqual(log, [])
+  Object.assign(memory, { model })
+  const store = memory.ctx.get('sessions')
+  store.flush = async () => false
+  await assert.rejects(handoff(), /publication_failed/)
+  assert.deepEqual((await view()).tasks, [])
+  store.flush = async () => true
+  const { taskId } = await handoff()
+  assert.deepEqual((await view()).tasks.map(task => task.id), [taskId])
+  assert.equal(inputs.length, 1)
+  assert.equal(log.length, 1)
+})
+
+test('session handoff rejects empty sessions and accepts standalone chats without guessing a workspace', async t => {
+  const { source, sessionId, handoff, inputs, memory, view, workspaces } = await handoffEntry(t)
+  await assert.rejects(handoff(), /handoff_empty/)
+  source.send('request', 'Export CSV')
+  source.finish('Still checking')
+  workspaces[0].sessionIds = []
+  await assert.rejects(handoff(), /handoff_workspace/)
+  assert.deepEqual(inputs, [])
+  source.agent.session.header.cwd = tempDirectory('standalone-')
+  memory.project = () => undefined
+  const { taskId } = await handoff()
+  const [task] = (await view()).tasks
+  assert.equal(task.id, taskId)
+  assert.equal(task.handoff.sessionId, sessionId)
+  assert.equal(task.handoff.workspace, undefined)
+})
+
+test('session handoff excludes earlier remote messages and their answers', async t => {
+  const { source, handoff, inputs } = await handoffEntry(t)
+  source.send('remote', 'Private remote task', 'remote')
+  source.finish('Private remote answer')
+  await assert.rejects(handoff(), /handoff_empty/)
+  source.send('local', 'Check exports')
+  source.finish('Testing CSV')
+  await handoff()
+  assert.match(JSON.stringify(inputs), /Check exports.*Testing CSV/)
+  assert.doesNotMatch(JSON.stringify(inputs), /Private remote/)
 })

@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { lstatSync, realpathSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileReferenceHeader, workspaceRegistry, type Agent, type HostEvent, type Message, messageText } from './host.ts'
-import { executionCapabilities, resolveExecution, selectExecution, selectOwnerRequest, type OwnerRequest } from './cobot-execution.ts'
+import { fileReferenceHeader, taskWorkspace, workspaceRegistry, type Agent, type HostEvent, type Message, messageText } from './host.ts'
+import { executionCapabilities, listModels, resolveExecution, selectExecution, selectOwnerRequest, type OwnerRequest } from './cobot-execution.ts'
+import { allowedModel, dispatchChoice, dispatchPolicy } from './cobot-dispatch-policy.ts'
 import { supportsImages, type ImageBlock } from './cobot-images.ts'
 import type { ModelRoute } from './model.ts'
 import { evidenceEvents, human } from './conversation-search.ts'
@@ -168,9 +169,9 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
   function grants(owner: string) {
     return owner === 'cobot' ? memory.settings().workspaces : botWorkspaces(state, owner)
   }
-  function workspacesFor(owner: string) {
+  function workspacesFor(owner: string, available = eligibleWorkspaces()) {
     const ids = new Set(grants(owner))
-    return eligibleWorkspaces().filter(w => ids.has(w.id))
+    return available.filter(w => ids.has(w.id))
   }
   const workspaces = () => workspacesFor('cobot')
   const allowed = (path: string) => workspaces().some((w) => w.path === path)
@@ -221,6 +222,8 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     return agent as Live
   }
   function read(agent: Agent, args: Args) {
+    const selected = taskWorkspace(directUser(agent)?.data)
+    check(!selected || args.workspace === selected, 'workspace_unavailable')
     return readWorkspace(args, path => track(agent, path))
   }
   function readWorkspace(args: Args, record: (path: string) => void, owner = 'cobot') {
@@ -1014,9 +1017,16 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     }
     const worktrees = args.worktree && ctx.get('worktrees')
     if (args.worktree) check(worktrees?.create, 'worktree_unavailable')
-    let route
-    if (args.provider !== undefined || args.model !== undefined || args.reasoningEffort !== undefined) {
-      route = await resolveExecution(ctx, args, signal, delivery?.crew ? undefined : agent.model?.current()?.provider)
+    // A group assignment uses its accepting Bot, never the group or the
+    // coordinator. Only new sessions pass here; continuing does not switch.
+    const botId = ledger.taskBot(task.id)
+    check(botId, 'task_unavailable')
+    const policy = dispatchPolicy(state, botId)
+    const provider = delivery?.crew ? undefined : agent.model?.current()?.provider
+    let route: ModelRoute | undefined
+    if (policy || args.provider !== undefined || args.model !== undefined || args.reasoningEffort !== undefined) {
+      const choice = policy ? dispatchChoice(policy, args) : args
+      route = await resolveExecution(ctx, choice, signal, provider)
       check(!signal.aborted && valid() && (!direct || directUser(agent)?.seq === direct.seq), 'revoked')
     }
     if (original?.images?.length) {
@@ -1024,6 +1034,11 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       if (model) check(await supportsImages(ctx, model, signal), 'model_image_unsupported')
       check(!signal.aborted && valid(), 'revoked')
     }
+    const modelAllowed = () => {
+      const latest = dispatchPolicy(state, botId)
+      return !latest || !!route && allowedModel(latest, route)
+    }
+    check(modelAllowed(), 'model_unavailable')
     // Read and reserve the Git base together, after asynchronous model lookup.
     const base = args.worktree ? memory.projects.checkoutBase(w.path) : undefined
     if (args.worktree) check(base, 'worktree_requires_git_root')
@@ -1099,6 +1114,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
         // Some headless hosts have no session-title provider.
       }
       check(ready() && current(row, target) && !target.session.snapshotEvents().some((e) => e.type === 'turn/start'))
+      check(modelAllowed(), 'model_unavailable')
       // The project's own provider supplies its memory. Never serialize the
       // CoBot transcript or the task's other workspaces into the target.
       if (delivery?.crew) {
@@ -1247,6 +1263,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
   async function results(agent: Agent, task: Task, valid: () => boolean, signal: AbortSignal) {
     const item = visibleTask(task)
     check(item, 'task_unavailable')
+    const policy = dispatchPolicy(state, 'cobot')
     const assignments = []
     const rows = new Map(ledger.projects(task.id).map(row => [row.sessionId, row]))
     for (const project of item.projects) {
@@ -1265,7 +1282,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       }
       check(valid() && permitted(row), 'revoked')
       const status = resultStatus(row.status, row.resultSeq, worktree?.integration)
-      assignments.push({ ...project, status, git })
+      assignments.push({ ...project, status, git, ...(policy && { execution: execution(row) }) })
     }
     check(assignments.every(p => permitted(ledger.find(p.sessionId)!)), 'revoked')
     return { ...item, projects: assignments }
@@ -1324,15 +1341,21 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     if (args.action !== 'status') check(
       [args.beforeSeq, args.evidenceSeq, args.evidenceRef, args.offset].every(v => v === undefined), 'invalid_input')
     const owner = directUser(agent)
+    const selected = taskWorkspace(owner?.data)
+    if (selected && args.action === 'delegate') check(args.workspace === selected, 'workspace_unavailable')
+    check(!selected || !['continue', 'resume', 'integrate'].includes(String(args.action)), 'new_session_required')
     if (args.action === 'list') {
-      const available = workspaces()
+      const available = workspaces().filter(w => !selected || w.id === selected)
       // Directory metadata isn't evidence of reading any workspace.
       const seq = agent.session.snapshotEvents().at(-1)?.seq ?? 0
       for (const w of available) ledger.track(agent.id, seq, w.path, false)
+      const policy = dispatchPolicy(state, 'cobot')
+      const provider = policy ? undefined : agent.model?.current()?.provider
+      const models = (await listModels(ctx, provider)).filter(m => allowedModel(policy, m))
       return {
         tasks: tasks(),
         worktreeAvailable: !!ctx.get('worktrees')?.create,
-        ...await executionCapabilities(ctx, signal, agent.model?.current()?.provider),
+        ...await executionCapabilities(ctx, signal, provider, models),
         workspaces: available.map(({ id, path, title }) => ({ id, path, title, ...(ledger.sourceBusy(path) && { sourceBusy: true }) })),
         plan: readPlan(),
       }

@@ -2719,8 +2719,10 @@ fi
       return { trees: worktrees(), change }
     }
     await verifyCrew(page, seed.workspaceId, screenshot, (suffix = '') => writeFileSync(release.project + suffix, 'done'),
-      crewExample, withPendingChange, projectSnapshot)
-    console.log(process.env.DSH_COBOT_ROW_ACTIONS_ONLY
+      crewExample, withPendingChange, projectSnapshot, openExample)
+    console.log(process.env.DSH_COBOT_HANDOFF_ONLY
+      ? 'Verified session handoff, source navigation, cross-workspace delivery and Bot reassignment with DSH ' + hostVersion
+      : process.env.DSH_COBOT_ROW_ACTIONS_ONLY
       ? 'Verified sidebar Bot settings and deletion, protected rows, keyboard focus, and narrow row layout with DSH ' + hostVersion
       : 'Verified crew chat, queued messages, task supplements, concurrent dispatch trees, conversation overview and settings, independent assistant and bot permissions, workspace grants and revocation, tag editing and lookup, pinning, task delivery, reversible session archiving, memory, automations and room reminder delivery with DSH ' + hostVersion)
   } else {

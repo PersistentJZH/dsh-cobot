@@ -5,9 +5,8 @@ import type { ModelRoute } from './model.ts'
 
 export const executionFields = {
   provider: { type: 'string', description: 'Provider ID for the selected project model.' },
-  model: { type: 'string', description: 'Use an available model ID with its provider. Omit both to inherit DSH defaults.' },
-  reasoningEffort: { type: 'string', description: 'Use a supported effort ID or omit for the model default. Honor user preferences. ' +
-    'Use the lightest effort that can reliably do the work. Spend more on real uncertainty or costly mistakes.' },
+  model: { type: 'string', description: 'Use an available model ID with its provider. Omit both for DSH defaults unless the owner set a dispatch policy.' },
+  reasoningEffort: { type: 'string', description: 'Choose a supported effort for the task or omit for the model default. Honor user preferences.' },
   team: { type: 'boolean', description: 'Enable or disable DSH team collaboration for this new session only. Enable only on a direct user assignment with teamAvailable, never on a snapshot.' },
 }
 
@@ -22,7 +21,7 @@ export const executionGuide = [
   coordinationGuide,
   'Keep related work together. Split or enable team when independent progress justifies the coordination.',
   'Use known workspaces and models directly. Look up missing options as needed. Check supportsImages for screenshots.',
-  'Prefer the current provider unless the owner requests otherwise. Providers may bill separately.',
+  'Follow the owner’s model preferences. Otherwise prefer the current provider. Providers may bill separately.',
 ].join(' ')
 
 export const requestFields = {

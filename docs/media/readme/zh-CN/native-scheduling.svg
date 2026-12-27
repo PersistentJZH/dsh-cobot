@@ -1,31 +1,53 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="940" height="640" viewBox="0 0 940 640"
-     role="img" aria-labelledby="title desc" style="color-scheme:only light">
-  <title id="title">CoBot 如何跨工作区完成报名名单导出</title>
-  <desc id="desc">用户在一次对话中要求开发和验证 CSV 导出，并约定明早九点提醒验收。CoBot 设置独立的定时任务，按会话选择模型和推理强度。后端会话用多轮目标开发接口，前端会话启用智能体团队，两边在各自的 Git 工作树中并行开发。收到两份测试回执后，CoBot 续接前端会话验证实际下载，再回到原对话汇报。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="808" viewBox="0 0 1080 808"
+     role="img" aria-labelledby="title desc">
+  <title id="title">CoBot 按每个 Bot 的调度偏好，调度 DSH 原生项目会话</title>
+  <desc id="desc">接单的 Bot 可选节省、智能或质量，默认智能。可限定自动分配的候选范围，或直接指定模型。CoBot 按任务依赖派发工作，为各个新会话选择执行模型和推理强度。独立任务可以跨工作区并行。项目会话沿用 DSH 的工具、沙箱和审批机制，可按需启用多轮目标、智能体团队和 Git 工作树。执行回执返回 CoBot，供它决定续接、追加派发或在原对话汇报。续接保留原模型。</desc>
   <style>
-    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; fill: #17243c; font-size: 20px }
-    .strong { font-weight: 650; font-size: 23px }
-    .small { font-size: 18px; fill: #455975 }
-    .em { font-weight: 650; fill: #4444b4 }
-    .white { fill: #fff }
-    .green { fill: #006e59 }
-    .line { stroke: #5958c9; fill: none; stroke-width: 2.4; stroke-linejoin: round }
-    .icon { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round }
+    svg {
+      --bg:#f7f9fd; --surface:#fff; --line:#d5deeb; --subtle:#e2e8f1; --ink:#111d35; --muted:#4c5e79;
+      --purple:#5542c9; --violet-line:#7863da; --blue:#215cad; --blue-line:#88abd8;
+      --blue-bg:#edf5ff; --blue-edge:#bbd2ee; --base:#dfecfb; --green:#02776a; --green-line:#189180;
+      --dots:#d6deec
+    }
+    @media (prefers-color-scheme:dark) {
+      svg {
+        --bg:#10151f; --surface:#1b2332; --line:#354157; --subtle:#323e54; --ink:#f2f6ff; --muted:#b8c5db;
+        --purple:#b7a7ff; --violet-line:#af98ff; --blue:#88baff; --blue-line:#587eaf;
+        --blue-bg:#142337; --blue-edge:#345274; --base:#1c314b; --green:#61d9c1; --green-line:#54c4ae;
+        --dots:#283043
+      }
+    }
+    text { font: 20px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif; fill:var(--ink) }
+    .heading { font-size:28px; font-weight:650; letter-spacing:.1px }
+    .label { font-size:22px; font-weight:600 }
+    .note { font-size:19px; fill:var(--muted) }
+    .blue { fill:var(--blue) }
+    .violet { fill:var(--purple) }
+    .teal { fill:var(--green) }
+    .wire { fill:none; stroke-width:2.5; stroke-linecap:round; stroke-linejoin:round }
+    .edge { stroke:var(--line); stroke-width:1.5; fill:var(--surface) }
+    .icon { stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; fill:none }
+    .native { color:var(--blue) }
   </style>
   <defs>
-    <marker id="send" markerWidth="5" markerHeight="5" refX="4.5" refY="2.5" orient="auto">
-      <path d="M0 0 5 2.5 0 5Z" fill="#5958c9"/>
+    <linearGradient id="indigo" x1="0" y1="0" x2="1" y2=".55">
+      <stop stop-color="#29245e"/><stop offset="1" stop-color="#413292"/>
+    </linearGradient>
+    <pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse">
+      <circle cx="9" cy="9" r="1.05" fill="var(--dots)"/>
+    </pattern>
+    <marker id="assign" markerWidth="6" markerHeight="6" refX="5.8" refY="3" orient="auto">
+      <path d="M0 0L6 3 0 6 1.3 3Z" fill="var(--violet-line)"/>
     </marker>
-    <marker id="return" markerWidth="5" markerHeight="5" refX="4.5" refY="2.5" orient="auto">
-      <path d="M0 0 5 2.5 0 5Z" fill="#008471"/>
+    <marker id="reply" markerWidth="6" markerHeight="6" refX="5.8" refY="3" orient="auto">
+      <path d="M0 0L6 3 0 6 1.3 3Z" fill="var(--green-line)"/>
     </marker>
-    <g id="git" class="icon" color="#536683">
-      <circle cx="4" cy="4" r="3"/><circle cx="18" cy="4" r="3"/><circle cx="4" cy="19" r="3"/>
-      <path d="M4 7V16M18 7C18 15 4 9 4 16"/>
+    <g id="session" class="icon native">
+      <rect x="1" y="1" width="34" height="30" rx="5"/>
+      <path d="M1 10H35M7 5.5H8M13 5.5H14M9 16L14 20.5 9 25M19 25H26"/>
     </g>
-    <g id="check" class="icon" color="#008471">
-      <circle cx="11" cy="11" r="10" fill="#ecfaf5"/>
-      <path d="M6 11L10 15 16 8"/>
+    <g id="model" class="icon native">
+      <path d="M12 1L22 6.5V17.5L12 23 2 17.5V6.5ZM2 6.5L12 12 22 6.5M12 12V23"/>
     </g>
     <g id="cobot">
       <!-- CoBot mark from client/cobot-icon.svg, embedded so the diagram works on GitHub. -->
@@ -75,87 +97,123 @@
     </g>
   </defs>
 
-  <rect width="940" height="640" fill="#fff"/>
-  <!-- A single user request in the original chat. -->
-  <g transform="translate(24 12)">
-    <circle cx="29" cy="30" r="28" fill="#edf0f7"/>
-    <g class="icon" color="#526486">
-      <circle cx="29" cy="23" r="7"/>
-      <path d="M16 43C16 29 42 29 42 43"/>
-    </g>
-    <path d="M92 0H876Q892 0 892 16V44Q892 60 876 60H92Q76 60 76 44V38L66 30 76 22V16Q76 0 92 0Z" fill="#f0f3f9"/>
-    <text x="103" y="38" style="font-size:22px;font-weight:550">给报名页加个「导出名单」按钮，验证能下载 CSV。明早 9 点提醒我验收。</text>
-  </g>
-  <path d="M322 72V99" class="line" marker-end="url(#send)"/>
+  <rect x="1" y="1" width="1078" height="806" rx="20" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/>
+  <rect x="6" y="12" width="1068" height="401" rx="16" fill="url(#grid)"/>
 
-  <!-- The reminder is scheduled once. It does not depend on development progress. -->
-  <rect x="24" y="102" width="596" height="96" rx="16" fill="#4847b7"/>
-  <use href="#cobot" transform="translate(43 119) scale(.04945)"/>
-  <text x="122" y="141" class="strong white">CoBot</text>
-  <text x="217" y="141" class="white">接口约定已明确，前后端可以并行</text>
-  <text x="122" y="175" style="fill:#eef0ff">分别为两个 DSH 项目会话选择模型和推理强度</text>
-  <path class="line" d="M620 150H675" stroke-dasharray="6 5" marker-end="url(#send)"/>
-  <g transform="translate(680 102)">
-    <rect width="236" height="96" rx="15" fill="#fff9ed" stroke="#e9cf99"/>
-    <g class="icon" color="#a56709" transform="translate(46 19)">
-      <circle cx="13" cy="13" r="12"/><path d="M13 6V13L18 16"/>
+  <!-- The accepting Bot supplies preferences for new sessions, not a model ranking. -->
+  <g transform="translate(32 32)">
+    <rect width="472" height="228" rx="16" class="edge"/>
+    <g transform="translate(26 24)" class="icon" color="var(--purple)">
+      <path d="M1 5H7M15 5H29M1 15H17M25 15H29M1 25H7M15 25H29"/>
+      <circle cx="11" cy="5" r="4"/><circle cx="21" cy="15" r="4"/><circle cx="11" cy="25" r="4"/>
     </g>
-    <text x="87" y="40" class="strong" style="fill:#865312">定时任务</text>
-    <text x="118" y="74" text-anchor="middle" style="fill:#865312">明早 9 点提醒验收</text>
+    <text x="70" y="49" class="heading">调度偏好</text>
+    <text x="445" y="47" text-anchor="end" class="note">每个 Bot 独立设置</text>
+    <path d="M159 82V145M313 82V145" stroke="var(--subtle)" stroke-width="1.5"/>
+    <g text-anchor="middle">
+      <text x="82" y="105" class="label">节省</text>
+      <text x="82" y="139" class="note">优先控制费用</text>
+      <text x="236" y="105" class="label violet">智能（默认）</text>
+      <text x="236" y="139" class="note">按任务选择</text>
+      <text x="390" y="105" class="label">质量</text>
+      <text x="390" y="139" class="note">优先考虑效果</text>
+    </g>
+    <path d="M26 166H446" stroke="var(--subtle)" stroke-width="1.5"/>
+    <text x="236" y="204" text-anchor="middle" class="note">在勾选范围内自动选择，或直接指定模型</text>
   </g>
+  <path d="M504 146H571" class="wire" stroke="var(--violet-line)" marker-end="url(#assign)"/>
 
-  <!-- The parallel branches are separate DSH sessions, each with its own checkout. -->
-  <path class="line" d="M322 198V220"/>
-  <path class="line" d="M322 220H251Q239 220 239 232V245" marker-end="url(#send)"/>
-  <path class="line" d="M322 220H689Q701 220 701 232V245" marker-end="url(#send)"/>
-  <g transform="translate(24 248)">
-    <rect width="430" height="164" rx="15" fill="#f6f7ff" stroke="#b8c2f5"/>
-    <text x="23" y="40" class="strong">后端工作区</text>
-    <use href="#git" x="271" y="20"/>
-    <text x="405" y="38" text-anchor="end" class="small">Git 工作树 A</text>
-    <path d="M23 58H407" stroke="#d8ddf7"/>
-    <g class="icon" color="#4948b9" transform="translate(23 78)">
-      <path d="M15 2A12 12 0 1 0 26 13M14 8A6 6 0 1 0 20 14M14 14L25 3M20 3H25V8"/>
+  <!-- One planner uses task requirements and receipts to choose what to run next. -->
+  <g transform="translate(576 32)">
+    <rect width="472" height="228" rx="16" fill="url(#indigo)" stroke="#6960b6"/>
+    <use href="#cobot" transform="translate(26 22) scale(.04465)"/>
+    <text x="99" y="60" class="heading" style="fill:white">CoBot 调度</text>
+    <g class="wire" stroke="#a798f6" stroke-width="2">
+      <path d="M331 50H353C377 50 367 29 391 29H427M353 50C377 50 367 71 391 71H427M343 50H427" opacity=".7"/>
+      <g fill="#cbbdff" stroke="none">
+        <circle cx="331" cy="50" r="5"/><circle cx="391" cy="29" r="5"/>
+        <circle cx="408" cy="50" r="5"/><circle cx="427" cy="71" r="5"/>
+      </g>
     </g>
-    <text x="64" y="100" class="em">多轮目标（Goal）</text>
-    <text x="405" y="100" text-anchor="end" class="small">最多 3 轮</text>
-    <text x="23" y="137">实现导出接口，校验 CSV 字段和行数</text>
-  </g>
-  <g transform="translate(486 248)">
-    <rect width="430" height="164" rx="15" fill="#f6f7ff" stroke="#b8c2f5"/>
-    <text x="23" y="40" class="strong">前端工作区</text>
-    <use href="#git" x="271" y="20"/>
-    <text x="405" y="38" text-anchor="end" class="small">Git 工作树 B</text>
-    <path d="M23 58H407" stroke="#d8ddf7"/>
-    <g class="icon" color="#4948b9" transform="translate(23 78)">
-      <circle cx="10" cy="8" r="5"/>
-      <path d="M1 25V23Q1 17 10 17T19 23V25M19 3C25 3 25 13 19 13M22 18Q27 19 27 24"/>
+    <g style="fill:#c6b8ff">
+      <circle cx="36" cy="111" r="3.8"/><circle cx="36" cy="152" r="3.8"/><circle cx="36" cy="193" r="3.8"/>
     </g>
-    <text x="64" y="100" class="em">智能体团队</text>
-    <text x="405" y="100" text-anchor="end" class="small">共用任务板</text>
-    <text x="23" y="137">一个智能体开发按钮，另一个编写测试</text>
+    <g>
+      <text x="55" y="118" style="fill:white">大模型拆分任务，分析依赖关系</text>
+      <text x="55" y="159" style="fill:white">按偏好选模型，按任务选推理强度</text>
+      <text x="55" y="200" style="fill:white">根据回执续接会话、追加任务或汇报结果</text>
+    </g>
   </g>
 
-  <!-- Each receipt is evidence for its own session, not an end-to-end check. -->
-  <g stroke="#008471" stroke-width="2.4" fill="none">
-    <path d="M239 412V454Q239 467 252 467H688Q701 467 701 454V412"/>
-    <path d="M470 467V496" marker-end="url(#return)"/>
-  </g>
-  <use href="#check" x="259" y="428"/>
-  <text x="290" y="446" class="small green">接口测试通过</text>
-  <use href="#check" x="549" y="428"/>
-  <text x="580" y="446" class="small green">页面测试通过</text>
+  <!-- Dispatch flows down. The feedback path has its own direction and line style. -->
+  <path d="M670 260V302Q670 316 656 316H319Q305 316 305 330V370" class="wire"
+        stroke="var(--violet-line)" marker-end="url(#assign)"/>
+  <rect x="400" y="292" width="184" height="48" rx="8" fill="var(--bg)"/>
+  <text x="492" y="323" class="label violet" text-anchor="middle">按依赖派发任务</text>
+  <path d="M923 374V264" class="wire" stroke="var(--green-line)" marker-end="url(#reply)" stroke-dasharray="7 7"/>
+  <rect x="742" y="293" width="166" height="46" rx="8" fill="var(--bg)"/>
+  <text x="890" y="323" class="label teal" text-anchor="end">回传执行结果</text>
 
-  <rect x="24" y="500" width="892" height="126" rx="16" fill="#ecf8f4" stroke="#92d5c3"/>
-  <use href="#cobot" transform="translate(44 516) scale(.04306)"/>
-  <text x="116" y="538" class="strong green">CoBot</text>
-  <text x="208" y="538">已收到两份回执，还需验证能否从报名页下载名单。</text>
-  <text x="116" y="571" class="green">续接前端会话</text>
-  <path d="M258 564H303M296 557L303 564 296 571" class="icon" color="#008471"/>
-  <text x="325" y="571" class="green">点击「导出名单」</text>
-  <path d="M499 564H544M537 557L544 564 537 571" class="icon" color="#008471"/>
-  <text x="565" y="571" class="green">核对下载的 CSV 文件</text>
-  <path d="M116 587H891" stroke="#bfe1da"/>
-  <text x="116" y="614" class="small green" style="font-weight:650">原对话汇报</text>
-  <text x="234" y="614" class="small">已从页面下载 CSV，字段和行数与报名记录一致。</text>
+  <!-- Workspaces contain native sessions. A and B illustrate independent model choices. -->
+  <g transform="translate(32 374)">
+    <rect width="1016" height="402" rx="16" fill="var(--blue-bg)" stroke="var(--blue-edge)" stroke-width="1.6"/>
+    <g class="icon native" transform="translate(28 24)">
+      <path d="M1 9L18 1 35 9 18 17ZM1 17L18 25 35 17M1 25L18 33 35 25"/>
+    </g>
+    <text x="80" y="51" class="heading">DSH 原生项目会话</text>
+    <text x="986" y="49" text-anchor="end" class="note">独立任务可跨工作区并行</text>
+    <g transform="translate(28 80)">
+      <rect width="463" height="81" rx="12" class="edge"/>
+      <use href="#session" x="23" y="25"/>
+      <text x="76" y="49" class="label">工作区 A · 会话 1</text>
+      <path d="M278 21V60" stroke="var(--subtle)" stroke-width="1.5"/>
+      <use href="#model" x="304" y="29"/>
+      <text x="341" y="48" class="blue">模型 A</text>
+    </g>
+    <g transform="translate(525 80)">
+      <rect width="463" height="81" rx="12" class="edge"/>
+      <use href="#session" x="23" y="25"/>
+      <text x="76" y="49" class="label">工作区 B · 会话 2</text>
+      <path d="M278 21V60" stroke="var(--subtle)" stroke-width="1.5"/>
+      <use href="#model" x="304" y="29"/>
+      <text x="341" y="48" class="blue">模型 B</text>
+    </g>
+    <!-- The host capabilities can be combined as needed in either session. -->
+    <g fill="none" stroke="var(--blue-line)" stroke-width="2">
+      <path d="M259 161V202M757 161V202M180 240V214Q180 202 192 202H824Q836 202 836 214V240M508 202V240"/>
+      <g fill="var(--blue-line)" stroke="none">
+        <circle cx="259" cy="202" r="4"/><circle cx="757" cy="202" r="4"/>
+      </g>
+    </g>
+    <rect x="376" y="181" width="264" height="40" rx="6" fill="var(--blue-bg)"/>
+    <text x="508" y="209" class="blue label" text-anchor="middle">按需调用 DSH 原生能力</text>
+    <g transform="translate(44 253)">
+      <g transform="translate(0 6) scale(1.45)" class="icon native">
+        <path d="M19 2A15 15 0 1 0 31 14M17 9A8 8 0 1 0 24 16M16 17L30 3M24 3H30V9"/>
+        <circle cx="16" cy="17" r="1.5" fill="var(--blue)"/>
+      </g>
+      <text x="68" y="21" class="label">多轮目标（Goal）</text>
+      <text x="68" y="54" class="note">按目标迭代验证</text>
+    </g>
+    <g transform="translate(376 253)">
+      <g transform="translate(0 6) scale(1.45)" class="icon native">
+        <circle cx="16" cy="8" r="6"/><path d="M6 30V27Q6 18 16 18T26 27V30M4 7A5 5 0 0 0 6 16M28 7A5 5 0 0 1 26 16M0 28V26Q0 21 5 21M32 28V26Q32 21 27 21"/>
+      </g>
+      <text x="68" y="21" class="label">智能体团队（Team）</text>
+      <text x="68" y="54" class="note">会话内分工协作</text>
+    </g>
+    <g transform="translate(704 253)">
+      <g transform="translate(0 6) scale(1.45)" class="icon native">
+        <circle cx="6" cy="6" r="4.5"/><circle cx="26" cy="6" r="4.5"/><circle cx="6" cy="27" r="4.5"/>
+        <path d="M6 10.5V22.5M26 10.5C26 23 6 14 6 22.5"/>
+      </g>
+      <text x="68" y="21" class="label">Git 工作树</text>
+      <text x="68" y="54" class="note">隔离并行改动</text>
+    </g>
+    <path d="M1 338H1015V386Q1015 401 1000 401H16Q1 401 1 386Z" fill="var(--base)"/>
+    <g class="icon native" transform="translate(285 356)">
+      <path d="M14 1L25 5V13Q25 22 14 28Q3 22 3 13V5ZM9 14L13 18 20 10"/>
+    </g>
+    <text x="330" y="378" class="blue" style="font-weight:550">所有会话沿用 DSH 的工具、沙箱和审批机制</text>
+  </g>
 </svg>

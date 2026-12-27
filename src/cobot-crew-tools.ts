@@ -7,6 +7,7 @@ import { check, field } from './cobot-ledger.ts'
 import {
   executionCapabilities, executionFields, executionGuide, executionModel, listModels, modelProvider, requestFields, selectOwnerRequest, type OwnerRequest,
 } from './cobot-execution.ts'
+import { allowedModel, dispatchChoice, dispatchGuide, dispatchPolicy } from './cobot-dispatch-policy.ts'
 import type { Args } from './cobot-schedule.ts'
 import type { crewAutomations } from './crew-automations.ts'
 import { tokens } from './material.ts'
@@ -63,6 +64,8 @@ export function assignmentPart(args: Args) {
 
 export async function executionOptions(memory: ProjectMemory, bot: CrewBot, args: Args) {
   check(args.team === undefined || typeof args.team === 'boolean', 'invalid_input')
+  const policy = dispatchPolicy(memory.state, bot.id)
+  if (policy) return { ...dispatchChoice(policy, args), team: args.team }
   const model = args.model === undefined ? undefined : field(args.model)
   const provider = args.provider === undefined ? model && await modelProvider(memory.ctx, model, bot.model?.provider)
     : field(args.provider)
@@ -287,19 +290,22 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
       // unambiguous private handoff can omit the lookup. Recheck it at use.
       const sole = direct && privateChat && initial.length === 1 && !projects.sourceBusy(initial[0].path)
         ? initial[0] : undefined
-      if (direct && bot.model && memory.ctx.get('llm')?.resolveModelInfo)
-        currentModel = executionModel(memory.ctx, bot.model, signal)
+      const policy = direct ? dispatchPolicy(memory.state, bot.id) : null
+      const suggested = !policy ? bot.model : policy.models.length === 1 ? policy.models[0] : undefined
+      if (direct && suggested && memory.ctx.get('llm')?.resolveModelInfo)
+        currentModel = executionModel(memory.ctx, suggested, signal)
       const canListTasks = privateChat && !selected
       const scopes = ['workspaces', ...(canListTasks ? ['tasks'] : []), ...(direct ? ['models'] : [])]
       const lookup = (sole ? 'For work in this Bot’s only workspace, delegate directly without workspace. List to verify a named target. ' :
         direct ? 'Delegate with the authorized workspace ID. ' : '') +
-        (direct ? 'Use executionModel when suitable. List scope=models for alternatives or team/worktree availability. ' : '') +
+        (direct ? (policy ? 'List scope=models for available models or team/worktree availability. ' :
+          'Use executionModel when suitable. List scope=models for alternatives or team/worktree availability. ') : '') +
         'List authorized workspaces' + (canListTasks ? ' or tasks in this chat' : '') +
         ' as needed. Filter with scope and query. To page, repeat with offset set to nextOffset.'
       const guide = lookup + (direct && privateChat ? privateTasks : '') +
         (selected ? ' The reference identifies the subject. Results default to that selection. ' +
           'Reuse it for follow-ups. Delegate separately only when the owner requests distinct work.' : '') +
-        (direct ? delegation : '') +
+        (direct ? delegation + dispatchGuide(policy) : '') +
         (direct ? ' Work runs in the background and reports here. Include one short reply on the last successful action, ' +
           'without repeating earlier updates or UI details. Do not poll.' : '')
       let catalog: ReturnType<typeof listModels> | undefined
@@ -325,9 +331,9 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
           const start = offset * 24
           const end = start + 24
           if (scope === 'models') {
-            const provider = bot.model?.provider
+            const provider = policy ? undefined : bot.model?.provider
             const choices = await (catalog ??= listModels(memory.ctx, provider))
-            const models = choices.filter(m => match(m.provider) || match(m.model) || match(m.name ?? ''))
+            const models = choices.filter(m => allowedModel(policy, m) && (match(m.provider) || match(m.model) || match(m.name ?? '')))
             return { ...await executionCapabilities(memory.ctx, signal, provider, models.slice(start, end)),
               worktreeAvailable: !!memory.ctx.get('worktrees')?.create, ...(models.length > end && { nextOffset: offset + 1 }) }
           }
