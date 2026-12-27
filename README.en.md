@@ -29,7 +29,9 @@ DSH supports Git worktrees, parallel development across workspaces, agent teams,
 
 **Large language models are good at breaking down work, identifying dependencies, and matching each task to a suitable model.** That’s why CoBot adds an [AI scheduling layer](#dispatch-architecture) to DSH. Tell CoBot your goal and acceptance criteria. It chooses models based on task complexity and your [dispatch preferences](#dispatch-preferences), runs independent tasks in parallel, and uses the results to decide what to do next. The aim is to save time and tokens while maintaining quality.
 
-CoBot’s [long-term memory](#long-term-memory-and-skills) keeps project conventions and past decisions available across sessions. With your permission, it uses connectors and other tools to [track changes in external systems](#external-integrations), such as new Feishu messages and updates to GitHub issues. Whether you start a new session or [take over from your phone](#mobile-access), you can pick up where you left off without having to explain the project or recap recent progress.
+CoBot’s [long-term memory](#long-term-memory-and-skills) draws on [Claude Code’s auto memory design](https://code.claude.com/docs/en/memory#auto-memory). It stores project conventions and past decisions in a hierarchy of local Markdown files. CoBot builds on this design with **automatic consolidation, summary length limits, and source tracing**. New sessions look up details only when needed to keep token use low and provide relevant memories you can trace back to their sources.
+
+With your permission, CoBot also uses connectors and other tools to [track changes in external systems](#external-integrations), such as new Feishu messages and updates to GitHub issues. Whether you start a new session or [take over from your phone](#mobile-access), you can pick up where you left off without having to explain the project or recap recent progress.
 
 From your initial request through release, CoBot tracks progress, sends updates, and flags decisions that need your attention.
 
@@ -37,21 +39,19 @@ From your initial request through release, CoBot tracks progress, sends updates,
 
 ## Feature overview
 
-| Feature | What you can do |
-| --- | --- |
-| [Native DSH scheduling](#dispatch-architecture) | Schedule sessions by dependency, [run tasks in parallel across workspaces](#cross-workspace-scheduling), isolate changes in Git worktrees and use agent teams within a session. |
-| [Dispatch preferences](#dispatch-preferences) | Choose Economy, Smart or Quality for each bot. Limit the available models or pick a fixed model for new project sessions. |
-| [Progress reports](#dispatch-architecture) | Get alerts when work is blocked and a summary of changes, tests and open issues in the original chat. |
-| [Task center](#task-center) | See tasks that need your attention across assistants and groups. Follow a source link back to the original message. |
-| [Task handoff](#task-center) | Turn a DSH session into a to-do with the goal, previous attempts and next steps. Resume with another assistant or workspace. |
-| [Cross-session memory](#memory-architecture) | Carry personal preferences and project conventions into new sessions. Look up original records on demand to save tokens. |
-| [Skill learning](#long-term-memory-and-skills) | Turn routine work into draft skills you can review and reuse across projects. |
-| [Custom bots](#bots-and-group-chats) | Give each bot a role, model, skills and permissions. Each private chat has its own memory. |
-| [Group chats](#bots-and-group-chats) | Let the model choose who speaks based on the topic, or mention one bot to assign work and get the results in the group. |
-| [Connected apps](#external-integrations) | Cross-check Feishu messages against GitHub issues and pull requests to verify progress and identify next steps. |
-| [Reminders and briefings](#proactive-follow-ups-and-scheduled-reminders) | Deliver simple reminders without a model call. Schedule briefings that cite sources you’ve authorized. |
-| [Mobile access](#mobile-access) | Check progress, assign work or resume DSH sessions from your phone within the permissions you grant. |
-| [Desktop pet](#chat-avatars-and-desktop-pet) | Click the pet to open a mini chat window or a task bubble to jump to the original bot or group chat. |
+- **[Native DSH scheduling](#dispatch-architecture)** — Schedule sessions by dependency, [run tasks in parallel across workspaces](#cross-workspace-scheduling), isolate changes in Git worktrees and use agent teams within a session.
+- **[Dispatch preferences](#dispatch-preferences)** — Choose Economy, Smart or Quality for each bot. Limit the available models or pick a fixed model for new project sessions.
+- **[Progress reports](#dispatch-architecture)** — Get alerts when work is blocked and a summary of changes, tests and open issues in the original chat.
+- **[Task center](#task-center)** — See tasks that need your attention across assistants and groups. Follow a source link back to the original message.
+- **[Task handoff](#task-center)** — Turn a DSH session into a to-do with the goal, previous attempts and next steps. Resume with another assistant or workspace.
+- **[Cross-session memory](#memory-architecture)** — Carry personal preferences and project conventions into new sessions. Look up original records on demand to save tokens.
+- **[Skill learning](#long-term-memory-and-skills)** — Turn routine work into draft skills you can review and reuse across projects.
+- **[Custom bots](#bots-and-group-chats)** — Give each bot a role, model, skills and permissions. Each private chat has its own memory.
+- **[Group chats](#bots-and-group-chats)** — Let the model choose who speaks based on the topic, or mention one bot to assign work and get the results in the group.
+- **[Connected apps](#external-integrations)** — Cross-check Feishu messages against GitHub issues and pull requests to verify progress and identify next steps.
+- **[Reminders and briefings](#proactive-follow-ups-and-scheduled-reminders)** — Deliver simple reminders without a model call. Schedule briefings that cite sources you’ve authorized.
+- **[Mobile access](#mobile-access)** — Check progress, assign work or resume DSH sessions from your phone within the permissions you grant.
+- **[Desktop pet](#chat-avatars-and-desktop-pet)** — Click the pet to open a mini chat window or a task bubble to jump to the original bot or group chat.
 
 ## Quick start
 
@@ -119,9 +119,7 @@ CoBot saves task progress in SQLite and checks the original sessions after a res
 
 ### Memory architecture
 
-Inspired by [Claude Code’s auto memory](https://code.claude.com/docs/en/memory#auto-memory), CoBot organizes memories in a hierarchy of local Markdown files. There’s no vector database to deploy. CoBot builds on this design with **automatic consolidation, summary length limits, and source tracing**.
-
-New sessions automatically load your personal and project summaries, each capped at about 2,500 tokens. Even before the summaries update, the assistant can use fresh notes and references to recent sessions. By looking up details only when needed, CoBot keeps token use low while retrieving relevant memories you can trace back to their sources.
+**New sessions start with key decisions and look up details as needed.** CoBot organizes new conversations into local Markdown files. There’s no vector database to deploy. Each new session automatically loads a personal summary and a project summary, each capped at about 2,500 tokens. Even before the summaries update, the assistant can use fresh notes and references to recent sessions.
 
 <p align="center">
   <a href="./docs/media/readme/en/memory-flow.drawio.svg">
