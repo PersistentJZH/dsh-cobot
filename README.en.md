@@ -21,8 +21,6 @@
   <a href="#contributing">Contributing</a>
 </p>
 
-## Introduction
-
 DSH CoBot is a **personal assistant plugin** for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH). It supports long-term memory, multi-bot collaboration, task orchestration and scheduling, proactive task follow-up, and remote control from your phone.
 
 DSH supports Git worktrees, parallel development across workspaces, agent teams, and connectors. The hard part is deciding how to combine these capabilities for a given task. An expensive model can drive up costs on routine work, while a less capable one can lead to rework on complex tasks. When dependencies are unclear, it’s easy to run tasks one after another even when they could run in parallel.
