@@ -65,7 +65,13 @@ function catalogTokens(text: string, entries: NonNullable<Message['source']>['en
   return total
 }
 
-type Policy = { thresholdRatio?: number; retainTokens?: number; retainRatio?: number; headroomTokens?: number }
+type Policy = {
+  thresholdRatio?: number
+  headroomTokens?: number
+  retainTail?: boolean
+  retainTokens?: number
+  retainRatio?: number
+}
 type Engine = {
   config?: Policy & {
     auto?: boolean
@@ -90,8 +96,15 @@ function compression(host: Host, agent: Agent, request: StreamRequest) {
     const policy = rules.modelPolicies.find(p => p.provider === request.provider && p.model === request.model)
     const ratio = policy?.thresholdRatio ?? rules.thresholdRatio
     const retention = policy?.retainTokens !== undefined || policy?.retainRatio !== undefined ? policy : rules
-    if ((policy?.headroomTokens ?? rules.headroomTokens) !== 65536) return 'unconfirmed'
-    if (ratio === 0.8 && retention.retainRatio === 0.16 && retention.retainTokens === undefined) return 'default'
+    const headroom = policy?.headroomTokens ?? rules.headroomTokens
+    const retainTail = policy?.retainTail ?? rules.retainTail
+    // DSH 0.4 changed the trigger and headroom together. Match each pair
+    // exactly so a partial route override stays unconfirmed.
+    if (retention.retainRatio === 0.16 && retention.retainTokens === undefined) {
+      if (ratio === 0.9 && headroom === 32768 && retainTail !== true) return 'default'
+      if (ratio === 0.8 && headroom === 65536 && retainTail === undefined) return 'default'
+    }
+    if (headroom !== 65536) return 'unconfirmed'
     if (policy) {
       if (ratio === 256000 / 1048576 && retention.retainTokens === 48000) return 'conservative'
       if (ratio === 128000 / 1048576 && retention.retainTokens === 32000) return 'balanced'

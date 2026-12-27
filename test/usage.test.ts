@@ -9,7 +9,7 @@ import { instructions } from '../src/prompts.ts'
 import { tokens } from '../src/material.ts'
 import { mobileUsage, recordConnector, recordIdle, registerUsage } from '../src/usage.ts'
 import { traceView } from '../src/usage-trace.ts'
-import { measure, report, type StreamRequest } from '../src/usage-metrics.ts'
+import { measure, policyOf, report, type StreamRequest } from '../src/usage-metrics.ts'
 import { tempDirectory } from './temp-directory.ts'
 
 const route = { provider: 'offline', model: 'tiny' }
@@ -396,6 +396,26 @@ test('configured experiments never substitute for actual live route and final pa
   assert.equal(rows.filter(r => r.prune === 'visible' || r.references === 'visible').length, 1)
   assert.equal(store.view().rows.reduce((n, r) => n + r.calls, 0), 5)
   assert.doesNotMatch(JSON.stringify(store.view()), /opaque|PRIVATE|offline|tiny/)
+})
+
+test('compression diagnostics match each DSH default as a complete policy after route overrides', t => {
+  const { memory, agents, services } = fixture(t)
+  const agent = agents.get('cobot') as Agent
+  const legacy = { thresholdRatio: 0.8, headroomTokens: 65536 }
+  const current = { thresholdRatio: 0.9, headroomTokens: 32768, retainTail: false }
+  function observed(defaults: object, override?: object) {
+    const modelPolicies = override ? [{ ...route, ...override }] : []
+    const config = { auto: true, retainRatio: 0.16, ...defaults, modelPolicies }
+    services.agentPresets = { serviceFor: () => ({ config }) }
+    return policyOf(memory.ctx, agent, { ...route, messages: [] }, {}).compression
+  }
+  assert.equal(observed(legacy), 'default')
+  assert.equal(observed(current), 'default')
+  assert.equal(observed(current, { headroomTokens: 65536 }), 'unconfirmed')
+  assert.equal(observed(current, { thresholdRatio: 0.8 }), 'unconfirmed')
+  assert.equal(observed(current, { retainTail: true }), 'unconfirmed')
+  assert.equal(observed(current, { retainTokens: 32000 }), 'unconfirmed')
+  assert.equal(observed(current, { retainRatio: 0.03 }), 'unconfirmed')
 })
 
 test('an isolated preset revision takes precedence over other engines and tolerates unavailable services', async t => {
