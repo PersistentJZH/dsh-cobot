@@ -640,7 +640,8 @@ test('review and fast-forward preserve unrelated staged, unstaged and untracked 
 
 test('preflight blocks staged edits and both ends of renames, even with special path characters', async () => {
   const { source, path, git, review, tree } = fixture()
-  const destination = 'new name\tline\nnext'
+  // Windows forbids tabs and newlines in filenames. Keep testing a path that Git quotes.
+  const destination = process.platform === 'win32' ? 'new name [下一行]' : 'new name\tline\nnext'
   git(path, 'mv', 'file', destination)
   git(path, 'commit', '-m', 'rename')
   const ready = await review()
