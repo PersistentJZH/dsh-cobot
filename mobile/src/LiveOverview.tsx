@@ -317,6 +317,7 @@ export function Search(props: Shared) {
     <>
       <View style={[s.row, { paddingLeft: 17, paddingRight: 11, minHeight: 60, gap: 8 }]}>
         <View
+          nativeID="queryField"
           style={[
             s.row,
             { backgroundColor: t.dim, paddingHorizontal: 12, borderRadius: 14, flex: 1, gap: 7 },

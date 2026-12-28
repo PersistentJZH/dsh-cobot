@@ -321,6 +321,7 @@ export function LiveTasks(props: TaskProps) {
       />
       {search !== undefined && (
         <TextInput
+          nativeID="taskQuery"
           autoFocus
           value={search}
           onChangeText={setSearch}
@@ -334,7 +335,7 @@ export function LiveTasks(props: TaskProps) {
             height: 44,
             borderRadius: 13,
             color: t.ink,
-            fontSize: 15,
+            fontSize: 16,
             backgroundColor: t.dim,
           }}
         />

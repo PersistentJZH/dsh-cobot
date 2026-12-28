@@ -1467,6 +1467,31 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     await page.locator('#room-0').getByText(name).waitFor()
   })
 
+  test(engine.name() + ' highlights the entire rounded search field while focused', {
+    timeout: 20000, skip: !existsSync(executablePath) && 'Install browser to run this check',
+  }, async t => {
+    const page = await pairedPage(t, engine, executablePath, (_action, _body, expiresAt) => ({
+      cursor: 'snapshot', role: 'view', expiresAt, messages: [], running: false, draft: '', tasks: [],
+      workspaces: [{ id: 'atlas', name: 'Atlas' }, { id: 'comet', name: 'Comet' }],
+    }), 'reduce')
+    await page.click('#search')
+    await page.locator('#query:focus').waitFor()
+    const shadow = selector => page.locator(selector).evaluate(el => getComputedStyle(el).boxShadow)
+    assert.equal(await page.locator('#query').evaluate(el => getComputedStyle(el).outlineStyle), 'none')
+    assert.match(await shadow('#queryField'), /inset/)
+    await page.fill('#query', 'atlas')
+    assert.ok(await page.getByText('Atlas').isVisible())
+    assert.ok(await page.getByText('Comet').isHidden())
+    await page.locator('#query').blur()
+    assert.equal(await shadow('#queryField'), 'none')
+    await page.getByText('取消', { exact: true }).click()
+    await page.click('#tabBar #tasks')
+    await page.click('#taskSearch')
+    await page.locator('#taskQuery:focus').waitFor()
+    assert.match(await shadow('#taskQuery'), /inset/)
+    assert.equal(await page.locator('#taskQuery').evaluate(el => getComputedStyle(el).fontSize), '16px')
+  })
+
   test(engine.name() + ' keeps the chat tab unread until each new assistant reply is read', {
     timeout: 25000, skip: !existsSync(executablePath) && 'Install browser to run this check',
   }, async t => {
