@@ -17,7 +17,7 @@ import { Camera, CameraView } from 'expo-camera'
 import { randomUUID } from 'expo-crypto'
 import { Icon } from './art'
 import { sessionActions } from './session-actions'
-import { LiveScreen, type LiveContext, type LiveView } from './LiveScreen'
+import { LiveScreen, RecoveryHeader, type LiveContext, type LiveView } from './LiveScreen'
 import { connectRelay, forgetDesktop, parseOffer, rememberedDesktop, type Contact, type RelayClient } from './relay'
 import { disconnectRelay } from './relay-client'
 import { Box, Primary, Tap, styles as s, useTheme } from './ui'
@@ -222,7 +222,7 @@ function Pair({ start }: { start: (offer: Pairing) => void }) {
 // A legacy desktop may still require explicit user activity to renew its grant.
 function useSnapshot(client: RelayClient, lost: () => void) {
   const [view, setView] = useState<LiveView>()
-  const [phase, setPhase] = useState<'initial' | 'hidden' | 'recovering' | 'live'>('initial')
+  const [phase, setPhase] = useState<'initial' | 'hidden' | 'recovering' | 'waitingForHost' | 'live'>('initial')
   const nextActivity = useRef(0)
   useEffect(() => {
     let foreground: boolean | undefined
@@ -236,10 +236,10 @@ function useSnapshot(client: RelayClient, lost: () => void) {
       foreground = active
       client.setActive(active)
     }
-    const stopWatching = client.onReconnect((recovering) => {
+    const stopWatching = client.onReconnect((recovering, waitingForHost) => {
       if (!foreground || !recovering) return
       Keyboard.dismiss()
-      setPhase('recovering')
+      setPhase(waitingForHost ? 'waitingForHost' : 'recovering')
     })
     try {
       update(AppState.currentState === 'active' || !AppState.currentState)
@@ -281,7 +281,6 @@ function Live({
   lost: () => void
   logout: () => void
 }) {
-  const t = useTheme()
   const { client, host } = session
   const dsh = useMemo(() => sessionActions(() => client.request.bind(client), randomUUID), [client])
   const { view, phase, activity } = useSnapshot(client, lost)
@@ -291,6 +290,9 @@ function Live({
   const [pending, setPending] = useState<string>()
   const submitting = useRef(false)
   const ready = phase === 'live'
+  const recovery = ready || phase === 'hidden' ? undefined : {
+    note: phase === 'waitingForHost' ? '等待电脑重新连接中继…' : undefined,
+  }
   const write = ready && client.role === 'control' && view?.role === 'control'
   useEffect(() => {
     if (view?.role === 'view') {
@@ -300,7 +302,7 @@ function Live({
   }, [view?.role])
 
   // An ambiguous response can only trigger a receipt lookup, never an automatic resend.
-  async function submit(draft = '', context?: LiveContext, saveTask?: boolean) {
+  async function submit(draft = '', context?: LiveContext, saveTask?: boolean, taskId?: string) {
     if (!write || submitting.current || (!pending && !draft.trim())) return
     submitting.current = true
     setBusy(true)
@@ -313,7 +315,9 @@ function Live({
       }
       const result = pending
         ? await client.request('result', { requestId: id })
-        : await client.request('send', { requestId: id, text: draft.trim(), context, ...(saveTask && { saveTask }) })
+        : await client.request('send', {
+            requestId: id, text: draft.trim(), context, ...(saveTask && { saveTask }), ...(taskId && { taskId }),
+          })
       if (result.status === 'accepted' || result.status === 'rejected') {
         if (result.status === 'accepted') clear((value) => value + 1)
         setPending(undefined)
@@ -342,7 +346,7 @@ function Live({
     <>
       {/* Keep the selected tab, unsent drafts and pending receipt in this grant only. */}
       {view && (
-        <View style={{ flex: 1, display: ready ? 'flex' : 'none' }} aria-hidden={!ready}>
+        <View style={{ flex: 1 }}>
           <LiveScreen
             view={view}
             host={host}
@@ -354,21 +358,14 @@ function Live({
             notice={notice}
             lookup={!!pending && write}
             suspended={!ready}
+            recovery={recovery}
             clearDraft={clearDraft}
             actions={{ ...dsh, logout, send: submit, newThreadId: randomUUID, lookup: () => submit() }}
           />
         </View>
       )}
-      {!ready && phase !== 'hidden' && (
-        <View style={[s.center, { flex: 1, gap: 14, backgroundColor: t.paper }]}>
-          <ActivityIndicator color={t.accent} />
-          <Text accessibilityLiveRegion="polite" style={[s.label, { color: t.ink }]}>
-            {phase === 'recovering' ? '正在恢复连接…' : '正在同步…'}
-          </Text>
-          <Tap label="断开连接" onPress={logout} style={s.action}>
-            <Text style={{ color: t.accent }}>断开连接</Text>
-          </Tap>
-        </View>
+      {!view && recovery && (
+        <RecoveryHeader zh top={top} logout={logout} {...recovery} />
       )}
     </>
   )

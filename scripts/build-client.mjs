@@ -7,6 +7,7 @@ import { createHub } from '../client/settings.js'
 import { relayURL } from '../dist/mobile/protocol/link.js'
 import { createMobile } from '../client/mobile.js'
 import { createChat, createReplyText } from '../client/chat.js'
+import { createApprovals } from '../client/approvals.js'
 import { createCrew } from '../client/crew.js'
 import { createCrewForms } from '../client/crew-forms.js'
 import { crewTargets } from '../dist/cobot-crew-chat.js'
@@ -51,5 +52,5 @@ const args = [JSON.stringify(dictionaries), JSON.stringify(styles), createHub, c
   createMentions, hasFileMention, createAvatars, createCatalog, createComposer, createComposerMenus, createTimeline, createUsage, createActivity,
   createDashboard, parseReviewDiff, createSkills, createMobile, relayURL, createTaskCenter,
   createCrew, createCrewForms, crewTargets, createAutomations, JSON.stringify(comicPortraits), createReplyText, JSON.stringify(logo), JSON.stringify(version),
-  createReports, createUsageReport, createRunLog]
+  createReports, createUsageReport, createRunLog, createApprovals]
 writeFileSync(new URL('../dist/client.js', import.meta.url), '(' + loadMemoryClient + ')(' + args.join(',\n') + ')\n')

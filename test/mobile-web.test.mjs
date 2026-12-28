@@ -35,6 +35,7 @@ test('mobile build serves only local assets and a clean Home Screen start URL', 
   // Check the actual application sources and exercise untrusted text below.
   for (const file of ['mobile-web/session.js', 'mobile-web/scan.js', 'mobile-web/Pairing.jsx', 'mobile-web/index.jsx',
     'mobile/src/LiveScreen.tsx', 'mobile/src/LiveOverview.tsx', 'mobile/src/LiveChat.tsx',
+    'mobile/src/MessageBody.tsx', 'mobile/src/MessageActivity.tsx',
     'mobile/src/LiveSheet.tsx', 'mobile/src/LiveThreads.ts', 'mobile/src/LiveUsage.tsx',
     'mobile/src/LiveTasks.tsx', 'mobile/src/LiveProfile.tsx', 'mobile/src/LiveCreate.tsx'])
     assert.doesNotMatch(read(file), /innerHTML|localStorage|serviceWorker|https?:\/\//)
@@ -99,13 +100,16 @@ function desktop(language) {
       assert.equal(input.op, 'status')
       return { data }
     },
-    useAction: () => ({ busy: rpc.busy,
+    useAction: () => ({ busy: rpc.busy, error: rpc.error,
       run: (method, args) => typeof method === 'function' ? method() : call(method, args) }),
   })
-  function render(header = false) {
+  function render(surface = false, mode) {
     effects = []
     controls = {}
-    const content = header ? mobile.Monitor() : mobile.Settings()
+    const header = surface === true
+    slot = { name: header ? 'Monitor/' : surface === 'power' ? 'PowerSettings/' : 'Settings/', index: 0 }
+    const content = header ? mobile.Monitor() : surface === 'power' ? mobile.PowerSettings({ disabled: rpc.readOnly }) :
+      mobile.Settings({ mode, onSettings: tab => visits.push(tab) })
     for (const effect of effects) effect()
     if (header) {
       assert.equal(content, null)
@@ -129,7 +133,7 @@ test('connection modes isolate forms without hiding other devices or approvals',
   data.tunnel = { state: 'ready', devices: [], pending: { id: 'new', createdAt: Date.now(), expiresAt: Date.now() + 60000 } }
   const current = render()
   assert.ok(current['mode-relay']['aria-pressed'])
-  assert.ok(current.startRelay && current.approveView && current.revoke && current.stopAll)
+  assert.ok(current.startRelay && current.approveControl && current.revoke && current.stopAll)
   assert.ok(current.content.includes(label('pending')))
   assert.ok(current.content.includes(id.slice(0, 8)) && !current.content.includes(id))
   assert.equal(current.permissions['aria-expanded'], false)
@@ -179,6 +183,96 @@ test('desktop device details reflect individual grants, including DSH sending an
   assert.deepEqual(writes, [{ op: 'revoke', kind: 'tunnel', id: device.id }])
 })
 
+test('desktop keeps shared sleep controls in assistant settings and links to them from active mobile access', () => {
+  for (const language of ['zh', 'en']) {
+    const { data, render, writes, rpc, label, visits } = desktop(language)
+    const power = () => render('power')
+    assert.ok(!power().awakeMode && power().content.includes(label('unavailable')))
+    data.awake = { mode: 'always', acOnly: true, power: 'unknown', state: 'waiting', saved: true }
+    assert.ok(!render().powerStatus && !render().awakeMode && !render().acOnly)
+    const initial = power()
+    assert.equal(initial.awakeMode.value, 'always')
+    assert.equal(initial.acOnly.checked, true)
+    assert.equal(initial.acOnly.role, 'switch')
+    for (const key of ['awakeState.idle', 'awakeHelp', 'awakeAlways', 'awakeLimit']) assert.ok(initial.content.includes(label(key)))
+    assert.ok(!initial.content.includes(label('powerUnknown')))
+    data.lan.state = 'starting'
+    assert.ok(power().content.includes(label('awakeState.idle')))
+    initial.awakeMode.onChange({ target: { value: 'running' } })
+    assert.deepEqual(writes.pop(), { op: 'awake', mode: 'running', acOnly: true })
+    data.awake.mode = 'running'
+    data.lan.state = 'ready'
+    data.awake.power = 'ac'
+    render()['mode-tunnel'].onClick()
+    const mobile = render()
+    assert.ok(!mobile.awakeMode && !mobile.acOnly && !mobile.content.includes(label('awakeHelp')))
+    for (const key of ['power.ac', 'awakeState.waiting']) assert.ok(mobile.powerStatus['aria-label'].includes(label(key)))
+    mobile.powerStatus.onClick()
+    assert.deepEqual(visits, ['power'])
+    for (const key of ['awakeRunning', 'power.ac', 'awakeState.waiting']) assert.ok(power().content.includes(label(key)))
+    data.awake.power = 'battery'
+    data.awake.state = 'battery'
+    const battery = power()
+    assert.ok(battery.content.includes(label('power.battery')) && battery.content.includes(label('awakeState.battery')))
+    battery.acOnly.onChange({ target: { checked: false } })
+    assert.deepEqual(writes.pop(), { op: 'awake', mode: 'running', acOnly: false })
+    data.awake.acOnly = false
+    for (const state of ['starting', 'active', 'unavailable']) {
+      data.awake.state = state
+      assert.ok(power().content.includes(label('awakeState.' + state)))
+    }
+    assert.ok(power().content.includes(label('awakeUnavailable')))
+    Object.assign(data.awake, { state: 'unknown', power: 'unknown', acOnly: true, saved: false })
+    for (const key of ['power.unknown', 'powerUnknown', 'awakeNotSaved']) assert.ok(power().content.includes(label(key)))
+    rpc.busy = true
+    assert.ok(power().awakeMode.disabled && power().acOnly.disabled)
+    rpc.busy = false
+    rpc.readOnly = true
+    assert.ok(power().awakeMode.disabled && power().acOnly.disabled)
+    power().awakeMode.onChange({ target: { value: 'off' } })
+    rpc.readOnly = false
+    rpc.error = Error('private detail')
+    assert.ok(power().content.includes(label('awakeFailed')) && !power().content.includes('private detail'))
+    Object.assign(data.awake, { state: 'off', mode: 'off' })
+    assert.ok(power().acOnly.disabled)
+    assert.equal(writes.length, 0)
+  }
+})
+
+test('desktop distinguishes a phone away from relay loss and retains grant controls while reconnecting', () => {
+  for (const language of ['zh', 'en']) {
+    const { data, render, writes, label } = desktop(language)
+    data.relay = { state: 'off', devices: [] }
+    render()['mode-relay'].onClick()
+    assert.ok(render().content.includes(label('relayTokenMemory')))
+    const device = { id: '1234abcd-private', lastActive: Date.now(), scopes: { sendCoBot: true } }
+    Object.assign(data.relay, { state: 'ready', devices: [device], phoneConnected: true, autoReconnect: true })
+    assert.ok(render().content.includes(label('phoneOnline')) && render().content.includes(label('autoReconnect')))
+    assert.equal(render(true).status['data-state'], 'connected')
+    data.relay.phoneConnected = false
+    assert.ok(render().content.includes(label('phoneAway')))
+    assert.equal(render(true).status['data-state'], 'phoneAway')
+    render().permissions.onClick()
+    const until = Date.now() + 600000
+    Object.assign(data.relay, { state: 'reconnecting', reconnectUntil: until })
+    const resuming = render()
+    assert.ok(resuming.content.includes(label('reconnecting')))
+    assert.ok(resuming.content.includes(label('retryUntil', { time: new Date(until).toLocaleTimeString(language) })))
+    assert.ok(resuming.details.includes(label('sendCoBot')))
+    assert.ok(!resuming.startRelay && !resuming.invite && !resuming.qr && !resuming.relayToken)
+    const status = render(true).status
+    assert.equal(status['data-state'], 'reconnecting')
+    assert.ok(status.title.includes(label('reconnecting')) && !status.title.includes(device.id))
+    assert.ok(!resuming.stop && !resuming.stopAll)
+    resuming.revoke.onClick()
+    assert.deepEqual(writes, [{ op: 'revoke', kind: 'relay', id: device.id }])
+    Object.assign(data.relay, { state: 'ready', autoReconnect: false, phoneConnected: true })
+    assert.ok(render().content.includes(label('updateRelay')) && !render().content.includes(label('autoReconnect')))
+    data.relay = { state: 'error', error: 'relay_lost', devices: [] }
+    assert.ok(render().content.includes(label('relay_lost')) && !render().revoke && render().startRelay.disabled)
+  }
+})
+
 test('desktop requires fresh public consent without a duration and approves only the pending phone', () => {
   const { data, render, writes, label } = desktop('zh')
   render()['mode-tunnel'].onClick()
@@ -195,87 +289,109 @@ test('desktop requires fresh public consent without a duration and approves only
   data.tunnel = { state: 'ready', devices: [], expiresAt: now + 60000,
     pending: { id: 'phone', createdAt: now, expiresAt: now + 30000, approved: false } }
   assert.ok(render().content.includes(label('pending')))
-  assert.ok(render().approveView.disabled)
-  render().code.onChange({ target: { value: '001234' } })
+  assert.ok(render().approveControl.disabled)
+  for (const value of ['0012', '1234567', '123abc456']) {
+    render().code.onChange({ target: { value } })
+    assert.ok(render().approveControl.disabled)
+    render().approveControl.onClick()
+  }
+  render().code.onChange({ target: { value: ' 00 1-234 ' } })
   const initial = render()
-  assert.equal(initial.preset.value, 'view')
-  assert.deepEqual(initial.options, ['view', 'chat', 'team', 'custom'])
-  assert.ok(!initial.range && !initial.shareWorkspaces && !initial.control && !initial.idle)
-  initial.approveView.onClick()
-  assert.deepEqual(writes.pop(), { op: 'approve', kind: 'tunnel', id: 'phone', code: '001234', role: 'view' })
+  assert.equal(initial.code.value, '001234')
+  assert.ok(initial.code.required && !initial.code.maxLength)
+  assert.equal(initial.approveControl.className, 'mb-solid')
+  assert.equal(initial.adjustPermissions['aria-expanded'], false)
+  assert.ok(!initial.preset && !initial.range && !initial.shareWorkspaces && !initial.control && !initial.idle)
+  assert.ok(!initial.fullAccess && !initial.remember && !initial.approveView)
+  assert.deepEqual(writes, [])
+  initial.approveControl.onClick()
+  assert.deepEqual(writes.pop(), { op: 'approve', kind: 'tunnel', id: 'phone', code: '001234', role: 'control',
+    shareStats: true, shareSessions: true, shareWorkspaces: true,
+    scopes: { cobot: true, crew: true, sendCoBot: true, sendSession: true, cancelReply: true, cancelTask: true,
+      fullAccess: false } })
   data.tunnel.pending.expiresAt = now - 1
-  assert.ok(render().approveView.disabled)
-  render().approveView.onClick()
+  assert.ok(render().approveControl.disabled)
+  render().approveControl.onClick()
   assert.deepEqual(writes, [])
   render().stopAll.onClick()
   assert.deepEqual(writes.pop(), { op: 'stopAll' })
 })
 
-test('desktop presets replace grants and only custom carries the selected permissions forward', () => {
-  const { data, render, writes, label } = desktop('en')
-  data.lan = { state: 'ready', devices: [], pending: { id: 'phone', createdAt: Date.now(), expiresAt: Date.now() + 60000 } }
-  const approve = { op: 'approve', kind: 'lan', id: 'phone', code: '001234' }
-  const scopes = { cobot: true, sendCoBot: true, sendSession: false, cancelReply: false, cancelTask: false, fullAccess: false }
-  const chat = { ...approve, role: 'control', scopes }
-  const team = { ...chat, shareWorkspaces: true, scopes: { ...scopes, crew: true } }
-  const choose = value => render().preset.onChange({ target: { value } })
-  const enable = key => render()[key].onChange({ target: { checked: true } })
-  render().code.onChange({ target: { value: approve.code } })
-  choose('chat')
-  assert.ok(render().content.includes(label('controlHelp')))
-  render().approveControl.onClick()
-  assert.deepEqual(writes.pop(), chat)
-  choose('team')
-  assert.ok(render().content.includes(label('teamHelp', { count: data.binding.workspaces })))
-  render().approveControl.onClick()
-  assert.deepEqual(writes.pop(), team)
-  choose('custom')
-  for (const key of ['control', 'shareWorkspaces', 'crew']) assert.equal(render()[key].checked, true)
-  for (const key of ['shareStats', 'shareSessions', 'cancelTask', 'cancelReply', 'fullAccess'])
-    assert.equal(render()[key].checked, false)
-  for (const key of ['shareStats', 'shareSessions', 'sendSession', 'cancelTask', 'cancelReply', 'fullAccess']) enable(key)
-  render().approveControl.onClick()
-  assert.deepEqual(writes.pop(), { ...team, shareStats: true, shareSessions: true,
-    scopes: { ...team.scopes, sendSession: true, cancelTask: true, cancelReply: true, fullAccess: true } })
-  choose('chat')
-  render().approveControl.onClick()
-  assert.deepEqual(writes.pop(), chat)
-  choose('view')
-  render().approveView.onClick()
-  assert.deepEqual(writes.pop(), { ...approve, role: 'view' })
-  choose('custom')
-  assert.equal(render().control.checked, false)
-  assert.equal(render().shareWorkspaces.checked, false)
-  assert.equal(render().fullAccess, undefined)
+test('desktop shows the effective grant up front and can remove all writes without hiding shared data', () => {
+  for (const language of ['zh', 'en']) {
+    const { data, render, writes, label } = desktop(language)
+    data.lan = { state: 'ready', devices: [], pending: { id: 'phone', createdAt: Date.now(), expiresAt: Date.now() + 60000 } }
+    const approve = { op: 'approve', kind: 'lan', id: 'phone', code: '001234',
+      shareWorkspaces: true, shareStats: true, shareSessions: true }
+    const scopes = { cobot: true, crew: true, sendCoBot: true, sendSession: true,
+      cancelReply: true, cancelTask: true, fullAccess: false }
+    render().code.onChange({ target: { value: approve.code } })
+    const initial = render()
+    for (const key of ['cobotData', 'sharedTeam', 'sharedSessions', 'statsTag', 'controlHelp', 'sendTeam', 'sendSession', 'createTeam',
+      'cancelReply', 'cancelTask', 'adjustPermissions', 'viewOnly']) assert.ok(initial.content.includes(label(key)), key)
+    assert.ok(initial.content.includes(label('sharedProjects', { count: data.binding.workspaces })))
+    assert.ok(!initial.content.includes(label('fullAccessHelp')))
+    initial.approveControl.onClick()
+    assert.deepEqual(writes.pop(), { ...approve, role: 'control', scopes })
+    initial.adjustPermissions.onClick()
+    const expanded = render()
+    assert.equal(expanded.adjustPermissions['aria-expanded'], true)
+    for (const key of ['control', 'shareWorkspaces', 'crew', 'shareStats', 'shareSessions', 'sendSession', 'cancelTask', 'cancelReply'])
+      assert.equal(expanded[key].checked, true, key)
+    assert.equal(expanded.range.checked, false)
+    assert.equal(expanded.fullAccess.checked, false)
+    expanded.fullAccess.onChange({ target: { checked: true } })
+    render().adjustPermissions.onClick()
+    const collapsed = render()
+    assert.ok(!collapsed.fullAccess && collapsed.content.includes(label('fullAccessHelp')))
+    collapsed.approveControl.onClick()
+    assert.deepEqual(writes.pop(), { ...approve, role: 'control', scopes: { ...scopes, fullAccess: true } })
+    collapsed.viewOnly.onClick()
+    const readOnly = render()
+    assert.ok(!readOnly.approveControl && !readOnly.content.includes(label('controlHelp')))
+    for (const key of ['sendTeam', 'sendSession', 'createTeam', 'cancelReply', 'cancelTask', 'fullAccessHelp'])
+      assert.ok(!readOnly.content.includes(label(key)), key)
+    assert.ok(readOnly.content.includes(label('view')) && readOnly.content.includes(label('allowActions')))
+    readOnly.approveView.onClick()
+    assert.deepEqual(writes.pop(), { ...approve, role: 'view', scopes: { ...scopes, sendCoBot: false, sendSession: false,
+      cancelReply: false, cancelTask: false } })
+    readOnly.viewOnly.onClick()
+    render().approveControl.onClick()
+    assert.deepEqual(writes.pop(), { ...approve, role: 'control', scopes })
+    render().deny.onClick()
+    assert.deepEqual(writes.pop(), { op: 'deny', kind: 'lan', id: 'phone' })
+  }
 })
 
-test('desktop read-only binding rejects sending presets and allows custom read grants', () => {
+test('desktop read-only policy suppresses writes immediately and never silently restores them', () => {
   const { data, render, writes } = desktop('en')
   data.lan = { state: 'ready', devices: [], pending: { id: 'phone', createdAt: Date.now(), expiresAt: Date.now() + 60000 } }
-  const view = { op: 'approve', kind: 'lan', id: 'phone', code: '001234', role: 'view' }
-  const choose = value => render().preset.onChange({ target: { value } })
+  const view = { op: 'approve', kind: 'lan', id: 'phone', code: '001234', role: 'view',
+    shareStats: true, shareWorkspaces: true, shareSessions: true,
+    scopes: { cobot: true, crew: true, sendCoBot: false, sendSession: false, cancelReply: false, cancelTask: false, fullAccess: false } }
   render().code.onChange({ target: { value: view.code } })
-  choose('team')
+  render().adjustPermissions.onClick()
+  render().fullAccess.onChange({ target: { checked: true } })
   data.binding.control = false
-  assert.deepEqual(render().options, ['view', 'custom'])
-  for (const mode of ['chat', 'team']) {
-    choose(mode)
-    assert.equal(render().preset.value, 'view')
-    assert.equal(render().approveControl, undefined)
+  const downgraded = render()
+  assert.ok(!downgraded.viewOnly && !downgraded.approveControl && !downgraded.fullAccess)
+  for (const key of ['control', 'sendSession', 'cancelReply', 'cancelTask']) {
+    assert.ok(downgraded[key].disabled && !downgraded[key].checked)
+    downgraded[key].onChange({ target: { checked: true } })
   }
-  render().approveView.onClick()
+  downgraded.approveView.onClick()
   assert.deepEqual(writes.pop(), view)
   data.binding.control = true
-  assert.equal(render().preset.value, 'view')
-  assert.ok(!render().approveControl)
+  assert.ok(!render().approveControl && !render().fullAccess)
   data.binding.control = false
-  choose('custom')
-  render().shareWorkspaces.onChange({ target: { checked: true } })
-  render().shareSessions.onChange({ target: { checked: true } })
-  for (const key of ['control', 'sendSession', 'cancelReply', 'cancelTask']) assert.ok(render()[key].disabled)
-  assert.equal(render().fullAccess, undefined)
+  render().crew.onChange({ target: { checked: false } })
+  render().shareStats.onChange({ target: { checked: false } })
   render().approveView.onClick()
-  assert.deepEqual(writes.pop(), { ...view, shareWorkspaces: true, shareSessions: true })
+  const { scopes, shareStats, ...limited } = view
+  assert.deepEqual(writes.pop(), limited)
+  data.lan.pending.id = 'read-only'
+  assert.equal(render().code.value, '')
+  assert.ok(!render().approveControl && render().approveView.disabled)
 })
 
 test('desktop custom sharing keeps CoBot and DSH writes independent and clears dependent grants', () => {
@@ -286,10 +402,13 @@ test('desktop custom sharing keeps CoBot and DSH writes independent and clears d
   const chat = { ...view, role: 'control', scopes: { ...scopes, sendCoBot: true } }
   const toggle = (key, checked = true) => render()[key].onChange({ target: { checked } })
   render().code.onChange({ target: { value: view.code } })
-  render().preset.onChange({ target: { value: 'custom' } })
+  render().viewOnly.onClick()
+  render().adjustPermissions.onClick()
+  toggle('shareStats', false)
+  toggle('shareWorkspaces', false)
   assert.equal(render().shareStats.checked, false)
   assert.equal(render().shareWorkspaces.checked, false)
-  assert.equal(render().range.value, 'global')
+  assert.equal(render().range.checked, false)
   assert.equal(render().crew, undefined)
   assert.equal(render().shareSessions, undefined)
   render().approveView.onClick()
@@ -389,27 +508,66 @@ test('self-hosted relay has no default address, requires fresh consent and clear
   assert.equal(render().relayConsent.checked, false)
 })
 
-test('configured relay needs consent for the displayed address and sends no client token', () => {
-  const { data, render, writes } = desktop('zh')
+test('saved relay is selected on first open, and only the explicit connect action submits its displayed address', async () => {
+  const { data, render, writes, label, rpc } = desktop('zh')
   data.relay = { state: 'off', devices: [] }
   data.configuredRelayUrl = 'wss://relay.example.org/v1/link'
-  render()['mode-relay'].onClick()
-  const consent = () => render().relayConsent.onChange({ target: { checked: true } })
   const initial = render()
-  assert.match(initial.content, /本机已配置部署令牌/)
+  assert.ok(initial['mode-relay']['aria-pressed'])
+  assert.ok(initial.content.includes(label('relayConfigured')))
   assert.ok(initial.content.includes(data.configuredRelayUrl))
-  assert.ok(!initial.relayUrl && !initial.relayToken && initial.startRelay.disabled)
-  initial.startRelay.onClick()
-  consent()
-  assert.ok(!render().startRelay.disabled)
-  data.configuredRelayUrl = 'wss://other.example.org/v1/link'
-  assert.ok(render().startRelay.disabled && !render().relayConsent.checked)
-  consent()
-  assert.equal(render().relayMinutes, undefined)
+  assert.ok(!initial.relayUrl && !initial.relayToken && !initial.relayConsent && !initial.startRelay.disabled)
+  assert.deepEqual(writes, [])
+  rpc.busy = true
   render().startRelay.onClick()
+  assert.deepEqual(writes, [])
+  rpc.busy = false
+  data.configuredRelayUrl = 'wss://other.example.org/v1/link'
+  assert.ok(render().content.includes(data.configuredRelayUrl))
+  assert.deepEqual(writes, [])
+  assert.equal(render().relayMinutes, undefined)
+  await render().startRelay.onClick()
   assert.deepEqual(writes, [{ op: 'start', kind: 'relay', url: data.configuredRelayUrl,
     configured: true, confirmed: true }])
-  assert.ok(!render().relayConsent.checked)
+  assert.ok(!render().relayConsent)
+})
+
+test('a pending request or open listener takes priority over a saved relay without submitting anything', () => {
+  for (const state of ['active', 'pending', 'explicit']) {
+    const { data, render, writes } = desktop('en')
+    data.configuredRelayUrl = 'wss://relay.example.org/v1/link'
+    data.relay = { state: 'off', devices: [] }
+    if (state !== 'explicit') data.lan.state = 'ready'
+    if (state === 'pending') data.tunnel = { state: 'ready', devices: [],
+      pending: { id: 'pending', createdAt: Date.now(), expiresAt: Date.now() + 60000 } }
+    const screen = render(false, state === 'explicit' ? 'tunnel' : undefined)
+    assert.ok(screen[state === 'active' ? 'mode-lan' : 'mode-tunnel']['aria-pressed'])
+    assert.equal(Boolean(screen.code), state === 'pending')
+    assert.deepEqual(writes, [])
+  }
+})
+
+test('an incoming phone request preserves the active form and stays limited across mode changes', () => {
+  const { data, render, writes } = desktop('zh')
+  data.configuredRelayUrl = 'wss://relay.example.org/v1/link'
+  data.relay = { state: 'off', devices: [] }
+  render().relayEnterManually.onClick()
+  const manual = 'wss://manual.example.org/v1/link'
+  render().relayUrl.onChange({ target: { value: manual } })
+  data.lan = { state: 'ready', devices: [],
+    pending: { id: 'phone-one', createdAt: Date.now(), expiresAt: Date.now() + 60000 } }
+  assert.equal(render().relayUrl.value, manual)
+  render().code.onChange({ target: { value: '123-456' } })
+  render().viewOnly.onClick()
+  render()['mode-lan'].onClick()
+  assert.equal(render().code.value, '123456')
+  assert.equal(render().approveView.disabled, false)
+  render()['mode-tunnel'].onClick()
+  assert.ok(!render().approveControl)
+  data.lan.pending.id = 'phone-two'
+  assert.equal(render().code.value, '')
+  assert.ok(render().approveControl.disabled)
+  assert.deepEqual(writes, [])
 })
 
 test('switching between configured and manual relay clears secrets and consent', () => {
@@ -425,12 +583,11 @@ test('switching between configured and manual relay clears secrets and consent',
     render().relayToken.onChange({ target: { value: token } })
     consent()
   }
-  consent()
   render().relayEnterManually.onClick()
   assert.ok(!render().relayConsent.checked && render().startRelay.disabled)
   fill()
   render().relayUseLocal.onClick()
-  assert.ok(!render().relayConsent.checked && !render().relayToken && render().startRelay.disabled)
+  assert.ok(!render().relayConsent && !render().relayToken && !render().startRelay.disabled)
   render().relayEnterManually.onClick()
   assert.equal(render().relayToken.value, '')
   fill()
@@ -592,7 +749,7 @@ test('new tunnel and relay connections automatically offer a single pairing QR a
     data.relay = { state: 'off', devices: [] }
     data.configuredRelayUrl = 'wss://relay.example.org/v1/link'
     render()['mode-' + kind].onClick()
-    render()[kind === 'relay' ? 'relayConsent' : 'consent'].onChange({ target: { checked: true } })
+    if (kind === 'tunnel') render().consent.onChange({ target: { checked: true } })
     rpc.answer = { [kind]: { state: 'starting', instanceId: 'connection', devices: [] } }
     await render()[kind === 'relay' ? 'startRelay' : 'startTunnel'].onClick()
     data[kind] = rpc.answer[kind]
@@ -969,7 +1126,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
 }
 
 test('desktop scopes each phone to selected rows, clearing incompatible grants when switching modes', () => {
-  const { data, render, writes, rpc } = desktop('zh')
+  const { data, render, writes, rpc, label } = desktop('zh')
   const project = 'a'.repeat(64), other = 'b'.repeat(64), session = 'c'.repeat(64)
   const pending = { id: 'new', createdAt: Date.now(), expiresAt: Date.now() + 60000 }
   data.relay = { state: 'ready', devices: [], pending, identity: { fingerprint: '1234567890abcdef' } }
@@ -979,15 +1136,24 @@ test('desktop scopes each phone to selected rows, clearing incompatible grants w
   const enable = (key, checked = true) => render()[key].onChange({ target: { checked } })
   render().code.onChange({ target: { value: '123456' } })
   assert.equal(render().remember.checked, false)
+  assert.ok(!render().content.includes(label('cancelReply')) && !render().content.includes(label('cancelTask')))
+  render().approveControl.onClick()
+  const first = writes.pop()
+  assert.equal(first.remember, undefined)
+  assert.equal(first.scopes.fullAccess, false)
   enable('remember')
-  render().preset.onChange({ target: { value: 'team' } })
-  render().preset.onChange({ target: { value: 'custom' } })
+  render().approveControl.onClick()
+  assert.deepEqual(writes.pop(), { kind: 'relay', op: 'approve', role: 'control', remember: true,
+    id: pending.id, code: '123456', shareWorkspaces: true, shareSessions: true, shareStats: true,
+    scopes: { cobot: true, crew: true, sendCoBot: true, sendSession: true,
+      cancelTask: false, cancelReply: false, fullAccess: false } })
+  render().adjustPermissions.onClick()
   enable('fullAccess')
-  enable('shareStats')
   assert.equal(render().cancelTask, undefined)
   assert.equal(render().cancelReply, undefined)
-  render().range.onChange({ target: { value: 'limited' } })
+  enable('range')
   assert.ok(render().approveView.disabled)
+  assert.ok(render().content.includes(label('needProject')))
   assert.ok(!render().shareStats && !render().control && !render().crew && !render().fullAccess)
   enable('project-' + project)
   render().approveView.onClick()
@@ -997,6 +1163,7 @@ test('desktop scopes each phone to selected rows, clearing incompatible grants w
       cancelTask: false, cancelReply: false, fullAccess: false } })
   enable('shareSessions')
   assert.ok(render().approveView.disabled)
+  assert.ok(render().content.includes(label('needSession')))
   enable('session-' + session)
   assert.equal(render().approveView.disabled, false)
   enable('sendSession')
@@ -1006,9 +1173,11 @@ test('desktop scopes each phone to selected rows, clearing incompatible grants w
     id: pending.id, code: '123456', shareWorkspaces: true, shareSessions: true,
     scopes: { projects: [project], sessions: [session], sendSession: true, fullAccess: false,
       cobot: false, sendCoBot: false, cancelTask: false, cancelReply: false } })
+  enable('fullAccess')
   enable('project-' + project, false)
+  assert.equal(render().fullAccess.checked, false)
   assert.equal(render().approveControl.disabled, true)
-  render().range.onChange({ target: { value: 'global' } })
+  enable('range', false)
   assert.equal(render().control.checked, false)
   assert.equal(render().shareStats.checked, false)
   assert.equal(render().shareWorkspaces.checked, false)
@@ -1016,18 +1185,109 @@ test('desktop scopes each phone to selected rows, clearing incompatible grants w
   assert.equal(render().remember.checked, true)
 })
 
-test('trusted device needs matching relay and fresh consent, can be forgotten while disconnected', () => {
+test('desktop offers one explicit automatic grant for a new eligible phone, without upgrading ordinary trust', () => {
+  for (const language of ['zh', 'en']) {
+    const { data, render, writes, label } = desktop(language)
+    const pending = { id: 'new', createdAt: Date.now(), expiresAt: Date.now() + 60000 }
+    const identity = { fingerprint: '1234567890abcdef', autoRequested: true }
+    data.relay = { state: 'ready', devices: [], pending, identity }
+    data.trustAvailable = true
+    const initial = render()
+    assert.equal(initial.remember.checked, false)
+    assert.ok(initial.content.includes(label('autoTrust')) && initial.content.includes(label('autoTrustHelp')))
+    assert.ok(!initial.content.includes(label('remember')) && !initial.auto)
+    initial.code.onChange({ target: { value: '001-234' } })
+    render().approveControl.onClick()
+    const once = writes.pop()
+    assert.equal(once.remember, undefined)
+    assert.equal(once.auto, undefined)
+    render().remember.onChange({ target: { checked: true } })
+    assert.equal(writes.length, 0)
+    render().approveControl.onClick()
+    assert.deepEqual(writes.pop(), { ...once, remember: true, auto: true })
+    render().viewOnly.onClick()
+    render().approveView.onClick()
+    const view = writes.pop()
+    assert.ok(view.remember && view.auto && !view.scopes.sendCoBot && !view.scopes.sendSession)
+    render().adjustPermissions.onClick()
+    render().shareWorkspaces.onChange({ target: { checked: false } })
+    render().approveView.onClick()
+    assert.deepEqual(writes.pop(), { kind: 'relay', op: 'approve', id: 'new', code: '001234',
+      role: 'view', remember: true, auto: true, shareStats: true,
+      scopes: { cobot: true, sendCoBot: false, sendSession: false, cancelReply: false, cancelTask: false, fullAccess: false } })
+    identity.fingerprint = 'fedcba0987654321'
+    assert.equal(render().remember.checked, false)
+    delete identity.autoRequested
+    assert.ok(render().content.includes(label('remember')) && !render().content.includes(label('autoTrust')))
+    render().remember.onChange({ target: { checked: true } })
+    render().approveView.onClick()
+    const manual = writes.pop()
+    assert.ok(manual.remember && !('auto' in manual))
+    identity.autoRequested = true
+    assert.equal(render().remember.checked, false)
+    data.trustAvailable = false
+    assert.ok(!render().remember)
+    data.trustAvailable = true
+    identity.id = 'already-verified'
+    assert.ok(!render().remember)
+  }
+})
+
+test('desktop separates automatic grants from manual relay targets and shows how to revoke them', () => {
+  for (const language of ['zh', 'en']) {
+    const { data, render, writes, label } = desktop(language)
+    const url = 'wss://relay.example.org/v1/link'
+    const lastSeen = Date.now(), expiresAt = lastSeen + 86400000
+    const active = { id: 'automatic', auto: true, url, fingerprint: '1234567890abcdef', lastSeen, expiresAt }
+    const until = new Date(expiresAt).toISOString()
+    data.relay = { state: 'off', devices: [] }
+    data.configuredRelayUrl = url
+    data.trusted = [active]
+    const saved = render()
+    assert.ok(!saved.trustedId && !saved.content.includes(label('trustedHelp')))
+    assert.ok(saved.content.includes(label('autoDates', { last: new Date(lastSeen).toISOString(), until })))
+    assert.ok(saved.content.includes(label('forgetAuto')))
+    saved.forget.onClick()
+    assert.equal(writes.length, 0)
+    render().confirmForget.onClick()
+    assert.deepEqual(writes.pop(), { kind: 'relay', op: 'forget', id: active.id })
+    data.trusted.unshift({ id: 'manual', url, fingerprint: '9876543210123456', lastSeen, expiresAt })
+    assert.deepEqual(render().options, ['', 'manual'])
+    const device = { id: 'relay-device', lastActive: lastSeen, role: 'view' }
+    data.relay = { state: 'ready', devices: [device], identity: { id: active.id, fingerprint: active.fingerprint } }
+    const paired = render()
+    assert.ok(paired.content.includes(label('autoUntil', { until })))
+    assert.ok(paired.content.includes(label('disconnectAuto')))
+    paired.revoke.onClick()
+    assert.deepEqual(writes.pop(), { op: 'revoke', kind: 'relay', id: device.id })
+    data.relay.identity = active
+    data.trusted = []
+    data.relay.state = 'reconnecting'
+    data.relay.reconnectUntil = lastSeen + 600000
+    assert.ok(render().content.includes(label('autoUntil', { until })) && render().content.includes(label('retryHelp')))
+    data.relay.state = 'ready'
+    data.relay.devices = []
+    const waiting = render()
+    assert.ok(waiting.content.includes(label('waitingAuto', active)) && !waiting.invite)
+    assert.ok(waiting.content.includes(label('autoUntil', { until })))
+    waiting.stop.onClick()
+    assert.deepEqual(writes.pop(), { op: 'stop', kind: 'relay' })
+  }
+})
+
+test('saved relay targets a trusted phone only on explicit connect, and can forget it while disconnected', () => {
   const { data, render, writes } = desktop('en')
   const url = 'wss://relay.example.org/v1/link'
   data.relay = { state: 'off', devices: [] }
   data.configuredRelayUrl = url
   data.trusted = [{ id: 'device', url, fingerprint: '1234567890abcdef', lastSeen: Date.now(), expiresAt: Date.now() + 3600000 }]
   render()['mode-relay'].onClick()
-  const consent = () => render().relayConsent.onChange({ target: { checked: true } })
-  consent()
   render().trustedId.onChange({ target: { value: 'device' } })
+  assert.equal(writes.length, 0)
+  assert.ok(!render().startRelay.disabled && !render().relayConsent)
+  data.trusted = []
   assert.ok(render().startRelay.disabled)
-  consent()
+  data.trusted = [{ id: 'device', url, fingerprint: '1234567890abcdef', lastSeen: Date.now(), expiresAt: Date.now() + 3600000 }]
   render().startRelay.onClick()
   assert.equal(writes.pop().trustedId, 'device')
   render().forget.onClick()
@@ -1111,6 +1371,50 @@ async function pairedPage(t, engine, executablePath, answer, reducedMotion) {
 }
 
 for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chromium, chrome]]) {
+  test(engine.name() + ' keeps the chat tab unread until each new assistant reply is read', {
+    timeout: 25000, skip: !existsSync(executablePath) && 'Install browser to run this check',
+  }, async t => {
+    let at = Date.now() - 1000
+    const messages = [{ role: 'assistant', text: '原会话记录', at }]
+    const bot = { id: 'review', name: '审查助手', type: 'direct', preview: '原审查记录', previewRole: 'assistant', at }
+    const page = await pairedPage(t, engine, executablePath, (_action, _body, expiresAt) => ({
+      cursor: 'snapshot', role: 'view', expiresAt, permissions: { cobot: true, crew: true },
+      messages, rooms: [bot], running: false, draft: '', tasks: [],
+    }))
+    const dot = page.locator('#chatUnread')
+    await page.locator('#room-0').waitFor()
+    assert.ok(await dot.isHidden())
+    await page.click('#mine')
+    messages.push({ role: 'assistant', text: '第一条新回复', at: ++at })
+    await dot.waitFor()
+    await page.click('#chat')
+    await page.locator('#primaryChat').getByText('第一条新回复').waitFor()
+    assert.ok(await dot.isVisible())
+    await page.click('#primaryChat')
+    await page.locator('#history').getByText('第一条新回复').waitFor()
+    await page.click('#back')
+    await page.locator('#room-0').waitFor()
+    assert.ok(await dot.isHidden())
+
+    messages.push({ role: 'user', text: '我的问题', at: ++at })
+    Object.assign(bot, { preview: '我的审查请求', previewRole: 'user', at: ++at })
+    await page.locator('#room-0').getByText(bot.preview).waitFor()
+    assert.ok(await dot.isHidden())
+    messages.push({ role: 'assistant', text: '第二条新回复', at: ++at })
+    Object.assign(bot, { preview: '审查完毕', previewRole: 'assistant', at: ++at })
+    await page.locator('#room-0').getByText(bot.preview).waitFor()
+    await page.click('#primaryChat')
+    await page.locator('#history').getByText('第二条新回复').waitFor()
+    await page.click('#back')
+    await page.locator('#room-0 [aria-label="未读"]').waitFor()
+    assert.ok(await dot.isVisible())
+    assert.ok(await page.isHidden('#primaryChat [aria-label="未读"]'))
+    await page.click('#filter')
+    await page.getByText('全部标为已读', { exact: true }).click()
+    await dot.waitFor({ state: 'hidden' })
+    assert.ok(await page.isHidden('#room-0 [aria-label="未读"]'))
+  })
+
   test(engine.name() + ' opens a scoped phone in workspaces, allows only the selected DSH reply and hides global controls', {
     timeout: 25000, skip: !existsSync(executablePath) && 'Install browser to run this check',
   }, async t => {
@@ -1142,7 +1446,152 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     assert.equal(writes[0][1].sessionId, sessionId)
     assert.equal(writes[0][1].workspaceId, workspaceId)
     await page.click('#dshBack')
+    await page.locator('#workspace-0').waitFor()
     assert.equal(await page.getByText('CoBot 对话').count(), 0)
+  })
+
+  test(engine.name() + ' expands workspace sessions on demand and opens the selected conversation in its own project', {
+    timeout: 25000, skip: !existsSync(executablePath) && 'Install browser to run this check',
+  }, async t => {
+    const workspaces = [{ id: 'a', name: 'Atlas' }, { id: 'b', name: 'Comet' }]
+    const lists = [], reads = []
+    const page = await pairedPage(t, engine, executablePath, (action, body, expiresAt) => {
+      if (action === 'view') return { cursor: 'snapshot', role: 'view', expiresAt, workspaces, sessionsEnabled: true,
+        messages: [], running: false, draft: '', tasks: [] }
+      if (action === 'sessions') {
+        lists.push(body.workspaceId)
+        return { sessions: [{ id: 'session-' + body.workspaceId, title: 'Review ' + body.workspaceId, running: false }] }
+      }
+      reads.push({ action, ...body })
+      return { title: 'Review ' + body.workspaceId, running: false, writable: false,
+        messages: [{ role: 'assistant', text: 'Opened ' + body.sessionId }] }
+    })
+    await page.click('#mine')
+    const dot = page.locator('#workspacesUnread')
+    assert.ok(await dot.isHidden())
+    workspaces[0].activity = 'new-reply'
+    await dot.waitFor()
+    await page.click('#workspaces')
+    await page.locator('#workspace-1').waitFor()
+    await page.locator('#workspace-0 [aria-label="未读"]').waitFor()
+    assert.ok(await dot.isVisible())
+    assert.deepEqual(lists, [])
+    assert.equal(await page.locator('#dshSessions').count(), 0)
+    await page.click('#workspace-0')
+    await page.locator('#dshSessions #dshSession-0').getByText('Review a').waitFor()
+    await dot.waitFor({ state: 'hidden' })
+    assert.deepEqual(lists, ['a'])
+    assert.ok(await page.isVisible('#workspace-1'))
+    await page.click('#workspace-1')
+    await page.locator('#dshSession-1-0').getByText('Review b').waitFor()
+    assert.deepEqual(lists, ['a', 'b'])
+    assert.ok(await page.isVisible('#dshSession-0'))
+    assert.deepEqual(reads, [])
+    await page.click('#workspace-0')
+    await page.locator('#dshSession-0').waitFor({ state: 'hidden' })
+    assert.ok(await page.isVisible('#dshSession-1-0'))
+    await page.click('#dshSession-1-0')
+    await page.locator('#dshSession').getByText('Opened session-b').waitFor()
+    assert.deepEqual(reads[0], { action: 'session', workspaceId: 'b', sessionId: 'session-b' })
+    await page.click('#dshBack')
+    await page.locator('#workspace-0').waitFor()
+    assert.ok(await page.isHidden('#dshSession-0'))
+    assert.ok(await page.isVisible('#dshSession-1-0'))
+    await page.click('#workspace-detail-0')
+    await page.getByText('项目任务', { exact: true }).waitFor()
+    assert.match(await page.textContent('#dshSession-0'), /Review a/)
+    await page.click('#back')
+    await page.locator('#workspace-1').waitFor()
+  })
+
+  test(engine.name() + ' opens project details without requesting sessions when session sharing is off', {
+    timeout: 25000, skip: !existsSync(executablePath) && 'Install browser to run this check',
+  }, async t => {
+    const requests = []
+    const page = await pairedPage(t, engine, executablePath, (action, _body, expiresAt) => {
+      if (action === 'view') return { cursor: 'snapshot', role: 'view', expiresAt, workspaces: [{ id: 'a', name: 'Atlas' }],
+        messages: [], running: false, draft: '', tasks: [{ id: 'plan', title: '核对计划', status: 'waiting', workspaceIds: ['a'] }] }
+      requests.push(action)
+      return { sessions: [] }
+    })
+    await page.click('#workspaces')
+    await page.click('#workspace-0')
+    await page.getByText('核对计划', { exact: true }).waitFor()
+    assert.ok(await page.isVisible('#back'))
+    assert.equal(await page.locator('#dshSessions').count(), 0)
+    await page.click('#back')
+    await page.locator('#workspace-0').waitFor()
+    assert.deepEqual(requests, [])
+  })
+
+  test(engine.name() + ' inspects tool calls and references a CoBot task without replacing the draft', {
+    timeout: 25000, skip: !existsSync(executablePath) && 'Install browser to run this check',
+  }, async t => {
+    const previous = { id: 'prior', title: '核对上次交付', status: 'complete' }
+    const task = { id: 'launch', title: '整理发布清单', status: 'running', canReference: true }
+    const messages = [
+      { role: 'user', text: '继续准备发布', referenceTaskId: previous.id },
+      { role: 'assistant', text: '我已检查发布说明。', taskId: task.id, projectSteps: [
+        { title: 'Atlas', stepCount: 70, steps: [
+          { name: 'exec_command', status: 'failed' },
+          { name: 'apply_patch', status: 'complete', detail: 'edit' },
+        ] },
+      ] },
+    ]
+    const writes = []
+    const page = await pairedPage(t, engine, executablePath, (action, body, expiresAt) => {
+      if (action === 'view') return { cursor: 'snapshot', role: 'control', expiresAt,
+        permissions: { cobot: true, sendCoBot: true }, tasks: [previous, task], messages, running: false, draft: '' }
+      writes.push({ action, ...body })
+      return { status: 'accepted' }
+    })
+    await page.click('#primaryChat')
+    const history = page.locator('#history')
+    const tools = history.getByRole('button', { name: '70 次工具调用' })
+    const reference = history.getByRole('button', { name: '引用任务', exact: true })
+    const remove = page.getByRole('button', { name: '取消任务引用', exact: true })
+    await tools.waitFor()
+    const summary = await history.innerText()
+    assert.ok(summary.includes(previous.title) && summary.includes(task.title))
+    assert.match(summary, /进行中/)
+    assert.doesNotMatch(summary, /apply_patch/)
+    await tools.click()
+    await history.getByText('apply_patch').waitFor()
+    const expanded = await history.innerText()
+    for (const label of ['apply_patch', '已完成', 'exec_command', '失败'])
+      assert.ok(expanded.includes(label), 'Missing tool information: ' + label)
+    await tools.click()
+    await history.getByText('apply_patch').waitFor({ state: 'hidden' })
+    await history.getByRole('button', { name: '查看任务', exact: true }).last().click()
+    await page.locator('#taskBack').waitFor()
+    await page.getByText(task.title, { exact: true }).waitFor()
+    await page.click('#taskBack')
+    const draft = '先保留现有版本'
+    await page.fill('#input', draft)
+    await reference.click()
+    await remove.waitFor()
+    assert.equal(await page.inputValue('#input'), draft)
+    await remove.click()
+    await remove.waitFor({ state: 'hidden' })
+    assert.equal(await page.inputValue('#input'), draft)
+    assert.deepEqual(writes, [])
+    await reference.click()
+    await remove.waitFor()
+    await page.fill('#input', draft + '，再检查一次')
+    await page.click('#send')
+    await page.waitForFunction(() => document.querySelector('#input')?.value === '')
+    await remove.waitFor({ state: 'hidden' })
+    assert.equal(writes.length, 1)
+    assert.equal(writes[0].action, 'send')
+    assert.equal(writes[0].taskId, task.id)
+    assert.equal(writes[0].text, draft + '，再检查一次')
+    assert.ok(!writes[0].saveTask)
+    // Earlier desktops can show a CoBot task without supporting task references.
+    delete task.canReference
+    task.status = 'waiting'
+    await history.getByText('待我处理').waitFor()
+    assert.equal(await reference.count(), 0)
+    assert.ok(await history.getByRole('button', { name: '查看任务', exact: true }).last().isVisible())
   })
 
   test(engine.name() + ' follows an aggregate task to its bot and creates a new bot and group in the same inbox', {
@@ -1152,14 +1601,24 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     const rooms = [{ id: 'reviewer', name: '审查助手', type: 'direct', avatar: 1 }]
     const tasks = [{ id: 'review', title: '确认文档改动', roomId: 'reviewer', status: 'waiting', workspaceIds: ['shared-project'] }]
     const permissions = { cobot: true, crew: true, sendCoBot: true, sendSession: false, cancelTask: true, cancelReply: false }
+    const userText = '请保留 **用户原文**'
+    const html = '<img src="https://invalid.test/pixel">'
+    const groupMessages = [
+      { role: 'user', text: userText },
+      { role: 'assistant', senderId: 'created-1', text: [
+        '你好，我是 **CoBot-Dev** 👋', '', '- 检查中文', '- 查看代码 `**原样**`', '',
+        html, '', '![图示](https://invalid.test/markdown.png)',
+      ].join('\n') },
+    ]
     const writes = []
     const page = await pairedPage(t, engine, executablePath, (action, body, expiresAt) => {
       if (action === 'view') return { cursor: 'snapshot', role: 'control', expiresAt,
         permissions, workspaces, rooms, tasks, messages: [], running: false, draft: '' }
       if (action === 'room') return { messages: body.roomId === 'reviewer' ? [
         { role: 'user', text: '确认文档改动', taskId: 'review' },
-        { role: 'assistant', senderId: 'reviewer', text: '文档已经整理好' },
-      ] : [], running: false }
+        { role: 'assistant', senderId: 'reviewer', text: '文档已经整理好',
+          steps: [{ name: 'cobot_task', detail: 'list', status: 'complete' }] },
+      ] : body.roomId === 'created-2' ? groupMessages : [], running: false }
       writes.push({ action, ...body })
       if (action === 'createBot' || action === 'createGroup') {
         const id = 'created-' + rooms.length
@@ -1177,10 +1636,21 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     assert.ok(await page.isHidden('#cancelTask') && await page.isHidden('#followTask'))
     await page.click('#taskSource')
     await page.getByText('文档已经整理好').waitFor()
+    const history = page.locator('#history')
+    await history.getByText('待我处理').waitFor()
+    await history.getByRole('button', { name: '1 次工具调用' }).click()
+    await history.getByText('cobot_task').waitFor()
+    assert.match(await history.innerText(), /查看任务列表/)
     await page.fill('#input', '继续')
+    // Direct Bot references predate the canReference flag.
+    await history.getByRole('button', { name: '引用任务', exact: true }).click()
+    await page.getByRole('button', { name: '取消任务引用', exact: true }).waitFor()
+    assert.equal(await page.inputValue('#input'), '继续')
     await page.click('#send')
     await page.waitForFunction(() => document.querySelector('#input')?.value === '')
     assert.equal(writes[0].roomId, rooms[0].id)
+    assert.equal(writes[0].taskId, tasks[0].id)
+    assert.equal(writes[0].text, '继续')
     await page.click('#back')
     await page.click('#taskBack')
     await page.click('#chat')
@@ -1206,9 +1676,34 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     await page.getByLabel('群聊名称').fill('发布小组')
     await page.getByText('审查助手', { exact: true }).click()
     await page.getByText('研发助手', { exact: true }).click()
+    const external = []
+    page.on('request', request => {
+      if (new URL(request.url()).hostname === 'invalid.test') external.push(request.url())
+    })
     await page.click('#publish')
     await page.locator('#mention').waitFor()
     assert.deepEqual(writes[2].members, ['reviewer', 'created-1'])
+    await page.locator('#history').getByText(userText, { exact: true }).waitFor()
+    const reply = page.locator('#lastReply')
+    const text = await reply.innerText()
+    assert.match(text, /你好，我是\s*CoBot-Dev\s*👋/)
+    if (await reply.locator('li').count()) {
+      assert.deepEqual(await reply.locator('li').allInnerTexts(), ['检查中文', '查看代码 **原样**'])
+    } else assert.match(text, /[•●]\s*检查中文\s*[•●]\s*查看代码\s*\*\*原样\*\*/)
+    assert.doesNotMatch(text.replace('**原样**', ''), /\*\*|`/)
+    assert.ok(text.includes(html))
+    assert.equal(await reply.locator('img,iframe,script').count(), 0)
+    const [normal, strong] = await reply.evaluate(node => {
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
+      const weights = {}
+      while (walker.nextNode()) {
+        const { textContent, parentElement } = walker.currentNode
+        if (textContent.includes('你好')) weights.normal = getComputedStyle(parentElement).fontWeight
+        if (textContent.includes('CoBot-Dev')) weights.strong = getComputedStyle(parentElement).fontWeight
+      }
+      return [Number(weights.normal), Number(weights.strong)]
+    })
+    assert.ok(strong > normal, 'The bot name should be bolder than the surrounding Chinese text')
     await page.click('#back')
     await page.click('#create')
     await page.click('#newTask')
@@ -1218,6 +1713,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     assert.deepEqual(writes.map(w => w.action), ['sendRoom', 'createBot', 'createGroup', 'send'])
     assert.ok(writes[3].saveTask)
     assert.equal(writes[3].text, '明天核对')
+    assert.deepEqual(external, [], 'HTML and Markdown in a message must never load external images')
   })
 
   test(engine.name() + ' respects reduced motion and settles rapid tab, sheet and task transitions', {

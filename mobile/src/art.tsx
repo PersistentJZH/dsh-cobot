@@ -9,6 +9,8 @@ import rabbit from '../../client/crew-avatars/rabbit.webp'
 import Svg, { Path, Circle, Rect } from 'react-native-svg'
 
 const shapes = {
+  plug: 'M8 3v5m8-5v5M5 8h14m-13 0v4a6 6 0 0 0 12 0V8m-6 10v4',
+  reply: 'M10 5 3 12l7 7v-4c5 0 8 1 11 5 0-7-3-11-11-11Z',
   me: 'M16.4 7.4a4.4 4.4 0 1 1-8.8 0 4.4 4.4 0 1 1 8.8 0ZM3.9 21a8.1 6.5 0 0 1 16.2 0Z',
   group: 'M13 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM2 20c0-7 14-7 14 0M16 4.2a4 4 0 0 1 0 7.6M18 15.6q4 .8 4 4.4',
   bot: 'M6.5 6h11A3.5 3.5 0 0 1 21 9.5v7a3.5 3.5 0 0 1-3.5 3.5h-11a3.5 3.5 0 0 1-3.5-3.5v-7A3.5 3.5 0 0 1 6.5 6ZM12 3v3M9 12v2m6-2v2M1 12v2m22-2v2',

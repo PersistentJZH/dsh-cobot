@@ -18,7 +18,7 @@ import { PetAssistant } from '../src/pet-assistant.ts'
 import { petFrame } from '../src/desktop-pet.ts'
 import { projectAnswer, reportView, taskReport } from '../src/cobot-reports.ts'
 import { passages, sourceRef } from '../src/conversation-search.ts'
-import type { Agent, HostEvent, Message, Session } from '../src/host.ts'
+import { taskReference, taskReferenceHeader, type Agent, type HostEvent, type Message, type Session } from '../src/host.ts'
 import { ProjectMemory } from '../src/service.ts'
 import { Jobs } from '../src/jobs.ts'
 import { State } from '../src/state.ts'
@@ -3845,9 +3845,54 @@ test('the integration verdict controls notification, pet, owner status and activ
   })
 })
 
-test('an idle tick skips only the same open approval after a durable report and event delivery', async t => {
+test('an approval card belongs only to the current authorized assignment and undecided tool call', async t => {
+  const { state, memory, ledger, controls, workspaces, agents, config } = fixture(t)
+  installSessionStore(state, memory)
+  memory.permits = () => true
+  memory.writable = () => true
+  const task = ledger.start('user', 0, 'approval', 3)
+  const { row } = ledger.reserve(task.id, 'A', workspaces[0].path, 'job', 1)
+  const { sessionId } = row
+  await controls.create({ workspaceId: 'A', sessionId })
+  ledger.delivered(row, 'message', 'dispatch', { owner: 0, language: 'zh' })
+  const events = agents.get(sessionId)!.session.snapshotEvents()
+  events.push({ ...start, seq: 0 },
+    { type: 'user/message', seq: 1, data: { id: 'dispatch', source: { kind: 'cobot', taskId: task.id } } },
+    { type: 'tool/call', seq: 2, data: { callId: 'call', name: 'write', arguments: 'private arguments' } },
+    { type: 'approval/asked', seq: 3, data: { id: 'A', toolName: 'write', callId: 'call' } })
+  const cobot = registerCoBot(memory.ctx, memory)
+  t.after(() => cobot.close())
+  const request = { op: 'approvalCurrent', room: 'cobot', sessionId, taskId: task.id, callId: 'call', toolName: 'write' }
+  const probe = (more = {}) => cobot.call({ ...request, ...more }, new AbortController().signal)
+  assert.deepEqual(await probe(), { current: true })
+  for (const patch of [{ taskId: 'unrelated' }, { callId: 'previous' }, { toolName: 'bash' }])
+    assert.deepEqual(await probe(patch), { current: false })
+  const input = events[1]
+  for (const source of [{ kind: 'cobot', taskId: 'other' }, { kind: 'cobot', taskId: task.id, principal: 'remote' }]) {
+    events[1] = { ...input, data: { ...input.data, source } }
+    assert.deepEqual(await probe(), { current: false })
+  }
+  events[1] = input
+  events[2].data.name = 'run_code'
+  assert.deepEqual(await probe(), { current: false })
+  events[2].data.name = 'write'
+  config.workspaces = []
+  assert.deepEqual(await probe(), { current: false })
+  config.workspaces = ['A']
+  memory.hidden = (_, seq) => seq === 2
+  assert.deepEqual(await probe(), { current: false })
+  memory.hidden = () => false
+  events.push({ ...user, seq: 4 })
+  assert.deepEqual(await probe(), { current: false })
+  events.pop()
+  assert.deepEqual(await probe(), { current: true })
+  events.push({ type: 'approval/decided', seq: 4, data: { id: 'A' } })
+  assert.deepEqual(await probe(), { current: false })
+})
+
+test('live approvals update the main task without chat reminders or scheduled model calls', async t => {
   const { state, memory, root, ledger, config, log, controls, workspaces, agents, p, listeners, scheduler } = fixture(t)
-  const get = installSessionStore(state, memory)
+  installSessionStore(state, memory)
   config.dailyBudget = 20
   const task = ledger.start('user', 0, 'approval', 3)
   const { row } = ledger.reserve(task.id, 'A', workspaces[0].path, 'job', 1)
@@ -3872,21 +3917,19 @@ test('an idle tick skips only the same open approval after a durable report and 
   }
   const count = kind => log.filter(event => event.data.kind === kind).length
   const dispatch = () => ledger.find(row.sessionId)!
-  // A notice in the chat log without a completed flush is not a receipt.
-  get('sessions').flush = async () => count('attention') === 0
   await cobot.changed()
-  assert.equal(count('attention'), 1)
+  assert.equal(count('attention'), 0)
   assert.equal(cobot.status().activity, 'waiting')
-  assert.equal(ledger.reports().length, 1)
-  assert.equal(await tick(), 1)
-  get('sessions').flush = async () => true
+  assert.equal(cobot.status().notification?.kind, 'attention')
+  assert.equal(p.tasks(true)[0].projects[0].approval, true)
+  assert.equal(p.tasks()[0].projects[0].approval, true)
   await cobot.changed()
-  assert.equal(count('attention'), 1)
+  assert.equal(count('attention'), 0)
   assert.equal(ledger.reports().length, 0)
   assert.equal(dispatch().pending, 0)
   assert.equal(await tick(), 0)
   assert.equal(await tick(), 0)
-  assert.equal(state.get('cobotBudget', { count: 0 }).count, 1)
+  assert.equal(state.get('cobotBudget', { count: 0 }).count, 0)
   assert.doesNotMatch(JSON.stringify(state.get('cobotApproval:' + row.sessionId, null)), /private reason|tool-A/)
   const ctxGet = memory.ctx.get
   const pending = [{ event: 'approval/request', agentId: agent.id }]
@@ -3909,24 +3952,22 @@ test('an idle tick skips only the same open approval after a durable report and 
   ask('B')
   assert.equal(await tick(), 1)
   await cobot.changed()
-  assert.equal(count('attention'), 2)
+  assert.equal(count('attention'), 0)
   assert.equal(dispatch().status, 'waiting')
-  assert.equal(dispatch().pending, 1) // first event still holds a submission slot
-  assert.equal(await tick(), 1)
-  await scheduler().submit(ledger.watching())
+  assert.equal(dispatch().pending, 0)
   assert.equal(await tick(), 0)
   // A different payload cannot reuse a matching ID and event index.
   events.at(-1)!.data.reason = 'changed request'
   assert.equal(await tick(), 1)
   await cobot.changed()
-  await scheduler().submit(ledger.watching())
-  assert.equal(count('attention'), 3)
+  assert.equal(count('attention'), 0)
   assert.equal(await tick(), 0)
   emit('approval/decided', { id: 'B', outcome: 'rejected' })
   controls.state = async () => ({ pendingInput: [] })
   assert.equal(await tick(), 1)
   await cobot.changed()
   assert.equal(dispatch().status, 'running')
+  assert.equal(p.tasks(true)[0].projects[0].approval, undefined)
   agent.status = 'idle'
   emit('assistant/message', { message: { content: [{ type: 'text', text: 'Verified.' }] } })
   emit('turn/end', { reason: { kind: 'completed' } })
@@ -4989,8 +5030,105 @@ test('room integration links use only visible siblings, in input order, without 
   assert.deepEqual(integration(await call('taskHistory', { room })), { count: 5, sourceSessionIds: [two] })
 })
 
+test('mobile progress follows the visible reply, never a hidden interval or a background turn', t => {
+  const { cobot, root, ledger, log, config, memory, workspaces: [a] } = taskEntry(t)
+  const messages = () => cobot.mobile.snapshot().messages
+  const event = (type: string, data: HostEvent['data'] = {}) => log.push({ type, seq: log.length, data })
+  event('turn/start')
+  event('user/message', user.data)
+  event('tool/call', { callId: 'private-id', name: 'cobot_task', arguments: '{"action":"list","query":"private"}' })
+  event('tool/call', { callId: 'private-failed', name: 'private-tool' })
+  event('tool/result', { callId: 'private-failed', error: 'private-error' })
+  event('tool/call', { callId: 'private-ended', name: 'cobot_task', arguments: '{"action":"private"}' })
+  assert.deepEqual(messages()[0].steps, [
+    { name: 'cobot_task', detail: 'list', status: 'running' },
+    { name: 'other', status: 'failed' },
+    { name: 'cobot_task', status: 'running' },
+  ])
+  event('tool/result', { callId: 'private-id', message: { content: [{ type: 'text', text: 'private-output' }] } })
+  event('assistant/message', { message: { content: [{ type: 'text', text: 'Checked.' }] } })
+  const [question, reply] = messages()
+  assert.equal(question.steps, undefined)
+  assert.deepEqual(reply.steps, [
+    { name: 'cobot_task', detail: 'list', status: 'complete' },
+    { name: 'other', status: 'failed' },
+    { name: 'cobot_task', status: 'ended' },
+  ])
+  assert.equal(reply.stepCount, 3)
+  assert.doesNotMatch(JSON.stringify(messages()), /private/)
+  for (let i = 0; i < 51; i++) event('tool/call', { name: 'web_search' })
+  assert.equal(messages()[1].steps?.length, 50)
+  assert.equal(messages()[1].stepCount, 54)
+  event('turn/end')
+  event('turn/start')
+  event('user/message', scheduled.data)
+  event('assistant/message', { message: { content: [{ type: 'text', text: 'private background' }] } })
+  event('tool/call', { name: 'web_fetch' })
+  assert.deepEqual(messages(), [question, reply])
+  memory.files.observedRanges = () => [{ sessionId: root.id, start: 2, end: 2 }]
+  assert.deepEqual(messages(), [question])
+  memory.files.observedRanges = () => []
+  ledger.track(root.id, 2, a.path)
+  config.workspaces = ['B']
+  assert.deepEqual(messages(), [question])
+})
+
+test('mobile task links use validated origins and survive a topic without exposing its routing blocks', async t => {
+  const { cobot, memory, log, root, ledger, controls, config, workspaces: [a, b] } = taskEntry(t)
+  const get = memory.ctx.get
+  memory.ctx.get = name => name === 'sandboxPolicy' ? { resolve: () => ({ mode: 'workspace-write' }) } : get(name)
+  const prompts = []
+  Object.assign(controls, { prompt(input) { prompts.push(input); return { accepted: true } } })
+  const owner = { ...user, seq: 1, data: { ...user.data, id: 'first' } }
+  log.push({ ...start, seq: 0 }, owner)
+  const { id } = ledger.start('user', 1, 'mobile-task', 2, { session: root.session, owner })
+  ledger.update(ledger.reserve(id, a.id, a.path, 'first', 1).row, 'complete')
+  const snapshot = () => cobot.mobile.snapshot(true)
+  assert.equal(snapshot().messages[0].taskId, id)
+  assert.equal(snapshot().tasks[0].canReference, true)
+  const [{ project }, other] = cobot.mobile.projects()
+  const topic = { threadId: 'mobile-topic-1234', project }
+  const send = (taskId = id, context = topic, save = false) => cobot.mobile.send('Check again', () => {},
+    new AbortController().signal, context, false, save, 'mobile-task-send', taskId)
+  assert.throws(() => send(id, topic, true), { status: 400 })
+  assert.throws(() => send('missing'), { status: 409 })
+  assert.throws(() => send(id, { ...topic, project: other.project }), { status: 409 })
+  assert.deepEqual(await send(), { accepted: true })
+  const { requestId, content } = prompts[0]
+  assert.equal(content.length, 3)
+  assert.equal(content[2].text, taskReferenceHeader + id)
+  const data = { source: { kind: 'user', rpcId: requestId }, content }
+  assert.equal(taskReference(data), id)
+  assert.equal(taskReference({ ...data, source: { kind: 'user' } }), undefined)
+  log.push({ type: 'user/message', seq: 2, data })
+  const follow = snapshot().messages[1]
+  assert.equal(follow.text, 'Check again')
+  assert.deepEqual(follow.topic, topic)
+  assert.equal(follow.referenceTaskId, id)
+  assert.deepEqual(cobot.mobile.snapshot(true, false, [project]).messages, [])
+  memory.writable = () => false
+  assert.equal(snapshot().tasks[0].canReference, false)
+  assert.equal(snapshot().messages[1].referenceTaskId, id)
+  assert.throws(() => send(), { status: 403 })
+  memory.writable = () => true
+  memory.files.observedRanges = () => [{ sessionId: root.id, start: 1, end: 1 }]
+  assert.equal(snapshot().messages[0].referenceTaskId, undefined)
+  assert.throws(() => send(), { status: 409 })
+  memory.files.observedRanges = () => []
+  ledger.update(ledger.reserve(id, b.id, b.path, 'second', 1).row, 'complete')
+  config.workspaces = ['A']
+  assert.equal(snapshot().messages[0].taskId, undefined)
+  assert.equal(snapshot().messages[1].referenceTaskId, undefined)
+  assert.throws(() => send(), { status: 409 })
+  config.workspaces = ['A', 'B']
+  ledger.archive(id, true)
+  assert.equal(snapshot().messages[0].taskId, undefined)
+  assert.throws(() => send(), { status: 409 })
+  assert.equal(prompts.length, 1)
+})
+
 test('saving a mobile to-do keeps its workspace without dispatching or duplicating it', async t => {
-  const { cobot, memory, ledger, view, config } = taskEntry(t)
+  const { cobot, memory, ledger, view, config, root, controls } = taskEntry(t)
   const get = memory.ctx.get
   memory.ctx.get = name => name === 'sandboxPolicy' ? { resolve: () => ({ mode: 'workspace-write' }) } : get(name)
   const { project } = cobot.mobile.projects()[0]
@@ -5005,6 +5143,16 @@ test('saving a mobile to-do keeps its workspace without dispatching or duplicati
   assert.equal(tasks[0].title, 'Check docs')
   assert.deepEqual(ledger.activeTasks(), [])
   assert.equal((await view()).tasks[0].id, tasks[0].id)
+  assert.equal(tasks[0].canReference, true)
+  Object.assign(controls, { prompt: () => ({ accepted: true }) })
+  const reference = (project: string) => cobot.mobile.send('Check progress', () => {}, new AbortController().signal,
+    { threadId: 'mobile-thread-1234', project }, false, false, undefined, tasks[0].id)
+  assert.throws(() => reference(cobot.mobile.projects()[1].project), { status: 409 })
+  assert.deepEqual(await reference(project), { accepted: true })
+  const seq = Number(tasks[0].origin)
+  memory.files.observedRanges = () => [{ sessionId: root.id, start: seq, end: seq }]
+  assert.throws(() => reference(project), { status: 409 })
+  memory.files.observedRanges = () => []
   config.workspaces = ['B']
   assert.deepEqual(cobot.mobile.snapshot(true).tasks, [])
 })
@@ -5113,6 +5261,8 @@ test('mobile room summaries recheck original evidence and workspace access befor
   const [task] = (await call('taskOverview')).tasks
   const visible = () => cobot.mobile.snapshot(true, true, undefined, true).tasks.filter(t => t.id === taskId)
   assert.equal(visible().length, 1)
+  assert.equal(visible()[0].canReference, true)
+  assert.equal('canReference' in task, false)
   assert.equal(cobot.mobile.snapshot(true, true).tasks.length, 0)
   const source = state.db.prepare('INSERT OR REPLACE INTO cobot_crew_sources(message,origins) VALUES(?,?)')
   source.run(+task.origin, JSON.stringify(['/unshared']))
@@ -5123,6 +5273,7 @@ test('mobile room summaries recheck original evidence and workspace access befor
   source.run(+task.origin, JSON.stringify([workspaces[0].path]))
   assert.equal(visible().length, 1)
   assert.equal(visible()[0].canCancel, false)
+  assert.ok(!visible()[0].canReference)
   config.workspaces = []
   assert.deepEqual(visible(), [])
 })

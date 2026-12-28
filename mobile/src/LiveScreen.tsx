@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
+  ActivityIndicator,
   Animated,
   BackHandler,
   Keyboard,
@@ -14,6 +15,7 @@ import { Icon, Portrait, type Glyph } from './art'
 import { DshChat, useDsh, type DshSession } from './DshSessions'
 import { LiveChat, RoomChat } from './LiveChat'
 import {
+  Brand,
   Inbox,
   Search,
   Workspaces,
@@ -25,20 +27,26 @@ import {
 import { Header, LiveSheet, Row, Section, Tool } from './LiveSheet'
 import { LiveProfile, Device } from './LiveProfile'
 import { LiveTasks } from './LiveTasks'
-import { phase } from './task-state'
+import { canQuote, phase } from './task-state'
 import { LiveCreate, type Form } from './LiveCreate'
 import { topicKey, useThreads, useRooms } from './LiveThreads'
 import { Tap, styles as s, useTheme } from './ui'
 import type { DshActions } from './DshSessions'
 
 export type LiveContext = { workspaceId?: string; threadId: string }
+export type ToolCalls = {
+  steps: { name: string; status: 'running' | 'complete' | 'failed' | 'waiting' | 'ended'; detail?: string }[]
+  stepCount?: number
+}
 export type LiveMessage = Partial<LiveContext> & {
   role: 'user' | 'assistant'
   text: string
   at?: number
   senderId?: string
   taskId?: string
-}
+  referenceTaskId?: string
+  projectSteps?: (ToolCalls & { title?: string; status?: string })[]
+} & Partial<ToolCalls>
 export type Thread = Partial<LiveContext> & { title: string; at?: number; hasDraft?: boolean }
 export type LiveView = {
   role: 'view' | 'control'
@@ -76,13 +84,14 @@ export type LiveRoom = {
   pinned?: boolean
   workspaceIds?: string[]
   preview?: string
+  previewRole?: LiveMessage['role']
   at?: number
   running?: boolean
 }
 export type Outcome = 'accepted' | 'rejected' | 'uncertain'
 type Actions = DshActions & {
   logout: () => void
-  send: (text: string, context?: LiveContext, saveTask?: boolean) => void
+  send: (text: string, context?: LiveContext, saveTask?: boolean, taskId?: string) => void
   newThreadId?: () => string
   lookup: () => void
   refresh?: () => void
@@ -101,6 +110,7 @@ export type LiveProps = {
   lookup: boolean
   clearDraft: number
   suspended?: boolean
+  recovery?: { note?: string }
   actions: Actions
   activity?: () => void
   connectDemo?: () => void
@@ -194,12 +204,16 @@ function TabBar({
   zh,
   bottom,
   pending,
+  chatUnread,
+  workspacesUnread,
   go,
 }: {
   page: Page
   zh: boolean
   bottom: number
   pending: number
+  chatUnread?: boolean
+  workspacesUnread?: boolean
   go: (tab: Tab) => void
 }) {
   const t = useTheme()
@@ -220,17 +234,27 @@ function TabBar({
       {tabs.map((tab, i) => {
         const selected = page === tab
         const color = selected ? t.ink : t.quiet
+        const dot = (tab === 'chat' && chatUnread) || (tab === 'workspaces' && workspacesUnread)
         return (
           <Tap
             key={tab}
             nativeID={tab}
-            label={names[i] + (tab === 'tasks' && pending ? ' ' + pending : '')}
+            label={names[i] + (dot ? (zh ? '，有未读消息' : ', unread messages') : tab === 'tasks' && pending ? ' ' + pending : '')}
             selected={selected}
             onPress={() => go(tab)}
             style={[s.center, { flex: 1, minHeight: 58, gap: 4 }]}
           >
             <TabIcon selected={selected}>
               <Icon name={glyphs[tab]} color={color} fill={selected ? t.ink : undefined} size={23} />
+              {dot && (
+                <View
+                  nativeID={tab + 'Unread'}
+                  style={{
+                    position: 'absolute', top: -3, right: -5, width: 11, height: 11, borderRadius: 6,
+                    backgroundColor: t.unread, borderWidth: 1.5, borderColor: t.paper,
+                  }}
+                />
+              )}
               {tab === 'tasks' && pending > 0 && (
                 <View
                   nativeID="pendingCount"
@@ -268,6 +292,71 @@ function TabBar({
   )
 }
 
+// Resume with navigation only. No names, counts, chat content or editor
+// may appear until the desktop has revalidated this particular grant.
+export function RecoveryHeader({
+  top, zh, note, logout, page = 'chat', back, inbox,
+}: Pick<LiveProps, 'top' | 'zh'> & {
+  note?: string
+  logout: () => void
+  page?: Page
+  back?: () => void
+  inbox?: (spinner: React.ReactNode) => React.ReactNode
+}) {
+  const t = useTheme()
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), 3500)
+    return () => clearTimeout(timer)
+  }, [])
+  const label = zh ? '正在恢复连接' : 'Reconnecting'
+  const title = page === 'dsh' ? 'DSH'
+    : page === 'project' || page === 'workspaces' ? (zh ? '工作区' : 'Workspaces')
+    : page === 'detail' || page === 'tasks' ? (zh ? '任务' : 'Tasks')
+    : page === 'mine' ? (zh ? '我的' : 'Me') : 'CoBot'
+  const spinner = (
+    <View nativeID="reconnecting" accessibilityRole="progressbar" accessibilityLabel={label}>
+      <ActivityIndicator size="small" color={t.sub} />
+    </View>
+  )
+  return (
+    <View style={{ paddingTop: top }}>
+      {inbox ? inbox(spinner) : <Header
+        zh={zh}
+        back={back}
+        title={page === 'chat' ? <Brand>{spinner}</Brand> : (
+          <View style={[s.row, { gap: 9 }]}>
+            <Text style={[back ? s.label : s.title, { color: t.ink }]}>{title}</Text>
+            {spinner}
+          </View>
+        )}
+      />}
+      {(slow || !!note) && (
+        <View style={[s.row, { paddingHorizontal: 19, gap: 10 }]}>
+          <Text accessibilityLiveRegion="polite" style={[s.sub, { color: t.sub, flex: 1 }]}>
+            {note || (zh ? '连接较慢，正在重试…' : 'Connection is slow. Retrying…')}
+          </Text>
+          <Tap nativeID="logout" label={zh ? '断开连接' : 'Disconnect'} onPress={logout} style={s.action}>
+            <Text style={{ color: t.ink, fontSize: 14 }}>{zh ? '断开连接' : 'Disconnect'}</Text>
+          </Tap>
+        </View>
+      )}
+    </View>
+  )
+}
+
+function replyTimes(view: LiveView) {
+  const stamps = new Map<string, number>()
+  for (const m of view.messages) {
+    if (m.role === 'assistant' && m.at) stamps.set(topicKey(m), m.at)
+  }
+  for (const room of view.rooms ?? []) {
+    if (room.at && (room.previewRole === 'assistant' || (!room.previewRole && room.preview)))
+      stamps.set(room.id, room.at)
+  }
+  return stamps
+}
+
 export function LiveScreen(props: LiveProps) {
   const { view, zh, actions, connectDemo, activity, suspended, top, bottom } = props
   const t = useTheme()
@@ -278,19 +367,25 @@ export function LiveScreen(props: LiveProps) {
   const [sheet, setSheet] = useState<Sheet>()
   const [dense, setDense] = useState(false)
   const [editing, setEditing] = useState(false)
+  const [loadingChat, setLoadingChat] = useState(false)
   const [focusInput, focus] = useState(0)
   const [tab, setTab] = useState(0)
   const [filter, onFilter] = useState(-1)
   const [scopeId, setScope] = useState<string>()
   const [sortUnread, sort] = useState(false)
   const [pinned, pin] = useState(new Map<string, boolean>())
-  const [seen, mark] = useState(
-    () =>
-      new Map<string, number>([
-        ['cobot', view.messages.at(-1)?.at ?? 0],
-        ...(view.rooms ?? []).map((r) => [r.id, r.at ?? 0] as const),
-      ]),
+  // The first approved snapshot is history. Only remember timestamps and
+  // opaque change markers, scoped to this mounted phone grant.
+  const replies = useMemo(() => replyTimes(view), [view.messages, view.rooms])
+  const [seen, mark] = useState(() => replies)
+  const [workspaceSeen, markWorkspace] = useState(
+    () => new Map(view.workspaces?.map(w => [w.id, w.activity])),
   )
+  const readWorkspace = useCallback((id: string, activity: string) => {
+    markWorkspace(old => old.get(id) === activity ? old : new Map(old).set(id, activity))
+  }, [])
+  const unreadProjects = new Set(view.workspaces?.filter(w =>
+    view.sessionsEnabled && w.activity && w.activity !== workspaceSeen.get(w.id)).map(w => w.id))
   const path = stack.at(-1)!
   const { page, id, workspaceId } = path
   const topics = useThreads(props)
@@ -315,7 +410,9 @@ export function LiveScreen(props: LiveProps) {
     }
     return { byRoom, pending }
   }, [view.tasks])
-  const main = topics.feed.at(-1) ?? view.messages.at(-1)
+  const unread = (key: string) => (replies.get(key) ?? 0) > (seen.get(key) ?? 0)
+  const latest = view.messages.filter(m => m.role === 'assistant' && unread(topicKey(m))).at(-1)
+  const main = latest ?? topics.feed.at(-1) ?? view.messages.at(-1)
   const primary: LiveRoom = {
     id: 'cobot',
     type: 'direct',
@@ -335,7 +432,7 @@ export function LiveScreen(props: LiveProps) {
         waiting: !!waiting,
         workspaceIds: [...new Set([...(r.workspaceIds ?? []), ...(spaces ?? [])])],
         pinned: pinned.get(r.id) ?? r.pinned,
-        unread: (r.at ?? 0) > (seen.get(r.id) ?? 0),
+        unread: r.id === 'cobot' ? !!latest : unread(r.id),
         preview: draft ? (zh ? '［草稿］' : '[Draft] ') + draft : waiting?.summary || r.preview,
       }
     })
@@ -401,7 +498,8 @@ export function LiveScreen(props: LiveProps) {
       topics.choose(
         linked.find((p) => p.id === topics.workspace?.id) ?? (linked.length === 1 ? linked[0] : undefined),
         undefined,
-        text,
+        canQuote(task) ? prompt : text,
+        canQuote(task) ? task : undefined,
       )
     }
     open(task.roomId ?? 'cobot')
@@ -411,7 +509,7 @@ export function LiveScreen(props: LiveProps) {
     else topics.choose(p)
     open('cobot')
   }
-  const choose = (thread: Thread) => {
+  const choose = (thread: Partial<LiveContext>) => {
     topics.choose(
       view.workspaces?.find((p) => p.id === thread.workspaceId),
       thread,
@@ -437,7 +535,10 @@ export function LiveScreen(props: LiveProps) {
     zh,
     dense,
     list,
-    open,
+    open: (id: string) => {
+      if (id === 'cobot' && latest) choose(latest)
+      else open(id)
+    },
     onTask,
     onProject,
     back,
@@ -476,9 +577,13 @@ export function LiveScreen(props: LiveProps) {
         more: 'More actions',
         device: 'Connection',
       }
+  const reading = page === 'talk' && !suspended && !sheet && room
+    ? room.id === 'cobot' ? topicKey(topics.thread) : room.id
+    : undefined
+  const stamp = reading && replies.get(reading)
   useEffect(() => {
-    if (page === 'talk' && room?.unread && !suspended) mark((old) => new Map(old).set(room.id, room.at ?? 0))
-  }, [page, room?.id, room?.at, room?.unread, suspended])
+    if (reading && stamp) mark(old => (old.get(reading) ?? 0) >= stamp ? old : new Map(old).set(reading, stamp))
+  }, [reading, stamp])
   useEffect(() => {
     if (suspended || (!sheet && stack.length === 1)) return
     const leave = () => {
@@ -497,18 +602,41 @@ export function LiveScreen(props: LiveProps) {
     }
   }, [sheet, stack, suspended])
 
-  if (suspended) return null
-  function content() {
-    if (page === 'chat')
-      return (
-        <Inbox
-          {...shared}
-          {...{ tab, setTab, scope }}
-          filter={() => show('filter')}
-          clear={() => setScope(undefined)}
-          create={writable ? () => show('create') : undefined}
+  function inbox(reconnecting?: React.ReactNode) {
+    return (
+      <Inbox
+        {...shared}
+        {...{ tab, setTab, scope, reconnecting }}
+        filter={() => show('filter')}
+        clear={() => setScope(undefined)}
+        create={writable ? () => show('create') : undefined}
+      />
+    )
+  }
+  if (suspended) {
+    if (!props.recovery) return null
+    return (
+      <View style={{ flex: 1, backgroundColor: t.paper }}>
+        <RecoveryHeader
+          {...{ page, zh, top }}
+          logout={actions.logout}
+          note={props.recovery.note}
+          inbox={page === 'chat' ? inbox : undefined}
+          back={stack.length > 1 ? back : undefined}
         />
-      )
+        <View style={{ flex: 1 }} />
+        {hasNav && <TabBar {...{ page, zh, bottom }} pending={0} go={home} />}
+      </View>
+    )
+  }
+  function openSession(workspace: LiveWorkspace, row: DshSession) {
+    dsh.select({ ...row, workspaceId: workspace.id })
+    go('dsh', row.id, workspace.id)
+  }
+  const sessions = dsh.enabled ? actions.sessions : undefined
+  const tree = page === 'workspaces' || (page === 'dsh' && stack.at(-2)?.page === 'workspaces')
+  function content() {
+    if (page === 'chat') return inbox()
     if (page === 'search') return <Search {...shared} />
     if (page === 'mine' || page === 'usage')
       return (
@@ -539,7 +667,7 @@ export function LiveScreen(props: LiveProps) {
           }}
         />
       )
-    if (page === 'workspaces' || (page === 'project' && project))
+    if (page === 'project' && project)
       return (
         <Workspaces
           key={project?.id ?? 'index'}
@@ -550,14 +678,11 @@ export function LiveScreen(props: LiveProps) {
             if (project && id === 'cobot') topics.choose(project)
             open(id)
           }}
-          sessions={dsh.enabled ? actions.sessions : undefined}
+          sessions={sessions}
+          unread={unreadProjects}
+          onRead={readWorkspace}
           device={showDevice}
-          openSession={(row: DshSession) => {
-            if (project) {
-              dsh.select({ ...row, workspaceId: project.id })
-              go('dsh', row.id, project.id)
-            }
-          }}
+          openSession={openSession}
         />
       )
     if (page === 'dsh' && project && session)
@@ -566,11 +691,17 @@ export function LiveScreen(props: LiveProps) {
           <Header
             {...{ back, zh }}
             backId="dshBack"
-            title={session.title || 'DSH'}
+            title={
+              <View style={[s.row, { gap: 8 }]}>
+                <Text style={[s.label, { flexShrink: 1, color: t.ink }]} numberOfLines={1}>{session.title || 'DSH'}</Text>
+                {loadingChat && <ActivityIndicator size="small" color={t.sub} />}
+              </View>
+            }
             tools={<Tool icon="laptop" label={title.device} press={showDevice} />}
           />
           <DshChat
             key={session.id}
+            onLoading={setLoadingChat}
             {...chat}
             {...{ view, actions, dsh }}
             target={session}
@@ -625,9 +756,12 @@ export function LiveScreen(props: LiveProps) {
                   onPress={main ? () => show('projects') : overview}
                   style={{ flex: 1, minHeight: 44, justifyContent: 'center' }}
                 >
-                  <Text numberOfLines={1} style={[s.label, { color: t.ink }]}>
-                    {room.name}
-                  </Text>
+                    <View style={[s.row, { gap: 7 }]}>
+                      <Text numberOfLines={1} style={[s.label, { color: t.ink, flexShrink: 1 }]}>
+                        {room.name}
+                      </Text>
+                      {!main && loadingChat && <ActivityIndicator size="small" color={t.sub} />}
+                    </View>
                   <View style={[s.row, { gap: 3 }]}>
                     <Text numberOfLines={1} style={{ fontSize: 12, color: t.sub, flexShrink: 1 }}>
                       {main ? label : name || 'Bot'}
@@ -651,7 +785,7 @@ export function LiveScreen(props: LiveProps) {
                   {origin.title}
                 </Text>
               </Tap>
-              {writable && !origin.archived && (
+              {writable && !origin.archived && (main || (rooms.writable && origin.canReference !== false)) && (
                 <Tap
                   label={zh ? '回复' : 'Reply'}
                   onPress={() => {
@@ -675,11 +809,15 @@ export function LiveScreen(props: LiveProps) {
               key={topicKey(topics.thread)}
               {...chatSettings}
               {...{ view, actions, topics }}
+              referenceId={topics.referenceId}
+              replyTo={writable ? topics.quote : undefined}
+              removeRef={() => topics.quote()}
               lookup={props.lookup}
             />
           ) : (
             <RoomChat
               key={room.id}
+              onLoading={setLoadingChat}
               {...chatSettings}
               {...{ room, rooms }}
               live={props}
@@ -801,7 +939,7 @@ export function LiveScreen(props: LiveProps) {
               label={zh ? '全部标为已读' : 'Mark all read'}
               icon="done"
               press={() => {
-                mark(new Map(list.map((r) => [r.id, r.at ?? 0])))
+                mark(replies)
                 close()
               }}
             />
@@ -941,10 +1079,27 @@ export function LiveScreen(props: LiveProps) {
           pointerEvents={sheet ? 'none' : 'auto'}
         >
           <Scene route={[page, id, workspaceId].join('/')} depth={stack.length}>
-            {content()}
+            {/* Preserve expanded folders and scroll while a session is open.
+                A suspended device still unmounts the entire tree above. */}
+            {tree && (
+              <View style={{ flex: 1, display: page === 'workspaces' ? 'flex' : 'none' }}>
+                <Workspaces
+                  {...shared}
+                  {...{ start, sessions, openSession }}
+                  device={showDevice}
+                  initialWorkspaceId={project?.id}
+                  unread={unreadProjects}
+                  onRead={page === 'workspaces' ? readWorkspace : undefined}
+                />
+              </View>
+            )}
+            {page !== 'workspaces' && content()}
           </Scene>
           {(!!props.notice || props.lookup) && <Feedback {...props} />}
-          {hasNav && <TabBar {...{ page, zh, bottom, pending }} go={home} />}
+          {hasNav && (
+            <TabBar {...{ page, zh, bottom, pending }} go={home}
+              chatUnread={list.some(r => r.unread)} workspacesUnread={unreadProjects.size > 0} />
+          )}
         </View>
         {sheet && (
           <LiveSheet key={sheet} title={title[sheet]} {...{ close, zh, top, bottom }}>

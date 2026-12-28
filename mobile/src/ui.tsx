@@ -17,6 +17,7 @@ const day = {
   orange: '#A44B0D',
   amber: '#FFF2DF',
   positive: '#087E65',
+  unread: '#E3433A',
   mint: '#DFF6F0',
   tint: '#f5f5f5',
   tab: '#FFFFFF',
@@ -38,6 +39,7 @@ const night = {
   orange: '#FFBC78',
   amber: '#44311F',
   positive: '#6AD9BE',
+  unread: '#FF6961',
   mint: '#193D37',
   tint: '#292929',
   tab: '#111111',
@@ -62,6 +64,7 @@ export function Tap({
   label,
   style,
   selected,
+  expanded,
   disabled,
 }: {
   nativeID?: string
@@ -70,6 +73,7 @@ export function Tap({
   label: string
   style?: StyleProp<ViewStyle>
   selected?: boolean
+  expanded?: boolean
   disabled?: boolean
 }) {
   return (
@@ -79,7 +83,7 @@ export function Tap({
       aria-selected={selected}
       accessibilityLabel={label}
       disabled={disabled}
-      accessibilityState={{ selected, disabled }}
+      accessibilityState={{ selected, disabled, expanded }}
       onPress={onPress}
       style={({ pressed }) => [style, { opacity: pressed ? 0.68 : disabled ? 0.55 : 1 }]}
     >

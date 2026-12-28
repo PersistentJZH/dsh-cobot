@@ -31,6 +31,7 @@ const { metafile } = await build({
     react: resolve(root, 'node_modules/react'), 'react-dom': resolve(root, 'node_modules/react-dom'),
     'react-native': resolve(root, 'node_modules/react-native-web'),
     'react-native-svg': resolve(root, 'mobile-web/svg.js'),
+    marked: fileURLToPath(import.meta.resolve('marked')),
     tweetnacl: resolve(root, 'node_modules/tweetnacl'),
   },
 })

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -27,10 +27,11 @@ async function until(check) {
   assert.fail('Timed out waiting for the isolated relay')
 }
 
-async function desktop(t, webOrigin) {
+async function desktop(t, webOrigin, configured = false) {
   const directory = mkdtempSync(join(tmpdir(), 'cobot-web-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const token = randomBytes(32).toString('hex')
+  if (configured) writeFileSync(join(directory, 'mobile-relay.json'), JSON.stringify({ url, token }), { mode: 0o600 })
   const relay = createRelay({ token, webOrigin })
   relay.listen(0, '127.0.0.1')
   await once(relay, 'listening')
@@ -38,17 +39,24 @@ async function desktop(t, webOrigin) {
   const writes = []
   const conversation = { id: randomUUID(), title: '接着检查项目', running: false }
   const tasks = [
-    { id: randomUUID(), title: '核对发布清单', status: 'waiting', workspaceIds: [workspaces[1].id] },
+    { id: randomUUID(), title: '核对发布清单', status: 'waiting', workspaceIds: [workspaces[1].id], canReference: true },
     { id: randomUUID(), title: '合并发布分支', status: 'complete', workspaceIds: [workspaces[1].id] },
   ]
   let running = true
+  let draft = '**草稿', pendingAppend = ''
   let views = 0
-  const runtime = new MobileRuntime({
+  let computer
+  const service = {
     binding: () => ({ version: 'test', workspaces: 3, control: true, apps: [] }),
     async view({ cursor }, _guard, _signal, device) {
       views++
-      if (cursor) return { cursor: randomUUID(), append: views === 2 ? '增量' : '' }
-      return { cursor: randomUUID(), draft: running ? (views === 1 ? '草稿' : '草稿增量') : '', running, tasks, avatar,
+      if (cursor) {
+        const append = pendingAppend
+        pendingAppend = ''
+        draft += append
+        return { cursor: randomUUID(), append }
+      }
+      return { cursor: randomUUID(), draft: running ? draft : '', running, tasks, avatar,
         ...(device.shareStats && { stats: { workspaces: 3 } }),
         ...(device.shareWorkspaces && { workspaces }),
         ...(device.shareSessions && { sessionsEnabled: true }),
@@ -65,21 +73,122 @@ async function desktop(t, webOrigin) {
       ] }
     },
     async write(op) { writes.push(op); return { status: 'accepted' } },
-  }, { directory, dial(address) { assert.equal(address, url); return new WebSocket(loopback) } })
+  }
+  const options = { directory, dial(address) {
+    assert.equal(address, url)
+    computer = new WebSocket(loopback)
+    return computer
+  } }
+  let runtime = new MobileRuntime(service, options)
   t.after(async () => {
     await runtime.close()
     await new Promise(resolve => relay.close(resolve))
   })
   const cmd = (op, data = {}) => runtime.manage({ kind: 'relay', op, ...data })
   const status = async () => (await cmd('status')).relay
-  await cmd('start', { token, url, confirmed: true })
-  await until(async () => (await status()).state === 'ready')
-  const { relayOffer, qr } = await cmd('invite')
+  const invite = async () => {
+    await cmd('start', { url, confirmed: true, ...(configured ? { configured: true } : { token }) })
+    await until(async () => (await status()).state === 'ready')
+    return cmd('invite')
+  }
+  const { relayOffer, qr } = await invite()
+  const restart = async () => {
+    await runtime.close()
+    runtime = new MobileRuntime(service, { ...options, autoRestore: true })
+  }
   const known = async id => {
     await cmd('start', { token, url, confirmed: true, trustedId: id })
     await until(async () => (await status()).state === 'ready')
   }
-  return { loopback, cmd, status, relayOffer, qr, writes, conversation, known, views: () => views, finishReply: () => { running = false } }
+  return { loopback, cmd, status, relayOffer, qr, writes, conversation, known, invite, restart, views: () => views,
+    taskId: tasks[0].id, appendReply: () => { pendingAppend = '增量**' },
+    finishReply: () => { running = false }, interruptDesktop: () => computer.terminate() }
+}
+
+async function routePhone(page, { files, origin, loopback, calls, errors, personal, connected, receive }) {
+  const metadata = (personal || origin !== 'https://' + host ? '<meta name="cobot-relay" content="' + url + '">' : '') +
+    (personal ? '<meta name="cobot-device-trust" content="personal">' : '')
+  page.on('pageerror', error => errors.push(error.message))
+  await page.route('**/*', route => {
+    const req = route.request()
+    const address = new URL(req.url())
+    const file = files.get(address.pathname)
+    if (address.origin !== origin || !file || req.method() !== 'GET' || (address.search && address.pathname !== '/')) {
+      errors.push('Unexpected HTTP request')
+      return route.abort()
+    }
+    const body = metadata && address.pathname === '/' ?
+      file.data.toString().replace('</head>', metadata + '</head>') : file.data
+    return route.fulfill({ body, contentType: file.mime,
+      headers: { 'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; " +
+        "img-src 'self' data:; connect-src wss://" + host + "; manifest-src 'self'; base-uri 'none'; " +
+        "frame-ancestors 'none'; form-action 'none'" } })
+  })
+  // No real DNS, TLS or external requests. Only the expected browser socket
+  // can reach the test server. Protocol frames pass through unchanged.
+  await page.routeWebSocket('**/*', async route => {
+    calls.push(route.url())
+    if (route.url() !== url) return route.close()
+    const socket = new WebSocket(loopback, { origin })
+    connected?.(socket)
+    const close = () => socket.close()
+    page.once('close', close)
+    socket.on('error', error => errors.push(error.message))
+    socket.on('message', (data, binary) => {
+      const forward = () => { if (!page.isClosed()) route.send(binary ? data : data.toString()) }
+      if (receive) receive(forward)
+      else forward()
+    })
+    socket.on('close', code => {
+      page.off('close', close)
+      if (!page.isClosed()) route.close({ code: [1008, 4009, 4010].includes(code) ? code : 1000 })
+    })
+    route.onClose(close)
+    await once(socket, 'open')
+    route.onMessage(message => socket.send(message))
+  })
+}
+
+// Inspect the actual browser profile without serializing any key material.
+// An automatic contact needs only a non-exportable signer and public routing
+// information. No bearer, messages, drafts or scopes belong in web storage.
+async function checkPhoneStorage(page, remembered) {
+  const storage = await page.evaluate(async address => {
+    const database = await new Promise((resolve, reject) => {
+      const open = indexedDB.open('cobot.devicetrust')
+      open.onsuccess = () => resolve(open.result)
+      open.onerror = () => reject(open.error)
+    })
+    try {
+      const records = await new Promise((resolve, reject) => {
+        const tx = database.transaction('contacts')
+        const store = tx.objectStore('contacts')
+        const keys = store.getAllKeys(), values = store.getAll()
+        tx.oncomplete = () => resolve(values.result.map((entry, index) => {
+          const { privateKey, publicKey, contact } = entry
+          return {
+            fields: Object.keys(entry).sort(), contact: Object.keys(contact).sort(),
+            pinned: keys.result[index] === address && contact.url === address && contact.auto === true &&
+              Number.isSafeInteger(contact.expiresAt) && contact.expiresAt > Date.now() &&
+              /^[A-Za-z0-9_-]{43}$/.test(contact.room) && /^[a-f0-9]{64}$/.test(contact.hostKey) &&
+              /^[a-f0-9]{64}$/.test(publicKey),
+            signer: privateKey instanceof CryptoKey && privateKey.type === 'private' && !privateKey.extractable &&
+              privateKey.algorithm.name === 'Ed25519' && privateKey.usages.join() === 'sign',
+          }
+        }))
+        tx.onabort = () => reject(tx.error)
+      })
+      return { local: localStorage.length, session: sessionStorage.length,
+        stores: Array.from(database.objectStoreNames), records }
+    } finally {
+      database.close()
+    }
+  }, url)
+  assert.deepEqual(storage, { local: 0, session: 0, stores: ['contacts'], records: remembered ? [{
+    fields: ['contact', 'privateKey', 'publicKey'], contact: ['auto', 'expiresAt', 'hostKey', 'room', 'url'],
+    pinned: true, signer: true,
+  }] : [] })
+  assert.equal((await page.context().cookies()).length, 0)
 }
 
 for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chromium, chrome]]) {
@@ -95,38 +204,14 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
       viewport: { width: 390, height: 844 }, serviceWorkers: 'block' })
     page.setDefaultTimeout(6000)
     const files = assets(new URL('../dist/relay-web/', import.meta.url))
-    const { loopback, cmd, status, relayOffer, qr, writes, conversation, known, views, finishReply } = await desktop(t, origin)
+    const { loopback, cmd, status, relayOffer, qr, writes, conversation, known, views,
+      taskId, appendReply, finishReply, interruptDesktop } = await desktop(t, origin)
     const remember = split && process.platform !== 'win32'
     const calls = [], errors = []
-    let transport
-    page.on('pageerror', error => errors.push(error.message))
-    await page.route('**/*', route => {
-      const req = route.request()
-      const address = new URL(req.url())
-      const file = files.get(address.pathname)
-      if (address.origin !== origin || !file || req.method() !== 'GET' || (address.search && address.pathname !== '/')) {
-        errors.push('Unexpected HTTP request')
-        return route.abort()
-      }
-      const body = split && address.pathname === '/' ?
-        file.data.toString().replace('</head>', '<meta name="cobot-relay" content="' + url + '"></head>') : file.data
-      return route.fulfill({ body, contentType: file.mime,
-        headers: { 'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; " +
-          "img-src 'self' data:; connect-src wss://" + host + "; manifest-src 'self'; base-uri 'none'; " +
-          "frame-ancestors 'none'; form-action 'none'" } })
-    })
-    // No real DNS, TLS or external requests. Only the expected browser socket
-    // can reach the test server. Protocol frames pass through unchanged.
-    await page.routeWebSocket('**/*', async route => {
-      calls.push(route.url())
-      if (route.url() !== url) return route.close()
-      const socket = transport = new WebSocket(loopback, { origin })
-      socket.on('error', error => errors.push(error.message))
-      socket.on('message', (data, binary) => route.send(binary ? data : data.toString()))
-      socket.on('close', code => route.close({ code: code === 1008 ? 1008 : 1000 }))
-      route.onClose(() => socket.close())
-      await once(socket, 'open')
-      route.onMessage(message => socket.send(message))
+    let transport, heldFrames
+    await routePhone(page, { files, origin, loopback, calls, errors,
+      connected: socket => { transport = socket },
+      receive: forward => { if (heldFrames) heldFrames.push(forward); else forward() },
     })
     await page.goto(origin + '/?relay=wss%3A%2F%2Fother.test%2Fv1%2Flink')
     for (const id of ['scan', 'photo', 'pastePair']) await page.locator('#' + id).waitFor()
@@ -180,6 +265,8 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
       assert.equal(current.pending, undefined)
       assert.equal(current.devices.length, 1)
       assert.equal(current.devices[0].id, device.id)
+      assert.equal(current.devices[0].role, device.role)
+      assert.deepEqual(current.devices[0].scopes, device.scopes)
     }
     const oldTransport = transport
     await changeVisibility(true)
@@ -187,8 +274,20 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     await until(() => oldTransport.readyState === WebSocket.CLOSED)
     await checkDevice()
     assert.equal((await status()).devices[0].expiresAt, device.expiresAt)
+    // Hold the resume handshake until we have inspected the first foreground paint.
+    heldFrames = []
     await changeVisibility(false)
+    await until(() => heldFrames.length > 0)
+    await page.locator('#reconnecting').waitFor()
+    await page.getByText('CoBot', { exact: true }).waitFor()
+    assert.equal(await page.locator('#pair,#history,#input').count(), 0)
+    assert.ok(await page.isHidden('#session'))
+    assert.doesNotMatch(await page.textContent('#root'), /正在恢复连接|请保持网络畅通|来自本机的对话|草稿|小蓝|核对发布清单/)
+    for (const forward of heldFrames) forward()
+    heldFrames = undefined
     await page.locator('#chat').waitFor()
+    await page.locator('#reconnecting').waitFor({ state: 'hidden' })
+    assert.equal(writes.length, 0)
     await checkDevice()
     assert.equal((await status()).devices[0].expiresAt, device.expiresAt)
     assert.equal(calls.length, 2)
@@ -204,7 +303,10 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     await page.tap('#chat')
     assert.equal(await page.textContent('#tasks #pendingCount'), '1')
     await page.tap('#primaryChat')
-    await page.getByText('草稿增量').waitFor()
+    assert.match(await page.textContent('#draft'), /草稿/)
+    appendReply()
+    await page.locator('#draft').filter({ hasText: '草稿增量' }).waitFor()
+    assert.equal(await page.textContent('#draft'), '草稿增量')
     assert.equal(await page.textContent('#lastReply'), '来自本机的对话')
     await page.locator('#history').getByText(avatar.name, { exact: true }).waitFor()
     await page.waitForFunction(uri => Array.from(document.querySelectorAll('#history img'))
@@ -262,6 +364,11 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     await page.tap('#threads')
     await page.getByText('从手机发出', { exact: true }).tap()
     assert.equal(await page.inputValue('#input'), '从手机发出')
+    await page.tap('#tasks')
+    await page.tap('#task-0')
+    await page.tap('#followTask')
+    await page.getByRole('button', { name: '取消任务引用', exact: true }).waitFor()
+    assert.equal(await page.inputValue('#input'), '从手机发出')
     assert.equal(writes.length, 0)
     await page.tap('#send')
     await page.getByText('电脑已受理').waitFor()
@@ -293,7 +400,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     // An ordinary DSH session is a different target than a CoBot topic.
     await page.tap('#back')
     await page.tap('#workspaces')
-    await page.getByText(workspaces[0].name, { exact: true }).first().tap()
+    await page.tap('#workspace-0')
     await page.tap('#dshSession-0')
     await page.locator('#dshSession').getByText('原会话记录').waitFor()
     await page.fill('#input', '继续这个项目会话')
@@ -302,6 +409,22 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     await changeVisibility(false)
     await page.locator('#dshSession #input').waitFor()
     assert.equal(await page.inputValue('#input'), '继续这个项目会话')
+    // Lose the desktop socket while the PWA is editing a session draft. The
+    // relay closes the phone with 4010 and both sides must connect again.
+    const interrupted = transport
+    const closed = once(interrupted, 'close')
+    interruptDesktop()
+    assert.equal((await closed)[0], 4010)
+    await page.getByText('等待电脑重新连接中继…').waitFor()
+    assert.ok(await page.isHidden('#dshSession'))
+    assert.equal(await page.locator('#pair').count(), 0)
+    await until(() => transport !== interrupted)
+    await page.locator('#dshSession #input').waitFor()
+    await checkDevice()
+    assert.equal((await status()).phoneConnected, true)
+    assert.ok(await page.isHidden('#code'))
+    assert.equal(await page.inputValue('#input'), '继续这个项目会话')
+    assert.equal(writes.length, 1)
     await page.tap('#send')
     await page.getByText('收到原会话的要求').waitFor()
     assert.equal(await page.inputValue('#input'), '')
@@ -312,8 +435,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     assert.ok(!writes[1].context)
     assert.doesNotMatch(await page.evaluate(() => JSON.stringify(sessionStorage)), /原会话记录|继续这个项目会话/)
     await page.tap('#dshBack')
-    await page.locator('#dshSessions').waitFor()
-    await page.tap('#back')
+    await page.locator('#workspace-0').waitFor()
     await page.tap('#chat')
     await page.tap('#primaryChat')
     assert.equal(await page.textContent('#lastReply'), '来自本机的对话')
@@ -332,6 +454,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     const [op] = writes
     assert.equal(op.action, 'send')
     assert.equal(op.text, '从手机发出')
+    assert.equal(op.taskId, taskId)
     assert.deepEqual(Object.keys(op.context).sort(), ['threadId', 'workspaceId'])
     assert.equal(op.context.workspaceId, workspaces[1].id)
     assert.match(op.context.threadId, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/)
@@ -357,6 +480,132 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
       await page.waitForSelector('#knownDevice', { state: 'hidden' })
       assert.deepEqual((await cmd('status')).trusted, [])
     }
+    assert.deepEqual(errors, [])
+  })
+
+  test(engine.name() + ' personal relay PWA signs in after tab closure and desktop restart until logout or revocation', {
+    skip: process.platform === 'win32' ? 'Private relay profiles require POSIX permissions' :
+      !existsSync(executablePath) && 'Install the corresponding Playwright browser or set CHROME_BIN',
+    timeout: 45000,
+  }, async t => {
+    const origin = 'https://' + host
+    const browser = await engine.launch({ executablePath, headless: true })
+    t.after(() => browser.close())
+    // Closing a page loses all JS state and its sessionStorage. The next
+    // independent page shares only the persistent browser profile.
+    const context = await browser.newContext({ locale: 'zh-CN', isMobile: true, hasTouch: true,
+      viewport: { width: 390, height: 844 }, serviceWorkers: 'block' })
+    context.setDefaultTimeout(8000)
+    const files = assets(new URL('../dist/relay-web/', import.meta.url))
+    const { loopback, cmd, status, relayOffer, invite, restart, writes, views } = await desktop(t, origin, true)
+    const calls = [], errors = []
+    const open = async () => {
+      const page = await context.newPage()
+      await routePhone(page, { files, origin, loopback, calls, errors, personal: true })
+      await page.goto(origin + '/')
+      return page
+    }
+    const scopes = { cobot: true, sendCoBot: true, sendSession: false, cancelReply: false, cancelTask: false }
+    const approve = async (page, offer) => {
+      await page.tap('#pastePair')
+      await page.fill('#pairLink', offer)
+      await page.tap('#useLink')
+      const remember = page.getByLabel('申请记住此设备')
+      await page.locator('#rememberDevice').waitFor()
+      assert.equal(await remember.isChecked(), false)
+      await remember.tap()
+      await page.tap('#connect')
+      const code = await page.textContent('#code')
+      assert.match(code, /^\d{6}$/)
+      const { identity, pending } = await status()
+      assert.equal(identity.autoRequested, true)
+      assert.ok((await page.textContent('#deviceFingerprint')).includes(identity.fingerprint))
+      await cmd('approve', { id: pending.id, code, role: 'control', scopes, shareWorkspaces: true,
+        remember: true, auto: true })
+    }
+    const connected = async page => {
+      await page.locator('#chat[aria-selected=true]').waitFor()
+      await page.tap('#primaryChat')
+      assert.equal(await page.textContent('#lastReply'), '来自本机的对话')
+      assert.equal(await page.inputValue('#input'), '')
+      assert.equal(await page.locator('#code,#pair').count(), 0)
+      assert.equal(page.url(), origin + '/')
+      const { relay, trusted } = await cmd('status')
+      assert.equal(relay.pending, undefined)
+      assert.equal(relay.phoneConnected, true)
+      assert.equal(relay.devices.length, 1)
+      assert.equal(relay.devices[0].role, 'control')
+      assert.equal(relay.devices[0].shareWorkspaces, true)
+      assert.equal(relay.devices[0].shareSessions, false)
+      assert.equal(relay.devices[0].scopes.sendCoBot, true)
+      assert.equal(relay.devices[0].scopes.sendSession, false)
+      assert.equal(trusted.length, 1)
+      assert.equal(relay.identity.id, trusted[0].id)
+      await page.fill('#input', '不应保存的草稿')
+      await checkPhoneStorage(page, true)
+      return trusted[0].id
+    }
+    const close = async page => {
+      await page.close()
+      await until(async () => (await status()).phoneConnected === false)
+    }
+    let page = await open()
+    await approve(page, relayOffer)
+    const remembered = await connected(page)
+    await close(page)
+    page = await open()
+    assert.equal(await connected(page), remembered)
+    await close(page)
+    const instance = (await status()).instanceId
+    await restart()
+    await until(async () => (await status()).state === 'ready')
+    const restored = await status()
+    assert.notEqual(restored.instanceId, instance)
+    assert.equal(restored.phoneConnected, false)
+    assert.equal(restored.devices.length, 1)
+    assert.equal(restored.pending, undefined)
+    page = await open()
+    assert.equal(await connected(page), remembered)
+    assert.deepEqual(writes, [])
+
+    // Explicit logout revokes both ends. Reopening must not silently
+    // reconnect, even though this profile still has a configured relay.
+    await page.tap('#back')
+    await page.tap('#mine')
+    await page.tap('#disconnect')
+    await page.locator('#scan').waitFor()
+    await until(async () => (await status()).state === 'off')
+    assert.deepEqual((await cmd('status')).trusted, [])
+    await checkPhoneStorage(page, false)
+    await page.close()
+    const prior = calls.length
+    page = await open()
+    await page.locator('#scan').waitFor()
+    assert.equal(calls.length, prior)
+    assert.equal(await page.locator('#knownDevice').count(), 0)
+
+    // Desktop revocation wins even while the PWA and its signer are active.
+    await approve(page, (await invite()).relayOffer)
+    const replacement = await connected(page)
+    assert.notEqual(replacement, remembered)
+    await cmd('forget', { id: replacement })
+    assert.deepEqual((await cmd('status')).trusted, [])
+    assert.equal((await status()).state, 'off')
+    const before = views()
+    await page.locator('#cancelConnect,#forgetDevice').first().waitFor()
+    if (await page.isVisible('#cancelConnect')) await page.tap('#cancelConnect')
+    await page.tap('#forgetDevice')
+    await page.locator('#knownDevice').waitFor({ state: 'hidden' })
+    await checkPhoneStorage(page, false)
+    await page.close()
+    await restart()
+    page = await open()
+    await page.locator('#scan').waitFor()
+    assert.equal((await status()).state, 'off')
+    assert.deepEqual((await status()).devices, [])
+    assert.equal(views(), before)
+    assert.deepEqual(writes, [])
+    assert.ok(calls.length >= 4 && calls.every(call => call === url))
     assert.deepEqual(errors, [])
   })
 }

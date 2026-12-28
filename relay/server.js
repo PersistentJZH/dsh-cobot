@@ -44,9 +44,8 @@ function hello(data, secret) {
   if (typeof message?.room !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(message.room)) return
   const keys = Object.keys(message).length - (message.resume === true ? 1 : 0)
   if (message.type === 'phone' && keys === 2) return message
-  if (message.type === 'host' && keys === 3 && typeof message.token === 'string' && equal(message.token, secret)) {
-    return message
-  }
+  if (message.type !== 'host' || typeof message.token !== 'string' || !equal(message.token, secret)) return
+  if (keys === 3 || (keys === 4 && message.resume === true && message.restore === true)) return message
 }
 
 function allowedOrigin(value) {
@@ -77,6 +76,9 @@ export function createRelay({ token, webOrigin, nativeOrigin } = {}) {
     autoPong: false,
   })
   let pair
+  // After a process restart or an interrupted approved link the desktop may
+  // register again. Keep only this hint, never the previous room or payloads.
+  let awaitingHost = true
 
   // Only a desktop that already approved the phone can retain the room.
   // A generation identifies a vacant slot and its next candidate. Delayed
@@ -86,7 +88,9 @@ export function createRelay({ token, webOrigin, nativeOrigin } = {}) {
     clearTimeout(pair.timer)
     pair.phone = undefined
     pair.attached = false
-    host.send(JSON.stringify({ type: 'detached', generation: ++pair.generation }))
+    if (host.readyState === WebSocket.OPEN) {
+      host.send(JSON.stringify({ type: 'detached', generation: ++pair.generation }))
+    }
     if (phone.readyState === WebSocket.OPEN) phone.close(code)
   }
 
@@ -123,22 +127,23 @@ export function createRelay({ token, webOrigin, nativeOrigin } = {}) {
       ws.ping()
     }, HEARTBEAT_MS).unref()
 
-    function disconnect(code) {
+    function disconnect(code, interrupted = false) {
       clearTimeout(deadline)
       clearInterval(heartbeat)
       // Identity checks keep late close events from affecting a replacement pair.
-      if (pair?.phone === ws && pair.retained && pair.host.readyState === WebSocket.OPEN) {
+      if (pair?.phone === ws && pair.retained) {
         detach(code)
       } else if (pair?.host === ws || pair?.phone === ws) {
         const peer = pair.host === ws ? pair.phone : pair.host
+        awaitingHost = pair.host === ws && pair.retained && interrupted
         clearTimeout(pair.timer)
         pair = undefined
-        peer?.close(code)
+        peer?.close(awaitingHost ? 4010 : code)
       }
       if (ws.readyState === WebSocket.OPEN) ws.close(code)
     }
 
-    ws.on('close', () => disconnect(1000))
+    ws.on('close', code => disconnect(code === 1008 ? 1008 : 1000, [1001, 1006, 1011, 1012, 1013, 1014].includes(code)))
     ws.on('error', () => disconnect(1008))
     ws.on('pong', () => {
       if (!frames()) return disconnect(1008)
@@ -155,14 +160,17 @@ export function createRelay({ token, webOrigin, nativeOrigin } = {}) {
         const request = !binary && hello(data, secret)
         if (!request) return disconnect(1008)
         if (request.type === 'host') {
-          if (pair || req.headers.origin !== undefined) return disconnect(1008)
-          pair = { room: Buffer.from(request.room), host: ws, resume: request.resume, generation: 0, attached: true }
+          if (req.headers.origin !== undefined) return disconnect(1008)
+          const restore = request.restore === true
+          if (pair) return disconnect(restore ? 4009 : 1008)
+          // Restoring a host never authorizes a phone. The new socket must
+          // prove the existing grant to the desktop before receiving frames.
+          pair = { room: Buffer.from(request.room), host: ws, resume: request.resume,
+            retained: restore, generation: restore ? 1 : 0, attached: !restore }
         } else {
-          if (!pair || pair.host.readyState !== WebSocket.OPEN || !equal(request.room, pair.room)) {
-            return disconnect(1008)
-          }
-          if (pair.phone) return disconnect(request.resume ? 4009 : 1008)
-          if (request.resume && !pair.retained) return disconnect(1008)
+          if (!pair) return disconnect(request.resume && awaitingHost ? 4010 : 1008)
+          if (!equal(request.room, pair.room) || Boolean(request.resume) !== pair.retained) return disconnect(1008)
+          if (pair.phone || pair.host.readyState !== WebSocket.OPEN) return disconnect(request.resume ? 4009 : 1008)
           pair.phone = ws
           if (pair.retained) {
             pair.timer = setTimeout(() => disconnect(1008), RESUME_MS).unref()
@@ -171,7 +179,7 @@ export function createRelay({ token, webOrigin, nativeOrigin } = {}) {
         clearTimeout(deadline)
         role = request.type
         bytes = budget(role === 'host' ? 2 * MAX_DOWNLOAD : 8 * MAX_UPLOAD)
-        ws.send(role === 'host' && pair.resume ? '{"type":"ready","resume":true}' : '{"type":"ready"}')
+        ws.send(role === 'host' && pair.resume ? '{"type":"ready","resume":true,"restore":true}' : '{"type":"ready"}')
         return
       }
 
@@ -186,6 +194,8 @@ export function createRelay({ token, webOrigin, nativeOrigin } = {}) {
       // Discard in-flight desktop frames while the handset is absent or
       // unverified. There is no outage queue to replay on the next socket.
       if (role === 'host' && pair.retained && (!pair.attached || peer?.readyState !== WebSocket.OPEN)) return
+      // Let the host close event decide whether a phone should retry.
+      if (role === 'phone' && pair.retained && peer.readyState !== WebSocket.OPEN) return
       if (peer?.readyState !== WebSocket.OPEN || peer.bufferedAmount + data.length > MAX_BUFFERED) return disconnect(1008)
       peer.send(data, { binary: true })
     })

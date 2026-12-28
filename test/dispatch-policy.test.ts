@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { test, type TestContext } from 'node:test'
 import { registerCoBot } from '../src/cobot.ts'
 import { cobotCrew } from '../src/cobot-crew.ts'
+import { executionOptions } from '../src/cobot-crew-tools.ts'
 import { dispatchGuide, dispatchPolicy, type DispatchPolicy } from '../src/cobot-dispatch-policy.ts'
 import type { Host } from '../src/host.ts'
 import { parse } from '../src/mobile/contracts.ts'
@@ -71,6 +72,30 @@ test('dispatch choices belong to one bot, never its chat profile, and disappear 
   await crew('remove', { room: id })
   assert.equal(dispatchPolicy(memory.state, id), null)
   await assert.rejects(read(id), /invalid_input/)
+})
+
+test('new assignments default to the Bot’s effort only for the same selected provider and model', async t => {
+  const { memory, llm, crew, save } = fixture(t)
+  const model = { ...light, reasoningEffort: 'high' }
+  const { id } = await crew('saveBot', { bot: { name: 'Writer', model } })
+  const bot = (await crew('list')).bots.find(b => b.id === id)
+  const choose = (args = {}) => executionOptions(memory, bot, args)
+  assert.deepEqual(await choose(), { provider: undefined, model: undefined, reasoningEffort: undefined, team: undefined })
+  assert.deepEqual(await choose({ ...light, team: true }), { ...model, team: true })
+  assert.equal((await choose({ ...light, reasoningEffort: 'low' })).reasoningEffort, 'low')
+  assert.equal((await choose(other)).reasoningEffort, undefined)
+  assert.equal((await choose({ ...light, model: 'another' })).reasoningEffort, undefined)
+  Object.assign(llm, { listProviders: () => [{ id: other.provider }, { id: light.provider }],
+    listModels: () => [{ id: light.model }] })
+  assert.deepEqual(await choose({ model: light.model }), { ...model, team: undefined })
+  await save(id, auto)
+  await assert.rejects(choose(), /model_unavailable/)
+  assert.equal((await choose(other)).reasoningEffort, undefined)
+  assert.equal((await choose(light)).reasoningEffort, 'high')
+  await save(id, fixed)
+  assert.deepEqual(await choose(), { ...model, team: undefined })
+  assert.equal((await choose({ reasoningEffort: 'low' })).reasoningEffort, 'low')
+  assert.equal((await choose({ ...other, reasoningEffort: 'low' })).reasoningEffort, undefined)
 })
 
 test('legacy dispatch settings keep model choices without requiring confirmation to change models', async t => {

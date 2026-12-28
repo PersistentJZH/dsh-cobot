@@ -404,9 +404,9 @@ export class Ledger {
   // at this path. Check it in the same write that acquires the slot. A
   // preparing worktree already has an isolated base, even before DSH creates
   // its directory. A pending stop still owns its slot until DSH confirms it.
-  sourceBusy(path: string) {
+  sourceBusy(path: string, excludeSessionId?: string) {
     const live = this.db.prepare(`SELECT * FROM cobot_dispatch WHERE path=? AND ${liveDispatch}`).all(path) as Dispatch[]
-    return live.some(row => !this.worktree(row.sessionId) && !this.reservation(row)?.base)
+    return live.some(row => row.sessionId !== excludeSessionId && !this.worktree(row.sessionId) && !this.reservation(row)?.base)
   }
 
   // The main chat uses the owner's sequence. In a private Bot chat, binding
@@ -668,6 +668,10 @@ export class Ledger {
         this.db.prepare('UPDATE cobot_handoffs SET revision=revision+1 WHERE sessionId=?').run(row.sessionId)
       }
     })
+  }
+
+  hasApproval(sessionId: string) {
+    return !!this.state.get<Approval | undefined>('cobotApproval:' + sessionId, undefined)?.digest
   }
 
   approvalReported(row: Dispatch, approval: Approval) {

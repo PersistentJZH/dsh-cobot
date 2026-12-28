@@ -18,7 +18,7 @@
 .mb :is(p,h2,h3) { margin: 0 }
 .mb :is(h2,h3) { font-weight: 600; color: inherit; font-size: 16px }
 .mb small { display: block; color: var(--mb-muted); font-size: 12.5px; margin-top: 3px; font-weight: 400 }
-.mb svg:not(:where([data-markdown-variant] *)), .mb-launch svg, .mb-cobot-mark { flex: none; display: block }
+.mb svg:not(:where([data-markdown-variant] *, [data-approval-key] *)), .mb-launch svg, .mb-cobot-mark { flex: none; display: block }
 /* DSH inserts its source glyph inside the link. Keep it in the text flow
    and let the native renderer own its size, alignment and click behavior. */
 .mb [data-markdown-variant] a[href] > svg { display: inline-block }
@@ -28,18 +28,18 @@
 .mb [data-markdown-variant=compact] :is(a[href], button:has(> svg):not(pre *)):is(:hover,:focus-visible) {
   text-decoration: underline; text-underline-offset: .18em
 }
-.mb :is(button,select,input,textarea):not(:where([data-markdown-variant] *)), .mb-launch > button { color: inherit; font: inherit; margin: 0 }
-.mb :is(button,select,summary,input[role=switch]):not(:where([data-markdown-variant] *)), .mb-launch > button { cursor: pointer }
+.mb :is(button,select,input,textarea):not(:where([data-markdown-variant] *, [data-approval-key] *)), .mb-launch > button { color: inherit; font: inherit; margin: 0 }
+.mb :is(button,select,summary,input[role=switch]):not(:where([data-markdown-variant] *, [data-approval-key] *)), .mb-launch > button { cursor: pointer }
 .mb :is(button,select,input,textarea,summary):focus-visible, .mb-launch > button:focus-visible {
   outline: 2px solid var(--mb-accent); outline-offset: 2px
 }
 /* Preserve native Markdown file links, image buttons and code controls. */
-.mb button:not(:where([data-markdown-variant] *)), .mb-launch > button {
+.mb button:not(:where([data-markdown-variant] *, [data-approval-key] *)), .mb-launch > button {
   display: inline-flex; align-items: center; justify-content: center; flex: none;
   min-height: 32px; padding: 5px 12px; border: none; border-radius: 9px;
   background: var(--mb-tint); font-size: 13px; font-weight: 500; -webkit-app-region: no-drag
 }
-.mb button:enabled:hover:not(:where([data-markdown-variant] *)), .mb button[aria-pressed=true], .mb-launch > button:is(:hover,[aria-current]) { background: var(--mb-hover) }
+.mb button:enabled:hover:not(:where([data-markdown-variant] *, [data-approval-key] *)), .mb button[aria-pressed=true], .mb-launch > button:is(:hover,[aria-current]) { background: var(--mb-hover) }
 .mb button.mb-solid { background: var(--mb-text); color: var(--mb-paper) }
 .mb button.mb-solid:enabled:hover { background: var(--mb-text); opacity: .85 }
 .mb :disabled { opacity: .45; cursor: default }
@@ -106,6 +106,14 @@
   position: relative; justify-content: flex-start; gap: 5px; min-height: 34px; padding: 4px 6px;
   background: transparent; font-weight: 400; font-size: 14px
 }
+/* DSH owns the panel list. Only offer the toggle next to a matching wide
+   sidebar, leaving the workspace browser and the compact icon rail alone. */
+.mb-launch > .mb-panel-toggle {
+  display: none; min-height: 28px; margin: 4px 0 -8px; padding: 3px 8px;
+  color: var(--dsw-alias-label-tertiary, var(--mb-muted)); font-size: 13px; line-height: 20px
+}
+[data-slot=sidebar]:has([data-sidebar-scrollport] > nav) .mb-panel-toggle { display: inline-flex }
+[data-slot=sidebar]:has(.mb-panel-toggle[aria-expanded=false]) [data-sidebar-scrollport] > nav { display: none }
 .mb-launch button[data-recent=true] {
   gap: 8px; padding: 3px 9px; min-height: var(--mb-room-height); overflow: hidden
 }

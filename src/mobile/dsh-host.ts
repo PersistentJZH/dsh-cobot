@@ -1,5 +1,7 @@
 import { CoBotStream, type AssistantFrame } from '../cobot-stream.ts'
 import { directUser } from '../cobot-projects.ts'
+import { replyProgress } from '../cobot-progress.ts'
+import { mobileTool } from './steps.ts'
 import { human } from '../conversation-search.ts'
 import { digest } from '../domain.ts'
 import { messageText, type Agent, type HostEvent, type Session } from '../host.ts'
@@ -11,6 +13,7 @@ import { mobileProjects } from './topics.ts'
 type Workspace = { id: string; path: string; title: string; sessionIds: string[] }
 type Target = { project: string; id: string; key: string }
 type Watch = { stream: CoBotStream; through: number }
+type Replies = { key: string; created: number; next: number; foreground: boolean; revision: number }
 type Options = {
   owner(write?: boolean): Agent
   workspaces(): Workspace[]
@@ -20,21 +23,24 @@ type Options = {
 
 // DSH retains prior cwd and fork history in its journal. Membership in the
 // current workspace alone is not enough to expose that history to a phone.
-function ordinary(session: Session, path: string, events: HostEvent[]) {
+function disqualifies(e: HostEvent) {
+  return e.type === 'workspace-root/change' ||
+    (e.type === 'agent-preset/selected' && 'agentPreset' in e.data && e.data.agentPreset === 'cobot') ||
+    (e.type === 'user/message' && (e.data.source?.principal !== undefined || e.data.source?.kind === 'cobot'))
+}
+
+function ordinary(session: Session, path: string) {
   const h = session.header as Session['header'] & { isSeeded?: boolean; agentPreset?: string }
   return h.cwd === path && Number.isSafeInteger(h.createdAt) && !h.origin && !h.parentSession &&
-    !h.isSeeded && !session.inheritedEventCount && h.agentPreset !== 'cobot' &&
-    !events.some(e => e.type === 'workspace-root/change' ||
-      (e.type === 'agent-preset/selected' && 'agentPreset' in e.data && e.data.agentPreset === 'cobot') ||
-      (e.type === 'user/message' && (e.data.source?.principal !== undefined || e.data.source?.kind === 'cobot')))
+    !h.isSeeded && !session.inheritedEventCount && h.agentPreset !== 'cobot'
 }
 
 // Keep only direct owner text and the replies to it. A replacement,
 // developer context, tool payload or background turn is never a chat bubble.
-function transcript(events: HostEvent[]) {
-  const rows: HostEvent[] = []
+function transcript(events: HostEvent[], running: boolean) {
+  const rows: number[] = []
   let foreground = false
-  for (const event of events) {
+  for (const [i, event] of events.entries()) {
     if (event.type === 'turn/start' || event.type === 'turn/end') {
       foreground = false
       continue
@@ -44,17 +50,53 @@ function transcript(events: HostEvent[]) {
     if (user) foreground = true
     if (!user && !(foreground && event.type === 'assistant/message')) continue
     const message = user ? event.data : event.data.message
-    if (message?.content?.some(part => part.type === 'text' && part.text)) rows.push(event)
+    if (message?.content?.some(part => part.type === 'text' && part.text)) rows.push(i)
   }
-  return rows.slice(-24).map(({ type, data, time }) => type === 'user/message'
-    ? { role: 'user' as const, text: messageText(data), at: time }
-    : { role: 'assistant' as const, text: messageText(data.message), at: time })
+  // Use the same turn boundaries and call/result pairing as the desktop.
+  // Never infer a tool trace through a replacement or a background input.
+  const at = (i: number) => {
+    const event = events[i]
+    if (typeof event.surfaceOp === 'object' ||
+      (event.sourceEventSeqs?.length && event.type !== 'tool/result') ||
+      (event.type === 'user/message' && !human(event))) return
+    return event
+  }
+  return rows.slice(-24).map(i => {
+    const { type, data, time } = events[i]
+    const user = type === 'user/message'
+    const prior = !user ? replyProgress(at, i, time ?? 0, mobileTool) : undefined
+    const live = running && foreground && i === rows.at(-1)
+      ? replyProgress(at, events.length, undefined, mobileTool) : undefined
+    const stepCount = (prior?.count ?? 0) + (live?.count ?? 0)
+    const steps = [...(prior?.calls ?? []), ...(live?.calls ?? [])].slice(-50)
+      .map(({ name, state }) => ({ name, status: state }))
+    return { role: user ? 'user' as const : 'assistant' as const, text: messageText(user ? data : data.message), at: time,
+      ...(stepCount && { steps, stepCount }) }
+  })
 }
 
 export function dshHost(memory: ProjectMemory, options: Options) {
   const { ctx } = memory
   const controller = () => ctx.get('sessionController')
   const watches = new WeakMap<Agent, Watch>()
+  const replies = new WeakMap<Session, Replies>()
+  let revision = 0
+
+  // Start only from an already inspected live transcript. Never open a
+  // session for a badge, or bridge a missing part of the journal.
+  function onEvent(session: Session, event: HostEvent) {
+    const state = replies.get(session)
+    if (!state) return
+    if (event.seq !== state.next || disqualifies(event)) return void replies.delete(session)
+    state.next++
+    if (event.type === 'turn/start' || event.type === 'turn/end') state.foreground = false
+    if (event.type === 'user/message') state.foreground = human(event) && typeof event.surfaceOp !== 'object'
+    if (event.type !== 'assistant/message' || !state.foreground ||
+      typeof event.surfaceOp === 'object' || event.sourceEventSeqs?.length) return
+    const content = event.data.message?.content
+    if (Array.isArray(content) && content.some(p => p?.type === 'text' && typeof p.text === 'string' && p.text.trim()))
+      state.revision = ++revision
+  }
 
   // Subscribe only to recently opened live conversations. Reuse CoBot's
   // text-only attempt handling, isolated by agent and foreground owner.
@@ -95,21 +137,57 @@ export function dshHost(memory: ProjectMemory, options: Options) {
     return { project, path: workspace.path, ids, allows }
   }
 
+  function current(agent: Agent, session: Session, path: string) {
+    return agent.id === session.id && agent.session === session && !memory.foreignTurn.has(agent) &&
+      ctx.workingDirectory.get(session) === path && ctx.get('agentPresets')?.presetForSession?.(session) !== 'cobot'
+  }
+
   function inspect(access: ReturnType<typeof scope>, id: string, session: Session) {
     if (!access.allows(id) || session.id !== id) return
     const agent = ctx.agents.get(id)
-    if (agent && (agent.id !== id || agent.session !== session || memory.foreignTurn.has(agent) ||
-      ctx.workingDirectory.get(session) !== access.path ||
-      ctx.get('agentPresets')?.presetForSession?.(session) === 'cobot')) return
+    if (agent && !current(agent, session, access.path)) return
     const events = session.snapshotEvents()
-    if (!ordinary(session, access.path, events)) return
+    if (!ordinary(session, access.path) || events.some(disqualifies)) return
     const first = events.find(e => human(e) && typeof e.surfaceOp !== 'object')
     if (!first) return
     const name = events.findLast(e => e.type === 'session/title')?.data
     const title = name && 'title' in name && typeof name.title === 'string' ? name.title : messageText(first.data)
     const key = digest(JSON.stringify([access.project, id, session.header.createdAt, first.seq, first.data.id ?? first.time]))
     const at = events.findLast(e => human(e) || e.type === 'assistant/message')?.time ?? session.header.createdAt
-    return { agent, events, row: { id, key, title: options.preview(title) || 'DSH', at, running: agent?.status === 'running' } }
+    if (agent) {
+      const next = events.at(-1)!.seq + 1
+      const prior = replies.get(session)
+      if (prior?.key !== key || prior.next !== next) {
+        const last = events.findLast(e => e.type === 'user/message' || e.type === 'turn/start' || e.type === 'turn/end')
+        replies.set(session, { key, next, created: session.header.createdAt, revision: 0,
+          foreground: !!last && human(last) && typeof last.surfaceOp !== 'object' })
+      }
+    }
+    return { agent, events, row: { id, key, since: revision, title: options.preview(title) || 'DSH', at, running: agent?.status === 'running' } }
+  }
+
+  // Targets come from this device's approved session lists. Recheck only
+  // workspaces with new replies and never retain or re-read message text.
+  function sessionActivity(targets: Iterable<Target & { since?: number }>, selection?: { projects?: string[]; sessions?: string[] }) {
+    const changes = new Map<string, number>()
+    const checked = new Map<string, ReturnType<typeof scope>>()
+    for (const { project, id, key, since } of targets) {
+      if (since === undefined || (selection?.projects && !selection.projects.includes(project)) ||
+        (selection?.sessions && !selection.sessions.includes(key))) continue
+      const agent = ctx.agents.get(id)
+      if (!agent || agent.session.id !== id) continue
+      const session = agent.session
+      const state = replies.get(session)
+      if (!state || state.key !== key || state.created !== session.header.createdAt ||
+        (session.seq !== undefined && state.next !== session.seq) || state.revision <= Math.max(since, changes.get(project) ?? 0)) continue
+      try {
+        const access = checked.get(project) ?? scope(project)
+        checked.set(project, access)
+        if (access.allows(id) && current(agent, session, access.path) && ordinary(session, access.path))
+          changes.set(project, state.revision)
+      } catch { /* An unavailable workspace cannot contribute a notification. */ }
+    }
+    return changes
   }
 
   async function sessions(project: string) {
@@ -161,7 +239,7 @@ export function dshHost(memory: ProjectMemory, options: Options) {
     const stream = agent && watch(agent)
     const owner = agent && row.running && directUser(agent)
     const draft = agent && owner && stream?.read(agent, String(owner.seq))
-    return { messages: transcript(events), title: row.title, running: row.running, writable: writable(item, fullAccess),
+    return { messages: transcript(events, row.running), title: row.title, running: row.running, writable: writable(item, fullAccess),
       draft: draft && !draft.preparing ? draft.text : undefined }
   }
 
@@ -183,5 +261,5 @@ export function dshHost(memory: ProjectMemory, options: Options) {
     return { accepted }
   }
 
-  return { onFrame, api: { sessions, session, sendSession } }
+  return { onFrame, onEvent, api: { sessions, session, sendSession, sessionActivity } }
 }

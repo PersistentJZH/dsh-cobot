@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { openPhone } from '../mobile/src/relay-client.ts'
 import { relayURL, parseOffer } from '../src/mobile/protocol/link.ts'
 import { MobileRuntime } from '../src/mobile/runtime.ts'
+import { dial } from '../src/mobile/access/relay-socket.ts'
 
 let stage = 'configuration'
 function check(condition: unknown): asserts condition {
@@ -40,6 +41,7 @@ async function verify() {
   const reply = { requestId: randomUUID(), workspaceId: context.workspaceId, sessionId: session.id, text: randomUUID() }
   let replies = 0
   let views = 0, writes = 0, sendDelta = false, streamed = false
+  let computer: ReturnType<typeof dial> | undefined
   const runtime = new MobileRuntime({
     binding: () => binding,
     async view({ cursor }, guard, signal, device) {
@@ -80,6 +82,12 @@ async function verify() {
         isDeepStrictEqual(op.context, context))
       writes++
       return { status: 'accepted' }
+    },
+  }, {
+    dial(address) {
+      check(address === url)
+      computer = dial(address)
+      return computer
     },
   })
   const command = (op: string, payload = {}) => runtime.manage({ kind: 'relay', op, ...payload })
@@ -155,6 +163,23 @@ async function verify() {
     check(after.id === before.id && before.expiresAt === null && after.expiresAt === null)
     check((await client.request('result', { requestId: input.requestId })).status === 'accepted' && writes === 1)
     check((await client.request('result', { requestId: reply.requestId })).status === 'accepted' && replies === 1)
+    stage = 'desktop reconnect after transport loss'
+    const access = await status()
+    check(computer && 'autoReconnect' in access && access.autoReconnect && access.phoneConnected)
+    const previous = computer
+    let interrupted = false, recovered = false
+    client.onReconnect(waiting => {
+      if (waiting) {
+        interrupted = true
+        restored = false
+      } else if (interrupted) recovered = true
+    })
+    previous.terminate()
+    await until(() => recovered)
+    const resumed = await status()
+    check(computer !== previous && resumed.state === 'ready' && resumed.devices[0]?.id === before.id && restored)
+    check((await client.request('result', { requestId: input.requestId })).status === 'accepted' && writes === 1)
+    check((await client.request('result', { requestId: reply.requestId })).status === 'accepted' && replies === 1)
     stage = 'revocation and disconnect'
     const { devices } = await status()
     check(devices.length === 1)
@@ -171,7 +196,7 @@ async function verify() {
 
 try {
   await verify()
-  console.log('PASS WSS pairing, control approval, workspaces, DSH session history and reply, topics, avatar, tasks, usage, streaming, send, pause, resume, receipt, revocation and disconnect')
+  console.log('PASS WSS pairing, control approval, workspaces, DSH session history and reply, topics, avatar, tasks, usage, streaming, send, pause, resume, desktop reconnect, receipt, revocation and disconnect')
 } catch {
   // Never forward a raw transport error, assertion payload, URL or pairing material.
   console.error('FAIL relay verification at ' + stage)

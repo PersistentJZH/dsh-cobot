@@ -3,7 +3,7 @@ import { sessionActions } from '../mobile/src/session-actions'
 import { parseOffer, relayURL } from '../src/mobile/protocol/link.ts'
 import { validGrantTime } from '../src/mobile/protocol/resume.ts'
 import { mountPhone } from './Phone'
-import { forgetDesktop, newIdentity, rememberedDesktop } from './identity'
+import { forgetAutomatic, forgetDesktop, newIdentity, rememberedDesktop } from './identity'
 
 const zh = navigator.language.startsWith('zh')
 const text = (cn, en) => zh ? cn : en
@@ -35,8 +35,10 @@ function relayAddress() {
 }
 const address = relayAddress()
 const independent = Boolean(address && new URL(address).host !== location.host)
-const supportsTrust = independent && secure && !!crypto.subtle && 'indexedDB' in window
-let paint, landing, offer, controller, client, view, requestId, grant, parked
+const policy = document.querySelectorAll('meta[name="cobot-device-trust"]')
+const personal = policy.length === 1 && policy[0].content === 'personal'
+const supportsTrust = !!address && (independent || personal) && secure && !!crypto.subtle && 'indexedDB' in window
+let paint, landing, offer, controller, client, view, requestId, grant, automatic, parked
 function save() {
   try {
     if (grant) sessionStorage.setItem(storageKey, JSON.stringify({ ...grant, requestId }))
@@ -57,13 +59,13 @@ function restore() {
 let hidden = document.hidden, clearDraft = 0, nextActivity = 0, busy = false, notice = ''
 function publish() {
   paint(hidden || document.hidden ? { parked, clearDraft } : {
-    landing, view, parked, busy, clearDraft, notice, logout: Boolean(grant && !view),
+    landing, view, parked, busy, clearDraft, notice, logout: Boolean((grant || automatic) && !view),
     lookup: Boolean(requestId && !busy && view?.role === 'control'),
   })
 }
-function reset(title = welcome, hint = instructions) {
+function reset(title = welcome, hint = instructions, startup = false) {
   controller?.abort()
-  controller = client = view = offer = requestId = grant = parked = undefined
+  controller = client = view = offer = requestId = grant = automatic = parked = undefined
   save()
   busy = false
   nextActivity = 0
@@ -78,15 +80,24 @@ function reset(title = welcome, hint = instructions) {
     hint: text('请检查手机网页部署时绑定的 WSS 地址。', 'Check the WSS address configured for this site.'),
   }
   else landing = { title, hint, canPair: true }
+  const prompt = landing
+  // WebKit may finish opening IndexedDB after pageshow. Keep the pairing UI
+  // out of the way, and ignore a late read after a manual action.
+  if (supportsTrust && startup) landing = { recovery: { manual: true } }
   publish()
-  if (supportsTrust && landing.canPair) {
-    const page = landing
-    void rememberedDesktop(address).then(saved => {
-      if (page !== landing || !saved) return
-      landing = { ...page, knownUntil: new Date(saved.contact.expiresAt).toLocaleDateString(), fingerprint: saved.identity.fingerprint }
-      publish()
-    }).catch(() => {})
-  }
+  if (!supportsTrust) return
+  const page = landing
+  void rememberedDesktop(address).catch(() => undefined).then(saved => {
+    if (page !== landing) return
+    if (startup && saved?.contact.auto) {
+      automatic = saved
+      if (!hidden && !document.hidden) void connect(false, true)
+      return
+    }
+    landing = saved ? { ...prompt, knownUntil: new Date(saved.contact.expiresAt).toLocaleDateString(),
+      automatic: saved.contact.auto, fingerprint: saved.identity.fingerprint } : prompt
+    publish()
+  })
 }
 function acceptLink(raw) {
   if (!landing?.canPair || hidden || document.hidden) return false
@@ -108,19 +119,19 @@ function acceptLink(raw) {
 
 async function connect(enroll = false, known = false) {
   if ((!offer && !grant && !known) || controller || hidden || document.hidden) return
-  if ((known || enroll) && (!supportsTrust || grant || (known ? !landing?.knownUntil : !offer))) return
+  if ((known || enroll) && (!supportsTrust || grant || (known ? !automatic && !landing?.knownUntil : !offer))) return
   const current = controller = new AbortController()
   let raw = grant || offer
   offer = undefined
-  function recovering() {
+  function recovering(waitingForHost = false) {
     view = undefined
-    landing = {
-      title: text('正在恢复连接…', 'Reconnecting…'),
-      hint: text('请保持网络畅通，原授权有效时会自动返回对话。', 'Keep this page online. Your conversation will reopen if access is still valid.'),
-    }
+    landing = { recovery: {
+      manual: !!automatic,
+      note: waitingForHost ? text('等待电脑重新连接中继…', 'Waiting for the computer to reconnect…') : undefined,
+    } }
     publish()
   }
-  if (grant) recovering()
+  if (grant || automatic || (known && landing?.automatic)) recovering()
   else {
     landing = { title: text('正在连接…', 'Connecting…'), cancel: true }
     publish()
@@ -128,7 +139,8 @@ async function connect(enroll = false, known = false) {
   function lost() {
     if (current !== controller) return
     const hint = text('请在电脑上重新开启中继，生成新配对码后再试。', 'Restart the relay connection on your computer and create a new code.')
-    const expired = grant?.expiresAt != null && Date.now() >= grant.expiresAt
+    const expiresAt = automatic?.contact.expiresAt ?? grant?.expiresAt
+    const expired = expiresAt != null && Date.now() >= expiresAt
     reset(expired ? text('授权已到期', 'Access expired') : client ? text('连接已断开', 'Disconnected') :
       text('配对未完成', 'Pairing unsuccessful'), requestId ? hint + ' ' + uncertain : hint)
   }
@@ -144,10 +156,19 @@ async function connect(enroll = false, known = false) {
   let identity
   try {
     if (known) {
-      const saved = await rememberedDesktop(address)
+      const saved = automatic || await rememberedDesktop(address)
+      if (current !== controller) return
       raw = saved.contact
       identity = saved.identity
-    } else if (enroll) identity = await newIdentity(address)
+      if (raw.auto) automatic = saved
+    } else if (enroll) {
+      const signer = await newIdentity(address)
+      identity = { ...signer, async save(contact) {
+        if (current !== controller) throw Error('cancelled')
+        await signer.save(contact)
+        if (current === controller && contact.auto) automatic = { identity: signer, contact }
+      } }
+    }
   } catch {
     if (current === controller) reset(text('无法使用设备身份', 'Device identity unavailable'),
       text('请使用支持设备密钥的浏览器，或重新扫码并关闭记住设备。', 'Use a compatible browser, or scan again without remembering this device.'))
@@ -160,18 +181,21 @@ async function connect(enroll = false, known = false) {
         if (current === controller) { grant = value; save() }
       }, identity)
     if (current !== controller) return connection.close()
+    // A fresh, ordinary pairing supersedes an older automatic login. Keep
+    // legacy scan-free contacts, which still need approval on every visit.
+    if (supportsTrust && typeof raw === 'string' && !automatic) void forgetAutomatic(address).catch(() => {})
     client = connection
-    landing = { title: text('正在同步…', 'Syncing…') }
+    landing = { recovery: { manual: !!automatic } }
     publish()
-    client.onReconnect(retry => {
-      if (current === controller && retry) recovering()
+    client.onReconnect((retry, waitingForHost) => {
+      if (current === controller && retry) recovering(waitingForHost)
     })
     client.subscribe(snapshot => {
       if (current !== controller) return
       if (view?.role !== snapshot.role && snapshot.role !== 'control') clearDraft++
       if (requestId && !busy) notice = uncertain
       view = snapshot
-      parked = { role: snapshot.role, messages: [], tasks: [], draft: '', running: false }
+      parked = { role: snapshot.role, permissions: snapshot.permissions, messages: [], tasks: [], draft: '', running: false }
       landing = undefined
       publish()
     })
@@ -183,7 +207,7 @@ async function connect(enroll = false, known = false) {
 
 // Only a receipt lookup can follow an ambiguous response. A disconnected
 // client must never resend an operation via another session.
-async function submit(value, context, saveTask) {
+async function submit(value, context, saveTask, taskId) {
   const current = client
   const lookup = value === undefined
   if (!current || current.role !== 'control' || !view || hidden || document.hidden || busy) return
@@ -195,7 +219,7 @@ async function submit(value, context, saveTask) {
     requestId ??= crypto.randomUUID()
     save()
     const result = await current.request(lookup ? 'result' : 'send', lookup ? { requestId } :
-      { requestId, text: value.trim(), context, ...(saveTask && { saveTask }) })
+      { requestId, text: value.trim(), context, ...(saveTask && { saveTask }), ...(taskId && { taskId }) })
     if (current !== client) return
     if (result.status === 'accepted' || result.status === 'rejected') {
       const accepted = result.status === 'accepted'
@@ -218,14 +242,14 @@ function startSession(render) {
   paint = render
   if (location.hash || location.search) history.replaceState(null, '', '/')
   restore()
-  if (!grant) reset()
+  if (!grant) reset(welcome, instructions, true)
   // Clear the visible tree synchronously, before any app-switcher snapshot.
   // Never restore a cached screen. A new authenticated snapshot is required.
   let away = false
   function update() {
     hidden = away || document.hidden
     if (client) client.setActive(!hidden)
-    else if (!hidden && grant && !controller) void connect()
+    else if (!hidden && (grant || automatic) && !controller) void connect(false, !!automatic)
     publish()
   }
   document.addEventListener('visibilitychange', update)
@@ -263,17 +287,21 @@ mountPhone(startSession, {
   },
   send: submit, lookup: () => submit(),
   async logout() {
-    if (!client && !grant) return
+    if (!client && !grant && !automatic && !landing?.recovery?.manual) return
     // Forget the local grant immediately. Detach listeners but keep the
     // authenticated channel open long enough for the revocation receipt.
     const current = controller, connection = client
-    controller = client = view = parked = grant = requestId = undefined
+    const remove = automatic || landing?.recovery?.manual
+    const forgotten = remove ? forgetAutomatic(address).then(() => true, () => false) : true
+    controller = client = view = parked = grant = automatic = requestId = undefined
     save()
     landing = { title: text('正在断开连接…', 'Disconnecting…') }
     publish()
     const confirmed = connection && await disconnectRelay(connection)
     current?.abort()
-    if (confirmed) reset(text('已断开连接', 'Disconnected'))
+    if (!await forgotten) reset(text('未能清除设备记录', 'Could not clear this device'),
+      text('请移除本机记录，并在电脑上撤销授权。', 'Forget this device here and revoke access on your computer.'))
+    else if (confirmed) reset(text('已断开连接', 'Disconnected'))
     else reset(text('已清除本页登录', 'Signed out on this page'),
       text('无法确认授权已撤销，请在电脑上断开此设备。', 'Could not confirm revocation. Disconnect this device on your computer.'))
   },

@@ -5,6 +5,7 @@ __pycache__/
 *.pyc
 
 # Local verification output
+/docs/preview/
 /test/results/
 /test-results/
 /playwright-report/

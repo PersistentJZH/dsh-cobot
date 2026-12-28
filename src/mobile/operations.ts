@@ -3,7 +3,7 @@ import { digest, type Device, type Receipt } from './devices.ts'
 import { checkWrite } from './scopes.ts'
 import type { MobileService } from './service.ts'
 
-export type Service = Pick<MobileService, 'binding' | 'view' | 'readSession' | 'write'> & Partial<Pick<MobileService, 'choices'>>
+export type Service = Pick<MobileService, 'binding' | 'view' | 'readSession' | 'write'> & Partial<Pick<MobileService, 'choices' | 'running'>>
 
 // A transport-level success may still carry a negative or unknown receipt.
 export function operationCode(action: string, result: object) {

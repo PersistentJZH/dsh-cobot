@@ -28,7 +28,9 @@ test('Workspace memory only changes project memory, and General links to indepen
   assert.equal(controls.project.disabled, false)
   controls.project.onChange({ target: { checked: false } })
   assert.deepEqual(writes, [['project', { workspaceId: 'one', path: '/one', scope: 'shared', cwd: '/one', enabled: false }]])
-  render('general')
+  render('power')
+  assert.equal(controls['tab-power'], undefined, 'web has no desktop sleep settings')
+  assert.equal(controls['tab-general']['aria-pressed'], true)
   assert.equal(controls['main-permissions'], undefined)
   settings.cobotEnabled = true
   settings.enabled = false
@@ -141,7 +143,13 @@ test('The shelf owns settings navigation, and each group only shows its own cont
     },
     t: key => key, Problem: () => '', AssistantPermissions: () => 'permissions',
     avatars: { Settings: ({ active }) => active && 'pet' },
-    mobile: { Settings: ({ mode }) => 'phone-' + mode },
+    mobile: {
+      Settings: ({ mode, onSettings }) => {
+        controls.powerStatus = { onClick: () => onSettings('power') }
+        return 'phone-' + mode
+      },
+      PowerSettings: ({ disabled }) => disabled ? 'sleep-locked' : 'sleep-settings',
+    },
     useAction: () => ({ busy: false }),
     useView(method) {
       if (method === 'models') return { data: [] }
@@ -155,13 +163,21 @@ test('The shelf owns settings navigation, and each group only shows its own cont
   }
   const tabs = () => Object.keys(controls).filter(name => name.startsWith('tab-'))
   assert.match(render(), /prefs.assistant.*permissions/)
-  assert.deepEqual(tabs(), ['tab-general', 'tab-limits', 'tab-appearance'])
+  assert.deepEqual(tabs(), ['tab-general', 'tab-limits', 'tab-appearance', 'tab-power'])
   assert.equal(controls['tab-general']['aria-pressed'], true)
   assert.equal(controls.enabled, undefined)
   controls['tab-limits'].onClick()
   assert.deepEqual(transitions, ['limits'])
   assert.match(render('limits'), /budgetHint.*dailyBudget.*taskBudget/)
   assert.match(render('appearance'), /pet/)
+  controls['tab-power'].onClick()
+  assert.equal(transitions.at(-1), 'power')
+  assert.match(render('power'), /mobile.awake.*sleep-settings/)
+  assert.equal(controls['tab-power']['aria-pressed'], true)
+  assert.equal(controls.cobotEnabled, undefined)
+  settings.readOnly = true
+  assert.match(render('power'), /sleep-locked/)
+  settings.readOnly = false
   assert.match(render('models'), /modelsAndLimits.*enabled.*memoryModel/)
   assert.deepEqual(tabs(), ['tab-models', 'tab-workspaces', 'tab-learning'])
   assert.equal(controls['tab-models']['aria-pressed'], true)
@@ -172,6 +188,8 @@ test('The shelf owns settings navigation, and each group only shows its own cont
   assert.equal(controls['prefs-activity-enabled'].checked, true)
   assert.match(render('mobile', 'tunnel'), /phone-tunnel/)
   assert.deepEqual(tabs(), [])
+  controls.powerStatus.onClick()
+  assert.equal(transitions.at(-1), 'power')
 })
 
 test('Workspace search matches names and paths while retaining duplicate-name disambiguation', () => {

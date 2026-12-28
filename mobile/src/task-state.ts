@@ -23,3 +23,24 @@ export const phaseNames = (zh: boolean) =>
   zh
     ? ['待我处理', '进行中', '跟进中', '已结束', '已归档']
     : ['Needs me', 'Running', 'Following', 'Ended', 'Archived']
+
+export function taskLabel(task: LiveTask, zh: boolean) {
+  const lane = phase(task)
+  if (lane === 3) {
+    switch (task.phase || task.status) {
+      case 'failed': return zh ? '失败' : 'Failed'
+      case 'cancelled': return zh ? '已取消' : 'Cancelled'
+      case 'complete':
+      case 'delivered':
+      case 'completed': return zh ? '已完成' : 'Completed'
+    }
+  }
+  return phaseNames(zh)[lane]
+}
+
+// Older desktops supported references only in direct bot conversations.
+export function canQuote(task: LiveTask, workspaceId?: string) {
+  if (task.archived) return false
+  if (task.roomId) return task.canReference !== false
+  return task.canReference === true && (!workspaceId || !!task.workspaceIds?.includes(workspaceId))
+}

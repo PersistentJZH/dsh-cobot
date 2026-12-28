@@ -29,6 +29,8 @@ export type Request = {
   update?: (text: string) => void
   // One chance to complete a missing tool decision within the same turn and budget.
   onPlainReply?: () => string | undefined
+  // A background dispatch can invalidate this turn even if a sibling tool failed.
+  stopAfterTools?: () => boolean
   // The optional second argument stays local to the observer, outside the status payload.
   progress?: (step: ModelProgress, value?: unknown) => void
   /** Local bookkeeping only. Never add the storage id to the provider input. */
@@ -121,7 +123,7 @@ function invalidToolArguments(error: any) {
 // Each request has its own transcript. Only the supplied tools are visible.
 export function hostModel(ctx: Host, sdk: Sdk): Model {
   return async ({ kind, scope, usageOrigin, route, system, input, images = [], tools = {}, signal: caller, check,
-    draft, update, progress, onPlainReply }) => {
+    draft, update, progress, onPlainReply, stopAfterTools }) => {
     if (caller.aborted) throw Error('model_cancelled')
     const timeout = new AbortController()
     const signal = AbortSignal.any([caller, timeout.signal])
@@ -309,6 +311,7 @@ export function hostModel(ctx: Host, sdk: Sdk): Model {
             })
           )
         }
+        if (chat && stopAfterTools?.()) return { text: '' }
       }
       throw Error(kind === 'chat' ? 'model_tool_limit' : 'organizer_budget')
     }

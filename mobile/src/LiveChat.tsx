@@ -6,6 +6,9 @@ import type { LiveTask } from './LiveOverview'
 import { DshLoading, useDshRead } from './DshSessions'
 import type { useRooms } from './LiveThreads'
 import { Tool } from './LiveSheet'
+import { MessageBody } from './MessageBody'
+import { Calls, TaskActions } from './MessageActivity'
+import { canQuote } from './task-state'
 import type { useThreads } from './LiveThreads'
 import { Tap, styles as s, useTheme } from './ui'
 
@@ -23,7 +26,7 @@ type ChatProps = Pick<LiveProps, 'zh' | 'busy' | 'activity'> & {
   directory?: LiveView
   onTask?: (t: LiveTask) => void
   mention?: () => void
-  reference?: LiveTask
+  referenceId?: string
   removeRef?: () => void
   replyTo?: (task: LiveTask) => void
   feedback?: React.ReactNode
@@ -111,7 +114,10 @@ function Conversation({
       </Tap>
     )
   }
-  const body = { color: t.ink, fontSize: compact ? 15 : 16, lineHeight: compact ? 25 : 26 }
+  const taskFor = (id?: string) =>
+    id && directory?.tasks.find((task) => task.id === id && task.roomId === room?.id)
+  // Opening a long call log should keep the disclosure under the reader's finger.
+  const onExpand = () => { follow.current = false }
   return (
     <ScrollView
       ref={scroll}
@@ -145,10 +151,22 @@ function Conversation({
         </Text>
       )}
       <View nativeID="history" style={{ gap: 18 }}>
-        {feed.map(({ role, text, at, senderId, taskId }, i) => {
-          const task = taskId && directory?.tasks.find((t) => t.id === taskId && t.roomId === room?.id)
+        {feed.map((message, i) => {
+          const { role, text, at, senderId, taskId, steps, stepCount, projectSteps } = message
+          const task = taskFor(taskId)
+          const quoted = taskFor(message.referenceTaskId)
           return (
-            <View key={i} style={{ gap: 5 }}>
+            <View key={at ? at + ':' + (senderId ?? role) + ':' + i : i} style={{ gap: 5 }}>
+              {quoted && onTask && (
+                <Tap
+                  label={quoted.title}
+                  onPress={() => onTask(quoted)}
+                  style={[s.row, { alignSelf: 'flex-end', gap: 6, minHeight: 36, maxWidth: '88%' }]}
+                >
+                  <Icon name="reply" size={15} color={t.sub} />
+                  <Text numberOfLines={1} style={[s.sub, { color: t.sub, flexShrink: 1 }]}>{quoted.title}</Text>
+                </Tap>
+              )}
               {role === 'user' ? (
                 <View
                   style={{
@@ -168,52 +186,18 @@ function Conversation({
               ) : (
                 <>
                   {speaker(at, senderId)}
-                  <Text nativeID={last === feed[i] ? 'lastReply' : undefined} selectable style={body}>
-                    {text}
-                  </Text>
+                  <MessageBody nativeID={last === message ? 'lastReply' : undefined} text={text} compact={compact} />
                 </>
               )}
+              {!!steps?.length && <Calls {...{ zh, steps, stepCount, onExpand }} />}
+              {task && projectSteps?.map((group, index) => (
+                <Calls key={index} {...group} {...{ zh, onExpand }} />
+              ))}
               {task && onTask && (
-                <View
-                  style={{
-                    backgroundColor: t.dim,
-                    borderRadius: 15,
-                    paddingHorizontal: 14,
-                    paddingTop: 13,
-                    marginTop: 7,
-                  }}
-                >
-                  <Tap label={task.title} onPress={() => onTask(task)} style={{ gap: 5 }}>
-                    <Text style={[s.label, { color: t.ink }]}>{task.title}</Text>
-                    {!!task.summary && (
-                      <Text numberOfLines={3} style={[s.sub, { color: t.sub }]}>
-                        {task.summary}
-                      </Text>
-                    )}
-                  </Tap>
-                  <View style={[s.row, { gap: 18 }]}>
-                    <Tap
-                      label={zh ? '查看任务' : 'View task'}
-                      onPress={() => onTask(task)}
-                      style={[s.center, { minHeight: 44 }]}
-                    >
-                      <Text style={[s.sub, { color: t.ink, fontWeight: '600' }]}>
-                        {zh ? '查看任务' : 'View task'}
-                      </Text>
-                    </Tap>
-                    {replyTo && !task.archived && (
-                      <Tap
-                        label={zh ? '回复此任务' : 'Reply to task'}
-                        onPress={() => replyTo(task)}
-                        style={[s.center, { minHeight: 44 }]}
-                      >
-                        <Text style={[s.sub, { color: t.ink, fontWeight: '600' }]}>
-                          {zh ? '回复此任务' : 'Reply to task'}
-                        </Text>
-                      </Tap>
-                    )}
-                  </View>
-                </View>
+                <TaskActions
+                  {...{ task, zh, onTask }}
+                  quote={room?.type !== 'group' && canQuote(task, workspace?.id) ? replyTo : undefined}
+                />
               )}
             </View>
           )
@@ -241,9 +225,11 @@ function Conversation({
       {drafting && (
         <View style={{ gap: 3 }}>
           {speaker()}
-          <Text nativeID="draft" selectable style={body}>
-            {view.draft || name + (zh ? ' 正在处理…' : ' is working…')}
-          </Text>
+          <MessageBody
+            nativeID="draft"
+            text={view.draft || name + (zh ? ' 正在处理…' : ' is working…')}
+            compact={compact}
+          />
         </View>
       )}
     </ScrollView>
@@ -265,7 +251,8 @@ function Composer({
   showMore,
   room,
   mention,
-  reference,
+  referenceId,
+  directory,
   removeRef,
   onTask,
   focusInput,
@@ -276,12 +263,14 @@ function Composer({
   const t = useTheme()
   const { draft, edit, send, drafting } = topics
   const input = useRef<React.ComponentRef<typeof TextInput>>(null)
-  const lastFocus = useRef(focusInput)
+  const reference = referenceId && directory?.tasks.find(t =>
+    t.id === referenceId && t.roomId === room?.id && canQuote(t, topics.workspace?.id))
+  const lastFocus = useRef({ focusInput, referenceId })
   useLayoutEffect(() => {
-    if (lastFocus.current === focusInput) return
-    lastFocus.current = focusInput
-    input.current?.focus()
-  }, [focusInput])
+    const last = lastFocus.current
+    if (last.focusInput !== focusInput || (referenceId && last.referenceId !== referenceId)) input.current?.focus()
+    lastFocus.current = { focusInput, referenceId }
+  }, [focusInput, referenceId])
   const [measured, resize] = useState(oneLine)
   const { width } = useWindowDimensions()
   const max = oneLine + lineHeight * (short ? 2 : 4)
@@ -302,9 +291,9 @@ function Composer({
         : zh
           ? '发消息给 ' + name
           : 'Message ' + name
-  const canSend = !!draft.trim()
+  const canSend = !!draft.trim() && (!referenceId || !!reference)
   const stop =
-    !canSend && drafting && view.replyId && view.permissions?.cancelReply !== false && actions?.cancelReply
+    !draft.trim() && drafting && view.replyId && view.permissions?.cancelReply !== false && actions?.cancelReply
   const bg = t.panel
 
   // A textarea's scrollHeight never falls below its current height. Measure
@@ -340,18 +329,24 @@ function Composer({
           boxShadow: '0 2px 12px rgba(0,0,0,.055)',
         }}
       >
-        {reference && onTask && removeRef && (
+        {referenceId && onTask && removeRef && (
           <View style={[s.row, { paddingLeft: 10 }]}>
-            <Tap
-              label={reference.title}
-              onPress={() => onTask(reference)}
-              style={[s.row, { flex: 1, gap: 6, minHeight: 44 }]}
-            >
-              <Icon name="tasks" size={16} color={t.sub} />
-              <Text numberOfLines={1} style={[s.sub, { color: t.sub, flex: 1 }]}>
-                {reference.title}
+            {reference ? (
+              <Tap
+                label={reference.title}
+                onPress={() => onTask(reference)}
+                style={[s.row, { flex: 1, gap: 6, minHeight: 44 }]}
+              >
+                <Icon name="tasks" size={16} color={t.sub} />
+                <Text numberOfLines={1} style={[s.sub, { color: t.sub, flex: 1 }]}>
+                  {reference.title}
+                </Text>
+              </Tap>
+            ) : (
+              <Text style={[s.sub, { color: t.orange, flex: 1 }]}>
+                {zh ? '引用的任务已不可用' : 'Referenced task unavailable'}
               </Text>
-            </Tap>
+            )}
             <Tool icon="x" press={removeRef} label={zh ? '取消任务引用' : 'Remove reference'} />
           </View>
         )}
@@ -471,22 +466,24 @@ export function LiveChat(props: ChatProps) {
 // A room is read only while it is open and keyed by its device-local handle.
 export function RoomChat({
   room,
+  onLoading,
   directory,
   rooms,
   live,
   ...props
 }: Omit<ChatProps, 'view' | 'topics'> & {
   room: LiveRoom
+  onLoading: (value: boolean) => void
   directory: LiveView
   rooms: ReturnType<typeof useRooms>
   live: LiveProps
 }) {
   const { zh } = props
   const t = useTheme()
-  const { value, error, refresh } = useDshRead(() => live.actions.room!(room.id), true)
+  const { value, error, refresh } = useDshRead(() => live.actions.room!(room.id), true, onLoading)
   const draft = rooms.drafts.get(room.id)
   const status = draft?.status
-  if (!value) return <DshLoading {...{ zh, error, refresh }} />
+  if (!value) return error ? <DshLoading {...{ zh, error, refresh }} /> : null
   const hint =
     status &&
     {
@@ -496,14 +493,15 @@ export function RoomChat({
       accepted: '',
     }[status]
   const reference = draft?.taskId
-    ? directory.tasks.find((t) => t.id === draft.taskId && t.roomId === room.id && !t.archived)
+    ? directory.tasks.find((t) => t.id === draft.taskId && t.roomId === room.id && canQuote(t))
     : undefined
   const invalid = !!draft?.taskId && !reference
   const running = value.running || !!room.running
   return (
     <LiveChat
       {...props}
-      {...{ room, directory, reference }}
+      {...{ room, directory }}
+      referenceId={draft?.taskId}
       view={{ role: rooms.writable ? 'control' : 'view', draft: value.draft ?? '' }}
       busy={props.busy || running || status === 'sending' || status === 'uncertain' || invalid}
       replyTo={rooms.writable ? (task) => rooms.reply(task) : undefined}
@@ -516,24 +514,13 @@ export function RoomChat({
         draft: draft?.text ?? '',
         edit: (text) => rooms.update(room.id, (d) => ({ ...d, text })),
         send: async () => {
-          if (running) return
+          if (running || invalid) return
           await rooms.send(room.id, draft?.text ?? '', reference?.id)
           refresh()
         },
       }}
       feedback={
-        invalid ? (
-          <View style={[s.row, { paddingHorizontal: 18, minHeight: 42 }]}>
-            <Text style={[s.sub, { color: t.sub, flex: 1 }]}>
-              {zh ? '引用的任务已不可用' : 'Referenced task unavailable'}
-            </Text>
-            <Tool
-              icon="x"
-              label={zh ? '取消引用' : 'Remove reference'}
-              press={() => rooms.update(room.id, (d) => ({ ...d, taskId: undefined }))}
-            />
-          </View>
-        ) : hint ? (
+        hint ? (
           <View style={[s.row, { paddingHorizontal: 18, minHeight: 42 }]}>
             <Text style={[s.sub, { color: t.sub, flex: 1 }]}>{hint}</Text>
             {status === 'uncertain' && (

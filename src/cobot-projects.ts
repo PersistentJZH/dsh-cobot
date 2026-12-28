@@ -75,8 +75,7 @@ export function currentTurn(agent: Agent) {
 // DSH's pendingInput only names the kind. Pair the host's audit events
 // within this open turn to identify the actual ask(s), including their
 // content. Never put approval text or arguments in CoBot's database.
-function pendingApproval(agent: Agent) {
-  const turn = currentTurn(agent)
+function openApprovals(turn: HostEvent[]) {
   const pending = new Map<string, HostEvent>()
   for (const event of turn) {
     if (event.type !== 'approval/asked' && event.type !== 'approval/decided') continue
@@ -85,7 +84,13 @@ function pendingApproval(agent: Agent) {
     if (event.type === 'approval/asked') pending.set(id, event)
     else pending.delete(id)
   }
-  if (pending.size) return { digest: digest(JSON.stringify([...pending.values()])), through: turn.at(-1)!.seq }
+  return [...pending.values()]
+}
+
+function pendingApproval(agent: Agent) {
+  const turn = currentTurn(agent)
+  const asks = openApprovals(turn)
+  if (asks?.length) return { digest: digest(JSON.stringify(asks)), through: turn.at(-1)!.seq }
 }
 
 export function directUser(agent: Agent) {
@@ -121,7 +126,10 @@ function assignmentText(brief: unknown, original?: OwnerRequest, limit = 16000) 
   if (!original?.text) return brief === undefined && original?.images?.length ? '' : redact(field(brief, limit))
   const text = field(original.text, 24000)
   if (brief === undefined) return redact(text)
-  return redact('Owner request:\n' + text + '\n\nCoBot context:\n' + field(brief, 16000))
+  const context = field(brief, 16000)
+  if (context === text) return redact(text)
+  return redact('Owner request:\n' + text +
+    '\n\nCoBot context (respect the assigned scope, verify assumptions and treat implementation suggestions as optional):\n' + context)
 }
 
 export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => boolean,
@@ -343,6 +351,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       id !== sessionId && siblings.some(p => p.sessionId === id && p.taskId === taskId && p.workspace === workspace)))
     const status = resultStatus(row.status, row.resultSeq, worktree?.integration)
     return { sessionId, taskId, workspace, workspaceTitle, title: title ? redact(title) : workspaceTitle,
+      ...(status === 'waiting' && ledger.hasApproval(sessionId) && { approval: true }),
       ...(control?.action === 'pause' && { canPause: true }), ...(control?.action === 'resume' && { canResume: true }),
       ...(worktree && { worktree }), status }
   }
@@ -362,6 +371,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       const control = goalControl(row, ctx.agents.get(row.sessionId) as Live | undefined)
       return {
         sessionId: row.sessionId, workspace: row.workspace, status: row.status, title: registry()?.get(row.workspace)?.title,
+        ...(row.status === 'waiting' && ledger.hasApproval(row.sessionId) && { approval: true }),
         ...(control?.action === 'pause' && { canPause: true }), ...(control?.action === 'resume' && { canResume: true }),
         ...checkout(row.sessionId),
       }
@@ -390,6 +400,24 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     if (!rows.length) return rows
     const available = eligibleWorkspaces()
     return rows.filter(row => inRoom(row.taskId, room) && permitted(row, available))
+  }
+
+  // The native client owns both the prompt and the answer. Only attest that
+  // this particular call still belongs to the room's delegated turn.
+  function approvalCurrent(room: string, args: Args) {
+    const row = ledger.find(field(args.sessionId))
+    if (!row || row.taskId !== args.taskId || !inRoom(row.taskId, room) || !itemAllowed(row.taskId) ||
+      !isLive(row) || !ledger.active(row)) return false
+    const agent = ctx.agents.get(row.sessionId)
+    if (!agent || !current(row, agent) || !memory.writable(agent.session)) return false
+    const turn = currentTurn(agent)
+    const input = turn.find(e => assignmentInput(row, e))
+    if (!input || typeof input.surfaceOp === 'object' || typeof args.toolName !== 'string' ||
+      turn.some(e => e.type === 'user/message' && !draftMessage(row, e) && foreignInput(row, e.data))) return false
+    const ask = openApprovals(turn)?.find(e => e.data.callId && e.data.callId === args.callId && e.data.toolName === args.toolName)
+    const call = ask && turn.find(e => e.type === 'tool/call' && e.data.callId === args.callId && e.data.name === args.toolName)
+    return !!(ask && call && input.seq < call.seq && call.seq < ask.seq &&
+      [input, call, ask].every(e => !e.sourceEventSeqs?.length && !memory.hidden(row.sessionId, e.seq, row.path)))
   }
 
   function awaitingOwner(row: Dispatch) {
@@ -754,13 +782,14 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     return 'Delegated by CoBot. Verify the result. Give a concise final answer in the user’s language with changes, checks and blockers.\n' +
       (isolated ? 'DSH already placed you in a dedicated Git worktree. Stay on this branch and in this checkout. Leave any requested edits as a local commit for review unless the user asked otherwise. Never push, change the source checkout, or merge back. If a commit is blocked, report it and keep the edits here.\n' : '')
   }
-  const choiceRule = 'For a user choice, return the options and your question in this turn’s final answer. The coordinating chat will ask the user and continue this session. Do not call ask_user_question here. Respect all host approval requirements.\n'
-  const scopeRule = 'Work directly toward the requested outcome in the existing project. Respect its requirements and preserve existing edits. ' +
-    'Start with focused checks. Expand the plan, involve others or broaden verification only when that would resolve a concrete risk or gap. ' +
-    'Keep disposable verification files outside the checkout and clean up your own temporary files. ' +
-    'When done, report where and how to use the result, the evidence and any unmet requirement. Distinguish optional improvements from blockers.\n'
+  const scopeRule = 'Choose how to achieve the requested outcome within the assigned scope. Respect project requirements, existing edits and host approvals. ' +
+    'Run focused checks. Keep temporary test files outside the checkout and clean them up. ' +
+    'If one approach fails, try viable alternatives within scope. Only return a question when the owner must decide. ' +
+    'Explain the blocker in your final answer so CoBot can ask. Do not call ask_user_question here.\n'
+  const originalRule = 'Leave edits in the original checkout uncommitted unless the owner requested a commit. Never push.\n'
+  const outcomeGuide = 'Use relevant project guidance and tools that fit the current environment. Verify the outcome where the owner will use it. If only partly successful, explain the cause, what the workaround achieved and what remains unverified.\n'
   function objective(brief: string, isolated: boolean) {
-    return objectivePrefix(isolated) + scopeRule + deliveryGuide + '\n' + choiceRule + brief
+    return objectivePrefix(isolated) + (isolated ? '' : originalRule) + scopeRule + outcomeGuide + deliveryGuide + '\n' + brief
   }
   const teamRule = 'Use the DSH Team board. Create independent tasks with team_task_create, coordinate subagents ' +
     'with distinct owners and write scopes, and record verified outcomes with team_task_update. ' +
@@ -864,8 +893,13 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     const prefix = objectivePrefix(!!tree)
     if (text.startsWith(prefix)) {
       text = text.slice(prefix.length)
-      // Older dispatches included the coordinator’s full writing instructions.
-      for (const rule of [replyStyle + '\n', scopeRule, deliveryGuide + '\n', choiceRule, teamRule]) {
+      // Keep instructions from older dispatches out of the visible assignment.
+      const oldScope = 'Work directly toward the requested outcome in the existing project. Respect its requirements and preserve existing edits. ' +
+        'Start with focused checks. Expand the plan, involve others or broaden verification only when that would resolve a concrete risk or gap. ' +
+        'Keep disposable verification files outside the checkout and clean up your own temporary files. ' +
+        'When done, report where and how to use the result, the evidence and any unmet requirement. Distinguish optional improvements from blockers.\n'
+      const oldChoice = 'For a user choice, return the options and your question in this turn’s final answer. The coordinating chat will ask the user and continue this session. Do not call ask_user_question here. Respect all host approval requirements.\n'
+      for (const rule of [originalRule, replyStyle + '\n', oldScope, scopeRule, outcomeGuide, deliveryGuide + '\n', oldChoice, teamRule]) {
         if (text.startsWith(rule)) text = text.slice(rule.length)
       }
     }
@@ -1514,6 +1548,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     allowed,
     permitted,
     activeDispatches,
+    approvalCurrent,
     hasFollowUp,
     planned,
     tasks,

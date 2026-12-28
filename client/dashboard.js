@@ -22,6 +22,8 @@ export function createDashboard({ React, h, t, Mark, Problem, useView, avatars, 
   const subpages = [
     ['limits', 'general', 'budget', 'dailyBudget', 'taskBudget'],
     ['appearance', 'general', 'appearance', 'desktopPet', 'chatPortrait'],
+    ...(mobile?.PowerSettings ? [['power', 'general', 'mobile.awake', 'mobile.awakeMode', 'mobile.acOnly',
+      'mobile.power.battery', 'mobile.awakeState.active']] : []),
     ['workspaces', 'models', 'prefs.workspaces', 'prefs.useMemory'],
     ['learning', 'models', 'prefs.learning', 'skillsEnabled'],
   ]

@@ -3,7 +3,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { ScrollView, Switch, Text, View, useColorScheme, useWindowDimensions } from 'react-native'
-import { LiveScreen } from '../mobile/src/LiveScreen'
+import { LiveScreen, RecoveryHeader } from '../mobile/src/LiveScreen'
 import { Icon } from '../mobile/src/art'
 import { Appearance, Box, Tap, Theme, palette, styles as s, useTheme } from '../mobile/src/ui'
 
@@ -34,6 +34,9 @@ function Pair({ landing, logout, photoInput, photo, setPhoto, commands }) {
       : 'Request access'
   const cancel = zh ? '取消配对' : 'Cancel pairing'
   const exit = zh ? '断开连接' : 'Disconnect'
+  const reconnect = landing.automatic
+    ? (zh ? '重新连接' : 'Reconnect')
+    : (zh ? '免扫码申请连接' : 'Connect without scanning')
   return (
     <ScrollView nativeID="pair" keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 26 }}>
       <View style={{ paddingHorizontal: compact ? 15 : 20 }}>
@@ -90,12 +93,13 @@ function Pair({ landing, logout, photoInput, photo, setPhoto, commands }) {
           {!reading && landing.knownUntil && (
             <View style={{ gap: 5 }}>
               <Text style={[s.sub, { color: t.sub }]}>
-                {zh ? '请在电脑上选择此设备开启中继。有效至 ' : 'Select this device on your computer. Valid through '}
+                {landing.automatic ? (zh ? '自动重连有效至 ' : 'Automatic reconnect until ') :
+                  (zh ? '请在电脑上选择此设备开启中继。有效至 ' : 'Select this device on your computer. Valid through ')}
                 {landing.knownUntil}
               </Text>
-              <Tap nativeID="knownDevice" label={zh ? '免扫码申请连接' : 'Connect without scanning'}
+              <Tap nativeID="knownDevice" label={reconnect}
                 onPress={commands.known} style={[s.action, { backgroundColor: t.soft }]}>
-                <Text style={[s.label, { color: t.ink }]}>{zh ? '免扫码申请连接' : 'Connect without scanning'}</Text>
+                <Text style={[s.label, { color: t.ink }]}>{reconnect}</Text>
               </Tap>
               <Tap nativeID="forgetDevice" label={zh ? '移除本机记录' : 'Forget on this phone'}
                 onPress={commands.forget} style={[s.center, { minHeight: 44 }]}>
@@ -121,8 +125,8 @@ function Pair({ landing, logout, photoInput, photo, setPhoto, commands }) {
                   value={enroll} onValueChange={requestTrust} />
               </View>
               <Text style={[s.sub, { color: t.sub }]}>
-                {zh ? '仅在个人设备和可信网页上开启。30 天内免扫码，每次仍需电脑批准。会替换此中继已保存的电脑。' :
-                  'Only on a personal device and trusted site. Skip scanning for 30 days. Each connection needs approval. Replaces the saved computer for this relay.'}
+                {zh ? '电脑批准后，30 天内打开网页自动重连。仅在个人手机上且信任此网站和服务器时开启。会替换已保存的电脑。' :
+                  'With computer approval, reconnect automatically for 30 days. Only enable on your own phone if you trust this site and server. Replaces the saved computer.'}
               </Text>
             </View>
           )}
@@ -169,6 +173,7 @@ function Pair({ landing, logout, photoInput, photo, setPhoto, commands }) {
 }
 
 function Phone({ state, commands }) {
+  const recovery = state.landing?.recovery
   const system = useColorScheme()
   const [override, set] = useState()
   const photoInput = useRef(null)
@@ -202,6 +207,7 @@ function Phone({ state, commands }) {
               {...state}
               view={state.view || state.parked}
               suspended={!state.view}
+              recovery={recovery}
               actions={commands}
               host={commands.relayHost || location.host}
               zh={zh}
@@ -210,7 +216,16 @@ function Phone({ state, commands }) {
             />
           </Appearance.Provider>
         )}
-        {!state.view && state.landing ? (
+        {recovery && !state.parked && (
+          <RecoveryHeader zh={zh} top={6} {...recovery} logout={commands.logout} />
+        )}
+        {recovery?.manual && (
+          <Tap nativeID="cancelConnect" label={zh ? '手动配对' : 'Pair manually'}
+            onPress={commands.cancel} style={[s.center, { minHeight: 48 }]}>
+            <Text style={[s.sub, { color: t.sub }]}>{zh ? '手动配对' : 'Pair manually'}</Text>
+          </Tap>
+        )}
+        {!state.view && state.landing && !recovery ? (
           <Pair
             key={state.landing.canPair ? 'pair' : 'review'}
             {...state}

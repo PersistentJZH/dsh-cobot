@@ -7,6 +7,19 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
   const clock = at => new Date(at).toLocaleTimeString(t('language'))
   const remaining = at => label('seconds', { count: Math.max(0, Math.ceil((at - Date.now()) / 1000)) })
   const active = entry => entry && (!['off', 'error'].includes(entry.state) || entry.error === 'tunnel_cleanup')
+  // A grant can outlive the phone's socket. Older hosts only report the entry state.
+  function health(entry) {
+    if (entry.state === 'ready' && entry.devices.length && typeof entry.phoneConnected === 'boolean')
+      return entry.phoneConnected ? 'phoneOnline' : 'phoneAway'
+    return entry.state
+  }
+  function automaticExpiry(data) {
+    const identity = data.relay?.identity
+    if (!identity?.id) return
+    const grant = identity.auto === true && identity.expiresAt ? identity :
+      data.trusted?.find(item => item.id === identity.id && item.auto === true)
+    if (grant?.expiresAt > Date.now()) return grant.expiresAt
+  }
   const icons = {
     check: 'm5 12 5 5L20 7',
     lan: 'M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M8.5 16a6 6 0 0 1 7 0M12 20h.01',
@@ -19,13 +32,14 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
     advanced: 'M3 6h8m4 0h6M3 18h5m4 0h9M11 4h4v4h-4zM8 16h4v4H8z',
     history: 'M3 5v5h5M3.5 10a9 9 0 1 1 1 7M12 7.5V12l3.5 2.5',
     stop: 'M12 2v9M6 5.2a9 9 0 1 0 12 0',
+    power: 'M13 2 4 14h7l-1 8 10-12h-8l1-8Z',
   }
   const icon = (name, size = 17) => h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
     stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
     h('path', { d: icons[name] }))
-  const button = (name, disabled, onClick, primary = false) => h('button', {
+  const button = (name, disabled, onClick, primary = false, title = label(name), glyph) => h('button', {
     type: 'button', 'data-memory': 'mobile-' + name, className: primary ? 'mb-solid' : undefined, disabled, onClick,
-  }, name === 'stopAll' && icon('stop', 15), label(name))
+  }, glyph ? icon(glyph, 17) : name === 'stopAll' && icon('stop', 15), title)
   const errors = ['invalid_input', 'conflict', 'forbidden', 'lan_address', 'lan_port_busy', 'lan_certificate', 'lan_automatic', 'lan_reveal',
     'tunnel_unsupported',
     'tunnel_rate_limited', 'tunnel_denied', 'tunnel_service', 'tunnel_network',
@@ -37,7 +51,8 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
         href: 'https://developers.cloudflare.com/tunnel/downloads/', target: '_blank', rel: 'noreferrer',
       }, ' ', label('install')))
   }
-  // Shared endpoints keep the route easy to compare across the three cards.
+  // Explain just the selected route while setting it up. The QR replaces
+  // this illustration as soon as the user starts pairing.
   function Diagram({ kind }) {
     const ink = 'currentColor', paper = 'var(--mb-paper)', light = 'var(--mb-diagram-fill)'
     const accent = 'var(--mb-route-color)', tint = 'var(--mb-route-tint)'
@@ -75,13 +90,6 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
             path('M13 6.5h6m9-1.5v3m4-3v3'))),
           path('M109 35q5 4 11 4c0 12-2 15-11 21-9-6-11-9-11-21q6 0 11-4Z', { fill: accent, stroke: paper, strokeWidth: 2 }),
           path('m105 47 3 3 6-7', { stroke: paper, strokeWidth: 2 })))
-  }
-
-  function Steps({ step, known }) {
-    return h('ol', { className: 'mb-mobile-steps', 'aria-label': label('steps') },
-      ['setup', known ? 'requestAccess' : 'scanTitle', 'authorize'].map((name, i) =>
-        h('li', { key: name, 'aria-current': i === step ? 'step' : undefined, 'data-done': i < step },
-          h('span', null, i < step ? icon('check', 14) : i + 1), label(name))))
   }
 
   function Lan({ addresses, locked, start }) {
@@ -160,21 +168,24 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
     const configured = !!configuredUrl && !manual
     const url = configured ? configuredUrl : address.trim()
     const change = update => value => { confirm(false); update(value) }
-    const known = trusted.filter(device => device.url === url)
+    const known = trusted.filter(device => device.url === url && !device.auto)
     const validUrl = validRelay(url) && (!trustedId || known.some(device => device.id === trustedId))
     const validToken = configured || (/^[a-f0-9]{64}$/.test(token) && !/^(.{1,32})\1+$/.test(token))
-    const disabled = locked || !consent || !validUrl || !validToken
+    // A saved target is pinned and rechecked by the host. Clicking the
+    // primary action confirms the address printed beside it. A manually
+    // entered destination still needs consent after the last field edit.
+    const disabled = locked || (!configured && !consent) || !validUrl || !validToken
     return h(React.Fragment, null,
-      configuredUrl && h('div', { className: 'mb-mobile-row mb-mobile-relay-source' },
-        h('strong', null, label(configured ? 'relayConfigured' : 'relayCustom')),
-        button(configured ? 'relayEnterManually' : 'relayUseLocal', false, () => {
+      configuredUrl && h('div', { className: 'mb-mobile-relay-source' },
+        configured ? h('code', { className: 'mb-mobile-origin', dir: 'ltr' }, url) :
+          h('strong', null, label('relayCustom')),
+        button(configured ? 'relayEnterManually' : 'relayUseLocal', locked, () => {
           select('')
           setAddress('')
           setToken('')
           change(setManual)(!manual)
         })),
-      configured ? h('code', { className: 'mb-mobile-origin', dir: 'ltr' }, url) :
-        h('p', { className: 'mb-mobile-hint' }, label('relayHelp')),
+      !configured && h('p', { className: 'mb-mobile-hint' }, label('relayHelp')),
       h('div', { className: configured ? 'mb-fields' : 'mb-fields mb-mobile-relay' },
         !configured && h('label', null, label('relayUrl'),
           h('input', { type: 'text', value: address, autoComplete: 'off', spellCheck: false, dir: 'ltr',
@@ -191,16 +202,17 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
             trustedId && !validUrl && h('option', { disabled: true, value: trustedId }, label('expiredIdentity')),
             known.map(item => h('option', { key: item.id, value: item.id }, item.fingerprint))))),
       trustedId && h('small', null, label('trustedHelp')),
-      h('label', { className: 'mb-mobile-check' },
+      !configured && h('label', { className: 'mb-mobile-check' },
         h('input', { type: 'checkbox', checked: consent, 'data-memory': 'mobile-relayConsent',
           onChange: e => confirm(e.target.checked) }), label('relayConsent')),
+      h('small', { className: 'mb-mobile-token-note' }, label(configured ? 'relayConfigured' : 'relayTokenMemory')),
       button('startRelay', disabled, () => {
         if (disabled) return
         confirm(false)
         setToken('')
         return start({ op: 'start', kind: 'relay', url, confirmed: true,
           ...(trustedId && { trustedId }), ...(configured ? { configured: true } : { token }) })
-      }, true))
+      }, true, label(trustedId ? 'connectKnown' : 'startRelay'), trustedId ? 'phone' : 'qr'))
   }
 
   function PairingText({ text, relay }) {
@@ -266,41 +278,50 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
 
   function Approval({ kind, pending, binding, ready, identity, trustAvailable }) {
     const { busy, run, error } = useAction('mobile')
-    const locked = !ready || !binding || busy
-    const [code, set] = useState('')
-    const [choice, change] = useState({ preset: 'view' })
-    const [selected, update] = useState({})
-    const [remember, trust] = useState(false)
     const { id, createdAt, expiresAt, approved } = pending
+    const locked = !ready || !binding || busy || expiresAt <= Date.now()
     const canControl = !!binding?.control
-    const access = !canControl && choice.preset !== 'custom' ? { preset: 'view' } : choice
-    useEffect(() => {
-      if (!canControl && (choice.control || choice.sendSession || choice.cancelReply || choice.cancelTask))
-        change({ ...access, control: false, sendSession: false, cancelReply: false, cancelTask: false, fullAccess: false })
-    }, [canControl])
-    const { preset, restricted = false, shareStats, crew, shareSessions } = access
+    const local = kind !== 'relay'
+    const [code, set] = useState('')
+    const [expanded, expand] = useState(false)
+    const [selected, update] = useState({})
+    const [consent, trust] = useState()
+    const [access, change] = useState({
+      shareWorkspaces: true, shareSessions: true, shareStats: true, crew: true,
+      control: canControl, sendSession: canControl, cancelReply: canControl && local, cancelTask: canControl && local,
+    })
+    const { restricted = false, shareStats, crew, shareSessions } = access
     const shareWorkspaces = access.shareWorkspaces || restricted
     const projects = Object.keys(selected)
     const sessions = Object.values(selected).flat()
-    const local = kind !== 'relay'
     const sendCoBot = canControl && !restricted && !!access.control
     const sendSession = canControl && !!shareSessions && !!access.sendSession
     const cancelReply = canControl && !restricted && local && !!access.cancelReply
     const cancelTask = canControl && !restricted && local && !!access.cancelTask
-    const fullAccess = (sendCoBot || sendSession) && !!access.fullAccess
-    const role = sendCoBot || sendSession || cancelReply || cancelTask ? 'control' : 'view'
+    const sending = sendCoBot || sendSession
+    const fullAccess = sending && !!access.fullAccess
+    const role = sending || cancelReply || cancelTask ? 'control' : 'view'
     const scopes = { cobot: !restricted, sendCoBot, sendSession, cancelReply, cancelTask, fullAccess, ...(crew && { crew }),
       ...(restricted && { projects, ...(shareSessions && { sessions }) }) }
-    const invalid = locked || !/^\d{6}$/.test(code) || expiresAt <= Date.now() ||
-      (restricted && (!projects.length || projects.length > 256 || (shareSessions && (!sessions.length || sessions.length > 512))))
-    // Presets replace the previous grant. Only Custom carries the visible choices forward.
-    function choosePreset(value) {
-      if (locked || (!canControl && (value === 'chat' || value === 'team'))) return
-      if (value === 'custom') return change({ ...access, preset: value })
-      update({})
-      change({ preset: value, control: value === 'chat' || value === 'team',
-        shareWorkspaces: value === 'team', crew: value === 'team' })
+    const selectionIssue = restricted && (!projects.length ? 'needProject' : shareSessions && !sessions.length ? 'needSession' :
+      projects.length > 256 || sessions.length > 512 ? 'tooManySelections' : undefined)
+    const invalid = locked || !/^\d{6}$/.test(code) || !!selectionIssue
+    const canRemember = !local && identity && !identity.id && trustAvailable
+    const auto = identity?.autoRequested === true
+    // A poll must never upgrade consent to skip scanning into consent to skip approval.
+    const remember = canRemember && consent?.auto === auto && consent.fingerprint === identity.fingerprint
+
+    // Revoking writes never changes the selected data. Re-enabling them needs
+    // a desktop action and never includes full-access sessions.
+    function writes(enabled) {
+      const control = enabled && !restricted
+      change({ ...access, control, sendSession: enabled && !!shareSessions, cancelReply: control && local,
+        cancelTask: control && local, fullAccess: false })
     }
+    useEffect(() => {
+      if (!canControl && (access.control || access.sendSession || access.cancelReply || access.cancelTask)) writes(false)
+    }, [canControl])
+
     function toggle(name, checked) {
       const next = { ...access, [name]: checked }
       if (name === 'shareWorkspaces' && !checked) {
@@ -309,14 +330,19 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
       }
       if (!next.shareSessions) next.sendSession = false
       if (name === 'shareSessions') update(Object.fromEntries(projects.map(key => [key, []])))
-      if (['control', 'sendSession', 'shareSessions', 'shareWorkspaces'].includes(name)) next.fullAccess = false
+      if (['control', 'sendSession', 'shareSessions', 'shareWorkspaces', 'crew'].includes(name)) next.fullAccess = false
       change(next)
     }
     const write = (name, checked, help) => option(name, checked, locked || !canControl,
-      yes => toggle(name, yes), label(name === 'control' ? 'sendCoBot' : name), help, 'switch')
-    const share = (name, help) => option(name, !!access[name], locked, yes => toggle(name, yes), label(name), help, 'switch')
+      yes => toggle(name, yes), label(name === 'control' ? 'sendCoBot' : name), help)
+    const share = (name, help) => option(name, !!access[name], locked, yes => toggle(name, yes), label(name), help)
     const apps = binding?.apps.map(id => ['feishu', 'github'].includes(id) ? t('connectors.' + id) : id).join(', ')
     const scope = binding && label('scope', { count: binding.workspaces }) + (apps ? ' · ' + apps : '')
+    const shared = restricted ? [label('selection', { projects: projects.length, sessions: sessions.length })] :
+      [label('cobotData'), shareWorkspaces && label('sharedProjects', { count: binding?.workspaces }),
+        crew && label('sharedTeam'), shareSessions && label('sharedSessions'), shareStats && label('statsTag')]
+    const operations = [sendCoBot && label(crew ? 'sendTeam' : 'sendCoBot'), sendSession && label('sendSession'),
+      sendCoBot && crew && label('createTeam'), cancelReply && label('cancelReply'), cancelTask && label('cancelTask')]
     return h('div', { className: 'mb-mobile-approval' },
       h('div', { className: 'mb-mobile-row' },
         h('strong', { className: 'mb-mobile-row' }, icon('phone', 19), label(approved ? 'approved' : 'pending')),
@@ -325,51 +351,57 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
         identity && ' · ' + identity.fingerprint), issue(error?.code || (error && 'unavailable')),
       !approved && binding && h(React.Fragment, null,
         h('label', { className: 'mb-mobile-field mb-mobile-code' }, label('code'),
-          h('input', { type: 'text', inputMode: 'numeric', placeholder: '000000', autoComplete: 'off',
-            maxLength: 6, value: code, 'data-memory': 'mobile-code', onChange: e => set(e.target.value.replace(/\D/g, '')) }),
+          h('input', { type: 'text', inputMode: 'numeric', placeholder: '000000', autoComplete: 'off', dir: 'ltr',
+            disabled: locked, required: true, value: code, 'data-memory': 'mobile-code', 'aria-invalid': !/^\d{0,6}$/.test(code),
+            onChange: e => set(e.target.value.replace(/[\s-]/g, '')) }),
           h('small', null, label('codeHint'))),
         h('div', { className: 'mb-mobile-permissions' },
-          h('label', { className: 'mb-mobile-field' }, label('access'),
-            h('select', { 'data-memory': 'mobile-preset', value: preset, disabled: locked,
-              onChange: e => choosePreset(e.target.value) },
-              (canControl ? ['view', 'chat', 'team', 'custom'] : ['view', 'custom']).map(value =>
-                h('option', { key: value, value }, label('preset.' + value))))),
-          preset === 'custom' && h('label', { className: 'mb-mobile-field' }, label('range'),
-            h('select', { 'data-memory': 'mobile-range', value: restricted ? 'limited' : 'global', disabled: locked,
-              onChange: e => { update({}); change({ preset, restricted: e.target.value === 'limited' }) } },
-              h('option', { value: 'global' }, label('globalScope')),
-              h('option', { value: 'limited' }, label('limitedScope')))),
-          h('p', { className: 'mb-mobile-caption', key: preset, 'aria-live': 'polite' },
-            restricted ? label('limitedHelp') : preset === 'team' ? label('teamHelp', { count: binding.workspaces }) :
-              label(preset === 'chat' ? 'chatHelp' : 'permission')),
-          preset === 'custom' && h('div', { className: 'mb-mobile-custom' },
+          h('div', { className: 'mb-mobile-row mb-mobile-access-bar' },
+            h('strong', null, label('access')),
+            canControl && (!restricted || shareSessions) && h('button', { type: 'button', disabled: locked,
+              'data-memory': 'mobile-viewOnly', onClick: () => { if (!locked) writes(role === 'view') } },
+              label(role === 'control' ? 'viewOnly' : 'allowActions')),
+            h('button', { type: 'button', 'data-memory': 'mobile-adjustPermissions', 'aria-expanded': expanded,
+              onClick: () => expand(!expanded) }, label('adjustPermissions'), icon('expand', 14))),
+          h('div', { className: 'mb-mobile-caption', 'aria-live': 'polite' },
+            h('span', null, label('range')), h('span', null, shared.filter(Boolean).join(' · ')),
+            h('span', null, label('operations')), h('span', null, operations.filter(Boolean).join(' · ') || label('view'))),
+          selectionIssue && h('small', { className: 'mb-mobile-risk', role: 'status' }, label(selectionIssue)),
+          sending && h('small', { className: 'mb-mobile-cost' }, label('controlHelp')),
+          !expanded && fullAccess && h('p', { className: 'mb-mobile-risk' }, label('fullAccess'), ' · ', label('fullAccessHelp')),
+          expanded && h('div', { className: 'mb-mobile-custom' },
+            option('range', restricted, locked, limited => {
+              update({})
+              change({ restricted: limited })
+            }, label('limitedScope'), restricted && label('limitedHelp')),
             restricted ? h(React.Fragment, null,
               share('shareSessions', shareSessions && label('chooseSessions')),
-              h(Choices, { kind, id, selected, update, disabled: locked, sessions: shareSessions }),
-              h('small', null, label('selection', { projects: projects.length, sessions: sessions.length }))) :
-              h(React.Fragment, null,
+              h(Choices, { kind, id, selected, disabled: locked, sessions: shareSessions, update: next => {
+                update(next)
+                if (fullAccess) toggle('fullAccess', false)
+              } })) :
+              h('div', { className: 'mb-mobile-access-grid' },
                 share('shareWorkspaces', shareWorkspaces ? scope : label('workspacesHint')),
-                shareWorkspaces && h('div', { className: 'mb-mobile-children' },
-                  share('crew', crew && label(sendCoBot ? 'crewHelp' : 'crewView')),
-                  share('shareSessions', shareSessions && label(sendSession ? 'sessionsControl' : 'sessionsView'))),
-                share('shareStats')),
-            (!restricted || shareSessions) && h('div', { className: 'mb-mobile-writes' },
+                share('shareStats'),
+                shareWorkspaces && share('crew', crew && label(sendCoBot ? 'crewHelp' : 'crewView')),
+                shareWorkspaces && share('shareSessions', shareSessions && label(sendSession ? 'sessionsControl' : 'sessionsView'))),
+            (!restricted || shareSessions) && h('div', { className: 'mb-mobile-access-grid mb-mobile-writes' },
               !restricted && write('control', sendCoBot),
               shareSessions && write('sendSession', sendSession),
               !restricted && local && write('cancelReply', cancelReply),
-              !restricted && local && write('cancelTask', cancelTask),
-              (sendCoBot || sendSession) && write('fullAccess', fullAccess, label('fullAccessHelp')))),
-          (sendCoBot || sendSession) && h('p', { className: 'mb-mobile-warning' }, label('controlHelp'))),
-        identity && !identity.id && trustAvailable && option('remember', remember, locked, trust, label('remember'),
-          remember && label('rememberHelp'))),
+              !restricted && local && write('cancelTask', cancelTask)),
+            sending && write('fullAccess', fullAccess, label('fullAccessHelp')))),
+        canRemember && option('remember', remember, locked,
+          yes => trust(yes ? { auto, fingerprint: identity.fingerprint } : undefined),
+          label(auto ? 'autoTrust' : 'remember'), auto ? label('autoTrustHelp') : remember && label('rememberHelp'))),
       h('div', { className: 'mb-line' },
         button('deny', busy, () => run('mobile', { op: 'deny', kind, id })),
         !approved && button(role === 'control' ? 'approveControl' : 'approveView', invalid, () => {
-          if (invalid) return
+          if (invalid || expiresAt <= Date.now()) return
           return run('mobile', { op: 'approve', kind, id, role, code,
-            ...(remember && { remember: true }), ...(shareStats && { shareStats: true }),
+            ...(remember && { remember: true, ...(auto && { auto: true }) }), ...(shareStats && { shareStats: true }),
             ...(shareWorkspaces && { shareWorkspaces: true }), ...(shareSessions && { shareSessions: true }),
-            ...((restricted || crew || role === 'control') && { scopes }) })
+            ...((restricted || crew || role === 'control' || (remember && auto)) && { scopes }) })
         }, true)))
   }
 
@@ -381,6 +413,7 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
     const { state, origin, pending, devices, inviteUntil } = entry
     const ready = state === 'ready'
     const relay = kind === 'relay'
+    const autoUntil = relay && !devices.length && automaticExpiry(data)
     const canInvite = ready && !entry.identity?.id && !pending && devices.length < (relay ? 1 : 3)
     const locked = busy || !data.binding
     const showing = image && image.instanceId === entry.instanceId && image.until === inviteUntil && inviteUntil > Date.now()
@@ -420,53 +453,56 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
       if (selected && ready && !locked && !pending && !inviteUntil && !devices.length && !entry.identity?.id) invite(automatic.current)
       else automatic.current = undefined
     }, [entry.instanceId, state, busy, locked, pending, inviteUntil, devices.length, selected])
-    // Keep each listener's lifecycle and current QR in its own mounted Entry.
-    // Unmount the form when switching modes to discard consent and token fields.
-    if (!selected) return null
+    // Keep a pending approval in the same keyed Entry while switching tabs.
+    // Editable connection forms still unmount to discard secrets and consent.
+    if (!selected && !pending) return null
     // Once paired, the device row takes over. Only multi-device listeners
     // need separate actions to keep pairing or close the entry point.
-    const paired = ready && !pending && devices.length > 0 && !inviteUntil
+    const paired = (ready || state === 'reconnecting') && !pending && devices.length > 0 && !inviteUntil
     if (paired && relay) return issue(error?.code || (error && 'unavailable') || entry.error) || null
-    const step = pending ? 2 : ready ? 1 : 0
+    const scanning = canInvite && (!devices.length || inviteUntil || showing)
+    const stop = button('stop', busy || state === 'stopping', () => {
+      set(undefined)
+      return run('mobile', { op: 'stop', kind })
+    }, false, label(autoUntil ? 'disconnectAuto' : 'stop'))
     return h('section', { className: 'mb-mobile-entry', 'data-mobile': kind, 'aria-label': label(kind), 'data-paired': paired },
-      h('div', { className: 'mb-mobile-row mb-mobile-head' },
-        paired ? h('strong', { className: 'mb-mobile-row' }, icon(kind), label('mode.' + kind)) :
-          h(Steps, { step, known: entry.identity?.id }),
-        paired && canInvite && button('pairDevice', locked, () => invite()),
-        active(entry) && !(relay && ready && (pending || devices.length)) && button('stop', busy || state === 'stopping', () => {
-          set(undefined)
-          return run('mobile', { op: 'stop', kind })
-        })),
       issue(error?.code || (error && 'unavailable') || entry.error),
       !active(entry) && h('div', { className: 'mb-mobile-setup' },
+        h(Diagram, { kind }),
+        h('h3', null, label('via.' + kind)),
         kind === 'lan' ? h(Lan, { addresses: data.addresses, locked, start }) :
-        relay ? h(Relay, { key: data.configuredRelayUrl, configuredUrl: data.configuredRelayUrl, trusted: data.trusted, locked, start }) :
-          h(Tunnel, { supported: data.tunnelSupported, locked, start })),
-      active(entry) && !ready && h('div', { className: 'mb-mobile-loading', role: 'status' },
-        h('span', { 'aria-hidden': true }), label(state), ' · ', label('mode.' + kind)),
-      ready && !pending && !devices.length && entry.identity?.id &&
-        h('p', { className: 'mb-mobile-warning' }, label('waitingDevice', { fingerprint: entry.identity.fingerprint })),
-      canInvite && (!devices.length || inviteUntil || showing) && h('div', { className: 'mb-mobile-scan', 'data-qr': !!showing },
+          relay ? h(Relay, { key: data.configuredRelayUrl, configuredUrl: data.configuredRelayUrl, trusted: data.trusted, locked, start }) :
+            h(Tunnel, { supported: data.tunnelSupported, locked, start })),
+      active(entry) && !scanning && !pending && h('div', { className: 'mb-mobile-row mb-mobile-head' },
+        !ready ? h('div', { className: 'mb-mobile-loading', role: 'status' },
+          state === 'starting' && h('span', { 'aria-hidden': true }), label(state), ' · ', label('mode.' + kind)) :
+          entry.identity?.id ? h('p', { role: 'status' }, label(autoUntil ? 'waitingAuto' : 'waitingDevice',
+            { fingerprint: entry.identity.fingerprint })) :
+            h('strong', null, label('mode.' + kind)),
+        paired && canInvite && button('pairDevice', locked, () => invite(), false, label('pairDevice'), 'qr'),
+        stop),
+      autoUntil && h('small', null, label('autoUntil', { until: date(autoUntil) })),
+      scanning && h('div', { className: 'mb-mobile-scan', 'data-qr': !!showing },
         showing ? h('img', { src: image.src, alt: label('qr'), draggable: false }) :
           h('span', { className: 'mb-mobile-tile' }, icon('qr', 22)),
         h('div', null,
-          h('strong', null, label(showing ? 'scanTitle' : 'pairDevice')),
-          h('p', null, label(relay ? 'relayScan' : showing ? 'scan' : 'pairHelp')),
+          h('div', { className: 'mb-mobile-row' }, h('h3', null, label(showing ? 'scanTitle' : 'pairDevice')), stop),
+          h('p', null, label(showing ? relay ? 'relayScan' : 'scan' : inviteUntil ? 'replaceHelp' : 'pairHelp')),
           origin && h('code', { className: 'mb-mobile-origin', dir: 'ltr' }, origin),
-          inviteUntil && h('small', { className: 'mb-mobile-countdown' },
-            !showing && label('replaceHelp') + ' · ', remaining(inviteUntil)),
           showing && entry.certificate && h('small', null, label('trustedScan')),
-          showing && button('replace', locked, () => invite()),
-          showing && image.offer && h(PairingText, { key: image.until, text: image.offer, relay })),
-        !showing && button(inviteUntil ? 'replace' : 'invite', locked, () => invite(), true)),
+          h('div', { className: 'mb-mobile-refresh' },
+            inviteUntil && h('small', { className: 'mb-mobile-countdown' }, remaining(inviteUntil)),
+            button(inviteUntil ? 'replace' : 'invite', locked, () => invite(), !showing)),
+          showing && image.offer && h(PairingText, { key: image.until, text: image.offer, relay }))),
       ready && kind === 'lan' && entry.certificate && !pending && !paired &&
         h(Certificate, { certificate: entry.certificate, busy, run }),
       pending && h(Approval, { key: pending.id, kind, pending, identity: entry.identity,
         trustAvailable: data.trustAvailable, binding: data.binding, ready }))
   }
 
-  function DeviceRow({ kind, device, state, busy, revoke }) {
+  function DeviceRow({ kind, device, entry, autoUntil, busy, run }) {
     const [expanded, expand] = useState(false)
+    const state = health(entry)
     const { id, lastActive, shareWorkspaces, shareSessions, shareStats, scopes = {} } = device
     const limited = scopes.projects != null
     const sending = scopes.sendCoBot || scopes.sendSession
@@ -485,12 +521,21 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
         h('div', null,
           h('strong', null, name),
           h('small', null, label('mode.' + kind), ' · ', state !== 'ready' && label(state) + ' · ',
-            label('activity', { time: clock(lastActive) }))),
+            label('activity', { time: clock(lastActive) }),
+            kind === 'relay' && entry.state === 'ready' && entry.autoReconnect &&
+              h('span', { className: 'mb-mobile-auto' }, ' · ', label('autoReconnect'))),
+          autoUntil && h('small', null, label('autoUntil', { until: date(autoUntil) }))),
         h('button', { type: 'button', 'data-memory': 'mobile-permissions', 'aria-expanded': expanded,
           title: label('details'), 'aria-label': [name, label('details'), label(summary)].join(' · '),
           className: scopes.fullAccess ? 'mb-mobile-risk' : undefined, onClick: () => expand(!expanded) },
           icon('shield', 16), label(summary), icon('expand', 15)),
-        button('revoke', busy, revoke)),
+        button('revoke', busy, () => run('mobile', { op: 'revoke', kind, id }), false,
+          label(autoUntil ? 'disconnectAuto' : 'revoke'))),
+      kind === 'relay' && state === 'reconnecting' ?
+        h('small', { className: 'mb-mobile-recovery', role: 'status' },
+          entry.reconnectUntil && label('retryUntil', { time: clock(entry.reconnectUntil) }), ' ', label('retryHelp')) :
+        kind === 'relay' && entry.state === 'ready' && entry.autoReconnect === false &&
+          h('small', { className: 'mb-mobile-recovery' }, label('updateRelay')),
       expanded && h('dl', { className: 'mb-mobile-details' },
         h('dt', null, label('range')), h('dd', null, join(shared)),
         h('dt', null, label('operations')), h('dd', null, join(actions) || label('view')),
@@ -503,25 +548,66 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
     return h('section', { className: 'mb-mobile-devices mb-mobile-grants' },
       h('h3', null, label('devices'), h('span', { className: 'mb-mobile-total' }, devices.length)),
       issue(error?.code || (error && 'unavailable')),
-      devices.map(({ kind, device, state }) => h(DeviceRow, { key: kind + device.id, kind, device, state, busy,
-        revoke: () => run('mobile', { op: 'revoke', kind, id: device.id }) })))
+      devices.map(row => h(DeviceRow, { key: row.kind + row.device.id, ...row, busy, run })))
+  }
+
+  function PowerStatus({ awake, onSettings, opened = true }) {
+    if (!awake) return null
+    const { state, power } = awake
+    const status = !opened && state === 'waiting' ? 'idle' : state
+    const text = [opened && label('power.' + power), label('awakeState.' + status)].filter(Boolean).join(' · ')
+    const props = { className: 'mb-mobile-power-status', 'data-state': status, 'data-memory': 'mobile-powerStatus' }
+    const content = h('span', null, text)
+    return onSettings ? h('button', { ...props, type: 'button', title: label('awake'),
+      'aria-label': text + ' · ' + label('awake'), onClick: () => onSettings('power') },
+      icon('power', 15), content, icon('expand', 14)) :
+      h('span', { ...props, role: 'status' }, icon('power', 15), content)
+  }
+
+  function PowerSettings({ disabled } = {}) {
+    const { data, error } = useView('mobile', { op: 'status' }, 3000)
+    const { run, busy, error: failed } = useAction('mobile')
+    if (error || (data && !data.awake)) return issue(error?.code || 'unavailable')
+    if (!data) return h('small', { role: 'status' }, t('loading'))
+    const opened = kinds.some(kind => ['ready', 'paused', 'reconnecting'].includes(data[kind]?.state))
+    const { mode, acOnly, state, saved } = data.awake
+    const locked = busy || disabled
+    const save = (mode, acOnly) => !locked && run('mobile', { op: 'awake', mode, acOnly })
+    return h('section', { className: 'mb-pref-group mb-mobile-awake' },
+      h('h3', null, label('title'), h(PowerStatus, { awake: data.awake, opened })),
+      h('small', null, label('awakeHelp')),
+      h('div', { className: 'mb-pref-box' },
+        h('label', { className: 'mb-switch-row mb-mobile-power' },
+          h('span', null, label('awakeMode'), h('small', null, label(mode === 'running' ? 'awakeRunning' :
+            mode === 'always' ? 'awakeAlways' : 'awakeOff'))),
+          h('select', { value: mode, disabled: locked, 'data-memory': 'mobile-awakeMode', 'aria-label': label('awakeMode'),
+            onChange: e => save(e.target.value, acOnly) },
+            ['off', 'running', 'always'].map(value => h('option', { key: value, value }, label('awakeMode.' + value))))),
+        option('acOnly', acOnly, locked || mode === 'off', value => save(mode, value),
+          label('acOnly'), label('acOnlyHint'), 'switch')),
+      h('small', null, label('awakeLimit')),
+      state === 'unknown' && h('small', { role: 'status' }, label('powerUnknown')),
+      state === 'unavailable' && h('small', { role: 'alert' }, label('awakeUnavailable')),
+      failed ? h('small', { role: 'alert' }, label('awakeFailed')) :
+        saved === false && h('small', { role: 'alert' }, label('awakeNotSaved')))
   }
 
   function TrustedList({ devices }) {
     const { run, busy, error } = useAction('mobile')
     const [confirm, setConfirm] = useState()
     return h('section', { className: 'mb-mobile-devices' },
-      h('small', null, label('trustedHelp')), issue(error?.code || (error && 'unavailable')),
-      devices.map(({ id, url, fingerprint, lastSeen, expiresAt }) => h('div', {
+      issue(error?.code || (error && 'unavailable')),
+      devices.map(({ id, url, fingerprint, lastSeen, expiresAt, auto }) => h('div', {
         key: id, className: 'mb-mobile-device mb-mobile-row' },
         h('span', { className: 'mb-mobile-tile' }, icon('shield', 22)),
         h('div', null, h('strong', { dir: 'ltr' }, fingerprint),
           h('small', { dir: 'ltr' }, new URL(url).host),
-          h('small', null, label('trustedDates', { last: date(lastSeen), until: date(expiresAt) }))),
+          h('small', null, label(auto ? 'autoDates' : 'trustedDates', { last: date(lastSeen), until: date(expiresAt) })),
+          !auto && h('small', null, label('trustedHelp'))),
         confirm === id ? h('div', { className: 'mb-line' },
           button('keepTrust', busy, () => setConfirm(undefined)),
           button('confirmForget', busy, () => run('mobile', { kind: 'relay', op: 'forget', id }))) :
-          button('forget', busy, () => setConfirm(id)))))
+          button('forget', busy, () => setConfirm(id), false, label(auto ? 'forgetAuto' : 'forget')))))
   }
 
   function History({ rows, failed }) {
@@ -545,51 +631,54 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
             !events.length && h('small', null, label('noEvents'))))))
   }
 
-  function Connections({ data, mode }) {
-    const available = kinds.filter(kind => data[kind])
-    const [choice, select] = useState(available.find(kind => data[kind].pending) ||
-      available.find(kind => active(data[kind])) || available.find(kind => data[kind].error) || 'lan')
-    useEffect(() => { if (kinds.includes(mode)) select(mode) }, [mode])
-    const selected = available.includes(choice) ? choice : available[0]
-    const devices = available.flatMap(kind => data[kind].devices.map(device => ({ kind, device, state: data[kind].state })))
+  function Connections({ data, selected, select, available }) {
+    const devices = available.flatMap(kind => data[kind].devices.map(device => ({
+      kind, device, entry: data[kind], autoUntil: kind === 'relay' && automaticExpiry(data),
+    })))
     return h(React.Fragment, null,
-      available.map(kind => kind !== selected && data[kind].pending && h(Approval, { key: data[kind].pending.id, kind,
-        pending: data[kind].pending, identity: data[kind].identity, trustAvailable: data.trustAvailable, binding: data.binding, ready: data[kind].state === 'ready' })),
-      h('div', { className: 'mb-mobile-choices', role: 'group', 'aria-label': label('modes'),
-        'data-compact': active(data[selected]) },
+      h('div', { className: 'mb-mobile-choices', role: 'group', 'aria-label': label('modes') },
         available.map(kind => {
           const entry = data[kind]
-          const state = entry.pending ? 'waiting' : entry.state
+          const state = entry.pending ? 'waiting' : health(entry)
           return h('button', {
             type: 'button', key: kind, 'data-memory': 'mobile-mode-' + kind, 'aria-pressed': selected === kind,
-            title: label(kind) + ' · ' + label(entry.pending ? 'pending' : entry.state), onClick: () => select(kind),
-          }, h(Diagram, { kind }),
-          h('span', { className: 'mb-mobile-choice-text' },
-            h('strong', null, icon(kind, 17), label('mode.' + kind),
-              state !== 'off' && h('span', { className: 'mb-mobile-dot', 'data-state': state },
-                h('span', null, label(entry.pending ? 'pending' : entry.state)))),
-            h('span', null, label('via.' + kind))),
-          selected === kind && h('span', { className: 'mb-mobile-selected' }, icon('check', 13)))
+            title: label(kind) + ' · ' + label(entry.pending ? 'pending' : state), onClick: () => select(kind),
+          }, icon(kind), label('mode.' + kind),
+          state !== 'off' && h('span', { className: 'mb-mobile-dot', 'data-state': state },
+            h('span', null, label(entry.pending ? 'pending' : state))))
         })),
-      available.map(kind => h(Entry, { key: kind, kind, data, selected: kind === selected })),
+      [...available].sort((a, b) => Number(!!data[b].pending) - Number(!!data[a].pending))
+        .map(kind => h(Entry, { key: kind, kind, data, selected: kind === selected })),
       devices.length > 0 && h(DeviceList, { devices }),
       data.trusted?.length > 0 && h('details', { className: 'mb-mobile-log' },
         h('summary', null, icon('shield'), label('trustedDevices'), h('span', { className: 'mb-mobile-total' }, data.trusted.length)),
         h(TrustedList, { devices: data.trusted })))
   }
 
-  function Settings({ mode } = {}) {
+  function Settings({ mode, onSettings } = {}) {
     const { data, error } = useView('mobile', { op: 'status' }, 1000)
+    const [choice, select] = useState(mode)
+    const available = (data?.configuredRelayUrl ? ['relay', 'lan', 'tunnel'] : kinds).filter(kind => data?.[kind])
+    const selected = available.includes(choice) ? choice : available.find(kind => data[kind].pending) ||
+      available.find(kind => active(data[kind])) || available.find(kind => data[kind].error) || available[0]
+    // A background poll must not replace a form while its owner is typing.
+    useEffect(() => { if (!choice && selected) select(selected) }, [choice, selected])
+    useEffect(() => { if (kinds.includes(mode)) select(mode) }, [mode])
     // Keep emergency stop independent from pending entry actions.
     const action = useAction('mobile')
     const opened = kinds.filter(kind => active(data?.[kind]))
-    const onlyRelay = opened.length === 1 && opened[0] === 'relay' && data.relay.state === 'ready' && data.relay.devices.length
+    // Each open entry has its own stop action. For a single relay the
+    // device's disconnect action also closes the entry and cancels recovery.
+    const closeAll = opened.length > 1 || opened.length === 1 &&
+      (selected !== opened[0] || (selected !== 'relay' && data[selected].pending))
     return h('div', { className: 'mb-mobile' },
       (error || action.error) && issue(error?.code || action.error?.code || 'unavailable'),
       data && !data.binding && h('p', { className: 'mb-pref-notice' }, label('initialize')),
-      data && h(Connections, { data, mode }),
-      ((opened.length > 0 && !onlyRelay) || error || action.error) && h('div', { className: 'mb-mobile-row mb-mobile-stop' },
+      data && h(Connections, { data, selected, select, available }),
+      (closeAll || error || action.error) && h('div', { className: 'mb-mobile-row mb-mobile-stop' },
         h('small', null, label('stopHelp')), button('stopAll', action.busy, () => action.run('mobile', { op: 'stopAll' }))),
+      data?.awake && opened.some(kind => ['ready', 'paused', 'reconnecting'].includes(data[kind].state)) &&
+        h(PowerStatus, { awake: data.awake, onSettings }),
       data && h(History, { rows: data.audit, failed: data.auditFailed }))
   }
 
@@ -617,13 +706,15 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
     const { data } = useView('mobile', { op: 'status', compact: true }, 5000)
     const open = kinds.filter(kind => active(data?.[kind]))
     const waiting = open.find(kind => data[kind].pending && !data[kind].pending.approved)
-    const mode = waiting || open.find(kind => data[kind].devices.length) || open[0]
+    const mode = waiting || open.find(kind => data[kind].state === 'reconnecting') ||
+      open.find(kind => data[kind].devices.length) || open[0]
     const request = waiting && data[waiting].pending
     const count = open.reduce((sum, kind) => sum + data[kind].devices.length, 0)
-    const state = waiting ? 'waiting' : count ? 'connected' : data?.[mode]?.state
+    const current = mode && health(data[mode])
+    const state = waiting ? 'waiting' : count && ['ready', 'phoneOnline'].includes(current) ? 'connected' : current
     const title = mode && [
       waiting ? label('pending') : label('connected', { count }),
-      ...open.map(kind => label('mode.' + kind) + ' · ' + label(data[kind].state)),
+      ...open.map(kind => label('mode.' + kind) + ' · ' + label(health(data[kind]))),
     ].join(' · ')
     useEffect(() => { publish(mode ? { mode, state, title } : null) }, [mode, state, title])
     useEffect(() => () => publish(null), [])
@@ -648,5 +739,5 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
       'data-state': state, 'aria-live': 'polite', 'aria-label': title, title, onClick: () => visit(mode) },
       icon('phone', 19), h('span', { 'aria-hidden': true }))
   }
-  return { Settings, Monitor, Status, subscribe }
+  return { Settings, PowerSettings, Monitor, Status, subscribe }
 }

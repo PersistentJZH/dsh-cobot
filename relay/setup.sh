@@ -50,7 +50,14 @@ if [ -f index.template.html ]; then
   # from the relay, query string or invitation can choose the WSS target.
   page=$(mktemp web/.index.XXXXXXXX)
   trap 'rm -f "$page"' EXIT
-  awk -v host="$peer" '/<\/head>/ {print "  <meta name=\"cobot-relay\" content=\"wss://" host "/v1/link\">"} {print}' index.template.html >|"$page"
+  # On an existing personal same-host deployment the owner must explicitly
+  # trust the HTTPS publisher as well as the desktop. Never infer this from IP.
+  trust=off
+  if [ "${COBOT_DEVICE_TRUST:-}" = personal ] && [ "$domain" = "$peer" ]; then trust=personal; fi
+  awk -v host="$peer" -v trust="$trust" '/<\/head>/ {
+    print "  <meta name=\"cobot-relay\" content=\"wss://" host "/v1/link\">"
+    if (trust == "personal") print "  <meta name=\"cobot-device-trust\" content=\"personal\">"
+  } {print}' index.template.html >|"$page"
   grep -q 'name="cobot-relay"' "$page"
   chmod 644 "$page"
   mv -f "$page" web/index.html

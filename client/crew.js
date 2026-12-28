@@ -538,6 +538,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
   function taskProgress(task) {
     const { projects, phase } = task
     if (mergeBlocked(task)) return label('task.blocked')
+    if (phase === 'waiting' && projects.some(p => p.approval)) return t('approvalPending')
     if (task.resuming) return label('task.resuming')
     if (phase === 'cancelled') return t(phase)
     if (needsReply(phase) || ['summarizing', 'integrating', 'dispatching', 'stopping'].includes(phase)) return label('phase.' + phase)
@@ -576,11 +577,10 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
       error && h(Problem, { error }))
   }
 
-  function Progress({ progress, linked, privateRoom }) {
+  function Progress({ progress, privateRoom }) {
     const { name, action, preparing } = progress || {}
     const status = name ? t('chatProgress.using', { tool: toolName({ name, action }) })
-      : privateRoom && !preparing ? t('running')
-      : t(preparing ? 'chatProgress.preparing' : linked ? 'chatProgress.next' : 'chatProgress.thinking')
+      : preparing ? t('chatProgress.preparing') : t(privateRoom ? 'running' : 'chatProgress.next')
     return h('div', { className: 'mb-progress', 'data-live': true },
       h('div', { className: 'mb-progress-head' }, icon('running', 14), h('span', { role: 'status' }, status)))
   }
@@ -589,6 +589,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     const { current, summary, badge } = model
     if (!current.length) return null
     const [first] = current
+    if (current.length === 1 && first.attentionProject?.approval) return null
     const waiting = badge === 'attention'
     // Only the chat response carries message IDs. Avoid duplicating the
     // inline status until another turn, queue entry or scroll separates it.
@@ -657,7 +658,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
       identifier && identifier !== name && h('code', { className: 'mb-crew-tool-id', title: identifier }, identifier),
       toolHint(step),
       state === 'done' ? !detail?.id && h('span', { role: 'img', title: status, 'aria-label': status }, icon('done', 13)) :
-        h('small', { role: 'status' }, state === 'running' && icon('running', 13), status),
+        state !== 'waiting' && h('small', { role: 'status' }, state === 'running' && icon('running', 13), status),
       detail?.id && icon('right', 13))
     if (!detail?.id) return row
     return h('details', { className: 'mb-crew-call', onToggle: e => expand(e.currentTarget.open) },
@@ -666,15 +667,17 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
 
   // Count calls for the summary only. Keep their actual order and outcomes
   // inside the disclosure, even when a retry repeated an earlier operation.
-  function CallGroup({ calls, project }) {
+  function CallGroup({ calls, project, delivered }) {
     const counts = new Map()
     for (const step of calls) {
       const name = toolName(step)
       counts.set(name, (counts.get(name) || 0) + 1)
     }
-    const summary = [...counts].map(([name, n]) => n > 1 ? name + ' × ' + n : name).join(' · ')
     const running = calls.findLast(step => step.state === 'running')
     const failed = calls.filter(step => step.state === 'failed').length
+    const historical = delivered && !running && failed > 0
+    const summary = historical ? t(calls.length === 1 ? 'chatProgress.one' : 'chatProgress.calls', { count: calls.length }) :
+      [...counts].map(([name, n]) => n > 1 ? name + ' × ' + n : name).join(' · ')
     const interrupted = calls.some(step => step.state === 'ended')
     const title = project ? projectName(project) + ' · ' + summary : summary
     return h('details', { className: project ? 'mb-crew-project' : 'mb-crew-repeat' },
@@ -682,18 +685,18 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
         icon(running ? 'running' : project ? 'branch' : toolIcon(calls[0]), 15),
         h('span', { dir: 'auto' }, title),
         calls.some(step => step.retry) && h('small', null, label('retried')),
-        !!failed && h('small', { 'data-state': 'failed' }, label('callsFailed', { count: failed })),
+        !!failed && !historical && h('small', { 'data-state': 'failed' }, label('callsFailed', { count: failed })),
         interrupted && h('small', null, label('interrupted')),
         running && h('small', { role: 'status' }, t('running')),
         project && !running && h('small', { 'data-state': project.status },
-          project.status === 'ended' ? t('center.unverified') : t(project.status)),
+          project.approval ? t('approvalPending') : project.status === 'ended' ? t('center.unverified') : t(project.status)),
         icon('right', 13)),
       h('div', null, calls.map((step, index) =>
         h(ToolRow, { key: step.detail?.id || index, step }))))
   }
 
   // A public message is the boundary, regardless of the tools in between.
-  function Steps({ steps }) {
+  function Steps({ steps, delivered }) {
     if (!steps?.length) return null
     const rows = []
     for (let i = 0; i < steps.length;) {
@@ -701,7 +704,8 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
       const step = steps[i++]
       while (i < steps.length && steps[i].afterId === step.afterId) i++
       const key = step.afterId ?? step.detail?.id ?? start
-      rows.push(i === start + 1 ? h(ToolRow, { key, step }) : h(CallGroup, { key, calls: steps.slice(start, i) }))
+      rows.push(i === start + 1 && !(delivered && step.state === 'failed') ? h(ToolRow, { key, step }) :
+        h(CallGroup, { key, calls: steps.slice(start, i), delivered }))
     }
     return h('div', { className: 'mb-crew-steps' }, rows)
   }
@@ -714,8 +718,9 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     return projects.filter(p => p.steps?.length).map(p => {
       const calls = p.steps.map(step => step.seq == null ? step : { ...step,
         detail: { room, sessionId: p.sessionId, id: String(step.seq) } })
-      return projects.length === 1 ? h(Steps, { key: p.sessionId, steps: calls }) :
-        h(CallGroup, { key: p.sessionId, calls, project: p })
+      const delivered = task.phase === 'delivered'
+      return projects.length === 1 ? h(Steps, { key: p.sessionId, steps: calls, delivered }) :
+        h(CallGroup, { key: p.sessionId, calls, project: p, delivered })
     })
   }
 
@@ -733,7 +738,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     const status = !prompt && !(phase === 'executing' && runningTool && !task.resuming) &&
       h('span', { className: 'mb-crew-phase', role: 'status' },
         icon(waiting ? 'clock' : 'running', 15), taskProgress(task),
-        phase === 'waiting' && single && h('small', null, t(single.status)))
+        phase === 'waiting' && single && !single.approval && h('small', null, t(single.status)))
     return h('section', { className: 'mb-crew-execution', 'data-task-id': id, 'data-phase': phase,
       'data-prompt': prompt || undefined, 'data-waiting': waiting || undefined },
       detached && h(Steps, { steps: task.steps }),
@@ -753,8 +758,12 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
   }
 
   function Message({ message, data, task, link, edit, render, showTasks, follow, pending, continuation, before, steps, usingTool,
-    room, protectedRequest, reference, quote, answering, reviewLinks }) {
+    room, protectedRequest, reference, quote, answering, reviewLinks, delivered }) {
     const { id, sender, at, text } = message
+    // Waiting for a group reply isn't a message from the room or its next speaker.
+    const privateRoom = !!reference
+    const showProgress = privateRoom || link || data.progress?.name || data.progress?.preparing
+    if (!id && !text && !showProgress && !before && !steps) return null
     const mine = sender === 'user'
     const bot = !mine && find(data.bots, sender)
     const group = !id && !bot && find(data.groups, sender)
@@ -774,17 +783,17 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
             !id && text && data.progress?.preparing && h('span', { role: 'status',
               'aria-label': t('chatProgress.preparing') }, icon('running', 12)),
             !!at && h('time', { title: date(at) }, shortDate(at))),
-          !mine && h(Steps, { steps: before }),
+          !mine && h(Steps, { steps: before, delivered }),
           mine && quote(message),
           mine && !!message.imageCount && h(MessageImages, { message }),
           text && (mine || sender === 'reminder' ? h('div', { className: 'mb-plain', dir: 'auto' }, text) :
             message.reveal ? h(ReplyText, { text, render, running: !id, timing: message.reveal, follow, replyFiles: message.replyFiles }) :
             h(Body, { text, render, running: !id, replyFiles: message.replyFiles })),
           id && sender === room && link && task && reviewLinks?.(task, message.referenceSessionId),
-          !mine && h(Steps, { steps }),
-          !usingTool && (pending || !id && (!text || data.progress?.name)) && (!working || data.progress?.name) &&
-            h(Progress, { progress: data.progress, linked: link, privateRoom: !!reference }))),
-      mine && h(Steps, { steps }),
+          !mine && h(Steps, { steps, delivered }),
+          showProgress && !usingTool && (pending || !id && (!text || data.progress?.name)) && (!working || data.progress?.name) &&
+            h(Progress, { progress: data.progress, privateRoom }))),
+      mine && h(Steps, { steps, delivered }),
       working ? h(Execution, { key: task.id, room, task, data, showTasks, reference, answering,
         usingTool: steps?.at(-1)?.state === 'running' || before?.at(-1)?.state === 'running',
         prompt: hasQuestion(task) && questionRow(message, task, room) }) :
@@ -854,9 +863,9 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     const replies = new Map(botReplies.map(m => [m.replyTo, m]))
     const byId = new Map(botReplies.map(m => [m.id, m]))
     const links = new Map()
-    const before = new Map(), after = new Map()
+    const before = new Map(), after = new Map(), delivered = new Set()
     let usingTool = false
-    function place(calls, origin, fallback) {
+    function place(calls, origin, fallback, task) {
       if (!calls?.length) return
       for (const call of calls) {
         const reply = byId.get(call.afterId)
@@ -865,6 +874,8 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
         // existing turn association, never attach to a different request.
         const target = reply && reply.replyTo === origin ? reply : next || fallback
         const map = (next || call.afterId != null && call.afterId === origin) && target.sender !== 'user' ? before : after
+        // A public update can carry earlier calls while the task link sits on its final answer.
+        if (task?.phase === 'delivered') delivered.add(target)
         if (!map.has(target)) map.set(target, [])
         map.get(target).push(call)
         if (origin === requestId && call.state === 'running') usingTool = true
@@ -895,7 +906,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
       if (anchor) {
         links.set(anchor, task)
         displayed.add(id)
-        place(message?.steps || task?.steps, task?.requestId || message?.id, anchor)
+        place(message?.steps || task?.steps, task?.requestId || message?.id, anchor, task)
       } else if (reference && active(task) && page === data) {
         detached.push(task)
         displayed.add(id)
@@ -912,7 +923,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
         answering: !!question && questionRow(message, question, room),
         continuation: !!origin && message.sender === room && prev?.sender === room && prev.replyTo === origin,
         pending: message === pending, before: before.get(message), steps: after.get(message), usingTool,
-        link: links.has(message), task: links.get(message),
+        link: links.has(message), task: links.get(message), delivered: delivered.has(message),
         protectedRequest: !!message.taskId && tasks.some(t => t.id === message.taskId && active(t)) })
     }
     return h(React.Fragment, null,
@@ -972,7 +983,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
       room: room.id, members: group ? [...members, { id: 'all', name: label('all') }] : undefined,
       face: bot => bot.id === 'all' ? h('span', null, icon('group')) : h(Face, { bot, size: 27 }),
     })
-    const canSend = !disabled && !locating && !unavailable && (!group || !data.running) &&
+    const canSend = !disabled && !locating && !unavailable &&
       (text || draft.images.length) && text.length <= 24000
     async function addImages(items) {
       if (disabled || !items.length) return
@@ -1071,7 +1082,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
           h('div', { className: 'mb-compose-actions' }, data.running &&
             tool('stop', 'stop', linked ? label('stopReply') : t('stop'),
               () => run(() => request('cancel', { room: room.id })), { disabled: busy }),
-            (!group || !data.running) && h('button', { type: 'submit', disabled: !canSend, 'data-memory': 'crew-send', title: t('send'),
+            h('button', { type: 'submit', disabled: !canSend, 'data-memory': 'crew-send', title: t('send'),
               'aria-label': t('send') }, icon('up', 20))))))
   }
 
@@ -1249,7 +1260,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     return { shell, wide, visible, setVisible, open, setOpen, toggleRow }
   }
 
-  function Chat({ room, data, render, Automations, useRoomTasks, takeTask }) {
+  function Chat({ room, data, render, Automations, useRoomTasks, takeTask, renderApprovals }) {
     const field = useRef(null)
     const [draft, setDraft] = useState(drafts.get(room.id) || { text: '', files: [], images: [] })
     function write(text, files = draft.files, images = draft.images, reference = draft.reference) {
@@ -1444,6 +1455,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
             t(jump.failed ? 'center.unavailable' : 'center.locating'),
             h('button', { type: 'button', onClick: () => seek() }, t(jump.failed ? 'log.close' : 'cancel'))),
           !group && h(TaskStatus, { model, showTask, data, away }),
+          !data.readOnly && renderApprovals?.(room.id, model),
           h(Composer, { room, members, data, field, draft, write, sent: latest, model,
             locating: !!jump?.replyId, answering: !!question }))),
       panel && h(React.Fragment, { key: taskVisit }, panel),
@@ -1477,7 +1489,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     return { ...page, messages, draft: page.draft && animate(page.draft, true) }
   }
 
-  function Panel({ page = 'list', room, focusSearch, renderFactorySlot, Automations, useRoomTasks, takeTask }) {
+  function Panel({ page = 'list', room, focusSearch, renderFactorySlot, Automations, useRoomTasks, takeTask, renderApprovals }) {
     const chat = page === 'chat'
     const { data, error } = useView('cobot', { op: 'crew', action: chat ? 'chat' : 'list',
       ...(chat && { room, limit: 40 }) }, chat ? 2200 : 5000, chat ? merge : undefined)
@@ -1490,7 +1502,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
       if (!data.enabled) return fallback(h('button', { type: 'button', onClick: () => openHub('assistant') }, t('cobotStart')))
       if (chat) {
         const item = find(data.groups, room) || find(data.bots, room)
-        return item ? h(Chat, { key: room, room: item, data, Automations, useRoomTasks, takeTask, render: renderFactorySlot }) : fallback(t('error.conflict'))
+        return item ? h(Chat, { key: room, room: item, data, Automations, useRoomTasks, takeTask, renderApprovals, render: renderFactorySlot }) : fallback(t('error.conflict'))
       }
       return h(Directory, { data, focusSearch })
     }

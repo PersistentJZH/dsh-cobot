@@ -106,8 +106,12 @@ test('a mobile binding needs a mounted owner session and tracks grants, privacy 
   memory.state.set('erasure:global', 1)
   const forgotten = service.binding()
   assert.notEqual(forgotten.version, expanded.version)
+  assert.notEqual(forgotten.resumeVersion, expanded.resumeVersion)
   agents.set(root.id, { ...root, session: { ...root.session } })
   assert.notEqual(service.binding().version, forgotten.version)
+  assert.equal(service.binding().resumeVersion, forgotten.resumeVersion)
+  agents.set(root.id, { ...root, session: { ...root.session, header: { createdAt: 2 } } })
+  assert.notEqual(service.binding().resumeVersion, forgotten.resumeVersion)
   agents.delete(root.id)
   assert.equal(service.binding(), undefined)
   assert.equal(agents.size, 0)
@@ -185,6 +189,33 @@ test('a compact mobile snapshot exposes foreground text only and redacts whole d
   assert.equal(working.running, true)
   assert.equal(working.draft, '')
   assert.doesNotMatch(JSON.stringify(working), /private/)
+})
+
+test('live and completed CoBot calls use bounded fixed labels and never include arguments, results or native IDs', async t => {
+  const { user, event, view, root } = fixture(t)
+  user('Inspect the issue')
+  for (let i = 0; i < 54; i++) {
+    const callId = 'private-call-' + i
+    event('tool/call', { callId, name: i === 53 ? 'cobot_task' : i === 52 ? 'private-tool' : 'web_search',
+      arguments: '{"action":"list","query":"private-query"}' })
+    if (i !== 53) event('tool/result', { callId, error: i === 52, output: 'private-result' })
+  }
+  const live = await view()
+  const [request] = live.messages
+  assert.equal(request.stepCount, 54)
+  assert.equal(request.steps.length, 50)
+  assert.deepEqual(request.steps.at(-2), { name: 'other', status: 'failed' })
+  assert.deepEqual(request.steps.at(-1), { name: 'cobot_task', detail: 'list', status: 'running' })
+  event('tool/result', { callId: 'private-call-53' })
+  event('assistant/message', { message: { content: [{ type: 'text', text: 'Finished' }] } })
+  event('turn/end')
+  root.status = 'idle'
+  const page = await view(live.cursor)
+  assert.equal(page.messages[0].steps, undefined)
+  assert.equal(page.messages[1].stepCount, 54)
+  assert.deepEqual(page.messages[1].steps.at(-1), { name: 'cobot_task', detail: 'list', status: 'complete' })
+  assert.doesNotMatch(JSON.stringify([live, page]), /private|arguments|output|callId/)
+  assert.deepEqual((await view(undefined, { scopes: inspectOnly })).messages, [])
 })
 
 test('authority is rechecked after a wait and immediately before dispatch to the bound session', async t => {
@@ -316,6 +347,51 @@ test('one global task can show independent progress for each workspace', async t
   assert.deepEqual(page.tasks[0].workspaceStatuses, { [a.id]: 'running', [b.id]: 'waiting' })
 })
 
+test('mobile references resolve only this device’s visible CoBot task in the selected workspace', async t => {
+  const { view, write, root, prompts, event, ledger, workspaces, denied } = fixture(t)
+  const phone = { ...cobotControl, shareWorkspaces: true }
+  event('turn/start')
+  event('user/message', { id: 'private-origin', source: { kind: 'user' }, content: [{ type: 'text', text: 'Review' }] })
+  event('turn/end')
+  const task = ledger.start('user', 1, 'private-request', 1, { session: root.session, owner: root.session.eventAt(1) })
+  const { row } = ledger.reserve(task.id, 'A', workspaces[0].path, 'review', 1)
+  ledger.delivered(row, 'message', 'mail')
+  const page = await view(undefined, phone)
+  const [a, b] = page.workspaces
+  const [summary] = page.tasks
+  assert.equal(summary.canReference, true)
+  assert.equal(page.messages[0].taskId, summary.id)
+  const context = { threadId: randomUUID(), workspaceId: a.id }
+  const op = { action: 'send', text: 'How is it going?', taskId: summary.id, context }
+  const other = { ...phone }
+  const copy = await view(undefined, other)
+  await assert.rejects(write({ ...op, context: undefined }, other), { status: 409 })
+  await assert.rejects(write({ ...op, taskId: task.id }, phone), { status: 409 })
+  await assert.rejects(write({ ...op, context: { ...context, workspaceId: b.id } }, phone), { status: 409 })
+  const reader = { ...phone, role: 'view' }
+  const history = await view(undefined, reader)
+  assert.equal(history.tasks[0].canReference, false)
+  assert.equal(history.messages[0].taskId, history.tasks[0].id)
+  await assert.rejects(write(op, reader), { status: 403 })
+  assert.equal(prompts.length, 0)
+  assert.equal((await write(op, phone)).status, 'accepted')
+  const [{ requestId, content }] = prompts
+  assert.ok(content[2].text.endsWith(task.id))
+  event('turn/start')
+  event('user/message', { source: { kind: 'user', rpcId: requestId }, content })
+  event('turn/end')
+  const next = await view(page.cursor, phone)
+  assert.equal(next.messages.at(-1).referenceTaskId, summary.id)
+  assert.equal(next.messages.at(-1).taskId, undefined)
+  assert.equal(next.messages.at(-1).workspaceId, a.id)
+  assert.equal(next.messages.at(-1).text, op.text)
+  for (const hidden of ['private', task.id, row.sessionId, 'CoBot task reference', copy.tasks[0].id])
+    assert.ok(!JSON.stringify(next).includes(hidden))
+  denied.add('A')
+  await assert.rejects(write({ ...op, context: undefined }, phone), { status: 409 })
+  assert.equal(prompts.length, 1)
+})
+
 test('mobile topic follows the foreground user, streamed response and completed reply in the owner session', async t => {
   const { view, write, root, prompts, event, stream, delta, user } = fixture(t)
   const phone = { ...cobotControl, shareWorkspaces: true }
@@ -379,6 +455,9 @@ test('crew grants are opt-in and accept only new profiles and bounded text messa
   assert.throws(() => parse('sendRoom', { requestId, roomId, text: 'x', saveTask: true }), { status: 400 })
   assert.throws(() => parse('send', { requestId, text: 'x', saveTask: 1 }), { status: 400 })
   assert.equal(parse('send', { requestId, text: 'x', saveTask: true }).saveTask, true)
+  assert.equal(parse('send', { requestId, text: 'x', taskId: roomId }).taskId, roomId)
+  for (const extra of [{ taskId: 'short' }, { taskId: roomId, saveTask: true }, { referenceTaskId: roomId }])
+    assert.throws(() => parse('send', { requestId, text: 'x', ...extra }), { status: 400 })
 })
 
 test('a shared crew directory uses phone handles for creation, membership, messages and read-only task links', async t => {
@@ -413,7 +492,7 @@ test('a shared crew directory uses phone handles for creation, membership, messa
   const { row } = ledger.reserve(task.id, 'A', workspaces[0].path, 'review', 1)
   ledger.delivered(row, 'message', 'mail')
   store.append(team.id, 'user', 'Review changes', task.id)
-  store.append(team.id, original.id, 'Done /private/file')
+  const report = store.append(team.id, original.id, 'Done /private/file')
   store.append(team.id, original.id, 'Hidden message', undefined, ['/denied'])
   const page = await view(undefined, phone)
   const direct = page.rooms.find(r => r.id === bot.roomId)
@@ -425,17 +504,24 @@ test('a shared crew directory uses phone handles for creation, membership, messa
   const [summary] = page.tasks
   assert.equal(summary.roomId, group.roomId)
   assert.equal(summary.cancellable, false)
+  assert.equal(summary.canReference, false)
   assert.deepEqual(summary.workspaceIds, [workspace.id])
   const chat = await room(group.roomId)
   assert.equal(chat.messages.length, 2)
   assert.equal(chat.messages[0].taskId, summary.id)
   assert.equal(chat.messages[1].senderId, bot.roomId)
+  memory.state.set('cobotCrewReply:' + task.id, report.id)
+  const reported = await room(group.roomId)
+  assert.deepEqual(reported.messages.map(m => m.taskId), [undefined, summary.id])
+  assert.ok(reported.messages.every(m => !m.steps && !m.projectSteps && !m.referenceTaskId))
   for (const hidden of ['Hidden message', '/private/file', 'private instructions', 'private goal',
     original.id, team.id, row.sessionId, task.id]) assert.ok(!JSON.stringify({ page, chat }).includes(hidden))
   const cancel = { action: 'cancelTask', taskId: summary.id }
   await assert.rejects(write(cancel, phone), { status: 409 })
   const reply = { action: 'sendRoom', roomId: bot.roomId, text: 'Which task?', taskId: summary.id }
   await assert.rejects(write(reply, phone), { status: 409 })
+  await assert.rejects(write({ ...reply, roomId: group.roomId }, phone), { status: 409 })
+  await assert.rejects(write({ action: 'send', text: 'Which task?', taskId: summary.id }, phone), { status: 409 })
   await assert.rejects(write(reply, reader), { status: 403 })
   const limited = await view(undefined, ordinary)
   assert.ok(!limited.rooms && !limited.tasks.length)
@@ -460,6 +546,96 @@ test('a shared crew directory uses phone handles for creation, membership, messa
   const stale = await view(undefined, phone)
   assert.deepEqual(stale.rooms, [])
   assert.deepEqual(stale.tasks, [])
+})
+
+test('private Bot calls and parallel project activity stay scoped to the visible assignment and omit tool payloads', async t => {
+  const { memory, service, ledger, root, agents, workspaces, view } = fixture(t)
+  const phone = { ...projectAccess, shareSessions: false, scopes: { ...cobotControl.scopes, crew: true } }
+  const store = new CrewStore(memory.state)
+  const { id: room } = store.saveBot({ name: 'Reviewer', workspaceIds: ['A', 'B'] }, ['A', 'B'])
+  const origin = { session: root.session, room, botId: room }
+  const task = ledger.start('user', 0, 'crew/mobile/dispatch', 6, origin)
+  const request = store.append(room, 'user', 'Review both projects', task.id)
+  const interim = store.append(room, room, 'Looking into it', undefined, undefined, undefined, request.id)
+  const report = store.append(room, room, 'Report', undefined, undefined, undefined, request.id)
+  store.append(room, room, 'Update', undefined, undefined, undefined, request.id)
+  memory.state.db.prepare('INSERT INTO cobot_crew_steps VALUES (?,?)').run(request.id, JSON.stringify([
+    { name: 'cobot_task', action: 'delegate', state: 'done', detail: { output: 'private-output', brief: 'private-brief' } },
+    { name: 'private-tool', action: 'private-action', state: 'failed', tool: 'private-custom', afterId: interim.id },
+    { name: 'memory_read', state: 'ended', afterId: interim.id },
+  ]))
+  const quote = store.append(room, 'user', 'What remains?', undefined, undefined, undefined, request.id)
+  const follow = ledger.start('user', 0, 'crew/mobile/second', 1, origin)
+  store.attachTask(room, quote.id, follow.id)
+  // This second task has a distinct owner even though it quotes the first.
+  const row = ledger.reserve(follow.id, 'A', workspaces[0].path, 'second', 1).row
+  ledger.delivered(row, 'message', 'second')
+  ledger.update(row, 'complete')
+  ledger.closeTask(follow.id, 'ended')
+  const logs = workspaces.map((workspace, index) => {
+    const { row } = ledger.reserve(task.id, workspace.id, workspace.path, 'dispatch', 1)
+    const id = row.sessionId
+    workspace.sessionIds.push(id)
+    ledger.delivered(row, 'message', 'private-input')
+    ledger.update(row, index ? 'waiting' : 'running')
+    const events = []
+    const emit = (type, data = {}) => events.push({ seq: events.length, type, data })
+    emit('turn/start')
+    emit('user/message', { source: { kind: 'cobot', taskId: task.id }, id: 'private-input' })
+    const count = index ? 135 : 70
+    for (let i = 0; i < count; i++) {
+      const callId = 'private-call-' + i
+      const name = ['grep', 'exec_command', 'private-tool'][i] ?? 'read_file'
+      emit('tool/call', { name, callId, arguments: '{"path":"/private/file"}' })
+      if (i !== count - 1) emit('tool/result', { callId, error: i === 2, output: 'private-result' })
+    }
+    agents.set(id, { id, session: { id, header: { cwd: workspace.path }, snapshotEvents: () => events }, status: 'running' })
+    return events
+  })
+  const page = await view(undefined, phone)
+  const [roomInfo] = page.rooms
+  const first = page.tasks.find(t => t.title === 'Review both projects')
+  const second = page.tasks.find(t => t.title === 'What remains?')
+  assert.equal(first.canReference, true)
+  const read = () => service.readSession({ action: 'room', roomId: roomInfo.id }, () => {}, new AbortController().signal, phone)
+  const pending = (await read()).messages
+  assert.deepEqual(pending.filter(m => m.taskId === first.id).map(m => m.text), ['Update'])
+  memory.state.set('cobotCrewReply:' + task.id, report.id)
+  const { messages } = await read()
+  assert.deepEqual(messages.map(m => m.text), ['Review both projects', 'Looking into it', 'Report', 'Update', 'What remains?'])
+  assert.deepEqual(messages.filter(m => m.taskId === first.id).map(m => m.text), ['Report'])
+  const [owner, update, answer, , question] = messages
+  assert.equal(owner.projectSteps, undefined)
+  assert.equal(question.referenceTaskId, first.id)
+  assert.equal(question.taskId, second.id)
+  assert.equal(question.projectSteps, undefined)
+  assert.deepEqual(update.steps, [{ name: 'cobot_task', detail: 'delegate', status: 'complete' }])
+  assert.deepEqual(answer.steps, [
+    { name: 'other', status: 'failed' }, { name: 'memory_read', status: 'ended' },
+  ])
+  const [a, b] = answer.projectSteps
+  assert.equal(a.title, 'A project')
+  assert.equal(a.steps.length, 70)
+  assert.deepEqual(a.steps[0], { name: 'grep', detail: 'search', status: 'complete' })
+  assert.deepEqual(a.steps[1], { name: 'exec_command', detail: 'shell', status: 'complete' })
+  assert.deepEqual(a.steps[2], { name: 'other', detail: 'other', status: 'failed' })
+  assert.equal(a.steps.at(-1).status, 'running')
+  assert.equal(b.title, 'B project')
+  assert.equal(b.steps.length, 128)
+  assert.equal(b.stepCount, 135)
+  assert.equal(b.steps.at(-1).status, 'waiting')
+  for (const hidden of ['private', room, task.id, follow.id, ...workspaces.flatMap(w => w.sessionIds)])
+    assert.ok(!JSON.stringify({ messages, page }).includes(hidden))
+  // A later unrelated owner turn and a newly hidden input each invalidate
+  // the complete project history, even while the task itself remains visible.
+  logs[0].push({ seq: logs[0].length, type: 'user/message', data: { source: { kind: 'user' } } })
+  const hidden = t.mock.method(memory, 'hidden', (id, seq) => id === workspaces[1].sessionIds[0] && seq === 1)
+  assert.ok((await read()).messages.every(m => !m.projectSteps))
+  hidden.mock.restore()
+  store.setWorkspaces(room, [], ['A', 'B'])
+  const revoked = (await read()).messages
+  assert.ok(revoked.every(m => !m.taskId && !m.referenceTaskId && !m.projectSteps && !m.steps))
+  assert.deepEqual(revoked.map(m => m.text), ['Looking into it', 'Report', 'Update'])
 })
 
 test('changing desktop artwork invalidates a phone cursor without changing the binding', async t => {
@@ -508,8 +684,106 @@ async function desktopSession(t: TestContext) {
   const frame = (chunk?) => f.listeners.get('agent/assistant-stream')({ agent, frame: {
     type: chunk ? 'chunk' : 'start', chunk, attemptId: 'attempt',
   } })
-  return { ...f, phone, other, read, list, send, frame, agent, session, events, add, ask, reply }
+  const emit = (type, data = {}, extra = {}) => {
+    add(type, data, extra)
+    f.listeners.get('session/event')(session, events.at(-1))
+  }
+  return { ...f, phone, other, read, list, send, frame, agent, session, events, add, emit, ask, reply }
 }
+
+test('workspace activity follows new visible DSH replies without opening or rescanning any transcript', async t => {
+  const { view, list, emit, phone, session, memory, workspaces } = await desktopSession(t)
+  const activity = async () => {
+    const [first, untouched] = (await view(undefined, phone)).workspaces
+    assert.ok(!('activity' in untouched))
+    return first.activity
+  }
+  const ask = kind => {
+    emit('turn/start')
+    emit('user/message', { source: { kind }, content: [{ type: 'text', text: 'question' }] })
+  }
+  const reply = (text, extra = {}) =>
+    emit('assistant/message', { message: { content: [{ type: 'text', text }] } }, extra)
+  workspaces[1].sessionIds.push('unopened-cold-session')
+  ask('user')
+  reply('before permission')
+  assert.equal(await activity(), undefined)
+  await list()
+  assert.equal(await activity(), undefined)
+  const journal = t.mock.method(session, 'snapshotEvents')
+  const opens = t.mock.method(memory.history, 'session')
+  emit('turn/end')
+  ask('schedule')
+  reply('private background')
+  emit('turn/end')
+  ask('user')
+  emit('tool/result', { message: { content: [{ type: 'text', text: 'tool output' }] } })
+  emit('assistant/message', { message: { content: [{ type: 'thinking', text: 'private thought' }] } })
+  reply('   ')
+  reply('replacement', { surfaceOp: { op: 'replace', startSeq: 0, endSeq: 0 } })
+  reply('restored', { sourceEventSeqs: [1] })
+  assert.equal(await activity(), undefined)
+  reply('private new answer')
+  const first = await activity()
+  assert.match(first, /^[a-f0-9-]{36}$/)
+  assert.equal(await activity(), first)
+  emit('turn/end')
+  reply('no foreground owner')
+  assert.equal(await activity(), first)
+  ask('user')
+  reply('private new answer')
+  const next = await activity()
+  assert.ok(next && next !== first)
+  assert.equal(journal.mock.callCount(), 0)
+  assert.equal(opens.mock.callCount(), 0)
+  assert.doesNotMatch(JSON.stringify(await view(undefined, phone)), /ordinary-host-id|private|unopened|since|revision/)
+  await list()
+  assert.equal(await activity(), next)
+})
+
+test('DSH activity is per device and respects project and session selection, revocation and identity changes', async t => {
+  const { view, service, read, list, phone, emit, session, denied } = await desktopSession(t)
+  const [project] = (await service.choices()).projects
+  const [target] = (await service.choices(project.id)).sessions
+  const limited = { ...projectAccess, role: 'view', scopes: { ...inspectOnly, projects: [project.id], sessions: [target.id] } }
+  const activity = async device => (await view(undefined, device)).workspaces[0]?.activity
+  const subscribe = async device => {
+    const [workspace] = (await view(undefined, device)).workspaces
+    return (await read({ action: 'sessions', workspaceId: workspace.id }, device)).sessions
+  }
+  const reply = () => emit('assistant/message', { message: { content: [{ type: 'text', text: 'reply' }] } })
+  await list()
+  emit('turn/start')
+  emit('user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] })
+  reply()
+  assert.ok(await activity(phone))
+  assert.equal(await activity(limited), undefined)
+  assert.equal((await subscribe(limited)).length, 1)
+  assert.equal(await activity(limited), undefined)
+  const none = { ...limited, scopes: { ...limited.scopes, sessions: [] } }
+  assert.deepEqual(await subscribe(none), [])
+  reply()
+  const marker = await activity(limited)
+  assert.ok(marker && marker !== await activity(phone))
+  assert.equal(await activity(none), undefined)
+  limited.scopes.sessions = []
+  assert.equal(await activity(limited), undefined)
+  limited.scopes.sessions = [target.id]
+  limited.scopes.projects = []
+  assert.equal(await activity(limited), undefined)
+  phone.shareSessions = false
+  assert.equal(await activity(phone), undefined)
+  phone.shareSessions = true
+  denied.add(session.id)
+  assert.equal(await activity(phone), undefined)
+  denied.clear()
+  session.header.createdAt++
+  assert.equal(await activity(phone), undefined)
+  session.header.createdAt--
+  emit('user/message', { source: { kind: 'user', principal: 'someone else' } })
+  reply()
+  assert.equal(await activity(phone), undefined)
+})
 
 test('ordinary DSH conversation stays in its workspace and original agent, including streamed text', async t => {
   const { read, list, send, frame, agent, prompts, add, ask, reply, view, phone } = await desktopSession(t)
@@ -549,6 +823,32 @@ test('ordinary DSH conversation stays in its workspace and original agent, inclu
   assert.equal(end.messages.at(-1).text, 'done')
   assert.doesNotMatch(JSON.stringify(end), /private/)
   assert.equal((await list())[0].id, row.id)
+})
+
+test('ordinary DSH calls stay in visible owner turns and expose only known labels and outcomes', async t => {
+  const { read, list, agent, add, ask, reply } = await desktopSession(t)
+  const [row] = await list()
+  const op = { action: 'session', sessionId: row.id }
+  ask('inspect changes')
+  agent.status = 'running'
+  add('tool/call', { name: 'exec_command', callId: 'private-call', arguments: 'private-args' })
+  assert.deepEqual((await read(op)).messages.at(-1).steps, [{ name: 'exec_command', detail: 'shell', status: 'running' }])
+  add('tool/result', { callId: 'private-call', error: true, output: 'private-output' })
+  add('tool/call', { name: 'private-connector', callId: 'private-id' })
+  add('tool/result', { callId: 'private-id' })
+  reply('finished')
+  add('turn/start')
+  add('user/message', { source: { kind: 'schedule' } })
+  add('tool/call', { name: 'apply_patch', callId: 'private-background' })
+  reply('private response')
+  agent.status = 'idle'
+  const page = await read(op)
+  assert.deepEqual(page.messages.at(-1).steps, [
+    { name: 'exec_command', detail: 'shell', status: 'failed' },
+    { name: 'other', detail: 'other', status: 'complete' },
+  ])
+  assert.equal(page.messages.at(-2).steps, undefined)
+  assert.doesNotMatch(JSON.stringify(page), /private|apply_patch|callId|arguments|output/)
 })
 
 test('ordinary session selection is scoped to the workspace, device, grant and sandbox', async t => {
@@ -835,4 +1135,19 @@ test('a cold DSH prompt checks the saved sandbox before loading and the effectiv
   assert.equal((await read(op)).writable, false)
   phone.scopes = { ...phone.scopes, fullAccess: true }
   assert.equal((await send(row.id)).status, 'accepted')
+})
+
+test('the desktop power policy follows active CoBot work without reading chat content', t => {
+  const { service, root, task, ledger, agents } = fixture(t)
+  assert.equal(service.running(), false)
+  root.status = 'running'
+  assert.equal(service.running(), true)
+  root.status = 'idle'
+  const projectTask = task()
+  assert.ok(ledger.activeDispatches().length)
+  assert.equal(service.running(), true)
+  ledger.closeTask(projectTask.id, 'cancelled')
+  assert.equal(service.running(), false)
+  agents.delete(root.id)
+  assert.equal(service.running(), false)
 })

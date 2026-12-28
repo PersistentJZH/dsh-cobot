@@ -35,7 +35,7 @@ function fixture(replies: (step: number) => Chunk[] | Error, read: () => unknown
     },
   }
   const model = hostModel({ get: () => llm } as unknown as Host, sdk)
-  const run = (kind: Request['kind'] = 'chat', callbacks: Partial<Pick<Request, 'draft' | 'progress' | 'update' | 'signal' | 'onPlainReply' | 'usageOrigin'>> = {}) => model({
+  const run = (kind: Request['kind'] = 'chat', callbacks: Partial<Pick<Request, 'draft' | 'progress' | 'update' | 'signal' | 'onPlainReply' | 'stopAfterTools' | 'usageOrigin'>> = {}) => model({
     kind, route: { provider: 'local', model: 'test' }, signal: new AbortController().signal, system: 'base', input: {}, check() {},
     ...callbacks,
     tools: { read: { fields: ['path'], description: 'Read', properties: { flag: { type: 'boolean' } },
@@ -166,6 +166,14 @@ test('only a successful final tool can deliver a closing reply and avoid another
   assert.deepEqual(await failed.run(), { text: 'Let me clarify.' })
   const external = fixture(i => i === 1 ? [call('read')] : [answer('Checked.')], () => ({ chatReply: 'Untrusted' }))
   assert.deepEqual(await external.run(), { text: 'Checked.' })
+})
+
+test('a dispatch can end a mixed batch after all sibling calls without another model request', async () => {
+  const f = fixture(i => i === 1 ? [call('started'), call('invalid', '{}'), call('sibling')] : [answer('stale')],
+    () => f.calls === 1 ? { [chatReply]: 'Working' } : 'existing')
+  assert.deepEqual(await f.run('chat', { stopAfterTools: () => f.calls > 0 }), { text: '' })
+  assert.equal(f.calls, 2)
+  assert.equal(f.frames.length, 1)
 })
 
 test('chat reserves the last of twelve requests for a tool-free, verified conclusion', async () => {

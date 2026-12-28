@@ -1,15 +1,16 @@
 import nacl from 'tweetnacl'
 import { channel, parseOffer, relayURL, type PhoneAction } from '../../src/mobile/protocol/link.ts'
 import { bytes, challenge, contact, hex, type Contact, type PhoneIdentity } from '../../src/mobile/protocol/identity.ts'
-import { grantKey, unwrapKeys, validGrantTime, wrapKeys, type Resume } from '../../src/mobile/protocol/resume.ts'
+import { grantKey, hostRecoveryMs, unwrapKeys, validGrantTime, wrapKeys, type Resume } from '../../src/mobile/protocol/resume.ts'
 import type { LiveView as Snapshot } from './LiveScreen'
 
 type Role = Snapshot['role']
+type ReconnectListener = (reconnecting: boolean, waitingForHost: boolean) => void
 
 export interface RelayClient {
   readonly role: Role
   subscribe(fn: (view: Snapshot) => void): () => void
-  onReconnect(fn: (reconnecting: boolean) => void): () => void
+  onReconnect(fn: ReconnectListener): () => void
   setActive(active: boolean): void
   request(action: PhoneAction, data: Record<string, unknown>): Promise<{ status?: string }>
   close(): void
@@ -29,8 +30,8 @@ export async function disconnectRelay(client: Pick<RelayClient, 'request' | 'clo
   }
 }
 
-// The invitation is consumed once. Only an approved, valid grant can
-// start another transport. No command is queued or replayed on reconnection.
+// The invitation is consumed once. Only an approved grant or a trusted
+// device can reconnect. No command is queued or replayed on reconnection.
 export function openPhone(
   raw: string | Resume | Contact,
   onCode: (value: string, fingerprint?: string) => void,
@@ -45,7 +46,7 @@ export function openPhone(
     if (signal.aborted) throw Error('closed')
     let offer = typeof raw === 'string' ? parseOffer(raw) : undefined
     let grant = typeof raw !== 'string' && 'key' in raw ? raw : undefined
-    const known = typeof raw !== 'string' && 'hostKey' in raw ? contact(raw, raw.url) : undefined
+    let known = typeof raw !== 'string' && 'hostKey' in raw ? contact(raw, raw.url) : undefined
     if (known && (!identity || grant)) throw Error('invalid_contact')
     const { url, room } = (offer ?? grant ?? known)!
     if (relayURL(url) !== url || !/^[A-Za-z0-9_-]{43}$/.test(room)) throw Error('invalid_offer')
@@ -55,10 +56,11 @@ export function openPhone(
     let view: Snapshot | undefined
     let ws: WebSocket | undefined
     let codec: ReturnType<typeof channel> | undefined
-    let active = true, connected = false, reconnecting = !!grant
+    let active = true, connected = false, reconnecting = !!(grant || known?.auto)
     let serial = 0, retries = 0
     const listeners = new Set<(value: Snapshot) => void>()
-    const states = new Set<(value: boolean) => void>()
+    const states = new Set<ReconnectListener>()
+    let hostDeadline: number | undefined
     const inflight = new Map<number, { finish: (data: any, error?: Error) => void }>()
     let timer: ReturnType<typeof setTimeout> | undefined
     let expiry: ReturnType<typeof setTimeout> | undefined
@@ -97,26 +99,38 @@ export function openPhone(
       if (connected) onClose()
     }
 
+    // A 30-day device approval exceeds the signed 32-bit browser timer limit.
+    function expireAt(deadline: number | null) {
+      clearTimeout(expiry)
+      if (deadline === null) return
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) return lost()
+      expiry = setTimeout(() => expireAt(deadline), Math.min(remaining, 0x7fffffff))
+    }
+
     function lease(value: Resume) {
       if (!validGrantTime(value.expiresAt)) return lost()
       grant = value
       remember?.(value)
-      clearTimeout(expiry)
-      if (value.expiresAt !== null) expiry = setTimeout(lost, value.expiresAt - Date.now())
+      expireAt(value.expiresAt)
     }
 
-    function status(value: boolean) {
-      if (value === reconnecting) return
+    function status(value: boolean, hostMissing = false) {
+      const wasWaiting = hostDeadline !== undefined
+      if (!value) hostDeadline = undefined
+      else if (hostMissing) hostDeadline ??= Date.now() + hostRecoveryMs
+      if (value === reconnecting && wasWaiting === (hostDeadline !== undefined)) return
       reconnecting = value
-      for (const fn of states) fn(value)
+      for (const fn of states) fn(value, hostDeadline !== undefined)
     }
 
-    function pause() {
+    function pause(hostMissing = false) {
       if (phase === 'closed') return
-      if (!grant || !validGrantTime(grant.expiresAt)) return lost()
+      if (!grant && !known?.auto) return lost()
+      if (!validGrantTime(grant ? grant.expiresAt : known?.expiresAt)) return lost()
       phase = 'paused'
       release()
-      status(true)
+      status(true, hostMissing)
       if (active) timer = setTimeout(start, Math.min(8000, 400 * 2 ** Math.min(retries++, 5)))
     }
 
@@ -135,7 +149,7 @@ export function openPhone(
       },
       onReconnect(fn) {
         states.add(fn)
-        fn(reconnecting)
+        fn(reconnecting, hostDeadline !== undefined)
         return () => states.delete(fn)
       },
       setActive(value) {
@@ -179,6 +193,7 @@ export function openPhone(
     function start() {
       if (phase !== 'paused' || !active) return
       if (grant && !validGrantTime(grant.expiresAt)) return lost()
+      if (!grant && known && !validGrantTime(known.expiresAt)) return lost()
       clearTimeout(timer)
       phase = 'opening'
       let socket: WebSocket
@@ -192,7 +207,7 @@ export function openPhone(
       socket.onopen = () => {
         if (ws !== socket) return
         try {
-          socket.send(JSON.stringify({ type: 'phone', room, ...(grant && { resume: true }) }))
+          socket.send(JSON.stringify({ type: 'phone', room, ...((grant || known?.auto) && { resume: true }) }))
         } catch {
           pause()
         }
@@ -200,10 +215,15 @@ export function openPhone(
       socket.onerror = () => { if (ws === socket) pause() }
       socket.onclose = (event) => {
         if (ws !== socket) return
-        // A stale radio connection may still occupy the slot until heartbeat
-        // timeout (4009). A missing room or rejected grant (1008) is final.
-        if (event.code === 1008) lost()
-        else pause()
+        // 4009 means an occupied slot. 4010 means the relay is waiting for
+        // the original desktop. Only a fresh authenticated snapshot ends
+        // recovery. A suspended handset may return after the desktop did.
+        // A restarted desktop can re-register the signed device's room.
+        // Until it does, a relay without a live host may close with 1008.
+        if (known?.auto && (event.code === 1008 || event.code === 4010)) return pause(true)
+        const missing = event.code === 4010
+        if (event.code === 1008 || (missing && hostDeadline !== undefined && Date.now() >= hostDeadline)) lost()
+        else pause(missing)
       }
       socket.onmessage = (event) => {
         if (ws !== socket) return
@@ -218,7 +238,7 @@ export function openPhone(
     function pair(socket: WebSocket, invite: string, signature?: Uint8Array) {
       if (!ephemeral || !codec) return lost()
       const body = codec.seal({ type: 'pair', invite, resume: true,
-        ...(signature && { publicKey: identity?.publicKey, signature: hex(signature) }) })
+        ...(signature && { publicKey: identity?.publicKey, signature: hex(signature), ...(identity?.auto && { auto: true }) }) })
       const hello = new Uint8Array(32 + body.length)
       hello.set(ephemeral.publicKey)
       hello.set(body, 32)
@@ -286,21 +306,30 @@ export function openPhone(
       }
       if (!codec) return lost()
       const msg = codec.open(frame)
-      if (phase === 'requesting') {
+      if (phase === 'requesting' && !known?.auto) {
         if (msg.type !== 'code' || typeof msg.code !== 'string' || !/^\d{6}$/.test(msg.code)) return lost()
         phase = 'pending'
         watch(65000)
         onCode(msg.code, identity?.fingerprint)
         return
       }
-      if (phase === 'pending') {
+      if (phase === 'pending' || (phase === 'requesting' && known?.auto)) {
         if (msg.type !== 'paired' || !['view', 'control'].includes(msg.role)) return lost()
         if (msg.contact) {
           if (!identity || known) return lost()
+          const approved = contact(msg.contact, url)
+          if (approved.auto) {
+            if (!identity.auto || approved.room !== room || msg.resume !== undefined ||
+                !Number.isSafeInteger(msg.expiresAt) || msg.expiresAt <= Date.now()) return lost()
+            known = approved
+          }
           saving = true
-          void identity.save(contact(msg.contact, url)).then(() => { saving = false; ready() }).catch(lost)
+          void identity.save(approved).then(() => { saving = false; ready() }).catch(lost)
         }
-        if (msg.resume !== undefined) {
+        if (known?.auto) {
+          if (msg.resume !== undefined || !Number.isSafeInteger(msg.expiresAt) || msg.expiresAt <= Date.now()) return lost()
+          expireAt(Math.min(known.expiresAt, msg.expiresAt))
+        } else if (msg.resume !== undefined) {
           key = grantKey(msg.resume, msg.expiresAt)
           lease({ url, room, key: msg.resume, expiresAt: msg.expiresAt })
         }
@@ -337,6 +366,9 @@ export function openPhone(
     signal.addEventListener('abort', close, { once: true })
     if (grant) {
       lease(grant)
+      ready()
+    } else if (known?.auto) {
+      expireAt(known.expiresAt)
       ready()
     }
     start()

@@ -235,7 +235,7 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
       ? names.join(' + ') : treeLabel('integration', { count: integration.count })
   }
 
-  function Project({ sessionId, title, workspace, status, execution, worktree, actions, expanded, expand,
+  function Project({ sessionId, title, workspace, status, approval, execution, worktree, actions, expanded, expand,
     siblings, compact, reference }) {
     const [failed, setFailed] = useState(false)
     const node = useRef(null)
@@ -263,7 +263,7 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
       catch { setFailed(true) }
     }
     const error = failed && h('small', { role: 'alert' }, t('error.project_unavailable'))
-    const state = status === 'ended' ? t('center.unverified') : known ? t(status) : status
+    const state = approval ? t('approvalPending') : status === 'ended' ? t('center.unverified') : known ? t(status) : status
     if (!actions) {
       const label = [t('openTask'), name, state].filter(Boolean).join(' · ')
       return h('div', { className: 'mb-project' },
@@ -883,7 +883,7 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
           onClick: () => decide('approve') }, label('approve.' + action))))
   }
 
-  function Chat({ renderFactorySlot, destination }) {
+  function Chat({ renderFactorySlot, destination, renderApprovals }) {
     const { data, error, earlier } = useView('cobot', { op: 'view', room: 'cobot' }, 2200, merge)
     const title = data?.nickname || t('cobotTitle')
     const name = data?.nickname || 'CoBot'
@@ -1138,6 +1138,7 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
           h('button', { type: 'button', onClick: () => locate(undefined) }, t(jump.failed ? 'log.close' : 'cancel'))),
         !activity && h(Problem, { error: failed }),
         data.readOnly && h('small', null, t('error.read_only')),
+        !data.readOnly && renderApprovals?.('cobot', model),
         h(Composer, { name, field, draft, write, disabled, readOnly: data.readOnly, grants: data.cursor?.grants,
           task: draft.taskId && (missing ? t('center.unavailable') : reference.title), missing,
           removeTask: () => { write(draft.text, draft.files, null); field.current?.focus() },

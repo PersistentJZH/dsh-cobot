@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 
-// Run with DSH_COBOT_CREW_ONLY=1 npm run verify:web. Add DSH_COBOT_HANDOFF_ONLY=1
-// or DSH_COBOT_ROW_ACTIONS_ONLY=1 to stop after handoff or sidebar actions.
+// Run with DSH_COBOT_CREW_ONLY=1 npm run verify:web. For a focused check add
+// DSH_COBOT_APPROVAL_ONLY=1, DSH_COBOT_HANDOFF_ONLY=1 or DSH_COBOT_ROW_ACTIONS_ONLY=1.
 export async function verifyCrew(page, workspace, screenshot, finish, example, withPendingChange, projectSnapshot, openExample) {
   const crew = page.locator('.mb-crew')
   async function revealCall(row) {
@@ -126,15 +126,43 @@ export async function verifyCrew(page, workspace, screenshot, finish, example, w
     await button('send').click()
   }
   const original = page.locator('[data-chat-turn]').getByText('UI fixture completed.', { exact: true }).first()
-  // The host owns both the ellipsis menu and the confirmation toast. Creating
-  // a pending task must leave the current conversation in place.
-  async function checkHandoff() {
+  async function createReviewer() {
     await button('start').click()
     await choice('newbot').click()
     await dialog.locator('[name=name]').fill('Reviewer')
     await grant.check()
     await submit()
     await overview.waitFor()
+  }
+  if (process.env.DSH_COBOT_APPROVAL_ONLY) {
+    await createReviewer()
+    await write('Review installed plugins')
+    const card = crew.locator('[data-memory=project-approval] [data-approval-key]')
+    const first = card.filter({ hasText: 'list_bundles' })
+    await first.waitFor({ timeout: 30000 })
+    const key = await first.getAttribute('data-approval-key')
+    const pending = zh ? '待审批' : 'Awaiting approval'
+    await crew.locator('.mb-crew-phase').filter({ hasText: pending }).waitFor()
+    await overview.locator('.mb-overview-heading').filter({ hasText: pending }).waitFor()
+    await crew.locator('.mb-crew-operation[data-state=waiting]').filter({ hasText: 'plugin_manager' }).waitFor()
+    assert.equal(await crew.getByText('Pending plugin review.', { exact: true }).count(), 0)
+    await screenshot(crew, 'crew-project-approval')
+    await first.getByRole('button', { name: /^(Allow once|允许一次)$/i }).click()
+    const next = card.filter({ hasText: 'list_plugins' })
+    await next.waitFor({ timeout: 30000 })
+    assert.notEqual(await next.getAttribute('data-approval-key'), key)
+    assert.equal(await card.count(), 1)
+    await next.getByRole('button', { name: /^(Reject|拒绝)(\s|$)/i }).click()
+    await card.waitFor({ state: 'detached' })
+    await crew.getByText('Plugin review finished.', { exact: true }).first().waitFor({ timeout: 30000 })
+    assert.equal(await crew.locator('.mb-crew-row[data-who=user]').count(), 1)
+    assert.equal(await card.count(), 0)
+    return
+  }
+  // The host owns both the ellipsis menu and the confirmation toast. Creating
+  // a pending task must leave the current conversation in place.
+  async function checkHandoff() {
+    await createReviewer()
     await openExample(page)
     const more = page.getByRole('button', { name: zh ? '更多操作' : 'More actions', exact: true })
       .and(page.locator('header [data-context-menu-trigger]'))
@@ -710,11 +738,16 @@ export async function verifyCrew(page, workspace, screenshot, finish, example, w
   await crew.getByRole('heading', { name: 'Release', exact: true }).first().waitFor()
   const audience = crew.locator('.mb-compose-bar > small')
   assert.equal(await audience.innerText(), zh ? '全员可见' : 'Visible to everyone')
-  await write('Check the release with Reviewer')
+  await write('Hi everyone!')
+  await crew.getByText('Hi from CoBot!').waitFor()
+  await crew.getByText('Hi from Reviewer!').waitFor()
+  await write('Any thoughts on QA?')
+  await crew.getByText('I can test the release.').waitFor()
+  await write('@CoBot Check the release with Reviewer')
   await crew.getByText('Ready for integration testing.').waitFor()
   await crew.getByText('@Reviewer What needs testing?').waitFor()
   await crew.getByText('Check both feedback forms.').waitFor()
-  assert.doesNotMatch(await crew.innerText(), /Private draft/)
+  assert.doesNotMatch(await crew.innerText(), /Private draft|\[\[SILENT\]\]/)
   assert.ok(!(await crew.innerText()).includes(example.note))
   assert.equal(await overview.count(), 0)
   await screenshot(page, 'crew-group')
@@ -887,7 +920,7 @@ export async function verifyCrew(page, workspace, screenshot, finish, example, w
 
   if (process.env.DSH_COBOT_ROW_ACTIONS_ONLY) return
   await roomInput.fill('@Reviewer ')
-  assert.equal(await audience.innerText(), zh ? '全员可见 · 仅 Reviewer 回复' : 'Visible to everyone · Only Reviewer replies')
+  assert.equal(await audience.innerText(), zh ? '全员可见 · 由 Reviewer 负责' : 'Visible to everyone · Reviewer leads')
   await write('@Reviewer Check the feedback forms')
   await crew.getByText('Review started.').waitFor()
   const card = crew.locator('.mb-crew-task')

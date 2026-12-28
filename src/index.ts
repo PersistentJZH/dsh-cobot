@@ -10,6 +10,7 @@ import {
   type Agent, type Host, type HostEvent, type Message, type Session,
 } from './host.ts'
 import { registerMemoryTools } from './memory-tools.ts'
+import { MobileAwake } from './mobile/access/awake.ts'
 import { MobileRuntime } from './mobile/runtime.ts'
 import { MobileService } from './mobile/service.ts'
 import { registerLearnedSkills, trackSkillCatalog } from './learned-skills.ts'
@@ -168,7 +169,10 @@ export function apply(ctx: Host, config: { experiments?: Experiments } = {}) {
   registerContext(ctx, memory, sdk, experiments)
   memory.cobot = registerCoBot(ctx, memory, experiments)
   memory.mobile = new MobileRuntime(new MobileService(memory.cobot, memory), {
-    directory: memory.state.directory,
+    directory: memory.state.directory, awake: new MobileAwake(memory.state.directory),
+    // The desktop receiver is mounted after the plugin. A CLI session using
+    // this same profile must never claim the desktop's saved relay slot.
+    autoRestore: () => ctx.get('desktopFrameReceiver') != null && memory.permits(),
     warn: code => ctx.logger.warn('CoBot mobile: ' + code),
   })
   registerMemoryTools(memory)

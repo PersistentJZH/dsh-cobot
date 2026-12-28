@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { chmodSync, linkSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +10,8 @@ import WebSocket from 'ws'
 import nacl from 'tweetnacl'
 import { createRelay } from '../relay/server.js'
 import { openPhone } from '../mobile/src/relay-client.ts'
+import { relaySocket } from '../src/mobile/access/relay-socket.ts'
+import { MobileAwake } from '../src/mobile/access/awake.ts'
 import { MobileRuntime } from '../src/mobile/runtime.ts'
 import { MobileService } from '../src/mobile/service.ts'
 import { channel, parseOffer, relayURL } from '../src/mobile/protocol/link.ts'
@@ -28,23 +30,30 @@ async function until<T>(get: () => T | undefined | Promise<T | undefined>) {
   assert.fail('Local relay timed out')
 }
 
-async function fixture(t: TestContext, directory?: string, dialErrors: string[] = []) {
+async function fixture(t: TestContext, directory?: string, dialErrors: string[] = [], awake?: MobileAwake) {
   const token = randomBytes(32).toString('hex')
-  const relay = createRelay({ token })
+  let relay = createRelay({ token })
   relay.listen(0, '127.0.0.1')
   await once(relay, 'listening')
-  const local = 'ws://127.0.0.1:' + relay.address().port + '/v1/link'
+  const port = relay.address().port
+  const local = 'ws://127.0.0.1:' + port + '/v1/link'
+  async function restart(newToken = token) {
+    await new Promise(resolve => relay.close(resolve))
+    relay = createRelay({ token: newToken })
+    relay.listen(port, '127.0.0.1')
+    await once(relay, 'listening')
+  }
   const binding = { version: 'one', workspaces: 1, control: true, apps: [] }
   let now = Date.now(), dials = 0, writes = 0, views = 0, disconnected = 0
   let detached = 0, saved: Resume | undefined
-  const phones: WebSocket[] = []
+  const phones: WebSocket[] = [], hosts: WebSocket[] = []
   const stop = new AbortController()
-  const desktop = { text: '只在两端显示的对话', pending: undefined as Promise<void> | undefined }
+  const desktop = { running: false, text: '只在两端显示的对话', pending: undefined as Promise<void> | undefined }
   const received: Buffer[] = []
   // Exercise the real mobile projection and permission checks, using a
   // synthetic host conversation rather than an actual DSH workspace.
   const target = { project: 'private-project', id: randomUUID(), key: randomUUID() }
-  const room = randomUUID(), taskId = randomUUID()
+  const room = randomUUID(), taskId = randomUUID(), mainTask = randomUUID()
   const title = '检查项目的启动配置'
   const history = [{ role: 'assistant', text: '工作区配置已检查' }]
   const deliveries: object[] = []
@@ -54,12 +63,23 @@ async function fixture(t: TestContext, directory?: string, dialErrors: string[] 
     snapshot: (_workspaces, _cobot, _selection, crew) => ({
       rooms: crew ? [{ id: room, name: 'Reviewer', avatar: 2, type: 'direct', workspaceIds: [target.project] }] : undefined,
       tasks: crew ? [{ id: taskId, title: 'Verify docs', room, phase: 'running', status: 'active', canCancel: false,
-        projects: [{ workspace: 'private-workspace', status: 'running' }] }] : [],
-      messages: [{ role: 'assistant', text: desktop.text }],
+        projects: [{ workspace: 'private-workspace', status: 'running' }] },
+        { id: mainTask, title: 'Follow up', status: 'active', canReference: true,
+          projects: [{ workspace: 'private-workspace', status: 'waiting' }] }] : [],
+      messages: [{ role: 'assistant', text: desktop.text, ...(crew && { taskId: mainTask,
+        steps: [{ name: 'cobot_task', status: 'complete', detail: 'list', output: 'private-result' }] }) }],
       projects: [{ project: target.project, workspace: 'private-workspace', name: 'Demo' }] }),
     room: selected => {
       assert.equal(selected, room)
-      return { messages: [{ sender: 'user', text: 'Verify docs', taskId }], running: false }
+      return { messages: [{ sender: 'user', text: 'Verify docs', taskId,
+        projectSteps: [{ status: 'running', steps: [{ tool: 'read_file', kind: 'read', state: 'running', seq: 42 }] }] },
+        { sender: 'user', text: 'Status?', referenceTaskId: taskId }], running: false }
+    },
+    send: async (text, guard, _signal, _topic, _fullAccess, _save, _requestId, id) => {
+      guard()
+      assert.equal(id, mainTask)
+      deliveries.push({ text })
+      return { accepted: true }
     },
     sendRoom: async (selected, text, id, guard) => {
       guard()
@@ -85,6 +105,7 @@ async function fixture(t: TestContext, directory?: string, dialErrors: string[] 
   } }, {})
   const service = {
     binding: () => binding,
+    running: () => desktop.running,
     async view({cursor}, _guard, _signal, device) {
       views++
       if (device.shareWorkspaces) return sessionService.view({ cursor }, _guard, _signal, device)
@@ -95,14 +116,15 @@ async function fixture(t: TestContext, directory?: string, dialErrors: string[] 
     },
     readSession: sessionService.readSession.bind(sessionService),
     async write(op, guard, signal, device) {
-      if (op.action === 'sendSession' || op.action === 'sendRoom') return sessionService.write(op, guard, signal, device)
+      if (op.action === 'sendSession' || op.action === 'sendRoom' || op.action === 'send' && op.taskId)
+        return sessionService.write(op, guard, signal, device)
       writes++
       if (desktop.pending) await desktop.pending
       return { status: 'accepted' }
     },
   }
-  const runtime = new MobileRuntime(service, {
-    directory,
+  const boot = (autoRestore = false) => new MobileRuntime(service, {
+    directory, awake, autoRestore,
     now: () => now,
     dial(address) {
       dials++
@@ -112,6 +134,7 @@ async function fixture(t: TestContext, directory?: string, dialErrors: string[] 
         finishRequest: request => request.destroy(Object.assign(Error('failed before upgrade'), { code })),
       })
       const socket = new WebSocket(local)
+      hosts.push(socket)
       socket.on('message', (msg, binary) => {
         if (binary) received.push(Buffer.from(msg))
         else if (JSON.parse(msg.toString()).type === 'detached') detached++
@@ -119,6 +142,12 @@ async function fixture(t: TestContext, directory?: string, dialErrors: string[] 
       return socket
     },
   })
+  let runtime = boot()
+  async function reboot(error?: string) {
+    await runtime.close()
+    if (error) dialErrors[dials] = error
+    runtime = boot(true)
+  }
   t.after(async () => {
     stop.abort()
     await runtime.close()
@@ -175,7 +204,7 @@ async function fixture(t: TestContext, directory?: string, dialErrors: string[] 
     }
     return client
   }
-  return { status, cmd, start, startRelay, phone, pair, binding, phones, desktop, saved: () => saved,
+  return { status, cmd, start, startRelay, phone, pair, binding, phones, hosts, restart, reboot, desktop, saved: () => saved,
     target, title, deliveries, received,
     advance: ms => now += ms, counts: () => ({ dials, views, writes, disconnected, detached }) }
 }
@@ -186,7 +215,7 @@ test('the desktop relay profile pins a destination and only supplies credentials
   const dir = mkdtempSync(join(tmpdir(), 'cobot-relay-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const path = join(dir, 'mobile-relay.json')
-  const { cmd, status, counts, start } = await fixture(t, dir)
+  const { cmd, status, counts, start, hosts } = await fixture(t, dir)
   const save = (url: string) => writeFileSync(path, JSON.stringify({ url, token: start.token }), { mode: 0o600 })
   const request = { configured: true, url, confirmed: true }
   const other = 'wss://other.cobot.test/v1/link'
@@ -220,6 +249,7 @@ test('the desktop relay profile pins a destination and only supplies credentials
   await until(async () => (await status()).state === 'ready')
   assert.ok(!JSON.stringify(await cmd('invite')).includes(start.token))
   await cmd('stop')
+  assert.equal(hosts[0].readyState, WebSocket.CLOSED)
   rmSync(path)
   assert.equal((await cmd('status')).configuredRelayUrl, undefined)
   await cmd('start', start)
@@ -324,16 +354,26 @@ test('relay forwards a shared crew source without DSH admission or desktop cance
   let snapshot
   client.subscribe(view => { snapshot = view })
   assert.ok(snapshot.permissions.crew && !snapshot.sessionsEnabled)
-  const [room] = snapshot.rooms, [task] = snapshot.tasks
+  const [room] = snapshot.rooms, [task, main] = snapshot.tasks
   assert.equal(room.id, task.roomId)
   assert.equal(task.phase, 'running')
+  assert.equal(task.canReference, true)
+  assert.equal(main.canReference, true)
+  assert.equal(snapshot.messages[0].taskId, main.id)
+  assert.deepEqual(snapshot.messages[0].steps, [{ name: 'cobot_task', status: 'complete', detail: 'list' }])
   assert.ok(!('cancellable' in task))
   const { messages } = await client.request('room', { roomId: room.id })
   assert.equal(messages[0].taskId, task.id)
+  assert.equal(messages[1].referenceTaskId, task.id)
+  assert.deepEqual(messages[0].projectSteps[0].steps, [{ name: 'read_file', detail: 'read', status: 'running' }])
   const input = { requestId: randomUUID(), roomId: room.id, taskId: task.id, text: 'Show progress' }
   assert.equal((await client.request('sendRoom', input)).status, 'accepted')
   assert.equal((await client.request('sendRoom', input)).status, 'accepted')
-  assert.deepEqual(deliveries, [{ text: input.text }])
+  const follow = { requestId: randomUUID(), taskId: main.id, text: 'Next?' }
+  assert.equal((await client.request('send', follow)).status, 'accepted')
+  assert.equal((await client.request('send', follow)).status, 'accepted')
+  await assert.rejects(client.request('send', { ...follow, taskId: task.id }), { code: 'conflict' })
+  assert.deepEqual(deliveries, [{ text: input.text }, { text: follow.text }])
 })
 
 for (const role of ['view', 'control']) {
@@ -599,7 +639,7 @@ test('relay destinations support canonical public IPv4 over WSS and retain stric
   }
 })
 
-async function rememberedFixture(t: TestContext, remember = true) {
+async function rememberedFixture(t: TestContext, remember = true, auto = false) {
   const dir = mkdtempSync(join(tmpdir(), 'cobot-remembered-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const f = await fixture(t, dir)
@@ -607,24 +647,37 @@ async function rememberedFixture(t: TestContext, remember = true) {
   assert.equal(pair.privateKey.extractable, false)
   let contact: Contact | undefined
   const identity: PhoneIdentity = {
+    ...(auto && { auto: true as const }),
     publicKey: hex(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey))),
     async save(value) { contact = value },
     async sign(message) { return new Uint8Array(await crypto.subtle.sign('Ed25519', pair.privateKey, message)) },
   }
-  let code
-  const opening = f.phone(await f.startRelay(), value => { code = value }, identity)
+  let code, offer
+  if (auto) {
+    writeFileSync(join(dir, 'mobile-relay.json'), JSON.stringify(f.start), { mode: 0o600 })
+    await f.cmd('start', { configured: true, url, confirmed: true })
+    await until(async () => (await f.status()).state === 'ready')
+    offer = (await f.cmd('invite')).relayOffer!
+  } else offer = await f.startRelay()
+  const opening = f.phone(offer, value => { code = value }, identity)
   await until(() => code)
   const { pending, identity: requested } = await f.status()
   assert.match(requested!.fingerprint, /^[a-f0-9]{16}$/)
   assert.equal(requested!.id, undefined)
   assert.deepEqual((await f.cmd('status')).trusted, [])
   const scopes = { cobot: true, sendCoBot: true, sendSession: false, cancelReply: false, cancelTask: false }
-  await f.cmd('approve', { id: pending!.id, code, role: 'control', scopes, remember })
+  assert.equal(requested!.autoRequested, auto || undefined)
+  await f.cmd('approve', { id: pending!.id, code, role: 'control', scopes, remember, ...(auto && { auto }) })
   const client = await opening
   assert.equal(client.role, 'control')
   await until(() => f.counts().views)
-  await f.cmd('stop')
-  await until(() => f.counts().disconnected)
+  if (auto) {
+    client.close()
+    await until(() => f.counts().detached)
+  } else {
+    await f.cmd('stop')
+    await until(() => f.counts().disconnected)
+  }
   const status = await f.cmd('status')
   if (!remember) {
     assert.deepEqual(status.trusted, [])
@@ -638,7 +691,10 @@ async function rememberedFixture(t: TestContext, remember = true) {
   const path = join(dir, 'mobile-trust', record.id)
   const file = readFileSync(path, 'utf8')
   assert.equal(statSync(path).mode & 0o777, 0o600)
-  assert.deepEqual(Object.keys(JSON.parse(file)).sort(), ['createdAt', 'publicKey', 'room', 'seed', 'url'])
+  assert.deepEqual(Object.keys(JSON.parse(file)).sort(), [...(auto ? ['auto'] : []), 'createdAt', 'publicKey', 'room', 'seed', 'url'])
+  assert.equal(record.auto, auto || undefined)
+  assert.equal(contact.auto, auto || undefined)
+  assert.ok(!file.includes(f.start.token))
   for (const value of [contact.hostKey, contact.room, identity.publicKey, JSON.parse(file).seed]) {
     assert.ok(!JSON.stringify(status).includes(value))
     assert.ok(!Buffer.concat(f.received).includes(value))
@@ -646,6 +702,63 @@ async function rememberedFixture(t: TestContext, remember = true) {
   const known = { ...f.start, trustedId: record.id }
   return { ...f, known, dir, record, contact, identity }
 }
+
+test('automatic desktop recovery retries the first dial and requires valid phone proof before streaming', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const f = (await rememberedFixture(t, true, true))!
+  const before = f.counts()
+  await f.reboot('ECONNREFUSED')
+  await until(async () => (await f.status()).state === 'ready')
+  assert.equal(f.counts().dials, before.dials + 2)
+  const pages = []
+  let asked = false
+  const show = () => { asked = true }
+  const invalid = await f.phone(f.contact, show, { ...f.identity, sign: async () => new Uint8Array(64) })
+  invalid.subscribe(page => pages.push(page))
+  await until(() => f.counts().detached > before.detached)
+  invalid.close()
+  assert.equal(f.counts().views, before.views)
+  assert.deepEqual(pages, [])
+  assert.equal((await f.status()).phoneConnected, false)
+  f.desktop.text = 'after reboot'
+  const valid = await f.phone(f.contact, show, f.identity)
+  valid.subscribe(page => pages.push(page))
+  await until(() => pages.length)
+  assert.equal(asked, false)
+  assert.equal(pages[0].messages[0].text, f.desktop.text)
+  assert.equal(pages[0].expiresAt, f.record.expiresAt)
+  assert.equal(valid.role, 'control')
+  assert.equal((await f.status()).pending, undefined)
+  await f.cmd('stop')
+  valid.close()
+  const dials = f.counts().dials
+  await f.reboot()
+  assert.equal((await f.status()).state, 'off')
+  assert.deepEqual((await f.cmd('status')).trusted, [])
+  assert.equal(f.counts().dials, dials)
+})
+
+test('automatic desktop recovery never dials with expired trust or a changed permission binding', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const f = (await rememberedFixture(t, true, true))!
+  const before = f.counts()
+  f.binding.control = false
+  await f.reboot()
+  assert.equal((await f.status()).state, 'off')
+  f.binding.control = true
+  f.binding.version = 'different'
+  await f.reboot()
+  assert.equal((await f.status()).state, 'off')
+  f.binding.version = 'one'
+  f.advance(30 * 86400000)
+  await f.reboot()
+  assert.equal((await f.status()).state, 'off')
+  assert.deepEqual((await f.cmd('status')).trusted, [])
+  assert.equal(f.counts().dials, before.dials)
+  assert.equal(f.counts().views, before.views)
+})
 
 test('an enrollment request alone never persists a device', { skip: process.platform === 'win32' }, async t => {
   await rememberedFixture(t, false)
@@ -716,4 +829,224 @@ test('an unrecognized signing identity cannot present a remembered connection re
   await assert.rejects(phone(contact, () => { requested = true }, other), /closed/)
   assert.equal(requested, false)
   assert.equal(counts().views, first)
+})
+
+test('a desktop outage preserves receipts and restores a fresh snapshot without replay or a second approval', async t => {
+  const { pair, cmd, status, counts, saved, desktop, hosts, start } = await fixture(t)
+  const client = await pair('control')
+  const before = await status()
+  assert.ok(before.autoReconnect && before.phoneConnected)
+  const input = { text: 'only once', requestId: randomUUID() }
+  const pending = Promise.withResolvers<void>()
+  desktop.pending = pending.promise
+  const sent = assert.rejects(client.request('send', input), /closed/)
+  await until(() => counts().writes === 1)
+  const snapshots = []
+  client.subscribe(data => snapshots.push(data))
+  hosts[0].terminate()
+  await sent
+  const paused = await status()
+  assert.equal(paused.state, 'reconnecting')
+  assert.equal(paused.phoneConnected, false)
+  assert.ok(paused.reconnectUntil)
+  assert.equal(paused.devices[0].id, before.devices[0].id)
+  assert.equal((await cmd('status', { compact: true })).relay.state, 'reconnecting')
+  await assert.rejects(cmd('invite'), /conflict/)
+  await assert.rejects(client.request('activity', {}))
+  snapshots.length = 0
+  desktop.text = '桌面恢复后的内容'
+  await until(() => snapshots.length)
+  assert.equal(snapshots[0].messages[0].text, desktop.text)
+  const after = await status()
+  assert.equal(after.state, 'ready')
+  assert.equal(after.phoneConnected, true)
+  assert.equal(after.reconnectUntil, undefined)
+  assert.equal(after.devices[0].id, before.devices[0].id)
+  const receipt = async () => (await client.request('result', { requestId: input.requestId })).status
+  assert.equal(await receipt(), 'pending')
+  pending.resolve()
+  await until(async () => (await receipt()) === 'accepted')
+  assert.equal((await client.request('send', input)).status, 'accepted')
+  assert.equal(counts().writes, 1)
+  assert.equal(counts().dials, 2)
+  const report = await cmd('status')
+  for (const secret of [start.token, saved().key, saved().room, input.text]) assert.ok(!JSON.stringify(report).includes(secret))
+  assert.deepEqual(report.audit.filter(row => ['pause', 'resume'].includes(row.action)).map(row => row.action), ['resume', 'pause'])
+})
+
+test('a fresh relay process recovers the approved desktop while the phone is parked and honors a downgrade', async t => {
+  const { pair, restart, counts, status, binding, desktop } = await fixture(t)
+  const client = await pair('control')
+  const before = await status()
+  client.setActive(false)
+  await until(() => counts().detached === 1)
+  const views = counts().views
+  await restart()
+  await until(async () => (await status()).state === 'reconnecting')
+  binding.control = false
+  desktop.text = 'after restart'
+  await until(async () => (await status()).state === 'ready')
+  assert.equal(counts().views, views)
+  assert.equal((await status()).phoneConnected, false)
+  const updates = []
+  client.subscribe(v => updates.push(v))
+  client.setActive(true)
+  await until(() => updates.length)
+  assert.equal(updates[0].role, 'view')
+  assert.equal(updates[0].messages[0].text, desktop.text)
+  assert.equal((await status()).devices[0].id, before.devices[0].id)
+  await assert.rejects(client.request('send', { requestId: randomUUID(), text: 'blocked' }), { code: 'forbidden' })
+  assert.equal(counts().writes, 0)
+})
+
+test('failed restore authentication and TLS verification are terminal, even with a valid local grant', async t => {
+  for (const tls of [false, true]) {
+    const { pair, status, counts, hosts, restart } = await fixture(t, undefined, tls ? ['', 'CERT_HAS_EXPIRED'] : [])
+    const client = await pair('control')
+    client.setActive(false)
+    if (tls) hosts[0].terminate()
+    else await restart(randomBytes(32).toString('hex'))
+    await until(async () => (await status()).state === 'error')
+    assert.equal((await status()).error, tls ? 'relay_certificate' : 'relay_lost')
+    assert.deepEqual((await status()).devices, [])
+    assert.equal(counts().dials, 2)
+  }
+})
+
+test('desktop recovery never revives a stopped, revoked, invalidated or expired grant', async t => {
+  for (const ending of ['stop', 'revoke', 'binding', 'timeout', 'idle']) {
+    const { pair, cmd, status, binding, hosts, phones, counts, advance } = await fixture(t)
+    const client = await pair('view', false, ending === 'idle' ? { idleMinutes: 1 } : {})
+    const parked = once(phones[0], 'close')
+    client.setActive(false)
+    await parked
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    hosts[0].terminate()
+    await until(async () => (await status()).state === 'reconnecting')
+    const { devices } = await status()
+    if (ending === 'stop') await cmd('stop')
+    if (ending === 'revoke') await cmd('revoke', { id: devices[0].id })
+    if (ending === 'binding') binding.version = 'different'
+    if (ending === 'idle') advance(60_001)
+    if (ending === 'timeout') advance(600_001)
+    t.mock.timers.tick(2000)
+    await until(async () => (await status()).state === (ending === 'timeout' ? 'error' : 'off'))
+    assert.deepEqual((await status()).devices, [])
+    assert.equal(counts().dials, 1)
+    t.mock.timers.reset()
+  }
+})
+
+test('an unapproved host does not reconnect, even with a pending invitation', async t => {
+  const { startRelay, hosts, status, counts } = await fixture(t)
+  await startRelay()
+  assert.equal((await status()).autoReconnect, false)
+  hosts[0].terminate()
+  await until(async () => (await status()).state === 'error')
+  assert.equal((await status()).error, 'relay_lost')
+  assert.equal(counts().dials, 1)
+})
+
+test('mobile access holds one idle inhibitor across sleep, desktop retries and mode changes', async t => {
+  const locks: AbortSignal[] = []
+  const awake = new MobileAwake(undefined, {
+    power: async () => 'ac',
+    hold(signal, ready) { locks.push(signal); ready() },
+  })
+  const { pair, status, cmd, counts, desktop, hosts } = await fixture(t, undefined, [], awake)
+  const state = async () => (await cmd('status')).awake?.state
+  assert.equal(await state(), 'waiting')
+  await assert.rejects(cmd('awake', { mode: 'invalid', acOnly: true }), /invalid_input/)
+  await assert.rejects(cmd('awake', { mode: 'off', acOnly: 'true' }), /invalid_input/)
+  const phone = await pair('control')
+  phone.setActive(false)
+  await until(() => counts().detached === 1)
+  assert.equal(await state(), 'active')
+  hosts[0].terminate()
+  await until(async () => (await status()).state === 'reconnecting')
+  assert.equal(await state(), 'active')
+  assert.equal(locks.length, 1)
+  assert.equal(locks[0].aborted, false)
+  await cmd('awake', { mode: 'running', acOnly: true })
+  assert.equal(await state(), 'waiting')
+  assert.ok(locks[0].aborted)
+  desktop.running = true
+  await until(async () => (await state()) === 'active')
+  assert.equal(locks.length, 2)
+  await cmd('stopAll')
+  assert.ok(locks[1].aborted)
+  assert.equal(await state(), 'waiting')
+})
+
+test('a desktop retries a transient network error or occupied slot, resets backoff and ignores old sockets', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() })
+  const events = []
+  const calls = []
+  const registrations = []
+  const sockets = []
+  const token = randomBytes(32).toString('hex')
+  const room = randomBytes(32).toString('base64url')
+  const begin = Date.now()
+  const dial = address => {
+    assert.equal(address, url)
+    calls.push(Date.now() - begin)
+    const ws = Object.assign(new EventEmitter(), {
+      readyState: WebSocket.OPEN, bufferedAmount: 0, close() {}, terminate() {}, ping() {},
+      send(value) { registrations.push(JSON.parse(value)) },
+    })
+    sockets.push(ws)
+    return ws
+  }
+  const first = dial(url)
+  const socket = relaySocket(first, { url, token }, room, {
+    dial, now: () => Date.now(), checkGrant() {}, message() { assert.fail('unexpected frame') },
+    disconnected: () => events.push('lost'), restored: () => events.push('restored'), failed: err => events.push(err),
+  })
+  t.after(() => socket.close())
+  const ready = ws => {
+    ws.emit('open')
+    ws.emit('message', JSON.stringify({ type: 'ready', resume: true, restore: true }), false)
+  }
+  ready(first)
+  await socket.ready
+  socket.approve()
+  first.emit('close', 1006)
+  t.mock.timers.tick(1000)
+  sockets[1].emit('error', Object.assign(Error(), { code: 'ECONNREFUSED' }))
+  t.mock.timers.tick(2000)
+  sockets[2].emit('open')
+  sockets[2].emit('close', 4009)
+  t.mock.timers.tick(4000)
+  ready(sockets[3])
+  first.emit('message', Buffer.from('stale'), true)
+  sockets[2].emit('close', 1008)
+  assert.equal(socket.reconnectUntil, undefined)
+  sockets[3].emit('close', 1006)
+  t.mock.timers.tick(1000)
+  ready(sockets[4])
+  assert.deepEqual(calls, [0, 1000, 3000, 7000, 8000])
+  assert.deepEqual(events, ['lost', 'restored', 'lost', 'restored'])
+  assert.equal(registrations.length, 4)
+  assert.deepEqual(registrations[0], { type: 'host', room, token, resume: true })
+  for (const data of registrations.slice(1)) assert.deepEqual(data, { ...registrations[0], restore: true })
+  sockets[4].emit('close', 1006)
+  socket.close()
+  t.mock.timers.tick(600_000)
+  assert.equal(calls.length, 5)
+})
+
+test('old relays still accept an initial connection without enabling desktop redial', async () => {
+  const first = Object.assign(new EventEmitter(), { send() {}, terminate() {}, close() {} })
+  let error
+  const socket = relaySocket(first, { url, token: randomBytes(32).toString('hex') }, randomBytes(32).toString('base64url'), {
+    dial: () => assert.fail('legacy relay redial'), now: Date.now, checkGrant() {}, message() {},
+    disconnected: () => assert.fail('legacy recovery'), restored() {}, failed: code => { error = code },
+  })
+  first.emit('open')
+  first.emit('message', JSON.stringify({ type: 'ready', resume: true }), false)
+  await socket.ready
+  socket.approve()
+  assert.equal(socket.autoReconnect, false)
+  first.emit('close', 1006)
+  assert.equal(error, 'relay_lost')
 })

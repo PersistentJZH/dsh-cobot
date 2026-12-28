@@ -2,11 +2,12 @@ import { randomBytes } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import nacl from '#cobot-box'
-import WebSocket from '#cobot-ws'
+import type WebSocket from '#cobot-ws'
+import { type dial, relaySocket } from './relay-socket.ts'
 import { check, MobileError, parse } from '../contracts.ts'
 import type { Device, Devices } from '../devices.ts'
 import { operationCode, receipt, write, type Service } from '../operations.ts'
-import { channel, downLimit, formatOffer, phoneActions, upLimit } from '../protocol/link.ts'
+import { channel, formatOffer, phoneActions } from '../protocol/link.ts'
 import { bytes, challenge, type Contact } from '../protocol/identity.ts'
 import { unwrapKeys, wrapKeys } from '../protocol/resume.ts'
 import { fingerprint, type TrustedDevices } from '../trust.ts'
@@ -23,50 +24,37 @@ export function relayConfig(input: Record<string, unknown>, directory?: string) 
   return relayCredentials(input.url, input.token)
 }
 
-export function dial(url: string) {
-  const options = {
-    followRedirects: false, handshakeTimeout: 15_000, closeTimeout: 2000, maxPayload: upLimit,
-    perMessageDeflate: false, rejectUnauthorized: true,
-  }
-  return new WebSocket(url, options)
-}
-
-// Only return stable codes. Socket errors can contain the relay address.
-function handshakeError(error: NodeJS.ErrnoException) {
-  const code = error.code ?? ''
-  if (/CERT|SELF_SIGNED|UNABLE_TO_(GET_ISSUER|VERIFY_LEAF)|ERR_TLS/.test(code)) return 'relay_certificate'
-  if (['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH'].includes(code) ||
-    error.message === 'Opening handshake has timed out' || /^Unexpected server response: 50[234]$/.test(error.message)) {
-    return 'relay_network'
-  }
-  return 'relay_connect'
-}
-
 type Context = {
   devices: Devices
   service: Service
   signal: AbortSignal
   now(): number
-  check(): void
-  stopped(error?: 'relay_lost'): void
+  check(starting?: boolean): void
+  dial: typeof dial
+  stopped(error?: 'relay_lost' | 'relay_certificate'): void
   record(action: string, code: string, deviceId?: string): void
   trust?: TrustedDevices
   trustedId?: string
+  profile?: string
+  restore?: { id: string; device: Device }
 }
 
 // One outbound socket per desktop session. The relay cannot select a target
 // port, an HTTP path, a workspace, or a different DSH service.
-export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConfig>, ctx: Context) {
+export function openRelay(first: WebSocket, config: ReturnType<typeof relayConfig>, ctx: Context) {
   const { url } = config
-  const { trust, trustedId } = ctx
+  const { trust, trustedId, restore } = ctx
   function selectedDevice() {
-    if (trustedId === undefined) return
+    const id = restore?.id ?? trustedId
+    if (id === undefined) return
     try {
       check(trust)
-      return trust.lookup(trustedId, url)
+      const selected = trust.lookup(id, url)
+      check(!!selected.info.auto === !!restore)
+      return selected
     } catch {
-      socket.once('error', () => {})
-      socket.terminate()
+      first.once('error', () => {})
+      first.terminate()
       throw new MobileError(403, 'forbidden')
     }
   }
@@ -77,9 +65,9 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
   let hostKey: Uint8Array | undefined
   let phoneKey: Uint8Array | undefined
   let enroll: string | undefined
-  let identity: { fingerprint: string; id?: string; expiresAt?: number } | undefined = selected?.info
+  let identity: { fingerprint: string; id?: string; expiresAt?: number; auto?: boolean; autoRequested?: boolean } | undefined = selected?.info
   let link: ReturnType<typeof channel> | undefined
-  let device: Device | undefined
+  let device: Device | undefined = restore?.device
   let canResume = false
   let grant: Buffer | undefined
   let generation = 0
@@ -87,38 +75,59 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
   let dropping = false
   let subscription: AbortController | undefined
   let confirmation: NodeJS.Timeout | undefined
-  let running = false
-  let loggingOut = false
   let ended = false
-  let heartbeat: NodeJS.Timeout | undefined
-  let tick = now()
-  let connected!: () => void, refused!: (error: Error) => void
-  const ready = new Promise<void>((resolve, reject) => { connected = resolve; refused = reject })
-  const deadline = setTimeout(() => fail(config.token ? 'relay_network' : 'relay_connect'), 22_000).unref()
+  const socket = relaySocket(first, config, room, {
+    dial: ctx.dial, now, message: receive, retained: !!restore,
+    checkGrant() {
+      ctx.check(true)
+      check(device && (grant || identity?.auto))
+      guardTrust()
+      devices.guard(device, binding())
+    },
+    disconnected() {
+      detach()
+      dropping = false
+      ctx.record('pause', 'relay_lost', device?.id)
+    },
+    restored() {
+      // The new host registration creates an empty slot. No conversation
+      // data can cross it until the phone proves the original grant.
+      generation = 1
+      ctx.record('resume', 'ok', device?.id)
+    },
+    failed: ctx.stopped,
+  })
   const abort = () => close()
   const binding = () => service.binding()
+
+  function watchDevice(current: Device) {
+    current.stop.signal.addEventListener('abort', () => {
+      if (ended) return
+      ctx.stopped()
+    }, { once: true })
+  }
+  if (device) {
+    watchDevice(device)
+    socket.approve()
+  }
 
   function guardTrust() {
     if (identity?.id) {
       const current = trust?.lookup(identity.id, url)
-      check(current && current.publicKey === (selected?.publicKey ?? enroll), 403, 'forbidden')
+      check(current && current.publicKey === (selected?.publicKey ?? enroll) &&
+        (!identity.auto || (current.info.auto && current.room === room)), 403, 'forbidden')
     }
   }
 
-  function close(reason = 'relay_connect') {
+  function close() {
     if (ended) return
     ended = true
-    clearTimeout(deadline)
-    clearInterval(heartbeat)
-    config.token = ''
+    const finished = socket.close()
     key?.fill(0)
     grant?.fill(0)
     detach()
-    // Revocation is synchronous. Only a phone logout drains its acknowledgment.
-    if (loggingOut) socket.close(1000)
-    else socket.terminate()
-    refused(Error(reason))
     signal.removeEventListener('abort', abort)
+    return finished
   }
 
   function detach() {
@@ -133,10 +142,11 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
   function drop() {
     detach()
     dropping = true
-    socket.send(JSON.stringify({ type: 'drop', generation }))
+    try { socket.send(JSON.stringify({ type: 'drop', generation })) } catch { fail() }
   }
 
   function resume(frame: Buffer, current: Device) {
+    guardTrust()
     devices.guard(current, binding())
     check(grant && generation > 0)
     if (!link) {
@@ -161,15 +171,13 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
     startStream(current)
   }
 
-  function fail(reason = 'relay_connect') {
-    if (ended) return
-    close(reason)
-    if (running) ctx.stopped('relay_lost')
+  function fail() {
+    if (!ended) ctx.stopped('relay_lost')
   }
 
   function post(data: object) {
     ctx.check()
-    if (!link || ended || socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > downLimit) throw Error()
+    if (!link || ended) throw Error()
     socket.send(link.seal(data))
   }
 
@@ -204,8 +212,8 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
         const snapshot = { messages, rooms, draft, running, stats, avatar, workspaces, activeWorkspaceId, activeThreadId,
           ...(view.permissions && { permissions: { ...view.permissions, cancelReply: false, cancelTask: false } }),
           ...(view.sessionsEnabled && { sessionsEnabled: true }),
-          tasks: tasks.map(({ id, title, status, summary, workspaceIds, workspaceStatuses, updatedAt, roomId, phase, stage, archived }) =>
-            ({ id, title, status, summary, workspaceIds, workspaceStatuses, updatedAt, roomId, phase, stage, archived })) }
+          tasks: tasks.map(({ id, title, status, summary, workspaceIds, workspaceStatuses, updatedAt, roomId, phase, stage, archived, canReference }) =>
+            ({ id, title, status, summary, workspaceIds, workspaceStatuses, updatedAt, roomId, phase, stage, archived, canReference })) }
         if (!isDeepStrictEqual(previous, snapshot)) delta = snapshot
         previous = snapshot
       } else if (view.append) {
@@ -215,6 +223,7 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
       // Keep cursors and desktop action targets on the computer. When the
       // conversation is idle, send only a small encrypted liveness signal.
       if (delta || lastLease !== lease || now() - pushedAt >= 15_000) {
+        if (identity?.auto) guardTrust()
         post({ type: 'update', data: { ...(delta ?? { append: '' }), role, expiresAt } })
         pushedAt = now()
         lastLease = lease
@@ -223,7 +232,7 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
     }
   }
 
-  async function command(current: Device, msg: Record<string, unknown>, connection: number) {
+  async function command(current: Device, msg: Record<string, unknown>, connection: AbortController) {
     const { id, data } = msg
     const action = phoneActions.find(name => name === msg.action)
     check(typeof id === 'number' && Number.isSafeInteger(id) && id > 0 && action)
@@ -231,7 +240,8 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
     guard()
     const respond = (result: object) => {
       guard()
-      if (connection === generation) post({ type: 'response', id, data: result })
+      if (identity?.auto && action !== 'logout') guardTrust()
+      if (connection === subscription) post({ type: 'response', id, data: result })
       ctx.record(action, operationCode(action, result), current.id)
     }
     try {
@@ -243,9 +253,13 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
       const op = parse(action, data)
       switch (op.action) {
         case 'logout':
-          respond({})
-          loggingOut = true
-          devices.revoke(current.id)
+          try {
+            if (identity?.auto && identity.id) {
+              trust!.revoke(identity.id, true)
+              ctx.record('forget', 'ok', identity.id)
+            }
+            respond({})
+          } finally { devices.revoke(current.id) }
           return
         case 'result': return respond(receipt(current, op.requestId))
         case 'room':
@@ -271,12 +285,12 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
       guard()
       const code = error instanceof MobileError ? error.code : 'unavailable'
       ctx.record(action, code, current.id)
-      if (connection === generation) post({ type: 'response', id, error: code })
+      if (connection === subscription) post({ type: 'response', id, error: code })
     }
   }
 
-  // Selecting an existing identity only replaces the QR exchange. Both
-  // devices must still confirm a new code and the desktop chooses a new grant.
+  // A scan-only contact still needs a new approval. An automatic contact
+  // must instead prove its identity for the existing, unexpired grant.
   function ask(invite: string, resume: boolean) {
     canResume = resume
     const offer = devices.requestLink(invite, binding)
@@ -284,9 +298,11 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
     ctx.record('pair/start', 'ok')
   }
 
-  function requestKnown(data: Buffer) {
-    check(selected && trust)
+  function requestKnown(data: Buffer, active?: Device) {
+    const id = identity?.id, publicKey = selected?.publicKey ?? enroll
+    check(id && publicKey && trust)
     guardTrust()
+    if (active) devices.guard(active, binding())
     if (!link) {
       check(data.length === 32)
       phoneKey = data
@@ -294,48 +310,41 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
       hostKey = pair.publicKey
       try { link = channel(nacl, 'host', pair.secretKey, phoneKey) }
       finally { pair.secretKey.fill(0) }
-      const signature = trust.sign(selected.info.id, url, challenge('host', url, room, phoneKey, hostKey))
+      const signature = trust.sign(id, url, challenge('host', url, room, phoneKey, hostKey))
+      if (active) {
+        // Only handshake frames may cross this slot until proof succeeds.
+        confirming = true
+        socket.send(JSON.stringify({ type: 'attached', generation }))
+      }
       socket.send(Buffer.concat([hostKey, signature]))
-      confirmation = setTimeout(fail, 15_000).unref()
+      confirmation = setTimeout(active ? drop : fail, 15_000).unref()
       return
     }
     check(phoneKey && hostKey)
     const msg = link.open(data)
     check(msg.type === 'identify' && nacl.sign.detached.verify(challenge('phone', url, room, phoneKey, hostKey),
-      bytes(msg.signature, 64), bytes(selected.publicKey)), 403, 'forbidden')
+      bytes(msg.signature, 64), bytes(publicKey)), 403, 'forbidden')
     clearTimeout(confirmation)
     confirmation = undefined
+    if (active) {
+      check(confirming && identity?.auto)
+      confirming = false
+      trust.lookup(id, url, true)
+      post({ type: 'paired', role: active.role, expiresAt: identity.expiresAt })
+      ctx.record('resume', 'ok', active.id)
+      startStream(active)
+      return
+    }
     const current = binding()
     check(current)
     ask(devices.invite(current), true)
   }
 
-  socket.on('error', error => fail(config.token ? handshakeError(error) : 'relay_connect'))
-  socket.on('close', () => fail())
-  socket.on('open', () => {
-    if (ended) return
-    socket.send(JSON.stringify({ type: 'host', token: config.token, room, resume: true }))
-    config.token = ''
-  })
-  socket.on('pong', () => { tick = now() })
-  socket.on('message', (data, binary) => {
+  function receive(data: WebSocket.RawData, binary: boolean) {
     if (ended) return
     try {
-      if (!running) {
-        const reply = !binary && JSON.parse(data.toString())
-        check(reply.type === 'ready' && reply.resume === true)
-        clearTimeout(deadline)
-        tick = now()
-        running = true
-        heartbeat = setInterval(() => {
-          if (now() - tick > 60_000 || socket.readyState !== WebSocket.OPEN) return fail()
-          socket.ping()
-        }, 20_000).unref()
-        connected()
-        return
-      }
       ctx.check()
-      if (!binary && grant && device) {
+      if (!binary && (grant || identity?.auto) && device) {
         const msg = JSON.parse(data.toString())
         check(msg.type === 'detached' && msg.generation === generation + 1)
         generation++
@@ -344,9 +353,12 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
         return
       }
       check(binary && Buffer.isBuffer(data))
-      if (device && grant && generation && (!link || confirming)) {
+      if (device && (grant || identity?.auto) && generation && (!link || confirming)) {
         if (!dropping) {
-          try { resume(data, device) } catch { if (!ended) drop() }
+          try {
+            if (identity?.auto) requestKnown(data, device)
+            else resume(data, device)
+          } catch { if (!ended) drop() }
         }
         return
       }
@@ -363,22 +375,31 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
           check(typeof msg.publicKey === 'string' && nacl.sign.detached.verify(challenge('enroll', url, room, phoneKey, hostKey),
             bytes(msg.signature, 64), bytes(msg.publicKey)), 403, 'forbidden')
           enroll = msg.publicKey
-          identity = { fingerprint: fingerprint(msg.publicKey) }
+          identity = { fingerprint: fingerprint(msg.publicKey),
+            ...(msg.auto === true && msg.resume === true && ctx.profile && socket.supportsRestore && { autoRequested: true }) }
         }
         ask(msg.invite, msg.resume === true)
         return
       }
-      check(device)
-      const current = generation
-      void command(device, link.open(data), current).catch(() => { if (generation === current) fail() })
+      // Relay generations restart on host redial. Use a unique subscription
+      // to prevent a delayed response from reaching a new phone connection.
+      const current = subscription
+      check(device && current && link)
+      void command(device, link.open(data), current).catch(() => { if (subscription === current) fail() })
     } catch { fail() }
-  })
+  }
   signal.addEventListener('abort', abort, { once: true })
   if (signal.aborted) close()
 
   return {
-    ready,
+    ready: socket.ready,
     close,
+    health() {
+      const until = socket.reconnectUntil
+      return { autoReconnect: socket.autoReconnect,
+        reconnectUntil: until === undefined ? undefined : Math.min(until, device?.expiresAt ?? until),
+        phoneConnected: !!subscription && !ended }
+    },
     identity() { return identity },
     offer() {
       ctx.check()
@@ -390,33 +411,44 @@ export function openRelay(socket: WebSocket, config: ReturnType<typeof relayConf
       hostKey = pair.publicKey
       return formatOffer(url, room, pair.publicKey, devices.invite(current))
     },
-    approved(remember = false) {
+    approved(remember = false, auto = false) {
       try {
         ctx.check()
         check(link && !device)
         guardTrust()
         device = devices.acceptLink(binding)
-        device.stop.signal.addEventListener('abort', () => { if (!ended) ctx.stopped() }, { once: true })
+        watchDevice(device)
         let contact: Contact | undefined
         if (remember) {
           check(trust && enroll && !selected)
-          const result = trust.remember(url, enroll)
+          const current = binding()
+          check(current && (!auto || (identity?.autoRequested && ctx.profile)))
+          const result = trust.remember(url, enroll, auto ? { room, device, binding: current, profile: ctx.profile! } : undefined)
           contact = result.contact
           identity = result.info
+          if (auto) device.limit(contact.expiresAt)
         } else if (selected) {
           check(trust)
           trust.lookup(selected.info.id, url, true)
         } else identity = undefined
         if (canResume) {
-          grant = randomBytes(32)
+          if (!auto) grant = randomBytes(32)
           socket.send(JSON.stringify({ type: 'retain' }))
         }
         post({ type: 'paired', contact, role: device.role, resume: grant?.toString('hex'), expiresAt: device.expiresAt })
+        if (canResume) socket.approve()
         ctx.record('connected', 'ok', device.id)
         startStream(device)
-      } catch { fail(); throw new MobileError(503, 'relay_lost') }
+      } catch {
+        if (auto && identity?.auto && identity.id && !restore) {
+          try { trust?.revoke(identity.id, true) } catch { ctx.record('forget', 'unavailable', identity.id) }
+        }
+        fail()
+        throw new MobileError(503, 'relay_lost')
+      }
     },
     reconcile() {
+      if (!socket.valid()) return
       try { guardTrust() } catch { return ctx.stopped() }
       const status = devices.status()
       if (!status.inviteUntil) { key?.fill(0); key = undefined }

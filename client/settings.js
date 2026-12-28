@@ -353,7 +353,8 @@ export function createHub(ui) {
         }))))
   }
 
-  const assistantTabs = { general: 'prefs.permissions', limits: 'budget', appearance: 'appearance' }
+  const assistantTabs = { general: 'prefs.permissions', limits: 'budget', appearance: 'appearance',
+    ...(ui.mobile?.PowerSettings && { power: 'mobile.awake' }) }
   const memoryTabs = { models: 'journal.memory', workspaces: 'prefs.workspaces', learning: 'prefs.learning' }
   const standalone = {
     apps: ['prefs.apps', 'connectors.summary'],
@@ -370,7 +371,8 @@ export function createHub(ui) {
     const memory = Object.hasOwn(memoryTabs, tab)
     const tabs = Object.hasOwn(standalone, tab) ? null : memory ? memoryTabs : assistantTabs
     const [title, description] = !tabs ? standalone[tab] :
-      memory ? ['modelsAndLimits', 'prefs.memoryHint'] : ['prefs.assistant', 'prefs.assistantHint']
+      memory ? ['modelsAndLimits', 'prefs.memoryHint'] :
+        ['prefs.assistant', assistantTabs.power ? 'mobile.awakeAssistantHint' : 'prefs.assistantHint']
     // The shelf owns navigation. Keep visited editors mounted so switching
     // sections doesn't discard unsaved model, budget or desktop pet changes.
     const [visited, visit] = useState({})
@@ -404,6 +406,7 @@ export function createHub(ui) {
         (visible('appearance') || visited.appearance) && h('div', { hidden: !visible('appearance') },
           cobotEnabled ? h(avatars.Settings, { Toggle, locked: disabled, active: visible('appearance') }) :
             h(Notice, { navigate: onSettings }, t('enableForAppearance'))),
+        visible('power') && h(ui.mobile.PowerSettings, { disabled }),
         (visible('models') || visited.models) && h('div', { hidden: !visible('models'), className: 'mb-pref-box mb-model-settings' },
           h(Toggle, { name: 'enabled', hint: t('enabledHint'), checked: enabled, disabled,
             onChange: value => save({ setting: 'enabled', value }) }),
@@ -418,7 +421,7 @@ export function createHub(ui) {
         visible('apps') && (cobotEnabled ? !settings.readOnly && h(Connectors, { disabled }) :
           h(Notice, { navigate: onSettings }, t('prefs.enableApps'))),
         visible('mcp') && h(Mcp, { ...controls, navigate: onSettings }),
-        visible('mobile') && h(ui.mobile.Settings, { mode: request.mode })))
+        visible('mobile') && h(ui.mobile.Settings, { mode: request.mode, onSettings })))
   }
 
   const Library = ui.createLibrary({ ...ui, Status, Preferences, ActivitySetting, memoryIssue })

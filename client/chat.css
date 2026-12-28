@@ -305,6 +305,16 @@
 .mb-chat-approval > div { display: flex; gap: 8px; margin-top: 6px }
 .mb-chat-approval button { padding: 4px 10px; font-size: 13px }
 .mb-chat-approval button:last-child { color: var(--mb-accent) }
+.mb-project-approvals {
+  --dsh-composer-text-max-height: min(22vh, 180px);
+  margin-block-end: 8px;
+  max-height: 40vh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+}
+.mb-project-approvals button.mb-approval-link {
+  gap: 6px; padding: 4px 6px; width: 100%; color: var(--mb-muted); background: transparent; font-size: 12px;
+}
+.mb-approval-link span { margin-inline-end: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.mb-project-approvals [data-approval-key] { padding-inline: 0 }
 .mb-chat [data-memory=chat-review] {
   color: var(--mb-accent); background: transparent; padding: 2px 0; font-size: 12.5px; min-height: 26px; gap: 4px
 }

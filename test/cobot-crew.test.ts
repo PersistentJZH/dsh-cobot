@@ -658,6 +658,53 @@ test('private messages run in order, with no future prompts in the model context
   assert.deepEqual(final.messages.map(m => m.text), ['First', 'First reply', 'Second', 'Second reply', 'Third', 'Third reply'])
 })
 
+test('a busy group accepts forwarded posts, respects withdrawal and waits for every named speaker', async t => {
+  const first = deferred(), second = deferred()
+  const calls: Request[] = []
+  const named = '@Reader @Editor check this'
+  const forwarded = 'Forwarded from Taylor\nAny thoughts?'
+  const { crew, add } = fixture(t, async req => {
+    calls.push(req)
+    if (calls.length === 1) return first.model(req)
+    if (req.input.self.name === 'Reader') return req.input.owner === named ? second.model(req) : { text: '[[SILENT]]' }
+    return { text: 'Ready' }
+  })
+  const editor = await add('Editor'), reader = await add('Reader')
+  const { id: room } = await crew('saveGroup', { group: { name: 'Group', members: [editor, reader] } })
+  const send = (text: string, extra = {}) => crew('send', { room, text, ...extra })
+  await send('@Editor start')
+  const current = await crew('chat', { room })
+  const watch = crew('chat', { room, watch: true, cursor: current.cursor })
+  const remove = await send('@all ignore')
+  assert.equal((await watch).queued[0].id, remove.id)
+  await assert.rejects(crew('withdraw', { room: editor, id: remove.id }), /conflict/)
+  await crew('withdraw', { room, id: remove.id })
+  await send(named)
+  assert.equal((await send(forwarded, { forwarded: true })).queued, true)
+  const live = await crew('chat', { room })
+  assert.deepEqual(live.messages, current.messages)
+  assert.deepEqual(live.queued.map(row => row.text), [named, forwarded])
+  assert.equal((await crew('chat', { room, before: live.messages[0].id })).queued, undefined)
+  first.result.resolve({ text: 'First reply' })
+  await setImmediate()
+  assert.deepEqual(calls.map(req => req.input.self.name), ['Editor', 'Reader', 'Editor'])
+  for (const req of calls.slice(1)) {
+    assert.equal(req.input.owner, named)
+    assert.deepEqual(req.input.history, [['owner', '@Editor start'], ['Editor', 'First reply']])
+    assert.equal(req.tools?.ask_member, undefined)
+    assert.equal(req.tools?.cobot_task, undefined)
+  }
+  second.result.resolve({ text: 'Reader reply' })
+  await setImmediate()
+  assert.deepEqual(calls.slice(3).map(req => [req.input.self.name, req.input.owner]), [
+    ['Editor', forwarded], ['Reader', forwarded],
+  ])
+  const done = await crew('chat', { room })
+  assert.equal(done.queued, undefined)
+  assert.deepEqual(done.messages.filter(m => m.sender === 'user').map(m => m.text), ['@Editor start', named, forwarded])
+  assert.deepEqual(done.messages.slice(-2).map(m => m.text), [forwarded, 'Ready'])
+})
+
 test('stopping a reply advances to the next message, including admitted images without uploading twice', async t => {
   const first = deferred(), second = deferred()
   const { services, crew, add } = fixture(t, req => first.pending.length ? second.model(req) : first.model(req))
@@ -680,20 +727,24 @@ test('stopping a reply advances to the next message, including admitted images w
   assert.deepEqual((await crew('chat', { room })).messages.map(m => m.text), ['First', '', 'Reviewed'])
 })
 
-test('a revoked file cannot be sent from the queue or block later ordinary questions', async t => {
+for (const kind of ['private', 'group']) test('a revoked file cannot block later questions in a ' + kind + ' queue', async t => {
   const first = deferred(), second = deferred()
   const { services, crew, add, project } = fixture(t, req => first.pending.length ? second.model(req) : first.model(req))
   writeFileSync(join(project.path, 'guide.md'), 'Review')
   Object.assign(services, { workspaceFiles: { search: async () => ({ matches: [{ type: 'file', path: 'guide.md' }] }) } })
-  const room = await add('Reviewer')
-  await crew('workspaces', { room, workspaceIds: [project.id] })
+  const reviewer = await add('Reviewer')
+  const peer = kind === 'group' ? await add('Peer') : undefined
+  const room = peer ? (await crew('saveGroup', { group: { name: 'Team', members: [reviewer, peer] } })).id : reviewer
+  await crew('workspaces', { room: reviewer, workspaceIds: [project.id] })
+  if (peer) await crew('workspaces', { room: peer, workspaceIds: [project.id] })
   const { files } = await crew('files', { room, query: 'guide' })
-  await crew('send', { room, text: 'Hello' })
-  const blocked = await crew('send', { room, files, text: 'Check ' + files[0].token })
-  await crew('send', { room, text: 'Independent question' })
-  await crew('workspaces', { room, workspaceIds: [] })
+  await crew('send', { room, text: '@Reviewer Hello' })
+  const blocked = await crew('send', { room, files, text: '@Reviewer Check ' + files[0].token })
+  await crew('send', { room, text: '@Reviewer Independent question' })
+  await crew('workspaces', { room: peer ?? reviewer, workspaceIds: [] })
+  if (peer) first.result.resolve({ text: 'Ready' })
   await setImmediate()
-  assert.equal(second.pending[0].input.owner, 'Independent question')
+  assert.equal(second.pending[0].input.owner, '@Reviewer Independent question')
   assert.doesNotMatch(JSON.stringify(second.pending[0].input), /guide.md/)
   const live = await crew('chat', { room })
   assert.equal(live.queued[0].failed, 1)
@@ -701,6 +752,40 @@ test('a revoked file cannot be sent from the queue or block later ordinary quest
   second.result.resolve({ text: 'Done' })
   await setImmediate()
   assert.equal((await crew('chat', { room })).queued, undefined)
+})
+
+for (const change of ['none', 'membership', 'peer model']) test('group queue rechecks recipients on restart, change = ' + change, async t => {
+  const first = deferred(), second = deferred()
+  const { memory, add, crew, services } = fixture(t, req => first.pending.length ? second.model(req) : first.model(req))
+  const editor = new CrewStore(memory.state).saveBot({ name: 'Editor', model: { provider: 'test', model: 'pinned' } }).id
+  const reader = await add('Reader')
+  const { id: room } = await crew('saveGroup', { group: { name: 'Review', members: [editor, reader] } })
+  const start = () => cobotCrew(memory, {
+    workspaces: () => [], tasks: () => [], read: assert.fail, dispatch: assert.fail,
+  }, () => true, async () => {})
+  const service = start()
+  const signal = new AbortController().signal
+  await service.call({ action: 'send', room, text: '@Editor start' }, signal)
+  const queued = await service.call({ action: 'send', room, text: '@Editor original group only' }, signal)
+  await service.stop()
+  if (change === 'membership') await crew('saveGroup', { group: { id: room, members: [editor, await add('Guest')] } })
+  if (change === 'peer model') services.agentDefaultModel.currentSelection = () => ({ provider: 'new', model: 'new' })
+  const restarted = start()
+  restarted.resumeQueued()
+  restarted.resumeQueued()
+  if (change === 'none') {
+    assert.equal(second.pending.length, 1)
+    assert.equal(second.pending[0].input.owner, '@Editor original group only')
+  } else {
+    assert.equal(second.pending.length, 0)
+    assert.equal((await crew('chat', { room })).queued[0].failed, 1)
+    await restarted.call({ action: 'withdraw', room, id: queued.id }, signal)
+    await restarted.call({ action: 'send', room, text: '@Editor new post' }, signal)
+    assert.doesNotMatch(JSON.stringify(second.pending[0].input), /original group only/)
+  }
+  second.result.resolve({ text: 'Done' })
+  await setImmediate()
+  await restarted.stop()
 })
 
 test('a shutdown leaves waiting turns for a single restart, with no replay of the old active turn', async t => {
@@ -1421,11 +1506,13 @@ test('group chat refuses image input on a text-only model before storing an uplo
   assert.deepEqual((await crew('chat', { room })).messages, [])
 })
 
-test('an open image post can reach a vision model without changing explicit mentions', async t => {
+for (const busy of [false, true]) test((busy ? 'a queued' : 'an immediate') + ' group image goes to a vision model', async t => {
   const calls: Request[] = []
+  const first = deferred()
   const { crew, services, memory } = fixture(t, async req => {
+    if (busy && !first.pending.length) return first.model(req)
     calls.push(req)
-    return { text: calls.length === 1 ? '{"speakers":["Designer"]}' : 'Looks good.' }
+    return { text: 'Looks good.' }
   })
   const designer = new CrewStore(memory.state).saveBot({ name: 'Designer', model: { provider: 'test', model: 'vision' } })
   const { id: room } = await crew('saveGroup', { group: { name: 'Team', members: ['cobot', designer.id] } })
@@ -1436,19 +1523,25 @@ test('an open image post can reach a vision model without changing explicit ment
     llm: { resolveModelInfo: (_: string, model: string) => ({ inputModalities: model === 'vision' ? ['image'] : ['text'] }) },
     attachments: { admitPromptContent() { uploads++; return blocks } },
   })
+  if (busy) await crew('send', { room, text: '@CoBot start' })
   await assert.rejects(crew('send', { room, images, text: '@all' }), /model_image_unsupported/)
   await assert.rejects(crew('send', { room, images, text: '@CoBot' }), /model_image_unsupported/)
   assert.equal(uploads, 0)
   await crew('send', { room, images })
+  if (busy) {
+    const { queued } = await crew('chat', { room })
+    assert.equal(queued[0].imageCount, 1)
+    assert.doesNotMatch(JSON.stringify(queued), /imageMembers|attachmentId|internal/)
+    await crew('cancel', { room })
+  }
   await setImmediate()
   assert.equal(uploads, 1)
-  assert.equal(calls.length, 2)
-  assert.equal(calls[0].images, undefined)
-  assert.deepEqual((calls[0].input as any).group.members, [['Designer', '']])
-  assert.deepEqual(calls[1].route, designer.model)
-  assert.deepEqual(calls[1].images, blocks)
-  assert.deepEqual((calls[1].input as any).group.members, [['CoBot', ''], ['Designer', '']])
-  assert.deepEqual((await crew('chat', { room })).messages.map(m => m.sender), ['user', designer.id])
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0].route, designer.model)
+  assert.deepEqual(calls[0].images, blocks)
+  assert.deepEqual((calls[0].input as any).group.members, [['CoBot', ''], ['Designer', '']])
+  assert.equal(calls[0].tools?.ask_member, undefined)
+  assert.deepEqual((await crew('chat', { room })).messages.map(m => m.sender), busy ? ['user', 'user', designer.id] : ['user', designer.id])
 })
 
 test('file mentions recheck grants on send and only shared, selected files can be read in a group', async t => {
@@ -1505,7 +1598,7 @@ test('file mentions recheck grants on send and only shared, selected files can b
 function memoryRoom(t: TestContext, summarize: Model = async () => ({ summary: 'Automatic' })) {
   const calls: Request[] = []
   const f = fixture(t, async request => {
-    if (request.kind === 'chat' && !(request.input as any).self) return { text: '{"speakers":[]}' }
+    if (request.kind === 'chat' && (request.input as any).group && !request.tools?.ask_member) return { text: '[[SILENT]]' }
     if (request.kind === 'chat') return { text: 'Private model reply' }
     calls.push(request)
     return summarize(request)
@@ -1535,6 +1628,7 @@ test('automatic room memory batches new owner messages, preserves manual edits a
   await send(bot, 'I prefer tables')
   await send(bot, 'Always use English')
   await send(room, 'Team writes weekly')
+  assert.deepEqual((await crew('chat', { room })).messages.map(m => m.sender), ['user'])
   services.agentDefaultModel.currentSelection = () => specialist
   await scan()
   assert.equal(calls.length, 0)
@@ -1727,45 +1821,60 @@ test('only a single explicit mention gives the chosen group speaker a project to
   const calls: Request[] = []
   const { crew, add, project } = fixture(t, async request => {
     calls.push(request)
-    if (!(request.input as any).self) return { text: '{"speakers":["Reviewer"]}' }
-    return { text: 'Reviewed.' }
+    return { text: (request.input as any).self.name === 'Reviewer' ? 'Reviewed.' : '[[SILENT]]' }
   })
   const reviewer = await add('Reviewer')
   await crew('workspaces', { room: reviewer, workspaceIds: [project.id] })
   const { id: room } = await crew('saveGroup', { group: { name: 'QA', members: ['cobot', reviewer] } })
   await crew('send', { room, text: '谁来检查？' })
   await setImmediate()
-  assert.equal(calls.length, 2)
-  assert.equal(calls[0].tools, undefined)
-  assert.equal((calls[1].input as any).self.name, 'Reviewer')
-  assert.equal(calls[1].tools?.cobot_task, undefined)
-  assert.ok(calls[1].tools?.ask_member)
+  assert.deepEqual(calls.map(c => c.usageOrigin?.bot), ['cobot', reviewer])
+  for (const call of calls) {
+    assert.equal(call.tools?.cobot_task, undefined)
+    assert.equal(call.tools?.ask_member, undefined)
+  }
   await crew('send', { room, text: '@Reviewer 检查一下' })
   await setImmediate()
   assert.equal(calls.length, 3)
-  assert.equal(calls[2].tools?.ask_member, undefined)
+  assert.ok(calls[2].tools?.ask_member)
   assert.ok(calls[2].tools?.cobot_task)
   assert.deepEqual((await crew('chat', { room })).messages.map(m => m.sender), ['user', reviewer, 'user', reviewer])
 })
 
-test('an invalid decision leaves a retryable post and cancelling selection calls no members', async t => {
+test('group watches show a published reply immediately while other members are deciding', async t => {
+  const early = deferred(), late = deferred()
+  const { crew, add } = fixture(t, req => early.pending.length ? late.model(req) : early.model(req))
+  const members = [await add('Editor'), await add('Reader')]
+  const { id: room } = await crew('saveGroup', { group: { name: 'Team', members } })
+  await crew('send', { room, text: '你们好' })
+  const page = await crew('chat', { room })
+  const watch = crew('chat', { room, watch: true, cursor: page.cursor })
+  early.pending[0].draft?.('你好')
+  late.pending[0].draft?.('[[SILENT]]')
+  early.result.resolve({ text: '你好！' })
+  const live = await watch
+  assert.notDeepEqual(live.cursor, page.cursor)
+  assert.equal(live.running, true)
+  assert.equal(live.draft, undefined)
+  assert.deepEqual(live.messages.map(m => m.text), ['你们好', '你好！'])
+  late.result.resolve({ text: '[[SILENT]]' })
+  await setImmediate()
+  const done = await crew('chat', { room })
+  assert.equal(done.running, false)
+  assert.deepEqual(done.messages, live.messages)
+})
+
+test('cancelling a group turn aborts active members and leaves waiting members asleep', async t => {
   const turn = deferred()
-  let calls = 0
-  const { crew, add } = fixture(t, async request => {
-    if (!calls++) return { text: '{"speakers":["unknown"]}' }
-    return turn.model(request)
-  })
-  const { id: room } = await crew('saveGroup', { group: { name: 'QA', members: ['cobot', await add('Tester')] } })
+  const { crew, add } = fixture(t, turn.model)
+  const members = await Promise.all(['One', 'Two', 'Three', 'Four'].map(add))
+  const { id: room } = await crew('saveGroup', { group: { name: 'QA', members } })
   await crew('send', { room, text: 'How should we test?' })
   await setImmediate()
-  const page = await crew('chat', { room })
-  assert.equal(page.error, 'incomplete_response')
-  assert.equal(page.retryId, page.messages[0].id)
-  await crew('retry', { room, id: page.retryId })
-  assert.equal(turn.pending.length, 1)
+  assert.deepEqual(turn.pending.map(req => req.usageOrigin?.bot), members.slice(0, 3))
   await crew('cancel', { room })
-  assert.equal(turn.pending[0].signal.aborted, true)
-  assert.equal(calls, 2)
+  assert.ok(turn.pending.every(req => req.signal.aborted))
+  assert.equal(turn.pending.length, 3)
   const done = await crew('chat', { room })
   assert.equal(done.running, false)
   assert.equal(done.error, undefined)
@@ -1774,16 +1883,11 @@ test('an invalid decision leaves a retryable post and cancelling selection calls
 
 for (const text of ['@all review', 'review']) test('only failed members retry for ' + text, async t => {
   const started: string[] = []
-  let selections = 0
   let active = 0
   let maximum = 0
   let fail = true
   const hold = Promise.withResolvers<void>()
   const { crew, add } = fixture(t, async req => {
-    if (!req.input.self) {
-      selections++
-      return { text: '{"speakers":["One","Two","Three","Four"]}' }
-    }
     const name = req.input.self.name
     started.push(name)
     assert.equal(req.tools?.cobot_task, undefined)
@@ -1810,7 +1914,6 @@ for (const text of ['@all review', 'review']) test('only failed members retry fo
   await crew('retry', { room, id: page.retryId })
   await setImmediate()
   assert.deepEqual(started, ['One', 'Two', 'Three', 'Four', 'Two'])
-  assert.equal(selections, text === 'review' ? 1 : 0)
   const done = await crew('chat', { room })
   assert.equal(done.error, undefined)
   assert.equal(done.messages.length, 5)

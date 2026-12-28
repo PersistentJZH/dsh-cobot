@@ -1,17 +1,15 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { LiveWorkspace, LiveTask } from './LiveOverview'
 import type { LiveContext, LiveView, Thread, LiveProps, Outcome } from './LiveScreen'
+import { canQuote } from './task-state'
 
 type Topic = Partial<LiveContext>
-type Entry = Topic & { text: string }
+type Entry = Topic & { text: string; taskId?: string }
 type Routes = {
   view: LiveView
   zh: boolean
   clearDraft: number
-  actions: {
-    send: (text: string, context?: LiveContext, saveTask?: boolean) => void
-    newThreadId?: () => string
-  }
+  actions: Pick<LiveProps['actions'], 'send' | 'newThreadId'>
 }
 
 // A topic only groups messages within the already approved CoBot conversation.
@@ -63,6 +61,7 @@ export function useThreads({ view, zh, clearDraft, actions }: Routes) {
   }
   const feed = useMemo(() => messages.filter((m) => topicKey(m) === key), [messages, key])
   const draft = drafts.get(key)?.text ?? ''
+  const referenceId = drafts.get(key)?.taskId
 
   // Keep drafts only for this mounted local grant. A delayed send receipt may
   // arrive after the user has moved to a different conversation.
@@ -73,7 +72,8 @@ export function useThreads({ view, zh, clearDraft, actions }: Routes) {
     else if (sent) {
       setDrafts((old) => {
         const id = topicKey(sent)
-        if (old.get(id)?.text !== sent.text) return old
+        const current = old.get(id)
+        if (current?.text !== sent.text || current.taskId !== sent.taskId) return old
         const next = new Map(old)
         next.delete(id)
         return next
@@ -85,8 +85,22 @@ export function useThreads({ view, zh, clearDraft, actions }: Routes) {
     if (role !== 'control') return
     setDrafts((old) => {
       const next = new Map(old)
-      if (!text) next.delete(topicKey(topic))
-      else next.set(topicKey(topic), { ...address(topic), text })
+      const id = topicKey(topic)
+      const taskId = old.get(id)?.taskId
+      if (!text && !taskId) next.delete(id)
+      else next.set(id, { ...address(topic), text, taskId })
+      return next
+    })
+  }
+
+  function quote(task?: LiveTask, topic = current) {
+    if (role !== 'control' || (task && (task.roomId || !canQuote(task, topic.workspaceId)))) return
+    setDrafts((old) => {
+      const next = new Map(old)
+      const id = topicKey(topic)
+      const text = old.get(id)?.text ?? ''
+      if (!text && !task) next.delete(id)
+      else next.set(id, { ...address(topic), text, taskId: task?.id })
       return next
     })
   }
@@ -95,7 +109,7 @@ export function useThreads({ view, zh, clearDraft, actions }: Routes) {
     return { workspaceId, threadId: actions.newThreadId?.() ?? globalThis.crypto.randomUUID() }
   }
 
-  function choose(project?: LiveWorkspace, target?: Topic, prompt?: string) {
+  function choose(project?: LiveWorkspace, target?: Topic, prompt?: string, reference?: LiveTask) {
     const workspaceId = project?.id
     const previous = workspaceId === current.workspaceId ? current : last.current.get(workspaceId ?? '')
     let next =
@@ -105,10 +119,11 @@ export function useThreads({ view, zh, clearDraft, actions }: Routes) {
       (workspaceId ? make(workspaceId) : {})
     if (prompt && role === 'control') {
       // A shortcut can prepare a question but can never overwrite a draft or submit a message.
-      const existing = drafts.get(topicKey(next))?.text
-      if (existing && existing !== prompt) next = make(workspaceId)
+      const existing = drafts.get(topicKey(next))
+      if (existing && (existing.taskId || existing.text !== prompt)) next = make(workspaceId)
       edit(prompt, next)
     }
+    if (reference) quote(reference, next)
     last.current.set(current.workspaceId ?? '', current)
     select(address(next))
   }
@@ -116,11 +131,12 @@ export function useThreads({ view, zh, clearDraft, actions }: Routes) {
   function send() {
     if (!draft.trim() || role !== 'control') return
     const { workspaceId, threadId } = current
+    if (referenceId && !view.tasks.some(t => t.id === referenceId && !t.roomId && canQuote(t, workspaceId))) return
     // The unscoped, pre-existing desktop conversation needs no topic metadata.
     const context = threadId ? { workspaceId, threadId } : workspaceId ? make(workspaceId) : undefined
-    submitted.current = { ...current, text: draft }
+    submitted.current = { ...current, text: draft, taskId: referenceId }
     if (!threadId && context) select(context)
-    actions.send(draft, context)
+    actions.send(draft, context, undefined, referenceId)
   }
 
   return {
@@ -140,6 +156,8 @@ export function useThreads({ view, zh, clearDraft, actions }: Routes) {
     feed,
     drafting,
     draft,
+    referenceId,
+    quote,
     edit,
     send,
     choose,
@@ -171,7 +189,7 @@ export function useRooms({ view, actions, suspended, zh }: LiveProps) {
   }
   function reply(task: LiveTask, prompt?: string) {
     const room = rooms.find((r) => r.id === task.roomId)
-    if (!writable || !room || task.archived) return
+    if (!writable || !room || !canQuote(task)) return
     update(room.id, (draft) => {
       // Only direct bot chats support structured task references. The user can
       // edit the title in a group draft before choosing whom to mention.
@@ -207,7 +225,7 @@ export function useRooms({ view, actions, suspended, zh }: LiveProps) {
     update(id, (prior) =>
       prior.status !== 'sending'
         ? prior
-        : status === 'accepted' && prior.text === text && !assignment
+        : status === 'accepted' && prior.text === text && prior.taskId === taskId && !assignment
           ? { text: '' }
           : { ...prior, status },
     )

@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
-import { crewReply } from '../src/cobot-crew-chat.ts'
+import { crewReply, crewTargets } from '../src/cobot-crew-chat.ts'
 import { CrewStore } from '../src/cobot-crew-store.ts'
 import { admitImages, readImages, type ImageBlock } from '../src/cobot-images.ts'
 import type { Host, Message } from '../src/host.ts'
@@ -87,7 +87,7 @@ test('image-only posts keep per-message handles behind room checks and deletion 
   assert.equal(state.db.prepare('SELECT 1 FROM cobot_crew_images').get(), undefined)
 })
 
-test('only directly addressed members receive the current image, never a consultation or future history', async t => {
+test('open posts share images with each eligible member, never with consultations or future history', async t => {
   const state = new State(tempDirectory('cobot-group-images-'))
   t.after(() => state.close())
   const store = new CrewStore(state)
@@ -98,22 +98,22 @@ test('only directly addressed members receive the current image, never a consult
   async function send(text: string, images?: ImageBlock[]) {
     const request = store.append(group.id, 'user', text, undefined, undefined, images)
     return crewReply(store, {
-      room: group.id, members: [a, b].map(b => ({ ...b, model: route })), group, targets: [], signal,
+      room: group.id, members: [a, b].map(b => ({ ...b, model: route })), group, targets: crewTargets(text, group, [a, b]), signal,
       check() {}, draft() {}, taskStatus: () => undefined,
       async model(request) {
-        if (!(request.input as any).self) {
-          assert.equal(request.images, undefined)
-          assert.equal((request.input as any).imageCount, images?.length)
-          return { text: '{"speakers":["Lin"]}' }
-        }
         calls.push(request)
         if (calls.length === 1) await request.tools!.ask_member.run({ name: b.name, question: 'Check the date' })
         return { text: 'Done' }
       },
     }, { ...request, images })
   }
-  await send('Check this image', [image])
+  await send('@Lin Check this image', [image])
+  await send('Check this one too', [image])
   await send('Thanks')
-  assert.deepEqual(calls.map(c => c.images), [[image], undefined, undefined])
+  assert.deepEqual(calls.map(c => [c.usageOrigin?.bot, c.images]), [
+    [a.id, [image]], [b.id, undefined],
+    [a.id, [image]], [b.id, [image]],
+    [a.id, undefined], [b.id, undefined],
+  ])
   assert.ok(!JSON.stringify(calls.map(c => c.input)).includes('attachmentId'))
 })

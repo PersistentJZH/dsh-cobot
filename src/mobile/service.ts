@@ -22,6 +22,11 @@ export class MobileService {
     this.current = () => memory.cobot === cobot && !memory.stop.signal.aborted
   }
 
+  running() {
+    try { return this.current() && this.api.running() }
+    catch { return false }
+  }
+
   binding(): Binding | undefined {
     try {
       if (this.current()) return this.api.binding()
@@ -56,10 +61,14 @@ export class MobileService {
       guard()
     }
     const access = permissions(device)
-    const page = projection.update(input.cursor, this.api.frame(access.cobot, access.crew),
-      () => this.api.snapshot(device.shareWorkspaces === true, access.cobot, device.scopes?.projects, access.crew), access)
+    const page = projection.update(input.cursor, this.api.frame(access.cobot, access.crew), () => {
+      if (access.sendCoBot && !this.api.canSend?.(access.fullAccess)) access.sendCoBot = false
+      const snapshot = this.api.snapshot(device.shareWorkspaces === true, access.cobot, device.scopes?.projects, access.crew)
+      const activity = device.shareWorkspaces && device.shareSessions
+        ? this.api.sessionActivity?.(projection.sessionTargets(), device.scopes) : undefined
+      return { ...snapshot, activity }
+    }, access)
     if (!('messages' in page)) return page
-    if (access.sendCoBot && !this.api.canSend?.(access.fullAccess)) access.sendCoBot = false
     return { ...page, ...(access.cobot && { avatar: mobileAvatar(this.memory) }), permissions: access,
       ...(access.cobot && device.shareStats === true && { stats: this.api.stats() }),
       ...(device.shareWorkspaces && device.shareSessions && { sessionsEnabled: true }) }
@@ -137,8 +146,7 @@ export class MobileService {
       case 'sendRoom': {
         const projection = this.sessionProjection(device, true)
         const room = projection.room(input.roomId)
-        const taskId = input.taskId && projection.task(input.taskId, room)
-        check(!input.taskId || taskId, 409, 'conflict')
+        const taskId = input.taskId && projection.reference(input.taskId, room)
         const { accepted } = await this.api.sendRoom(room, input.text, taskId, commit, signal, access.fullAccess)
         return { status: accepted === true ? 'accepted' : accepted === false ? 'rejected' : 'uncertain' }
       }
@@ -159,9 +167,11 @@ export class MobileService {
       case 'send': {
         const projection = this.projections.get(device)
         if (input.context?.workspaceId) check(device.shareWorkspaces === true, 403, 'forbidden')
-        if (input.context) check(projection, 409, 'conflict')
+        if (input.context || input.taskId) check(projection, 409, 'conflict')
         const topic = input.context && projection!.topic(input.context)
-        const { accepted } = await this.api.send(input.text, commit, signal, topic, access.fullAccess, !!input.saveTask, input.requestId)
+        const taskId = input.taskId && projection!.reference(input.taskId, undefined, input.context?.workspaceId)
+        const { accepted } = await this.api.send(input.text, commit, signal, topic, access.fullAccess, !!input.saveTask,
+          input.requestId, taskId)
         return { status: accepted === true ? 'accepted' : accepted === false ? 'rejected' : 'uncertain' }
       }
       case 'cancelReply': {

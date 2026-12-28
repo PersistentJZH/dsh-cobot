@@ -5,7 +5,8 @@ import { Icon, Portrait } from './art'
 import { Header, LiveSheet, Row, Section, Tool } from './LiveSheet'
 import type { LiveProps, LiveView } from './LiveScreen'
 import type { LiveTask, LiveWorkspace } from './LiveOverview'
-import { phase, phaseNames } from './task-state'
+import { phase, phaseNames, taskLabel } from './task-state'
+import { MessageBody } from './MessageBody'
 import { Rule, Tap, styles as s, useTheme } from './ui'
 
 type TaskProps = LiveProps & {
@@ -107,17 +108,7 @@ function Detail({
     !task.roomId && view.role === 'control' && view.permissions?.sendCoBot !== false && !task.archived
   const canCancel =
     !task.roomId && view.role === 'control' && task.cancellable && actions.cancelTask && !task.archived
-  const ended = lane === 3 && (task.phase || task.status)
-  const status =
-    ended === 'failed'
-      ? zh
-        ? '失败'
-        : 'Failed'
-      : ended === 'cancelled'
-        ? zh
-          ? '已取消'
-          : 'Cancelled'
-        : phaseNames(zh)[lane]
+  const status = taskLabel(task, zh)
   return (
     <View style={{ flex: 1 }}>
       <Header title={zh ? '任务详情' : 'Task details'} zh={zh} back={back} backId="taskBack" />
@@ -134,9 +125,7 @@ function Detail({
           {task.title}
         </Text>
         {!!task.summary && task.summary !== task.title && (
-          <Text selectable style={{ fontSize: 15, lineHeight: 24, color: t.sub }}>
-            {task.summary}
-          </Text>
+          <MessageBody text={task.summary} compact />
         )}
         {!scoped && (
           <View style={[s.between, { gap: 10 }]}>

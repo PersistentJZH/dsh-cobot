@@ -2,7 +2,7 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
   createMentions, hasFileMention, createAvatars, createCatalog, createComposer, createComposerMenus, createTimeline, createUsage, createActivity,
   createDashboard, parseReviewDiff, createSkills, createMobile, relayURL, createTaskCenter,
   createCrew, createCrewForms, crewTargets, createAutomations, comicPortraits, createReplyText, logo, version,
-  createReports, createUsageReport, createRunLog) {
+  createReports, createUsageReport, createRunLog, createApprovals) {
   const section = 'dsh-cobot'
   window.__ModuleLoader__.load({
     id: section,
@@ -212,6 +212,8 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       return replyFiles && !running ? h(ReplyFiles, { files: replyFiles }, content) : content
     }
     const ui = { ctx, React, h, section, t, date, Mark, Markdown, createReplyText, Problem, useView, useAction }
+    const approvals = createApprovals?.({ ...ui, call,
+      refresh: () => changes.dispatchEvent(new CustomEvent('refresh', { detail: 'cobot' })) })
     const avatars = createAvatars({ ...ui, call, createCatalog })
     const panel = section + '/cobot'
     const hubPanel = section + '/hub'
@@ -271,10 +273,13 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       parseReviewDiff, createTaskCenter, openCrew, Automations, Overview: crew.Overview, useSidebar: crew.useSidebar })
     function Assistant(props) {
       const destination = useRoute()
+      const renderApprovals = (room, model) => approvals && h(approvals.Approvals, {
+        room, model, SessionProvider: props.SessionProvider, renderSlot: props.renderSlot,
+      })
       return destination.page
-        ? h(crew.Panel, { ...props, ...destination, Automations, useRoomTasks: Chat.useRoomTasks,
+        ? h(crew.Panel, { ...props, ...destination, Automations, renderApprovals, useRoomTasks: Chat.useRoomTasks,
           key: destination.page + ':' + destination.room })
-        : h(Chat, { ...props, destination })
+        : h(Chat, { ...props, destination, renderApprovals })
     }
 
     function PluginAction({ subject }) {
@@ -435,6 +440,21 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
         recent.map(entry => recentRoom(entry, current, !readOnly && run, busy, filter, readOnly, choose)), h(Problem, { error }))
     }
 
+    function PanelToggle({ wide }) {
+      const key = section + '.panelsCollapsed'
+      const [collapsed, fold] = useState(() => {
+        try { return window.localStorage.getItem(key) === 'true' }
+        catch { return false }
+      })
+      function toggle() {
+        fold(!collapsed)
+        try { window.localStorage.setItem(key, String(!collapsed)) }
+        catch { /* Keep the toggle usable when storage is disabled. */ }
+      }
+      return wide && h('button', { type: 'button', className: 'mb-panel-toggle', 'data-memory': 'toggle-panels',
+        'aria-expanded': !collapsed, onClick: toggle }, t('panelGroup'), crew.icon(collapsed ? 'right' : 'down', 13))
+    }
+
     function Launcher({ wide, children, usePanelInfo }) {
       const selected = usePanelInfo(info => info.activePanelId)
       const { page, room } = useRoute()
@@ -564,6 +584,7 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
           h(crew.BotMenu, { bot: { id: 'cobot', name: title }, blocked: t('crew.mainRemoveBlocked'),
             choose: () => openHub('assistant', { room: 'cobot' }) })) : primaryRow),
         show && visible?.length > 0 && h(RoomList, { key: selectedTag, filter: selectedTag, recent: visible, current, readOnly: data.readOnly, choose }),
+        h(PanelToggle, { wide }),
         wide && target && h(crew.RoomAction, { key: target.id, target, close: () => choose(), removed }))
     }
 
@@ -608,7 +629,10 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       if (mobile) host.slots.inject('shell.overlay', () => host.slots.register({
         name: 'shell.overlay', id: section + '/mobile-status', locale: section,
       }, mobile.Monitor))
-      host.slots.inject('main', () => host.slots.register({ name: 'main', key: panel, locale: section }, Assistant))
+      host.slots.inject('main', () => host.slots.register({ name: 'main', key: panel, locale: section,
+        children: { 'cobot.approval': { kind: 'single', scope: 'session' } } }, Assistant))
+      if (approvals) host.slots.inject('cobot.approval', () =>
+        host.slots.register({ name: 'cobot.approval' }, approvals.Card))
       host.slots.inject('main', () => host.slots.register({ name: 'main', key: hubPanel, locale: section }, Hub))
       host.slots.inject('sidebar.panellist', () => host.slots.register({
         name: 'sidebar.panellist', id: hubPanel, order: 15, locale: section, label: () => t('hubTitle'),

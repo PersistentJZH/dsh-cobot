@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="./client/cobot-icon.svg" width="108" alt=""><br>
+  <img src="./client/cobot-icon.svg" width="80" alt=""><br>
   DSH CoBot
 </h1>
 
@@ -45,7 +45,7 @@ From your initial request through release, CoBot tracks progress, sends updates,
 - **[Cross-session memory](#memory-architecture)** — Carry personal preferences and project conventions into new sessions. Look up original records on demand to save tokens.
 - **[Skill learning](#long-term-memory-and-skills)** — Turn routine work into draft skills you can review and reuse across projects.
 - **[Custom bots](#bots-and-group-chats)** — Give each bot a role, model, skills and permissions. Each private chat has its own memory.
-- **[Group chats](#bots-and-group-chats)** — Let the model choose who speaks based on the topic, or mention one bot to assign work and get the results in the group.
+- **[Group chats](#bots-and-group-chats)** — Each member decides whether to speak. Mention one bot to assign work and get the results in the group.
 - **[Connected apps](#external-integrations)** — Cross-check Feishu messages against GitHub issues and pull requests to verify progress and identify next steps.
 - **[Reminders and briefings](#proactive-follow-ups-and-scheduled-reminders)** — Deliver simple reminders without a model call. Schedule briefings that cite sources you’ve authorized.
 - **[Mobile access](#mobile-access)** — Check progress, assign work or resume DSH sessions from your phone within the permissions you grant.
@@ -89,13 +89,15 @@ npm ci &&
 
 Reopen DSH. Keep the generated `.tgz` file in place because the desktop profile references it. See the [development guide](./docs/development/README.md) for environment details.
 
+When developing inside DSH, follow the host's instructions for using the plugin manager. Check which package the target profile references, then reload and verify the change. Replacing only the installed client files gives you a temporary preview that a reinstall can overwrite.
+
 </details>
 
 ## Architecture
 
 <p align="center">
   <a href="./docs/media/readme/en/architecture.drawio.svg">
-    <img src="./docs/media/readme/en/architecture.drawio.svg" width="850" alt="CoBot uses long-term memory and information from authorized apps to delegate tasks to DSH project sessions across workspaces, track progress and summarize results.">
+    <img src="./docs/media/readme/en/architecture.drawio.svg" width="680" alt="CoBot uses long-term memory and information from authorized apps to delegate tasks to DSH project sessions across workspaces, track progress and summarize results.">
   </a>
 </p>
 
@@ -105,7 +107,7 @@ Reopen DSH. Keep the generated `.tgz` file in place because the desktop profile 
 
 <p align="center">
   <a href="./docs/media/readme/en/native-scheduling.svg">
-    <img src="./docs/media/readme/en/native-scheduling.svg" width="850" alt="Each bot can use Economy, Smart or Quality. CoBot selects models for new sessions and schedules native DSH project sessions across workspaces in dependency order. Sessions can use multi-turn goals, agent teams and Git worktrees, then report results to CoBot.">
+    <img src="./docs/media/readme/en/native-scheduling.svg" width="680" alt="Each bot can use Economy, Smart or Quality. CoBot selects models for new sessions and schedules native DSH project sessions across workspaces in dependency order. Sessions can use multi-turn goals, agent teams and Git worktrees, then report results to CoBot.">
   </a>
 </p>
 
@@ -121,7 +123,7 @@ CoBot saves task progress in SQLite and checks the original sessions after a res
 
 <p align="center">
   <a href="./docs/media/readme/en/memory-flow.drawio.svg">
-    <img src="./docs/media/readme/en/memory-flow.drawio.svg" width="820" alt="Notes and session summaries feed into the main summaries. New sessions can also use pending notes and recent references. Local MCP clients can query only the summaries and notes you authorize.">
+    <img src="./docs/media/readme/en/memory-flow.drawio.svg" width="680" alt="Notes and session summaries feed into the main summaries. New sessions can also use pending notes and recent references. Local MCP clients can query only the summaries and notes you authorize.">
   </a>
 </p>
 
@@ -151,7 +153,11 @@ The assistant chooses the reasoning effort for each task. In group chats, the as
 
 Click **＋** next to **CoBot assistant** to create a bot or group chat. Give each bot its own role, model, reasoning effort, skills and permissions. Private and group chats keep separate memories. Group members can’t see each other’s private chats.
 
-Send a message to the group and the model chooses who should speak based on the topic. To assign project work, mention exactly one member. Try “@QA In the website workspace, check how the export button behaves when the registration list is empty and add a test.” The bot reports back in the group.
+Messages without an @mention, such as “Hi everyone,” go to every member whose model can process them. Each member decides whether to reply based on their personality, role, interests and the group conversation. Even members who stay quiet use tokens, so larger groups typically cost more.
+
+For individual replies, try “@all Please introduce yourselves” or mention a few members by name. To have one member lead and consult others, try “@QA Ask our analyst to check the error rate, then tell me if we can launch.” To assign project work, mention exactly one member.
+
+While a bot or group is replying, new messages and forwards wait in a queue. You can withdraw them before delivery.
 
 ### Task center
 
@@ -160,9 +166,10 @@ Open **Task center** at the top of the main assistant’s chat to see tasks from
 - **Hand off a task.** In the upper-right corner of a DSH session, select **… → Hand off task**. The model summarizes the goal, what you’ve tried, the results and next steps in a to-do under **Needs your attention**. Select **View task** to review the summary or reopen the original session. Work starts only when you delegate it.
 - **Delegate task** lets you choose an assistant and workspace. A handoff defaults to the original workspace. Choose another workspace the assistant can access or leave the choice to the assistant. Only the task description goes to the new workspace. Uncommitted changes stay in the original one. If you choose a bot, follow progress and results in its private chat.
 - **Save for later** adds a new task to your list without starting it. To edit the instructions or add attachments first, choose **Draft in workspace**, review the draft in a new session and send it when ready.
-- **Continue the work.** Use **Reference task** or **Reference session** in a private bot chat to add instructions. Messages sent while the bot is replying wait in a queue. You can withdraw them before delivery.
+- **Continue the work.** Use **Reference task** or **Reference session** in a private bot chat to add instructions.
 - **Retry a report.** If project work has finished but the report failed, select **Retry report only** in the bot’s private chat to reuse the existing results without rerunning the work.
-- **Stop work.** Stopping a reply interrupts only the current response. Choose **Cancel task** to stop the whole task and keep the changes already made. Handle native DSH approvals in the relevant project session.
+- **Approvals.** When a project requests permission, review the DSH card above the composer in the chat where you started the task. Choose **Allow once** or **Reject**. If only a session link appears, open it to review the request in DSH.
+- **Stop work.** Stopping a reply interrupts only the current response. Choose **Cancel task** to stop the whole task and keep the changes already made.
 
 ### External integrations
 
@@ -217,13 +224,19 @@ CoBot offers three ways to connect. Use **LAN over HTTPS** on the same trusted n
 
 <p align="center">
   <a href="./docs/media/readme/en/mobile-access.svg">
-    <img src="./docs/media/readme/en/mobile-access.svg" width="850" alt="Connect directly over HTTPS on a trusted local network, use a self-hosted relay with end-to-end encryption across networks, or try a temporary Cloudflare tunnel. Scan the QR code on your phone, then verify the six-digit code and permissions on your computer.">
+    <img src="./docs/media/readme/en/mobile-access.svg" width="680" alt="Connect directly over HTTPS on a trusted local network, use a self-hosted relay with end-to-end encryption across networks, or try a temporary Cloudflare tunnel. Scan the QR code on your phone, then verify the six-digit code and permissions on your computer.">
   </a>
 </p>
 
 **Deploy your own relay in one step.** In a local DSH workspace chat, enter [`/cobot-relay-deploy`](./skills/cobot-relay-deploy/SKILL.md). Provide your server’s SSH alias and public address when prompted. The bundled skill checks the environment, deploys the relay and verifies the connection. The native app needs only a relay server. The web client also requires a separate, trusted web server.
 
-Keep your computer and DSH Desktop running. Under **Connections and access → Mobile access**, choose a connection method and follow the prompts to scan the QR code and approve access. By default, your phone has read-only access to CoBot. Turn off mobile access on your computer when you’re done.
+Keep your computer and DSH Desktop running. Open **Connections and access → Mobile access**. If you’ve configured a relay, the desktop selects it first and shows its saved address. Verify the address before clicking **Connect and pair**. This sends the deployment token to that address and displays a QR code once connected. Manual entry requires separate confirmation before sending the token. Temporary public access requires your consent each time.
+
+Scan the QR code with your phone. On your computer, enter the six-digit code shown on your phone. **Access starts only after you approve.** The desktop preselects all standard permissions available for this connection, which may include sending messages and managing tasks. Choose **Switch to view only** to disable writes while keeping the selected data visible. Use **Edit permissions** to share less or limit access to specific workspaces and sessions. Sending to sessions in full-access mode and remembering a device each require a separate opt-in. Close the endpoint on your computer when you’re done.
+
+**Optional 30-day access for the relay web app.** With a saved relay configuration on macOS or Linux, the phone can request automatic access. If you explicitly approve it on the desktop, the same permissions can carry over when you reopen the page or restart DSH, provided the configuration and access policy still match. Remembering only a phone’s identity skips the QR scan and still requires approval for each new session. Closing the endpoint, signing out while connected or revoking access cancels automatic access. See [requirements and risks](./SECURITY.md#mobile-access).
+
+**While away**, you can adjust sleep settings under **Preferences → Assistant settings → Power and sleep**. Once an endpoint is open, **Mobile access** shows the current status. By default, CoBot requests that a plugged-in computer stay awake while any mobile endpoint is open. The screen can still lock and turn off. Keep the laptop lid open. After an unexpected interruption to an approved relay connection, the desktop retries for up to 10 minutes.
 
 Verify the certificate fingerprint the first time you connect over the LAN. For the self-hosted relay’s web client, use a site you trust. With temporary public access, Cloudflare processes the web page, session credentials and chat content.
 

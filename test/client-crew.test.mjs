@@ -128,6 +128,7 @@ function panel(page = 'chat', room = 'team') {
       if (type === 'input' && props.name === 'skillIds') ui.skills[props.value] = props
       if (props?.className === 'mb-thread' && ui.thread) props.ref.current = ui.thread
       if (type === 'textarea' && !props.name && ui.field) props.ref.current = ui.field
+      if (props?.className === 'mb-crew-row') ui.rowIds.push(props['data-message-id'])
       if (type === 'article' && props['data-question']) ui.highlighted.push(props['data-message-id'])
       if (props?.className === 'mb-crew-reference') ui.referenceId = props['data-task-id']
       if (type === 'select') ui.fields[props.name || 'select'] = props
@@ -136,6 +137,8 @@ function panel(page = 'chat', room = 'team') {
       if (props?.role === 'option') ui.options.push(props)
       if (props?.role === 'menuitemradio') ui.choices.push(props)
       const text = children.flat(Infinity).filter(Boolean).join(' ')
+      if (type === 'details' && ['mb-crew-repeat', 'mb-crew-project'].includes(props.className))
+        ui.disclosures.push({ summary: children[0], contents: children[1], open: !!props.open })
       if (type === 'button' && text === 'cancel') ui.cancel = props.onClick
       if (type === 'button' && text === 'crew.older') ui.older = props
       if (props?.className === 'mb-crew-capability') ui.capabilities.push(props['data-id'])
@@ -157,11 +160,13 @@ function panel(page = 'chat', room = 'team') {
     component = 'root'
     indices = {}
     ui.options = []
+    ui.disclosures = []
     ui.choices = []
     ui.fields = {}
     ui.spaces = {}
     ui.skills = {}
     ui.history = []
+    ui.rowIds = []
     ui.highlighted = []
     ui.referenceId = undefined
     ui.controls = {}
@@ -1159,9 +1164,22 @@ test('Group messages need no mention and the picker respects IME composition', a
   assert.equal(ui.fields.composer.value, '')
   ui.data.running = true
   ui.render()
-  assert.equal(ui.controls.send, undefined)
+  assert.ok(ui.controls.send.disabled)
+  ui.fill('composer', '@全员 补充建议')
+  assert.equal(ui.controls.send.disabled, false)
+  await ui.submit({ preventDefault() {} })
+  assert.deepEqual(ui.calls.at(-1), { op: 'crew', action: 'send', room: 'team', text: '@全员 补充建议' })
+  ui.data.queued = [{ id: 8, text: '@全员 补充建议' }]
+  assert.match(ui.render(), /@全员 补充建议.*crew.queued.*crew.withdraw/)
+  assert.equal(ui.fields.composer.value, '')
+  await ui.controls.withdraw.onClick()
+  assert.deepEqual(ui.calls.at(-1), { op: 'crew', action: 'withdraw', room: 'team', id: 8 })
   await ui.controls.stop.onClick()
   assert.deepEqual(ui.calls.at(-1), { op: 'crew', action: 'cancel', room: 'team' })
+  ui.data.readOnly = true
+  ui.render()
+  assert.equal(ui.controls.withdraw, undefined)
+  assert.equal(ui.controls.send, undefined)
 })
 
 test('Saving a single message identifies it separately from a manual rewrite', async () => {
@@ -1187,15 +1205,17 @@ test('Saving a message to memory keeps the original version across background up
 test('Forwarding to a group needs no mention and the main assistant gets an unsent draft', async () => {
   const ui = panel('chat', 'qa')
   ui.click('relay')
+  assert.equal(ui.fields.copy.value, 'crew.fromSender小测\ndraft')
   ui.fill('select', 'team')
   ui.fill('copy', 'review')
   assert.equal(ui.controls.confirm.disabled, false)
   await ui.save()
-  assert.deepEqual(ui.calls, [{ op: 'crew', action: 'send', room: 'team', text: 'review' }])
+  assert.deepEqual(ui.calls, [{ op: 'crew', action: 'send', room: 'team', text: 'review', forwarded: true }])
   assert.deepEqual(ui.opened, ['chat', 'team'])
 
   const other = panel()
   other.click('relay')
+  assert.equal(other.fields.copy.value, 'crew.from小测\ndraft')
   other.fill('select', 'cobot')
   other.fill('copy', 'my summary')
   await other.save()
@@ -1327,6 +1347,33 @@ test('room updates reveal only new reply text and replace a draft without duplic
   assert.equal(ui.merge(page, final).messages[1].reveal, undefined)
 })
 
+test('group routing and waiting for a member never add a chat row or annotate an existing reply', () => {
+  const ui = panel()
+  ui.data.messages = [{ id: 2, room: 'team', sender: 'user', text: '你们好' }]
+  ui.data.running = true
+  const speaker = { sender: 'qa', requestId: 2 }
+  for (const progress of [undefined, speaker]) {
+    ui.data.progress = progress
+    assert.doesNotMatch(ui.render(), /chatProgress/)
+    assert.deepEqual(ui.rowIds, [2])
+    assert.ok(ui.controls.stop)
+  }
+  ui.data.progress = { ...speaker, preparing: true }
+  assert.match(ui.render(), /小测.*chatProgress.preparing/)
+  ui.data.progress = { ...speaker, name: 'web_search' }
+  assert.match(ui.render(), /小测.*chatProgress.tool.web_search/)
+  ui.data.progress = speaker
+  ui.data.draft = { sender: 'qa', text: '你好！' }
+  assert.match(ui.render(), /你们好.*小测.*你好！/)
+  ui.data.messages.push({ ...ui.data.draft, id: 3, room: 'team' })
+  delete ui.data.draft
+  for (const progress of [speaker, { sender: 'cobot', requestId: 2 }, undefined]) {
+    ui.data.progress = progress
+    assert.doesNotMatch(ui.render(), /chatProgress/)
+    assert.deepEqual(ui.rowIds, [2, 3])
+  }
+})
+
 test('a waiting reply shows the speaker and real tool activity without interrupting streamed text', () => {
   const ui = panel('chat', 'qa')
   ui.data.messages = [{ id: 2, room: 'qa', sender: 'user', text: 'review' }]
@@ -1432,6 +1479,33 @@ function privateRun() {
   ui.render()
   return ui
 }
+
+test('only a delivered task folds its failed steps under the messages that own them', () => {
+  const ui = privateRun()
+  const task = ui.data.tasks[0]
+  const failed = { name: 'cobot_task', action: 'list', state: 'failed', afterId: 2 }
+  ui.data.messages[0].steps.push(failed)
+  ui.data.messages.push({ room: 'qa', id: 3, sender: 'user', text: 'Other request', steps: [{ name: 'web_search', state: 'failed' }] },
+    { room: 'qa', id: 4, sender: 'qa', replyTo: 3, text: 'Other reply' },
+    { room: 'qa', id: 5, sender: 'qa', replyTo: 1, text: 'Delivered' })
+  task.replyId = 5
+  task.projects[0].steps = [{ kind: 'shell', state: 'failed' }, { kind: 'test', state: 'done', retry: true }]
+  ui.render()
+  assert.equal(ui.disclosures.length, 1)
+  assert.match(ui.disclosures[0].summary, /crew.callsFailed/)
+  task.projects[0].status = 'complete'
+  task.phase = 'delivered'
+  const done = ui.render()
+  assert.match(done, /On it.*chatProgress.one.*Other request.*web_search.*failed.*Delivered.*chatProgress.calls/)
+  assert.equal(ui.disclosures.length, 2)
+  for (const group of ui.disclosures) {
+    assert.equal(group.open, false)
+    assert.doesNotMatch(group.summary, /failed|callsFailed/)
+    assert.match(group.contents, /failed/)
+  }
+  assert.match(ui.disclosures[0].contents, /chatProgress.task.list/)
+  assert.match(ui.disclosures[1].contents, /crew.activity.shell.*crew.retry.*crew.activity.test/)
+})
 
 test('private chat folds adjacent calls between public messages and keeps failures, retries and live status', () => {
   const ui = panel('chat', 'qa')

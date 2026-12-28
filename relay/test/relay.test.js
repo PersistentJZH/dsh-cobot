@@ -34,7 +34,7 @@ async function setup(t, options = { webOrigin, nativeOrigin }) {
     const [packet, binary] = await once(ws, 'message')
     assert.equal(binary, false)
     assert.deepEqual(JSON.parse(packet), message.type === 'host' && message.resume ?
-      { type: 'ready', resume: true } : { type: 'ready' })
+      { type: 'ready', resume: true, restore: true } : { type: 'ready' })
     return ws
   }
   async function reject(message, expected = 1008) {
@@ -49,8 +49,8 @@ async function setup(t, options = { webOrigin, nativeOrigin }) {
   async function pair() {
     return [await ready(host), await ready(phone, { origin: webOrigin })]
   }
-  async function retained(options) {
-    const computer = await ready({ ...host, resume: true })
+  async function retained(options, hostOptions) {
+    const computer = await ready({ ...host, resume: true }, hostOptions)
     const mobile = await ready(phone, options)
     await forward(mobile, computer, 60)
     computer.send('{"type":"retain"}')
@@ -180,6 +180,105 @@ test('resume negotiation alone cannot retain a room before approval', { timeout:
   mobile.close()
   await closed
   await reject({ ...phone, resume: true })
+})
+
+test('after a restart only authenticated non-browser desktops can restore a room', { timeout: 3000 }, async t => {
+  const { host, phone, open, ready, reject } = await setup(t)
+  const restore = { ...host, resume: true, restore: true }
+  const resume = { ...phone, resume: true }
+  await reject(resume, 4010)
+  for (const invalid of [phone, { ...resume, restore: true }, { ...host, restore: true },
+    { ...restore, resume: false }, { ...restore, restore: 'true' }, { ...restore, extra: 0 },
+    { ...restore, token: randomToken() }, { ...restore, room: 'bad' }]) await reject(invalid)
+  const browser = await open({ origin: webOrigin })
+  browser.send(JSON.stringify(restore))
+  assert.equal((await once(browser, 'close'))[0], 1008)
+  const computer = await ready(restore)
+  await reject(phone)
+  await reject({ ...resume, room: randomRoom() })
+  const mobile = await ready(resume)
+  await forward(mobile, computer, 77)
+  computer.send('{"type":"attached","generation":1}')
+  await forward(computer, mobile, 73)
+})
+
+test('an interrupted approved desktop can restore without eviction, replay or premature attachment', { timeout: 3000 }, async t => {
+  const { host, phone, ready, retained, reject } = await setup(t)
+  const [computer, mobile] = await retained()
+  const restore = { ...host, resume: true, restore: true }
+  const resume = { ...phone, resume: true }
+  await reject({ ...restore, token: randomToken() })
+  await reject(restore, 4009)
+  await forward(computer, mobile, 40)
+  const closed = once(mobile, 'close')
+  computer.terminate()
+  assert.equal((await closed)[0], 4010)
+  await reject(resume, 4010)
+  await reject(phone)
+  const replacement = await ready(restore)
+  replacement.send(randomBytes(48))
+  const candidate = await ready(resume)
+  const packets = []
+  candidate.on('message', message => packets.push(message))
+  await forward(candidate, replacement, 80)
+  replacement.send(randomBytes(44))
+  const detachedPair = Promise.all([detached(replacement, 2), once(candidate, 'close')])
+  replacement.send('{"type":"drop","generation":1}')
+  assert.equal((await detachedPair)[1][0], 1008)
+  assert.deepEqual(packets, [])
+  const active = await ready(resume)
+  await forward(active, replacement, 55)
+  replacement.send('{"type":"attached","generation":1}')
+  replacement.send(randomBytes(32))
+  replacement.send('{"type":"attached","generation":2}')
+  await forward(replacement, active, 45)
+  const end = once(active, 'close')
+  replacement.close(1000)
+  assert.equal((await end)[0], 1000)
+  await reject(resume)
+})
+
+test('retry hints exclude policy violations, clean closes and unapproved desktops', { timeout: 3000 }, async t => {
+  const { host, phone, ready, retained, reject } = await setup(t)
+  const resume = { ...phone, resume: true }
+  const computer = await ready({ ...host, resume: true })
+  const mobile = await ready(phone)
+  await reject(resume)
+  const closed = once(mobile, 'close')
+  computer.terminate()
+  assert.notEqual((await closed)[0], 4010)
+  await reject(resume)
+  for (const code of [1000, 1008, undefined]) {
+    const [desktop, handset] = await retained()
+    const end = once(handset, 'close')
+    desktop.close(code)
+    assert.notEqual((await end)[0], 4010)
+    await reject(resume)
+  }
+})
+
+test('missed desktop heartbeats permit restore, but an unverified replacement phone still times out', { timeout: 3000 }, async t => {
+  const { host, phone, ready, retained, reject } = await setup(t)
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+  const [computer, mobile] = await retained(undefined, { autoPong: false })
+  const ping = Promise.all([once(computer, 'ping'), once(mobile, 'ping')])
+  t.mock.timers.tick(20000)
+  await ping
+  await forward(mobile, computer, 16)
+  const end = once(mobile, 'close')
+  t.mock.timers.tick(20000)
+  assert.equal((await end)[0], 4010)
+  const resume = { ...phone, resume: true }
+  await reject(resume, 4010)
+  const replacement = await ready({ ...host, resume: true, restore: true })
+  const stalled = await ready(resume)
+  const expired = Promise.all([detached(replacement, 2), once(stalled, 'close')])
+  t.mock.timers.tick(15000)
+  assert.equal((await expired)[1][0], 1008)
+  const active = await ready(resume)
+  await forward(active, replacement, 44)
+  replacement.send('{"type":"attached","generation":2}')
+  await forward(replacement, active, 46)
 })
 
 test('a retained room drops snapshots until the desktop accepts the replacement phone', { timeout: 3000 }, async t => {

@@ -35,6 +35,7 @@ export interface HostEvent {
     step?: number
     callId?: string
     message?: Message & { isError?: boolean; toolCallId?: string }
+    toolName?: string
     name?: string
     arguments?: string
     error?: unknown
@@ -187,7 +188,8 @@ export const mobileReferenceHeader = '\n[CoBot mobile topic]\n'
 export function mobileReference(message?: Message) {
   const source = message?.source, parts = message?.content
   if (source?.kind !== 'user' || source.principal !== undefined ||
-    typeof source.rpcId !== 'string' || !source.rpcId.startsWith('cobot/mobile/') || parts?.length !== 2 ||
+    typeof source.rpcId !== 'string' || !source.rpcId.startsWith('cobot/mobile/') ||
+    !(parts?.length === 2 || (parts?.length === 3 && parts[2]?.type === 'text' && parts[2].text?.startsWith(taskReferenceHeader))) ||
     parts[0]?.type !== 'text' || parts[1]?.type !== 'text' || typeof parts[1].text !== 'string' ||
     !parts[1].text.startsWith(mobileReferenceHeader)) return
   return parts[1].text.slice(mobileReferenceHeader.length)
@@ -205,7 +207,7 @@ export function taskReference(message?: Message) {
   const parts = message?.content
   if (message?.source?.kind !== 'user' || !parts || parts[0]?.type !== 'text' ||
     !(parts.length === 2 || (parts.length === 3 && parts[1].type === 'text' &&
-      (parts[1].text?.startsWith(fileReferenceHeader) || taskWorkspace(message))))) return
+      (parts[1].text?.startsWith(fileReferenceHeader) || taskWorkspace(message) || mobileReference(message) !== undefined)))) return
   const last = parts.at(-1)!
   if (last.type === 'text' && last.text?.startsWith(taskReferenceHeader))
     return last.text.slice(taskReferenceHeader.length)

@@ -1,6 +1,6 @@
 export type Kind = 'lan' | 'tunnel' | 'relay'
 export type Role = 'view' | 'control'
-export type Binding = { version: string; workspaces: number; apps: string[]; control: boolean }
+export type Binding = { version: string; resumeVersion?: string; workspaces: number; apps: string[]; control: boolean }
 
 export class MobileError extends Error {
   readonly status: number
@@ -100,8 +100,9 @@ export function parse(action: Route, body: unknown) {
         return { action, requestId: id(input.requestId), text,
           workspaceId: id(input.workspaceId), sessionId: id(input.sessionId) } as const
       }
-      only('requestId', 'text', 'context', 'saveTask')
+      only('requestId', 'text', 'context', 'saveTask', 'taskId')
       check(input.saveTask === undefined || input.saveTask === true)
+      check(!input.saveTask || input.taskId === undefined)
       let context: { workspaceId?: string; threadId: string } | undefined
       if (input.context !== undefined) {
         const value = input.context
@@ -112,6 +113,7 @@ export function parse(action: Route, body: unknown) {
         context = { threadId, ...(workspaceId !== undefined && { workspaceId: id(workspaceId) }) }
       }
       return { action, requestId: id(input.requestId), text, ...(context && { context }),
+        ...(input.taskId !== undefined && { taskId: id(input.taskId) }),
         ...(input.saveTask && { saveTask: true }) } as const
     }
     case 'cancelReply':

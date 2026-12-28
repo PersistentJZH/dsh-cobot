@@ -72,14 +72,15 @@ test('mentions match the longest member name, normalize case and width, and pres
   }
 })
 
-test('one or more mentions bypass speaker selection and never invite other members', async t => {
+test('mentions request a reply from each addressee and only a sole addressee can ask peers', async t => {
   const { group, editor, peer, send, targets } = fixture(t)
   assert.deepEqual(targets('Any ideas?'), [])
   assert.deepEqual(targets('What do you think, @Lin Chen?'), [peer.id])
   const calls: string[] = []
   for (const message of ['@Lin 你怎么看？', '@Lin Chen @Lin 各自怎么看？']) {
     await send(group.id, message, async req => {
-      assert.equal(req.tools?.ask_member, undefined)
+      assert.doesNotMatch(req.system, /\[\[SILENT\]\]/)
+      assert.equal(!!req.tools?.ask_member, targets(message).length === 1)
       calls.push((req.input as Input).self.name)
       return { text: '仅供参考。' }
     })
@@ -87,55 +88,119 @@ test('one or more mentions bypass speaker selection and never invite other membe
   assert.deepEqual(calls, [editor.name, peer.name, editor.name])
 })
 
-test('an open post can stay quiet and later speakers see it along with public replies', async t => {
-  const { store, group, editor, peer, reviewer, outsider, drafts, note, send } = fixture(t)
+test('each member independently answers or stays silent and later speakers see only public replies', async t => {
+  const { store, group, editor, peer, reviewer, route, drafts, note, send } = fixture(t)
+  const writer = { provider: 'local', model: 'writer' }
+  store.saveBot({ id: peer.id, model: writer })
   note(group.id, 'Group decisions')
   note(editor.id, 'Private notes')
   store.append(peer.id, 'user', 'Private messages')
   store.append(group.id, editor.id, 'Restricted source', undefined, ['connector:private'])
   const announcement = 'Monday is confirmed. No reply needed.'
-  const question = 'How should we announce that?'
+  const question = 'Please give independent views on how to announce that.'
   const calls: string[] = []
+  const members = [editor, peer, reviewer]
   const model: Model = async req => {
     const input = req.input as Input
-    assert.equal(input.note, 'Group decisions')
-    assert.doesNotMatch(JSON.stringify(input), /Private|Restricted|Outside/)
-    if (!input.self) {
-      assert.equal(req.tools, undefined)
-      assert.equal(req.draft, undefined)
-      assert.doesNotMatch(JSON.stringify(input), /-only|lead"/)
-      assert.deepEqual(input.group?.members, [editor, peer, reviewer].map(b => [b.name, b.role]))
-      if (input.owner === announcement) return { text: '{"speakers":[]}' }
-      assert.deepEqual(input.history, [['owner', announcement]])
-      return { text: JSON.stringify({ speakers: [peer.name, reviewer.name, peer.name] }) }
-    }
-    calls.push(input.self.name)
+    assert.ok(input.self)
+    const self = members.find(b => b.name === input.self.name)!
+    calls.push(self.id)
+    assert.deepEqual(input.self, { name: self.name, role: self.role, instructions: self.instructions })
+    assert.deepEqual(req.route, self.id === peer.id ? writer : route)
+    assert.equal(req.usageOrigin?.bot, self.id)
+    assert.match(req.system, /\[\[SILENT\]\]/)
     assert.equal(req.tools?.ask_member, undefined)
-    return { text: 'Answer from ' + input.self.name }
+    assert.deepEqual(input.group?.members, members.map(b => [b.name, b.role]))
+    assert.equal(input.note, 'Group decisions')
+    const serialized = JSON.stringify(input)
+    assert.doesNotMatch(serialized, /Private|Restricted|Outside/)
+    for (const other of members) if (other !== self) assert.ok(!serialized.includes(other.instructions))
+    assert.deepEqual(input.history, input.owner === announcement ? undefined : [['owner', announcement]])
+    req.draft?.('[[SIL')
+    if (input.owner === announcement || self.id === reviewer.id) return { text: ' [[SILENT]]\n' }
+    return { text: 'Answer from ' + self.name }
   }
-  await send(group.id, announcement, model)
-  assert.deepEqual(calls, [])
+  assert.equal((await send(group.id, announcement, model)).text, '')
+  assert.deepEqual(calls, group.members)
   assert.equal(store.messages(group.id, 1)[0].text, announcement)
-  await send(group.id, question, model)
-  assert.deepEqual(calls, [peer.name, reviewer.name])
+  calls.length = 0
+  const reply = await send(group.id, question, model)
+  assert.match(reply.text, /^Answer from /)
+  assert.deepEqual(calls, group.members)
   assert.deepEqual(drafts, [])
-  await send(group.id, '@Lin 请汇总', async req => {
+  await send(group.id, '@小禾 请汇总', async req => {
     const input = req.input as Input
-    assert.equal(input.self.name, editor.name)
+    assert.equal(input.self.name, reviewer.name)
     assert.deepEqual(input.history, [['owner', announcement], ['owner', question],
-      [peer.name, 'Answer from ' + peer.name], [reviewer.name, 'Answer from ' + reviewer.name]])
+      [editor.name, 'Answer from ' + editor.name], [peer.name, 'Answer from ' + peer.name]])
     return { text: 'Done' }
   })
-  await assert.rejects(send(group.id, 'Anyone?', async () =>
-    ({ text: JSON.stringify({ speakers: [peer.name, outsider.name] }) })), /incomplete_response/)
-  assert.equal(store.messages(group.id, 1)[0].sender, 'user')
 })
 
-test('a speaker chosen for this turn can consult a peer in public and then finish the turn', async t => {
+test('everyone with a model can greet the owner from the same snapshot, even after the first replies', async t => {
+  const { store, group, editor, peer, reviewer, route, controller } = fixture(t)
+  const active = [editor, peer, reviewer, store.saveBot({ name: 'Support' })]
+  const unavailable = store.saveBot({ name: 'Offline' })
+  const members = [...active.map(bot => ({ ...bot, model: route })), unavailable]
+  const room = store.saveGroup({ id: group.id, members: members.map(bot => bot.id) })
+  const request = store.append(room.id, 'user', '你们好')
+  await crewReply(store, {
+    room: room.id, group: room, members, targets: [],
+    signal: controller.signal, check() {}, draft() {}, taskStatus: () => undefined,
+    model: async req => {
+      const { self, owner, history } = req.input as Input
+      assert.equal(owner, '你们好')
+      assert.equal(history, undefined)
+      return { text: '你好，我是' + self.name }
+    },
+  }, request)
+  const replies = store.messages(room.id, 10).slice(1)
+  assert.deepEqual(replies.map(m => m.sender), active.map(bot => bot.id))
+})
+
+test('an open turn filters history per member and a failed member may stay silent on retry', async t => {
+  const { store, group, editor, peer, reviewer, route, controller } = fixture(t)
+  const source = 'connector:private'
+  store.append(group.id, editor.id, 'Restricted evidence', undefined, [source])
+  const request = store.append(group.id, 'user', '你们好')
+  const calls: string[] = []
+  let failed: string[] | undefined
+  const run = (retryTargets?: string[]) => crewReply(store, {
+    room: group.id, group, members: [editor, peer, reviewer].map(b => ({ ...b, model: route })),
+    targets: [], retryTargets, failedMembers: ids => { failed = ids },
+    signal: controller.signal, check() {}, draft() {}, taskStatus: () => undefined,
+    capabilities(bot, direct) {
+      assert.equal(direct, false)
+      return { tools: {}, allowed: bot.id === editor.id ? [source] : [], origins: new Set() }
+    },
+    model: async req => {
+      const { self, history } = req.input as Input
+      calls.push(self.name)
+      assert.match(req.system, /\[\[SILENT\]\]/)
+      assert.equal(req.tools?.ask_member, undefined)
+      if (self.name === editor.name) {
+        assert.deepEqual(history, [[editor.name, 'Restricted evidence']])
+        return { text: '你好！' }
+      }
+      assert.equal(history, undefined)
+      if (self.name === reviewer.name && !retryTargets) throw Error('model_network')
+      return { text: '[[SILENT]]' }
+    },
+  }, request)
+  await assert.rejects(run(), /model_network/)
+  assert.deepEqual(failed, [reviewer.id])
+  assert.equal((await run(failed)).text, '')
+  assert.deepEqual(calls, [editor.name, peer.name, reviewer.name, reviewer.name])
+  const replies = store.messages(group.id, 10).filter(m => m.id > request.id)
+  assert.deepEqual(replies.map(m => [m.sender, m.text]), [[editor.id, '你好！']])
+  assert.deepEqual(store.origins(replies[0].id), [source])
+})
+
+test('a directly mentioned speaker can consult a peer in public and then finish the turn', async t => {
   const { store, editor, peer, group, outsider, drafts, route, controller, send } = fixture(t)
   const writer = { provider: 'local', model: 'writer' }
   store.saveBot({ id: peer.id, model: writer })
-  const owner = '准备一份发布说明'
+  const owner = '@Lin 请编辑牵头，和作者商量后汇总一份发布说明'
   const calls: string[] = []
   const origins: unknown[] = []
   await send(group.id, owner, async req => {
@@ -143,7 +208,6 @@ test('a speaker chosen for this turn can consult a peer in public and then finis
     const input = req.input as Input
     assert.equal(req.kind, 'chat')
     assert.equal(req.signal, controller.signal)
-    if (!input.self) return { text: JSON.stringify({ speakers: [editor.name] }) }
     assert.deepEqual(req.route, input.self.name === peer.name ? writer : route)
     assert.equal(input.owner, owner)
     assert.ok(input.group && !('lead' in input.group))
@@ -164,6 +228,7 @@ test('a speaker chosen for this turn can consult a peer in public and then finis
     const ask = (name: string) => req.tools!.ask_member.run({ name, question: '如何开篇？' })
     for (const name of [outsider.name, editor.name, 'unknown', 'everyone'])
       assert.deepEqual(await ask(name), { error: 'member_unavailable' })
+    req.update?.('我先问一下作者。')
     assert.equal(await ask(peer.name), '先说上线时间。')
     assert.deepEqual(await ask(peer.name), { error: 'member_unavailable' })
     req.draft?.('editing')
@@ -172,29 +237,35 @@ test('a speaker chosen for this turn can consult a peer in public and then finis
   assert.deepEqual(calls, [editor.name, peer.name])
   const room = group.id
   const run = 'crew:' + room + ':' + store.messages(room, 10)[0].id
-  assert.deepEqual(origins, [{ room, run, bot: 'system', purpose: 'coord' },
-    { room, run, bot: editor.id }, { room, run, bot: peer.id }])
-  assert.deepEqual(drafts, [[peer.id, 'writing'], [peer.id, ''], [editor.id, 'editing'], [editor.id, '']])
+  assert.deepEqual(origins, [{ room, run, bot: editor.id }, { room, run, bot: peer.id }])
+  assert.deepEqual(drafts, [[editor.id, ''], [peer.id, 'writing'], [peer.id, ''], [editor.id, 'editing'], [editor.id, '']])
   assert.deepEqual(store.messages(group.id, 10).map(m => [m.sender, m.text]), [
     ['user', owner], [editor.id, '@Lin Chen 如何开篇？'], [peer.id, '先说上线时间。'], [editor.id, '周一上线。'],
   ])
   for (const id of [...group.members, outsider.id]) assert.deepEqual(store.messages(id, 10), [])
 })
 
-test('a public question cannot pass restricted context to an unapproved peer', async t => {
-  const { store, editor, peer, reviewer, group, controller, route } = fixture(t)
+test('a directly addressed lead can consult peers without sharing private context or delegation rights', async t => {
+  const { store, editor, peer, reviewer, group, controller, route, targets } = fixture(t)
   const source = 'connector:private'
   store.append(group.id, editor.id, 'Restricted evidence', undefined, [source])
-  const request = store.append(group.id, 'user', 'Who can verify this?')
+  const request = store.append(group.id, 'user', '@Lin Chen 请找同事核实后汇总。')
   await crewReply(store, {
-    room: group.id, group, members: [editor, peer, reviewer].map(b => ({ ...b, model: route })), targets: [],
+    room: group.id, group, members: [editor, peer, reviewer].map(b => ({ ...b, model: route })), targets: targets(request.text),
     signal: controller.signal, check() {}, draft() {}, taskStatus: () => undefined,
-    capabilities: bot => ({ tools: {}, allowed: bot.id === reviewer.id ? [] : [source], origins: new Set() }),
+    capabilities(bot, direct) {
+      assert.equal(direct, bot.id === peer.id)
+      return { tools: {}, allowed: bot.id === reviewer.id ? [] : [source], origins: new Set() }
+    },
     model: async req => {
       const input = req.input as Input
-      if (!input.self) return { text: '{"speakers":["Lin Chen"]}' }
-      if (input.self.name === editor.name) return { text: 'I can.' }
+      if (input.self.name === editor.name) {
+        assert.equal(req.tools?.ask_member, undefined)
+        assert.deepEqual(input.question, { from: peer.name, text: 'Can you verify?' })
+        return { text: 'I can.' }
+      }
       assert.equal(input.self.name, peer.name)
+      assert.match(req.system, /call ask_member.*@mention does not contact/)
       const ask = (name: string) => req.tools!.ask_member.run({ name, question: 'Can you verify?' })
       assert.deepEqual(await ask(reviewer.name), { error: 'member_unavailable' })
       assert.equal(await ask(editor.name), 'I can.')
@@ -202,7 +273,9 @@ test('a public question cannot pass restricted context to an unapproved peer', a
     },
   }, request)
   const replies = store.messages(group.id, 10).filter(m => m.id > request.id)
-  assert.deepEqual(replies.map(m => m.sender), [peer.id, editor.id, peer.id])
+  assert.deepEqual(replies.map(m => [m.sender, m.text]), [
+    [peer.id, '@Lin Can you verify?'], [editor.id, 'I can.'], [peer.id, 'Lin can verify.'],
+  ])
   for (const m of replies) assert.deepEqual(store.origins(m.id), [source])
 })
 
@@ -231,6 +304,7 @@ test('independent replies get the same prior group history and only their own in
   const calls: string[] = []
   await send(group.id, '@all 请分别给出建议', async req => {
     const data = req.input as Input
+    assert.doesNotMatch(req.system, /\[\[SILENT\]\]/)
     const self = store.bots().find(bot => bot.name === data.self.name)!
     calls.push(self.id)
     assert.equal(data.self.instructions, self.instructions)
@@ -244,6 +318,7 @@ test('independent replies get the same prior group history and only their own in
   assert.equal(store.messages(group.id, 10).length, 5)
   await send(editor.id, 'private follow-up', async req => {
     const data = req.input as Input
+    assert.doesNotMatch(req.system, /\[\[SILENT\]\]/)
     assert.equal(data.group, undefined)
     assert.equal(data.note, 'private DM instructions')
     assert.deepEqual(data.history, [['owner', 'private DM history']])
@@ -268,7 +343,7 @@ test('a long note is available on demand, old messages share a budget and the ow
     const input = req.input as Input
     assert.equal(input.owner, owner)
     assert.equal(input.note, '甲'.repeat(899))
-    assert.deepEqual(Object.keys(req.tools ?? {}), ['read_note'])
+    assert.deepEqual(Object.keys(req.tools ?? {}), ['read_note', 'ask_member'])
     assert.equal(await req.tools!.read_note.run({}), long)
     assert.deepEqual(input.history?.map(([name, text]) => [name, text[0], text.endsWith('…')]),
       ['二', '三', '四'].map(symbol => [peer.name, symbol, true]))
@@ -294,15 +369,14 @@ test('only the last 24 prior messages are sent and a removed participant is not 
   })
 })
 
-test('cancelling an open turn prevents late drafts, new questions, and the final reply', async t => {
+test('cancelling a directly addressed turn prevents late drafts, new questions, and the final reply', async t => {
   const { store, group, peer, controller, drafts, send } = fixture(t)
-  await assert.rejects(send(group.id, 'check', async req => {
-    if (!(req.input as Input).self) return { text: '{"speakers":["Lin"]}' }
+  await assert.rejects(send(group.id, '@Lin check', async req => {
     controller.abort(new Error('cancelled'))
     req.draft?.('stale draft')
     await assert.rejects(async () => req.tools!.ask_member.run({ name: peer.name, question: 'late' }), /cancelled/)
     return { text: 'late reply' }
   }), /cancelled/)
   assert.deepEqual(drafts, [])
-  assert.deepEqual(store.messages(group.id, 10).map(m => m.text), ['check'])
+  assert.deepEqual(store.messages(group.id, 10).map(m => m.text), ['@Lin check'])
 })

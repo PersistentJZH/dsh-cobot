@@ -308,7 +308,7 @@ test('CoBot alerts only once in the background, use generic copy and return to t
   cleanup?.()
 })
 
-function sidebar(language) {
+function sidebar(language, localStorage) {
   let plugin, Launcher, index, wide
   const dict = language ? JSON.parse(readFileSync(new URL('../locale/' + language + '.json', import.meta.url), 'utf8')).ui
     : { language: 'zh' }
@@ -322,7 +322,7 @@ function sidebar(language) {
   const data = { enabled: true, crew: { count: 4, recent } }
   runInNewContext('(' + loadMemoryClient + ')({}, "", () => ({}), () => {}, null, () => {}, () => {}, () => ({}), null, ' +
     '() => ({ Sidebar: "avatar" }), null, null, () => ({}), ...Array(9), createCrew, () => ({}), null, () => {}, {}, () => ({}))', {
-    window: { __ModuleLoader__: { load: value => { plugin = value } } }, EventTarget, Event, CustomEvent, createCrew,
+    window: { __ModuleLoader__: { load: value => { plugin = value } }, localStorage }, EventTarget, Event, CustomEvent, createCrew,
   })
   const ctx = {
     effect() {}, inject: (_, mount) => mount(ctx),
@@ -349,7 +349,7 @@ function sidebar(language) {
     useState(initial) {
       if (typeof initial === 'object') return [{ key: JSON.stringify({ op: 'status', crew: wide || undefined }), data }]
       const i = index++
-      if (!(i in hooks)) hooks[i] = initial
+      if (!(i in hooks)) hooks[i] = typeof initial === 'function' ? initial() : initial
       return [hooks[i], value => { hooks[i] = value }]
     },
   })).apply(ctx)
@@ -361,6 +361,33 @@ function sidebar(language) {
   const all = action => buttons.filter(b => b['data-memory'] === action)
   return { all, render, data, recent, calls, buttons }
 }
+
+test('quick access remembers its own fold state independently of the assistant list and compact rail', () => {
+  const values = new Map()
+  const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) }
+  for (const localStorage of [storage, undefined]) {
+    const { all, render, calls } = sidebar('zh', localStorage)
+    const toggle = () => all('toggle-panels')[0]
+    render()
+    assert.equal(toggle()['aria-expanded'], true)
+    toggle().onClick()
+    render()
+    assert.equal(toggle()['aria-expanded'], false)
+    assert.equal(all('cobot-launch').length, 1)
+    assert.equal(all('crew-launch').length, 3)
+    render(false)
+    assert.equal(toggle(), undefined)
+    render()
+    assert.equal(toggle()['aria-expanded'], false)
+    assert.deepEqual(calls, [])
+  }
+  const restored = sidebar('en', storage)
+  restored.render()
+  assert.equal(restored.all('toggle-panels')[0]['aria-expanded'], false)
+  restored.all('toggle-panels')[0].onClick()
+  restored.render()
+  assert.equal(restored.all('toggle-panels')[0]['aria-expanded'], true)
+})
 
 test('the wide sidebar identifies the main assistant without changing its name and cleans all room previews', () => {
   function find(row, className) {

@@ -112,12 +112,13 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
     return summarize([...all.values()], states, readOnly)
   }
 
-  function outcome({ task, reason, group, checking, snoozed, branchCheck, reviewHint }) {
+  function outcome({ task, reason, group, checking, snoozed, branchCheck, reviewHint, attentionProject }) {
     const { projects = [] } = task
     if (group === 'archived') return label(['ignored', 'resolved'].includes(task.stage) ? task.stage : 'archived')
     if (task.status === 'stopping' || task.phase === 'stopping') return label('stopping')
     if (task.status === 'cancelled' || task.phase === 'cancelled') return t('cancelled')
     if (reviewHint) return t('crew.task.blocked')
+    if (reason === 'waiting' && attentionProject?.approval) return t('approvalPending')
     if (task.resuming) return t('crew.task.resuming')
     if (branchCheck) return label('completedCheck')
     if (['retest', 'retained', 'proposed'].includes(reason)) return label(reason)
@@ -229,7 +230,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
           title: t('crew.replyInChat'), 'aria-label': t('crew.replyInChat') + ' · ' + title,
           onClick: () => actions.reference(task, { locate: true }) }, glyph('attention', 14), h('span', null, state))),
       projects.length ? h(Assignments, { task, actions, compact: true, hidden: closed }) : !closed && emptyTree(),
-      attention && !waiting && h(Attention, { item, actions, detail }))
+      attention && !waiting && !item.attentionProject?.approval && h(Attention, { item, actions, detail }))
   }
 
   const policyText = (key, args) => t('dispatch.' + key, args)

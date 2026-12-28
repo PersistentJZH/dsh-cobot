@@ -6,27 +6,27 @@ import type { ModelRoute } from './model.ts'
 export const executionFields = {
   provider: { type: 'string', description: 'Provider ID for the selected project model.' },
   model: { type: 'string', description: 'Use an available model ID with its provider. Omit both for DSH defaults unless the owner set a dispatch policy.' },
-  reasoningEffort: { type: 'string', description: 'Choose a supported effort for the task or omit for the model default. Honor user preferences.' },
+  reasoningEffort: { type: 'string', description: 'Optional supported effort. Honor the owner’s preferences.' },
   team: { type: 'boolean', description: 'Enable or disable DSH team collaboration for this new session only. Enable only on a direct user assignment with teamAvailable, never on a snapshot.' },
 }
 
 export const coordinationGuide = [
-  'Compare the evidence with the owner’s goal, including delivery and required checks. Advance concrete gaps as soon as their prerequisites are ready. Reuse verified results. Stop when the goal is met.',
-  'Respect the requested checkout. Prefer the original directory for ordinary edits. If sourceBusy, coordinate timing or isolate independent work in a worktree. Worktrees start from committed code.',
-  'A local commit in a separate checkout is still separate. If delivery needs the original branch, arrange verification and ask for the necessary owner decision in ordinary language. Only report a merge with evidence.',
-  'Ask a focused question only when the owner needs to decide. Do not present a fixed menu or ask the owner to orchestrate sessions.',
+  'Match evidence to the requested outcome. A completed turn can report a failed attempt or a partial workaround. Preserve the cause, what actually changed and what remains unverified.',
+  'Before asking the owner, drop assumptions you introduced. When approval is true, the owner can act on the live request in chat.',
+  'Prefer the original checkout for ordinary edits. Leave edits there uncommitted unless the owner requested a commit. Only the owner can confirm a merge.',
+  'sourceBusy only affects new work in the original checkout. For independent work you can use a worktree from committed code.',
 ].join(' ')
 
 export const executionGuide = [
   coordinationGuide,
-  'Keep related work together. Split or enable team when independent progress justifies the coordination.',
+  'Keep related work together. Split only for independent progress. Leave implementation and checks to the project.',
   'Use known workspaces and models directly. Look up missing options as needed. Check supportsImages for screenshots.',
   'Follow the owner’s model preferences. Otherwise prefer the current provider. Providers may bill separately.',
 ].join(' ')
 
 export const requestFields = {
-  brief: { type: 'string', description: 'For delegate or continue, omit brief, includeRequest and includeImages to forward a self-contained owner request and its images unchanged. ' +
-    'Otherwise send only relevant context, constraints and the outcome needed. Only selected content is sent. Leave implementation and checks to the project.' },
+  brief: { type: 'string', description: 'For a self-contained request, omit brief, includeRequest and includeImages to forward the original text and images. ' +
+    'Use brief for missing context or a scoped assignment. Preserve actual constraints without adding your own. With explicit fields only selected content is sent.' },
   includeRequest: { type: 'boolean', description: 'Include the current owner’s original text on delegate or continue.' },
   includeImages: { type: 'boolean', description: 'Include the current owner’s attached images independently of the text.' },
 }

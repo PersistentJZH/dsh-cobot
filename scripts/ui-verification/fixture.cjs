@@ -91,6 +91,16 @@ exports.apply = (ctx, config) => {
             summary: 'Goal: verify the release.\nTried: checked the documentation.\nNext: run the tests.' }))
         }
         const { group, self, note, owner, scheduledAt, files, results, supplements, activeTasks = [] } = JSON.parse(req.messages[0].content[0].text)
+        if (owner === 'Review installed plugins') {
+          if (results) {
+            if (results[0]?.status === 'waiting') return yield* reply('Pending plugin review.')
+            if (results[0]?.answer !== 'Both decisions verified.') throw Error('Missing native approval decisions')
+            return yield* call('cobot_task', { action: 'finish', reply: 'Plugin review finished.' })
+          }
+          if (req.messages.length === 1) return yield* call('cobot_task', { action: 'delegate',
+            key: 'review', workspace: workspaceId, brief: 'Inspect the fixture plugin inventory.' })
+          return yield* reply('Review started.')
+        }
         if (owner?.includes('Tried: checked the documentation.')) {
           if (results) {
             if (results[0]?.answer !== 'Reviewed the handoff.') throw Error('Missing delegated project report')
@@ -102,11 +112,7 @@ exports.apply = (ctx, config) => {
             key: 'check', title: 'Review the handoff', brief: 'Inspect the assigned handoff.', workspace: workspaceId })
           return yield* reply('Review started.')
         }
-        if (group && !self) {
-          if (owner !== 'Check the release with Reviewer' || group.lead || req.tools?.length)
-            throw Error('Unexpected group speaker selection')
-          return yield* reply('{"speakers":["CoBot"]}')
-        }
+        if (group && !self) throw Error('Unexpected group speaker selection')
         if (results) {
           if (owner === 'Review private documents')
             await waitForRelease(spec.release.project + '.private', req.signal)
@@ -199,7 +205,7 @@ exports.apply = (ctx, config) => {
           ].join('\n\n'))
         }
         if (owner === '@Reviewer Check the feedback forms' || owner === 'Review private documents') {
-          if (self.name !== 'Reviewer' || !has('cobot_task') || has('ask_member')) throw Error('Incorrect dispatch recipient')
+          if (self.name !== 'Reviewer' || !has('cobot_task') || has('ask_member') !== !!group) throw Error('Incorrect dispatch recipient')
           if (req.messages.length === 1) return yield* call('cobot_task', { action: 'delegate', workspace: workspaceId, worktree: true })
           if (!result().dispatched) throw Error('Dispatch failed')
           return yield* reply('Review started.')
@@ -266,6 +272,12 @@ exports.apply = (ctx, config) => {
           return yield* reply('Access revoked.')
         if (!group) return yield* reply('Private draft ready.')
         if (note === spec.crewExample.note) throw Error('Private memory crossed into a group')
+        if (owner === 'Hi everyone!' || owner === 'Any thoughts on QA?') {
+          if (group.lead || has('ask_member') || has('cobot_task') || !req.system.includes('[[SILENT]]'))
+            throw Error('Expected an independent group reply')
+          if (owner === 'Hi everyone!') return yield* reply('Hi from ' + self.name + '!')
+          return yield* reply(self.name === 'Reviewer' ? 'I can test the release.' : '[[SILENT]]')
+        }
         if (self.name === 'CoBot' && req.messages.length === 1)
           return yield* call('ask_member', { name: 'Reviewer', question: 'What needs testing?' })
         if (self.name === 'Reviewer') return yield* reply('Check both feedback forms.')
@@ -278,6 +290,17 @@ exports.apply = (ctx, config) => {
       }
       const incoming = req.messages.findLast(m => ['schedule', 'user', 'cobot'].includes(m.source?.kind))
       if (incoming?.source.kind === 'cobot' && req.tools?.length) {
+        if (incoming.content.some(b => b.text?.includes('Inspect the fixture plugin inventory.'))) {
+          // Two read-only operations use DSH's actual approval service in the temporary profile.
+          const events = ctx.agents.get(req.sessionId).session.snapshotEvents()
+          const decisions = events.filter(e => e.type === 'approval/decided').map(e => e.data.outcome)
+          const actions = ['list_bundles', 'list_plugins']
+          const calls = events.filter(e => e.type === 'tool/result').length
+          if (decisions.length !== calls || decisions.some((value, i) => value !== ['allowed-once', 'rejected'][i]))
+            throw Error('Unexpected project approval outcomes: ' + JSON.stringify(decisions))
+          if (calls < actions.length) return yield* call('plugin_manager', { action: actions[calls], limit: 1 })
+          return yield* reply('Both decisions verified.')
+        }
         if (incoming.content.some(b => b.text?.includes('Inspect the assigned handoff.'))) {
           const cwd = ctx.workingDirectory.get(ctx.agents.get(req.sessionId).session)
           if (realpathSync(cwd) !== realpathSync(spec.repo)) throw Error('Reviewer used the wrong workspace')

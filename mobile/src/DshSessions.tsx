@@ -93,7 +93,7 @@ export function useDsh({ view, actions, suspended }: LiveProps, workspace?: Live
 
 // Callers key the component by workspace and session, so an old read can
 // never populate a different chat. Polls run serially and never count as taps.
-export function useDshRead<T>(read: () => Promise<T>, poll = false) {
+export function useDshRead<T>(read: () => Promise<T>, poll = false, onLoading?: (value: boolean) => void) {
   const latest = useRef(read)
   useLayoutEffect(() => {
     latest.current = read
@@ -101,6 +101,12 @@ export function useDshRead<T>(read: () => Promise<T>, poll = false) {
   const [value, setValue] = useState<T>()
   const [error, fail] = useState(false)
   const [index, setIndex] = useState(0)
+  const loading = !value && !error
+  useLayoutEffect(() => {
+    if (!loading || !onLoading) return
+    onLoading(true)
+    return () => onLoading(false)
+  }, [loading, onLoading])
   useEffect(() => {
     let active = true
     let timer: ReturnType<typeof setTimeout>
@@ -158,6 +164,7 @@ export function DshLoading({ zh, error, refresh }: { zh: boolean; error: boolean
 
 export function DshChat({
   dsh,
+  onLoading,
   target,
   workspace,
   actions,
@@ -171,12 +178,13 @@ export function DshChat({
 > &
   Pick<LiveProps, 'actions' | 'zh' | 'view'> & {
     dsh: ReturnType<typeof useDsh>
+    onLoading: (value: boolean) => void
     target: Target
     workspace: LiveWorkspace
   }) {
   const t = useTheme()
   const status = dsh.draft?.status
-  const { value, error, refresh } = useDshRead(() => actions.session!(workspace.id, target.id), true)
+  const { value, error, refresh } = useDshRead(() => actions.session!(workspace.id, target.id), true, onLoading)
   const writable = !!(
     value?.writable &&
     view.role === 'control' &&
@@ -191,7 +199,7 @@ export function DshChat({
     await dsh.send()
     refresh()
   }
-  if (!value) return <DshLoading {...{ error, refresh, zh }} />
+  if (!value) return error ? <DshLoading {...{ error, refresh, zh }} /> : null
   const notice =
     status &&
     {

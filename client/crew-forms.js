@@ -376,12 +376,13 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
   function Relay({ data, room, modal, close }) {
     const rooms = [...data.bots, ...data.groups].filter(item => item.id !== room.id)
     const [recipient, select] = useState('')
-    const [text, write] = useState(() => label('from', { name: modal.name, room: room.name }) + '\n' + modal.message.text)
+    const [text, write] = useState(() => label(modal.name === room.name ? 'fromSender' : 'from',
+      { name: modal.name, room: room.name }) + '\n' + modal.message.text)
     const target = rooms.find(item => item.id === recipient)
     const cobot = recipient === 'cobot'
     async function send() {
       if (cobot) return openCoBot(text.trim())
-      await request('send', { room: recipient, text: text.trim() })
+      await request('send', { room: recipient, text: text.trim(), forwarded: true })
       enter(recipient)
     }
     return h(Form, { close, onSave: send, title: cobot ? label('toCoBot') : t('send'),

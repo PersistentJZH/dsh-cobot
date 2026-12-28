@@ -4,6 +4,7 @@
 import type nacl from 'tweetnacl'
 
 type Box = typeof nacl.secretbox
+export const hostRecoveryMs = 10 * 60_000
 export type Resume = { url: string; room: string; key: string; expiresAt: number | null }
 
 // Only an explicit null represents a grant without a deadline.

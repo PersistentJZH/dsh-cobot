@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { Scene } from './motion'
 import { Icon, InkDot, Portrait, type Glyph } from './art'
@@ -9,7 +9,7 @@ import { phase, phaseNames } from './task-state'
 import { Tap, styles as s, useTheme } from './ui'
 
 export type { LiveStats } from './LiveUsage'
-export type LiveWorkspace = { id: string; name: string }
+export type LiveWorkspace = { id: string; name: string; activity?: string }
 export type LiveTask = {
   id: string
   title: string
@@ -23,6 +23,7 @@ export type LiveTask = {
   phase?: string
   stage?: string
   archived?: boolean
+  canReference?: boolean
 }
 
 export type Conversation = LiveRoom & { unread?: boolean; waiting?: boolean }
@@ -117,7 +118,7 @@ function ChatRows({ view, zh, list, open, dense }: Pick<Shared, 'view' | 'zh' | 
                 {room.unread && (
                   <View
                     accessibilityLabel={zh ? '未读' : 'Unread'}
-                    style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: t.accent }}
+                    style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: t.unread }}
                   />
                 )}
               </View>
@@ -129,6 +130,19 @@ function ChatRows({ view, zh, list, open, dense }: Pick<Shared, 'view' | 'zh' | 
   )
 }
 
+export function Brand({ children }: { children?: React.ReactNode }) {
+  const t = useTheme()
+  return (
+    <View style={[s.row, { gap: 8 }]}>
+      <InkDot size={34} color={t.ink} background={t.paper} />
+      <Text accessibilityRole="header" style={{ fontWeight: '700', fontSize: 26, letterSpacing: -1, color: t.ink }}>
+        CoBot
+      </Text>
+      {children}
+    </View>
+  )
+}
+
 export function Inbox(
   props: Shared & {
     tab: number
@@ -136,38 +150,28 @@ export function Inbox(
     filter: () => void
     scope?: LiveWorkspace
     clear: () => void
+    reconnecting?: React.ReactNode
   },
 ) {
-  const { zh, create, search, tab, setTab, scope, filter, clear } = props
+  const { zh, create, search, tab, setTab, scope, filter, clear, reconnecting } = props
   const t = useTheme()
   const rows = props.list.filter(
     (r) =>
       (!scope || r.workspaceIds?.includes(scope.id)) &&
       [true, r.unread, r.type === 'group', r.type === 'direct'][tab],
   )
-  const brand = (
-    <View style={[s.row, { gap: 8 }]}>
-      <InkDot size={34} color={t.ink} background={t.paper} />
-      <Text
-        accessibilityRole="header"
-        style={{ fontWeight: '700', fontSize: 26, letterSpacing: -1, color: t.ink }}
-      >
-        CoBot
-      </Text>
-    </View>
-  )
   return (
     <>
       <Header
         zh={zh}
-        title={brand}
+        title={<Brand>{reconnecting}</Brand>}
         tools={
-          <>
+          <View style={s.row} pointerEvents={reconnecting ? 'none' : 'auto'} aria-hidden={!!reconnecting}>
             <Tool nativeID="search" icon="search" label={zh ? '搜索' : 'Search'} press={search} />
             {create && (
               <Tool nativeID="create" icon="plus" solid label={zh ? '新建' : 'Create'} press={create} />
             )}
-          </>
+          </View>
         }
       />
       <Tabs
@@ -178,10 +182,12 @@ export function Inbox(
         value={tab}
         change={setTab}
         tools={
-          <Tool icon="filter" label={zh ? '会话筛选' : 'Filter chats'} nativeID="filter" press={filter} />
+          <View pointerEvents={reconnecting ? 'none' : 'auto'} aria-hidden={!!reconnecting}>
+            <Tool icon="filter" label={zh ? '会话筛选' : 'Filter chats'} nativeID="filter" press={filter} />
+          </View>
         }
       />
-      <Scene route={tab}>
+      {!reconnecting && <Scene route={tab}>
         <ScrollView contentContainerStyle={{ paddingHorizontal: 19 }}>
           {scope && (
             <Tap
@@ -205,7 +211,7 @@ export function Inbox(
             />
           )}
         </ScrollView>
-      </Scene>
+      </Scene>}
     </>
   )
 }
@@ -304,42 +310,77 @@ export function Search(props: Shared) {
   )
 }
 
+type OpenSession = (workspace: LiveWorkspace, session: DshSession) => void
+
 function Sessions({
   workspace,
   sessions,
   openSession,
   zh,
+  index,
+  onRead,
 }: {
   workspace: LiveWorkspace
   sessions: NonNullable<DshActions['sessions']>
-  openSession: (d: DshSession) => void
+  openSession: OpenSession
   zh: boolean
+  index?: number
+  onRead?: (id: string, activity: string) => void
 }) {
+  const t = useTheme()
   const { value, error, refresh } = useDshRead(() => sessions(workspace.id))
+  const inline = index !== undefined
+  const [limit, setLimit] = useState(6)
+  const list = value?.sessions ?? []
+  useEffect(() => {
+    if (value && workspace.activity) onRead?.(workspace.id, workspace.activity)
+  }, [value, workspace.id, workspace.activity, onRead])
+  const rows = inline ? list.slice(0, limit) : list
+  const more = zh ? '显示更多会话' : 'Show more sessions'
   return (
-    <View nativeID="dshSessions">
+    <View
+      nativeID={index ? 'dshSessions-' + index : 'dshSessions'}
+      style={inline && { marginLeft: 9, marginBottom: 10, paddingLeft: 16, borderLeftWidth: 1, borderColor: t.line }}
+    >
       {!value ? (
         <DshLoading {...{ error, refresh, zh }} />
       ) : (
         <>
-          <View style={s.between}>
-            <Section>
-              {zh ? '电脑上的会话' : 'Desktop sessions'} · {value.sessions.length}
-            </Section>
-            <Tool label={zh ? '刷新' : 'Refresh'} icon="running" press={refresh} />
-          </View>
-          {value.sessions.map((row, i) => (
-            <Row
-              key={row.id}
-              nativeID={'dshSession-' + i}
-              label={row.title || (zh ? '无标题会话' : 'Untitled session')}
-              icon={row.running ? 'running' : 'code'}
-              sub={time(row.at, zh)}
-              press={() => openSession(row)}
-            />
-          ))}
-          {!value.sessions.length && (
-            <Empty title={zh ? '暂无可访问的 DSH 会话' : 'No shared DSH sessions'} />
+          {!inline && (
+            <View style={s.between}>
+              <Section>
+                {zh ? '电脑上的会话' : 'Desktop sessions'} · {list.length}
+              </Section>
+              <Tool label={zh ? '刷新' : 'Refresh'} icon="running" press={refresh} />
+            </View>
+          )}
+          {rows.map((row, i) => {
+            const name = row.title || (zh ? '无标题会话' : 'Untitled session')
+            const stamp = row.running ? (zh ? '进行中' : 'Running') : time(row.at, zh)
+            return (
+              <Tap
+                key={row.id}
+                nativeID={'dshSession-' + (index ? index + '-' : '') + i}
+                label={name}
+                onPress={() => openSession(workspace, row)}
+                style={[s.row, { minHeight: inline ? 46 : 54, gap: 9, paddingVertical: 7 }]}
+              >
+                <Icon name={row.running ? 'running' : 'chat'} size={17} color={row.running ? t.positive : t.quiet} />
+                <Text numberOfLines={2} style={{ flex: 1, fontSize: 15, lineHeight: 21, color: t.ink }}>{name}</Text>
+                {!!stamp && <Text style={{ fontSize: 12, color: row.running ? t.positive : t.quiet }}>{stamp}</Text>}
+              </Tap>
+            )
+          })}
+          {list.length > rows.length && (
+            <Tap label={more} onPress={() => setLimit(limit + 16)} style={[s.row, { minHeight: 44, gap: 6 }]}>
+              <Icon name="down" size={15} color={t.sub} />
+              <Text style={[s.sub, { color: t.sub }]}>{more} · {list.length - rows.length}</Text>
+            </Tap>
+          )}
+          {!list.length && (
+            <Text style={[s.sub, { color: t.sub, paddingVertical: 12 }]}>
+              {zh ? '暂无可访问的 DSH 会话' : 'No shared DSH sessions'}
+            </Text>
           )}
         </>
       )}
@@ -351,7 +392,10 @@ export function Workspaces(
   props: Shared & {
     workspace?: LiveWorkspace
     sessions?: DshActions['sessions']
-    openSession: (d: DshSession) => void
+    openSession: OpenSession
+    initialWorkspaceId?: string
+    unread: ReadonlySet<string>
+    onRead?: (id: string, activity: string) => void
     start: (w: LiveWorkspace) => void
     device: () => void
   },
@@ -359,6 +403,15 @@ export function Workspaces(
   const { view, zh, workspace, sessions, openSession, onProject, start, search, device, create, back } = props
   const t = useTheme()
   const [tab, setTab] = useState(0)
+  const [expanded, setExpanded] = useState(() => new Set(props.initialWorkspaceId ? [props.initialWorkspaceId] : []))
+  function toggle(id: string) {
+    setExpanded((previous) => {
+      const next = new Set(previous)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
   const scoped = view.permissions?.cobot === false
   const projects = view.workspaces
   const add = create && (
@@ -380,7 +433,7 @@ export function Workspaces(
         {labels.length > 1 && <Tabs labels={labels} value={tab} change={setTab} />}
         <ScrollView contentContainerStyle={{ paddingHorizontal: 19 }}>
           {sessions && tab === 0 ? (
-            <Sessions {...{ workspace, sessions, openSession, zh }} />
+            <Sessions key={workspace.activity} {...{ workspace, sessions, openSession, zh }} onRead={props.onRead} />
           ) : !scoped && tab === labels.length - 1 ? (
             <>
               {create && (
@@ -448,44 +501,55 @@ export function Workspaces(
         ) : (
           <>
             <Section>{zh ? '已共享 ' + projects.length + ' 个' : projects.length + ' shared'}</Section>
+            {!sessions && (
+              <Text style={[s.sub, { color: t.sub, marginBottom: 10 }]}>
+                {zh ? '电脑未共享 DSH 会话，点工作区可查看项目详情。' : 'DSH sessions are not shared. Tap a workspace for project details.'}
+              </Text>
+            )}
             {projects.map((p, i) => {
               const related = tasksFor(p).filter((task) => phase(task) < 3)
-              const pending = related.filter((task) => phase(task) === 0)
+              const pending = related.filter((task) => phase(task) === 0).length
+              const opened = !!sessions && expanded.has(p.id)
+              const detail = zh ? p.name + ' 的项目详情' : 'Project details for ' + p.name
               return (
-                <Tap
-                  key={p.id}
-                  nativeID={'workspace-' + i}
-                  label={p.name}
-                  onPress={() => onProject(p)}
-                  style={[
-                    s.row,
-                    {
-                      minHeight: 80,
-                      gap: 12,
-                      paddingVertical: 13,
-                      borderBottomColor: t.line,
-                      borderBottomWidth: StyleSheet.hairlineWidth,
-                    },
-                  ]}
-                >
-                  <View
-                    style={[s.center, { width: 45, height: 45, borderRadius: 14, backgroundColor: t.dim }]}
-                  >
-                    <Icon name="folders" size={24} color={t.ink} />
+                <View key={p.id} style={{ borderBottomColor: t.line, borderBottomWidth: StyleSheet.hairlineWidth }}>
+                  <View style={s.row}>
+                    <Tap
+                      nativeID={'workspace-' + i}
+                      label={p.name}
+                      expanded={sessions ? opened : undefined}
+                      onPress={() => sessions ? toggle(p.id) : onProject(p)}
+                      style={[s.row, { flex: 1, minHeight: 60, gap: 10, paddingVertical: 8 }]}
+                    >
+                      {!!sessions && <Icon name={opened ? 'down' : 'right'} size={17} color={t.sub} />}
+                      <Icon name="folders" size={21} color={t.ink} />
+                      <Text numberOfLines={2} style={[s.label, { flex: 1, color: t.ink }]}>{p.name}</Text>
+                      {props.unread.has(p.id) && (
+                        <View accessibilityLabel={zh ? '未读' : 'Unread'}
+                          style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: t.unread, marginRight: 10 }} />
+                      )}
+                      {!sessions && <Icon name="next" size={16} color={t.quiet} />}
+                    </Tap>
+                    {!!sessions && (
+                      <Tap
+                        nativeID={'workspace-detail-' + i}
+                        label={detail}
+                        onPress={() => onProject(p)}
+                        style={[s.row, { minHeight: 44, minWidth: 46, justifyContent: 'flex-end', gap: 3 }]}
+                      >
+                        <Text style={[s.sub, { color: pending ? t.orange : t.sub }]}>
+                          {pending ? (zh ? pending + ' 待处理' : pending + ' pending') :
+                            related.length ? (zh ? related.length + ' 进行中' : related.length + ' active') :
+                            zh ? '详情' : 'Details'}
+                        </Text>
+                        <Icon name="right" size={14} color={t.quiet} />
+                      </Tap>
+                    )}
                   </View>
-                  <View style={{ flex: 1, gap: 5 }}>
-                    <Text numberOfLines={2} style={[s.label, { color: t.ink }]}>
-                      {p.name}
-                    </Text>
-                    <Text style={[s.sub, { color: t.sub }]}>
-                      {related.length}
-                      {zh ? ' 项活跃任务' : ' active'}
-                      {!!pending.length &&
-                        (zh ? '　' + pending.length + ' 项待处理' : ' · ' + pending.length + ' pending')}
-                    </Text>
-                  </View>
-                  <Icon name="next" size={16} color={t.quiet} />
-                </Tap>
+                  {sessions && opened && (
+                    <Sessions key={p.activity} workspace={p} index={i} {...{ sessions, openSession, zh }} onRead={props.onRead} />
+                  )}
+                </View>
               )
             })}
           </>

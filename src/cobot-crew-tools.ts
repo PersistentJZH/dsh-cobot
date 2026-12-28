@@ -21,6 +21,7 @@ type Turn = {
   request: OwnerRequest & { id?: number; taskId?: string; referenceSessionId?: string }
   direct: boolean
   groupDelegate?: boolean
+  forwarded?: boolean
   files?: { workspace: string; path: string }[]
   onMutation?: () => void
   onSupplement?: (taskId: string) => void
@@ -36,46 +37,78 @@ const string = { type: 'string' }
 const flag = { type: 'boolean' }
 const object = { type: 'object' }
 
-const privateTasks = ' Use results with a task ref for its projects and reports. ' +
-  'Without a ref it reads the selected task or latest delivery. ' +
-  'Use read with a project ref from results and optional offset to inspect the report if truncated. ' +
-  'Use supplement with the matching active task ref for an answer or updated instructions. This resumes follow-up on completed work. ' +
-  'For an adjustment, use continue directly with continueRef or a project ref marked canContinue in results. ' +
-  'To inspect or apply worktree changes, use review with the project ref to check readiness. Local edits alone do not imply a conflict. ' +
-  'Chat attaches a review link. Explain the next step in plain language. If ready, direct the owner there to confirm. ' +
-  'For a merge conflict, use continue to reconcile and test in the isolated worktree when the intended result is clear. ' +
-  'Preserve local edits and leave the original checkout and final merge to the owner. Ask only for a missing decision. ' +
-  'Never dispatch for a status or results question.'
+const privateTasks = ' Use results with a task ref (defaults to selection or latest delivery), then read with project ref and offset for truncated reports. ' +
+  'Use supplement with the active task ref to resume coordination after an owner decision or update. ' +
+  'For a concrete change, use continue with continueRef or a project ref marked canContinue. ' +
+  'Use review with a project ref to check merge readiness. If ready, point the owner to the attached confirmation. ' +
+  'For a clear conflict resolution, continue and test in the isolated worktree. Preserve local edits.'
 
-const delegation = ' Delegate with a stable key and short title. ' +
-  'Multiple delegates share a task. ' +
-  'For combined work, ask each part to commit locally. Set requireTests:true for required integration tests. ' +
-  'Choose integration after reading the results. If the owner wants a choice, start only the first stage and request options. ' +
-  'Only the owner can confirm a merge back. ' + executionGuide
+const delegation = ' For one self-contained assignment, delegate without a brief. Use distinct stable keys and short titles for multiple parts in the same workspace. ' +
+  'For isolated worktree integration, request local commits there and set requireTests:true for required tests. ' + executionGuide
 
 // Keep the same assignment contract in the original turn and after a receipt.
 // Which workspaces can be used is determined by the caller, never the tool payload.
 export const assignmentFields = { workspace: string, key: string, title: string, worktree: flag }
-export function assignmentPart(args: Args) {
+export function assignmentPart(args: Args, fallbackKey?: string) {
   check(args.requireTests === undefined || typeof args.requireTests === 'boolean', 'invalid_input')
-  return { key: field(args.key), brief: args.brief === undefined ? undefined : field(args.brief, 16000),
+  const key = field(args.key === undefined ? fallbackKey : args.key)
+  return { key, brief: args.brief === undefined ? undefined : field(args.brief, 16000),
     title: args.title === undefined ? undefined : field(args.title, 128), requireTests: args.requireTests }
 }
 
 export async function executionOptions(memory: ProjectMemory, bot: CrewBot, args: Args) {
   check(args.team === undefined || typeof args.team === 'boolean', 'invalid_input')
   const policy = dispatchPolicy(memory.state, bot.id)
-  if (policy) return { ...dispatchChoice(policy, args), team: args.team }
-  const model = args.model === undefined ? undefined : field(args.model)
-  const provider = args.provider === undefined ? model && await modelProvider(memory.ctx, model, bot.model?.provider)
-    : field(args.provider)
-  return { model, provider, team: args.team,
-    reasoningEffort: args.reasoningEffort === undefined ? undefined : field(args.reasoningEffort) }
+  let route
+  if (policy) route = dispatchChoice(policy, args)
+  else {
+    const model = args.model === undefined ? undefined : field(args.model)
+    const provider = args.provider === undefined ? model && await modelProvider(memory.ctx, model, bot.model?.provider)
+      : field(args.provider)
+    route = { model, provider, reasoningEffort: args.reasoningEffort === undefined ? undefined : field(args.reasoningEffort) }
+  }
+  // Effort IDs belong to one provider and model. An omitted route still uses DSH defaults.
+  if (args.reasoningEffort === undefined && bot.model?.reasoningEffort &&
+    route.provider === bot.model.provider && route.model === bot.model.model)
+    route.reasoningEffort = bot.model.reasoningEffort
+  return { ...route, team: args.team }
+}
+
+type Workspace = { id: string; path: string; title: string }
+
+// Keep named destinations available across receipts. Only the current owner
+// request and workspace lookups in this turn can supply implicit candidates.
+function relatedTargets(text: string, rows: Workspace[], seen: Map<string, Workspace>, primary: string) {
+  if (rows.length < 2) return
+  const names = new Map<string, string | undefined>()
+  text = text.toLowerCase()
+  for (const { title, id } of rows) {
+    const name = title.trim().toLowerCase()
+    if (name && text.includes(name)) names.set(name, names.has(name) ? undefined : id)
+  }
+  // Match whole names, consuming longer titles first (e.g. 计费服务 vs 计费).
+  // Han and kana can adjoin a name without separating whitespace.
+  const joined = (c = '') => /[\p{L}\p{N}_/-]/u.test(c) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(c)
+  const mentioned = new Set<string>()
+  for (const name of [...names.keys()].sort((a, b) => b.length - a.length)) {
+    const id = names.get(name)
+    text = text.replaceAll(name, (_, start) => {
+      const end = start + name.length
+      if (id && !joined(text[start - 1]) && !joined(text[end]) && text[start - 1] !== '.' &&
+        !(text[end] === '.' && joined(text[end + 1]))) mentioned.add(id)
+      return ' '
+    })
+  }
+  if (!mentioned.delete(primary)) return
+  const related = rows.filter(({ id, title, path }) => {
+    const prior = seen.get(id)
+    return mentioned.has(id) && prior?.path === path && prior.title === title
+  }).map(w => w.id)
+  if (related.length && related.length <= 12) return related
 }
 
 // Resolve the same approved choices for the owner picker and the current speaker.
 // Looking up a skill must never bind a new project.
-type Workspace = { id: string; path: string; title: string }
 export function crewSkills(memory: ProjectMemory, workspaces: Workspace[]) {
   const scopes = new Map<string, Workspace | undefined>([['global', undefined]])
   for (const workspace of workspaces) {
@@ -194,6 +227,7 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
     }
   }
   if (initial.length) {
+    const seen = new Map<string, Workspace>()
     allowed.push(...readable.map(w => w.path))
     function target(id: unknown, sole?: typeof initial[number]) {
       const live = workspaces()
@@ -209,9 +243,9 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
       tool('cobot_workspace', group ? 'Read only a file in this message’s files using its exact workspace and path. Continue with nextOffset.'
         : 'Use workspace ID and a relative path to read a file or directory (. for root). Continue with nextOffset.',
         ['workspace', 'path'], {}, args => {
-          target(args.workspace)
+          const workspace = target(args.workspace)
           if (group) check(files.some(f => f.workspace === args.workspace && f.path === args.path), 'file_unavailable')
-          return projects.read(args, path => origins.add(path), bot)
+          return projects.read(args, path => { seen.set(workspace.id, workspace); origins.add(path) }, bot)
         })
       tools.cobot_workspace.page = true
     }
@@ -317,9 +351,9 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
         ...(direct && privateChat && { ref: string }),
         ...(direct && { ...requestFields, ...assignmentFields, ...executionFields, requireTests: flag,
           reply: { type: 'string', description: 'Short update in the owner’s language, sent on success.' } }),
-        ...(direct && privateChat && { relatedWorkspaces: { type: 'array', items: string, minItems: 1, maxItems: 12,
-          description: 'On delegate, list other workspace IDs the owner authorizes for this task if needed later. ' +
-            'Use for conditional work. Do not start those projects until the evidence warrants it.' } }),
+        ...(direct && privateChat && { relatedWorkspaces: { type: 'array', items: string, maxItems: 12,
+          description: 'On delegate, specify other owner-authorized workspace IDs for later steps. ' +
+            'Overrides named destinations from this request. Use [] to restrict work to assigned projects.' } }),
       }, async args => {
         const offset = args.offset ?? 0
         check(typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0, 'invalid_input')
@@ -338,7 +372,9 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
               worktreeAvailable: !!memory.ctx.get('worktrees')?.create, ...(models.length > end && { nextOffset: offset + 1 }) }
           }
           const visible = scope === 'tasks' ? undefined : workspaces().filter(w => match(w.title) || match(w.id))
-          const list = visible?.slice(start, end).map(({ id, title, path }) => {
+          const list = visible?.slice(start, end).map(w => {
+            const { id, title, path } = w
+            seen.set(id, w)
             origins.add(path)
             return { id, title: bounded(title, 64), ...(projects.sourceBusy(path) && { sourceBusy: true }) }
           })
@@ -392,26 +428,29 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
           }
         }
         check(direct && request.id && !bound && args.action === 'delegate', 'direct_request_required')
+        check(args.botId === undefined, 'invalid_input')
         const workspace = target(args.workspace, sole)
         const reply = args.reply === undefined ? undefined : field(args.reply, 4000)
         const source = original(args, workspace.id)
         const selection = await executionOptions(memory, bot, args)
         validate()
         const related = args.relatedWorkspaces
-        check(!related || (privateChat && Array.isArray(related) && related.length <= 12), 'invalid_input')
-        const part = args.key === undefined && args.title === undefined && args.brief === undefined && !related && !args.requireTests
-          ? undefined : { ...assignmentPart(args), relatedWorkspaces: Array.isArray(related) ? related.map(id => target(id).id) : undefined }
+        check(related === undefined || (privateChat && Array.isArray(related) && related.length <= 12), 'invalid_input')
+        // A single assignment is idempotent by workspace, even with a scoped
+        // brief or required tests. Separate parts can still choose distinct keys.
+        const relatedWorkspaces = related?.map(id => target(id).id) ?? (privateChat && !turn.forwarded && seen.size
+          ? relatedTargets(request.text, workspaces(), seen, workspace.id) : undefined)
+        const part = { ...assignmentPart(args, workspace.id), relatedWorkspaces }
         const valid = () => { validate(); return true }
         try {
           turn.onMutation?.()
-          // Even a single untitled chat assignment can need follow-up.
           const result = await projects.dispatch({ bot, room, workspaceId: workspace.id,
-            text: request.text, original: source, part: part ?? { key: workspace.id }, ...selection, worktree: args.worktree === true,
+            text: request.text, original: source, part, ...selection, worktree: args.worktree === true,
             requestId: 'message/' + request.id, messageId: request.id }, signal, valid, store)
           validate()
           taskId = result.taskId
           origins.add(workspace.path)
-          return { dispatched: true, ...(part && { key: part.key, status: result.status }),
+          return { dispatched: true, ...(args.key !== undefined && { key: part.key, status: result.status }),
             ...(reply && ['queued', 'running', 'complete'].includes(result.status) && { [chatReply]: reply }) }
         } finally {
           await turn.report()

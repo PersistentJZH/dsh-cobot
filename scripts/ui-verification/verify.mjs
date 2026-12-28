@@ -169,7 +169,10 @@ const settingsDialog = () => page.getByRole('dialog', { name: settingsName })
 const launcher = () => page.locator('[data-memory="cobot-launch"]:visible')
 const hub = () => page.locator('.mb-hub:visible')
 const hubControl = key => hub().locator('[data-memory="' + key + '"]:visible')
-const settingsGroups = { general: ['general', 'limits', 'appearance'], models: ['models', 'workspaces', 'learning'] }
+const settingsGroups = {
+  general: ['general', 'limits', 'appearance', ...(mode === 'desktop' ? ['power'] : [])],
+  models: ['models', 'workspaces', 'learning'],
+}
 const settingsGroup = tab => Object.keys(settingsGroups).find(group => settingsGroups[group].includes(tab)) || tab
 const navigation = ['overview', 'library', 'skills', 'activity', 'usage', 'nav-general', 'nav-models', 'nav-apps', 'nav-mcp',
   ...(mode === 'desktop' ? ['nav-mobile'] : [])]
@@ -491,8 +494,9 @@ async function verifyMobileSettings() {
   async function select(kind) {
     await field('mode-' + kind).click()
     await hub().locator('[data-mobile="' + kind + '"] .mb-mobile-setup').waitFor()
-    assert.equal(await hub().locator('.mb-mobile-choices .mb-mobile-diagram').count(), 3)
-    assert.equal(await hub().locator('.mb-mobile-steps li[aria-current=step]').count(), 1)
+    assert.equal(await hub().locator('.mb-mobile-choices button').count(), 3)
+    assert.equal(await hub().locator('.mb-mobile-setup .mb-mobile-diagram[data-route="' + kind + '"]').count(), 1)
+    assert.equal(await field('awakeMode').count(), 0)
     assert.equal(await field('mode-' + kind).getAttribute('aria-pressed'), 'true')
     assert.equal(await field('invite').count(), 0)
     assert.equal(await field('stopAll').count(), 0)
@@ -568,10 +572,18 @@ async function verifyWelcome() {
   assert.equal(await start.count(), 0)
   assert.equal(await chat.locator('[data-memory="chat-example"]').count(), 3)
   await screenshot(page, 'cobot-welcome')
+  const quickAccess = page.getByRole('button', { name: t('panelGroup'), exact: true })
+  const panelList = page.locator('nav').filter({ has: page.locator('button[aria-label="CoBot"]') })
+  await expand(quickAccess, false)
+  await panelList.waitFor({ state: 'hidden' })
+  await launcher().waitFor()
+  await page.getByText(conversation, { exact: true }).first().waitFor()
+  await screenshot(page, 'quick-access-collapsed')
   const toggleSidebar = page.locator('[data-sidebar-toggle]:visible')
   await toggleSidebar.click()
   await page.locator('.mb-launch[data-wide=false]:visible').waitFor()
   assert.equal(await assistantGroup.count(), 0)
+  assert.equal(await quickAccess.count(), 0)
   // macOS hides the rail and supplies an opener next to the window controls.
   const opener = page.locator('[data-sidebar-opener]:visible')
   if (await opener.isVisible()) await opener.click()
@@ -581,6 +593,10 @@ async function verifyWelcome() {
     await toggleSidebar.click()
   }
   await assistantGroup.waitFor()
+  assert.equal(await quickAccess.getAttribute('aria-expanded'), 'false')
+  await quickAccess.press('Enter')
+  await panelList.waitFor()
+  await memoryPanel().waitFor()
   const overview = await chatOverview(chat)
   assert.equal(await overview.locator('[data-memory=crew-capabilities]').innerText(), t('crew.capabilities'))
   assert.deepEqual(await overview.locator('.mb-crew-capability').evaluateAll(nodes => nodes.map(n => n.dataset.id)),
@@ -1722,6 +1738,16 @@ async function verifySettings(workspaceId, archiveWorkspaceId) {
   }
   await settingsTab('general')
   await screenshot(panel, 'settings-assistant')
+  if (mode === 'desktop') {
+    await hubControl('search-all').click()
+    await hub().locator('.mb-command input').fill(t('mobile.acOnly'))
+    await hubControl('hit').getByText(t('mobile.awake'), { exact: true }).click()
+    await expectSettings('power')
+    await hubControl('mobile-awakeMode').waitFor()
+    assert.equal(await hubControl('mobile-awakeMode').inputValue(), 'always')
+    assert.equal(await hubControl('mobile-acOnly').isChecked(), true)
+    await screenshot(panel, 'settings-power')
+  }
   await settingsTab('models')
   assert.equal(await toggle(t('cross')).isChecked(), false)
   assert.equal(await settings.locator('[data-memory="cobotModel"], [data-memory="save-cobot"]').count(), 0,
@@ -2720,7 +2746,9 @@ fi
     }
     await verifyCrew(page, seed.workspaceId, screenshot, (suffix = '') => writeFileSync(release.project + suffix, 'done'),
       crewExample, withPendingChange, projectSnapshot, openExample)
-    console.log(process.env.DSH_COBOT_HANDOFF_ONLY
+    console.log(process.env.DSH_COBOT_APPROVAL_ONLY
+      ? 'Verified native project approval and rejection in a private Bot conversation with DSH ' + hostVersion
+      : process.env.DSH_COBOT_HANDOFF_ONLY
       ? 'Verified session handoff, source navigation, cross-workspace delivery and Bot reassignment with DSH ' + hostVersion
       : process.env.DSH_COBOT_ROW_ACTIONS_ONLY
       ? 'Verified sidebar Bot settings and deletion, protected rows, keyboard focus, and narrow row layout with DSH ' + hostVersion

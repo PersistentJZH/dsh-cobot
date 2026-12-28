@@ -107,6 +107,7 @@
     "@types/ws": "8.18.2",
     "esbuild": "0.28.2",
     "jsqr": "1.4.0",
+    "marked": "15.0.12",
     "node-forge": "1.4.5",
     "playwright-core": "1.56.1",
     "qrcode-generator": "2.0.4",

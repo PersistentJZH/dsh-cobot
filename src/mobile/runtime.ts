@@ -5,11 +5,13 @@ import qrcode from '#cobot-qr'
 import { lanAddresses, prepareLan, type LanConfig } from './access/lan.ts'
 import { lanPort, rememberLanPort } from './access/lan-port.ts'
 import { revealCertificate } from './access/reveal.ts'
-import { dial, openRelay, relayConfig } from './access/relay.ts'
+import { openRelay, relayConfig } from './access/relay.ts'
+import { dial } from './access/relay-socket.ts'
+import type { MobileAwake } from './access/awake.ts'
 import { readRelayProfile } from './access/relay-profile.ts'
 import { QuickTunnel, tunnelSupported, type HttpPublisher, type PublishedEndpoint } from './access/quick-tunnel.ts'
 import { check, MobileError, type Binding, type Kind } from './contracts.ts'
-import { Devices } from './devices.ts'
+import { Devices, digest, type Device } from './devices.ts'
 import { MobileAudit, type Audit } from './audit.ts'
 import { TrustedDevices } from './trust.ts'
 import { parseScopes } from './scopes.ts'
@@ -17,6 +19,8 @@ import type { Service } from './operations.ts'
 import { listener, type Open } from './http.ts'
 
 type Options = {
+  autoRestore?: boolean | (() => boolean)
+  awake?: MobileAwake
   directory?: string
   reveal?: typeof revealCertificate
   now?: () => number
@@ -26,6 +30,9 @@ type Options = {
   warn?: (code: string) => void
 }
 type Instance = {
+  autoId?: string
+  autoControl?: boolean
+  revokeFailed?: boolean
   instanceId: string
   root?: X509Certificate
   kind: Kind
@@ -92,6 +99,7 @@ export class MobileRuntime {
   private readonly now: () => number
   private readonly options: Options
   private closed = false
+  private bootTimer?: NodeJS.Timeout
 
   constructor(service: Service, options: Options = {}) {
     this.service = service
@@ -99,6 +107,42 @@ export class MobileRuntime {
     this.now = options.now ?? Date.now
     this.log = new MobileAudit(options.directory)
     this.trust = new TrustedDevices(options.directory, this.now)
+    if (options.autoRestore) this.restoreRelay()
+  }
+
+  // CoBot can mount after the plugin. Never load a conversation to make
+  // recovery possible, and never dial using an address supplied by a phone.
+  restoreRelay() {
+    clearTimeout(this.bootTimer)
+    if (this.closed || this.instances.has('relay')) return
+    const saved = this.trust.list().find(item => item.auto)
+    if (!saved) return
+    const attempt = (remaining: number) => {
+      if (this.closed || this.instances.has('relay')) return
+      const profile = readRelayProfile(this.options.directory)
+      if (!profile || profile.url !== saved.url) return
+      const allowed = this.options.autoRestore
+      const binding = (typeof allowed !== 'function' || allowed()) && this.service.binding()
+      if (binding) {
+        try {
+          this.trust.restore(saved.id, profile.url, digest(profile.token), binding)
+          this.start('relay', { configured: true, confirmed: true, url: profile.url }, saved.id)
+          return
+        } catch { /* Wait for connector and workspace registration to settle. */ }
+      }
+      if (remaining) this.bootTimer = setTimeout(() => attempt(remaining - 1), 1000).unref()
+      else this.record('relay', 'resume', this.now(), 'unavailable', saved.id)
+    }
+    attempt(60)
+  }
+
+  private cancelAuto() {
+    clearTimeout(this.bootTimer)
+    for (const item of this.trust.list()) {
+      if (!item.auto) continue
+      this.trust.revoke(item.id)
+      this.record('relay', 'forget', this.now(), 'ok', item.id)
+    }
   }
 
   private audit = (event: Audit) => {
@@ -130,11 +174,21 @@ export class MobileRuntime {
 
   private sweep(instance: Instance, binding: Binding | undefined) {
     if (!this.valid(instance)) return
-    if (!binding) void this.stop(instance, 'unavailable')
+    if (!binding || (instance.autoControl && !binding.control)) void this.stop(instance, 'unavailable')
     else {
       instance.entry?.devices.sweep(binding)
       instance.relay?.reconcile()
     }
+  }
+
+  // Only the desktop supplies a power manager. Share a single OS assertion
+  // across all open endpoints, including interrupted relay connections.
+  private updatePower() {
+    const awake = this.options.awake
+    if (!awake || this.closed) return
+    const open = [...this.instances.values()].some(i => i.state === 'ready' || i.state === 'paused')
+    const running = open && awake.status().mode === 'running' && this.service.running?.() === true
+    awake.update(open, running)
   }
 
   private health(instance: Instance, ready: boolean) {
@@ -163,13 +217,32 @@ export class MobileRuntime {
     return lan
   }
 
-  private async connect(instance: Instance, duration: number | null, config: ReturnType<typeof relayConfig>, trustedId?: string) {
+  private async connect(instance: Instance, duration: number | null, config: ReturnType<typeof relayConfig>, trustedId?: string,
+    profile?: string) {
     if (duration !== null) instance.expiresAt = this.now() + duration * 60_000
     const devices = new Devices('relay', instance.expiresAt, this.now)
     const origin = new URL(config.url)
-    const attempt = () => instance.relay = openRelay((this.options.dial ?? dial)(config.url), { ...config }, {
-      devices, trust: this.trust, trustedId, service: this.service, signal: instance.stop.signal, now: this.now,
-      check: () => check(this.valid(instance) && instance.state === 'ready', 503, 'unavailable'),
+    const connect = this.options.dial ?? dial
+    let restore: { id: string; device: Device } | undefined
+    if (instance.autoId) {
+      const binding = this.service.binding()
+      check(binding && profile, 403, 'forbidden')
+      const saved = this.trust.restore(instance.autoId, config.url, profile, binding)
+      instance.autoControl = saved.grant.role === 'control'
+      instance.expiresAt = saved.info.expiresAt
+      restore = { id: instance.autoId, device: devices.restoreRelay(saved.grant, binding, saved.info.expiresAt) }
+    }
+    const attempt = () => instance.relay = openRelay(connect(config.url), { ...config }, {
+      profile, restore,
+      dial: connect, devices, trust: this.trust, trustedId, service: this.service, signal: instance.stop.signal, now: this.now,
+      check: starting => {
+        check(this.valid(instance) && (instance.state === 'ready' ||
+          (starting && restore && instance.state === 'starting')), 503, 'unavailable')
+        if (starting && instance.autoId) {
+          const saved = readRelayProfile(this.options.directory)
+          check(saved && saved.url === config.url && digest(saved.token) === profile, 403, 'forbidden')
+        }
+      },
       stopped: error => { if (this.live(instance)) void this.stop(instance, error) },
       record: (action, code, deviceId) => this.record('relay', action, this.now(), code, deviceId),
     })
@@ -188,6 +261,7 @@ export class MobileRuntime {
     if (!this.live(instance)) return
     instance.entry = { devices, origin, signal: instance.requests.signal }
     instance.state = 'ready'
+    this.updatePower()
     this.record('relay', 'ready', this.now())
   }
 
@@ -230,10 +304,11 @@ export class MobileRuntime {
     const devices = new Devices(kind, instance.expiresAt, this.now)
     instance.entry = { devices, origin, signal: instance.requests.signal }
     instance.state = 'ready'
+    this.updatePower()
     this.record(kind, 'ready', this.now())
   }
 
-  private start(kind: Kind, input: Record<string, unknown>) {
+  private start(kind: Kind, input: Record<string, unknown>, autoId?: string) {
     const previous = this.instances.get(kind)
     check(!previous || (previous.state === 'error' && previous.error !== 'tunnel_cleanup'), 409, 'conflict')
     check(this.service.binding(), 503, 'unavailable')
@@ -246,15 +321,21 @@ export class MobileRuntime {
     const { trustedId } = input
     if (trustedId !== undefined) {
       check(relay && typeof trustedId === 'string' && this.trust.list().some(item =>
-        item.id === trustedId && item.url === relay.url && item.expiresAt > this.now()), 403, 'forbidden')
+        !item.auto && item.id === trustedId && item.url === relay.url && item.expiresAt > this.now()), 403, 'forbidden')
     }
     const duration = minutes(input.minutes, 1440)
+    if (relay && !autoId) this.cancelAuto()
+    const profile = relay && input.configured === true && duration === null ? digest(relay.token) : undefined
     const instance: Instance = {
+      autoId,
       kind, instanceId: randomUUID(), state: 'starting', expiresAt: null, stop: new AbortController(), requests: new AbortController(),
     }
     this.instances.set(kind, instance)
-    instance.timer = setInterval(() => this.sweep(instance, this.service.binding()), 1000).unref()
-    instance.starting = relay ? this.connect(instance, duration, relay, trustedId) : this.publish(instance, duration, config)
+    instance.timer = setInterval(() => {
+      this.sweep(instance, this.service.binding())
+      this.updatePower()
+    }, 1000).unref()
+    instance.starting = relay ? this.connect(instance, duration, relay, trustedId, profile) : this.publish(instance, duration, config)
     void instance.starting.catch(error => {
       if (this.live(instance)) void this.stop(instance, reason(error))
     })
@@ -262,10 +343,24 @@ export class MobileRuntime {
 
   private stop(instance: Instance, error?: string): Promise<void> {
     if (instance.stopping) return instance.stopping
+    // Process shutdown preserves only the user's explicit 30-day approval.
+    // Logout, revoke, policy changes and closing the entry remove it.
+    const id = instance.autoId
+    if (id && !this.closed && (!error || error === 'unavailable')) {
+      try {
+        if (this.trust.revoke(id, true)) this.record('relay', 'forget', this.now(), 'ok', id)
+      } catch {
+        instance.revokeFailed = true
+        error = 'unavailable'
+        this.record('relay', 'forget', this.now(), 'unavailable', id)
+        this.options.warn?.('mobile_revoke_failed')
+      }
+    }
     // Invalidate synchronously, including requests suspended inside CoBot.
     instance.state = 'stopping'
+    this.updatePower()
     clearInterval(instance.timer)
-    instance.relay?.close()
+    const relayClosed = instance.relay?.close()
     instance.relay = undefined
     instance.entry?.devices.sweep(undefined)
     instance.entry = undefined
@@ -275,6 +370,7 @@ export class MobileRuntime {
     instance.server?.disconnect()
     const at = this.now()
     instance.stopping = (async () => {
+      await relayClosed
       try {
         await instance.starting
       } catch (failure) {
@@ -315,7 +411,9 @@ export class MobileRuntime {
         fingerprint: root.fingerprint256, expiresAt: +root.validToDate,
       } : undefined
       const identity = instance.relay?.identity()
-      return { state, error, expiresAt, instanceId, certificate, ...(identity && { identity }), origin: kind === 'relay' ? entry?.origin.href : entry?.origin.origin,
+      const health = instance.relay?.health()
+      return { state: health?.reconnectUntil !== undefined ? 'reconnecting' : state, ...health,
+        error, expiresAt, instanceId, certificate, ...(identity && { identity }), origin: kind === 'relay' ? entry?.origin.href : entry?.origin.origin,
         devices: [], ...entry?.devices.status() }
     }
     const configuredRelayUrl = compact ? undefined : readRelayProfile(this.options.directory)?.url
@@ -325,7 +423,7 @@ export class MobileRuntime {
       binding: binding && { workspaces: binding.workspaces, apps: binding.apps, control: binding.control },
       lan: status('lan'), tunnel: status('tunnel'), relay: status('relay'),
       ...(!compact && { trusted: this.trust.list(), trustAvailable: this.trust.available,
-        auditFailed: this.log.failed }),
+        awake: this.options.awake?.status(), auditFailed: this.log.failed }),
       audit: compact ? [] : this.log.list(), ...invitation,
     }
   }
@@ -344,8 +442,19 @@ export class MobileRuntime {
     check(!this.closed, 503, 'unavailable')
     const { op, kind, id } = input
     if (op === 'status') return this.status(input.compact === true)
+    if (op === 'awake') {
+      const { mode, acOnly } = input
+      check(this.options.awake, 503, 'unavailable')
+      check((mode === 'off' || mode === 'running' || mode === 'always') && typeof acOnly === 'boolean')
+      this.options.awake.configure(mode, acOnly)
+      this.updatePower()
+      return this.status()
+    }
     if (op === 'stopAll') {
-      await this.stopAll()
+      const relay = this.instances.get('relay')
+      const stopped = this.stopAll()
+      try { this.cancelAuto() } finally { await stopped }
+      check(!relay?.revokeFailed, 503, 'unavailable')
       return this.status()
     }
     check(kind === 'lan' || kind === 'tunnel' || kind === 'relay')
@@ -371,7 +480,6 @@ export class MobileRuntime {
       check(kind === 'relay' && typeof id === 'string')
       const instance = this.instances.get('relay')
       const attached = instance?.relay?.identity()?.id === id
-      const stopping = attached && instance ? this.stop(instance) : undefined
       try {
         this.trust.revoke(id)
         this.record(kind, 'forget', this.now(), 'ok', id)
@@ -379,7 +487,7 @@ export class MobileRuntime {
         this.record(kind, 'forget', this.now(), 'unavailable')
         throw new MobileError(503, 'unavailable')
       } finally {
-        await stopping
+        if (attached && instance) await this.stop(instance)
       }
       return this.status()
     }
@@ -390,7 +498,9 @@ export class MobileRuntime {
       const instance = this.instances.get(kind)
       if (op === 'start') this.start(kind, input)
       else if (op === 'stop') {
-        if (instance) await this.stop(instance)
+        const stopped = instance && this.stop(instance)
+        try { if (kind === 'relay') this.cancelAuto() } finally { await stopped }
+        check(!instance?.revokeFailed, 503, 'unavailable')
       } else {
         check(instance && this.valid(instance) && instance.entry, 409, 'conflict')
         const { devices, origin } = instance.entry
@@ -398,7 +508,10 @@ export class MobileRuntime {
           check(typeof id === 'string')
           if (op === 'deny') devices.deny(id)
           else devices.revoke(id)
-          if (kind === 'relay') await this.stop(instance)
+          if (kind === 'relay') {
+            await this.stop(instance)
+            check(!instance.revokeFailed, 503, 'unavailable')
+          }
         } else {
           const binding = this.service.binding()
           check(binding && instance.state === 'ready', 503, 'unavailable')
@@ -430,10 +543,19 @@ export class MobileRuntime {
             check(role !== 'control' || scopes && (scopes.sendCoBot || scopes.sendSession || scopes.cancelTask || scopes.cancelReply))
             if (kind === 'relay') check(!scopes?.cancelTask && !scopes?.cancelReply)
             const remember = input.remember ?? false
+            const auto = input.auto ?? false
             const identity = instance.relay?.identity()
             check(typeof remember === 'boolean' && (!remember || (this.trust.available && identity && !identity.id)))
+            check(typeof auto === 'boolean' && (!auto || (remember && identity?.autoRequested &&
+              input.idleMinutes === undefined && scopes)), 403, 'forbidden')
             devices.approve(id, code, role, minutes(input.idleMinutes, 60), binding, shareStats, shareWorkspaces, shareSessions, scopes)
-            instance.relay?.approved(remember)
+            instance.relay?.approved(remember, auto)
+            if (auto) {
+              const approved = instance.relay!.identity()!
+              instance.autoId = approved.id
+              instance.expiresAt = approved.expiresAt!
+              instance.autoControl = role === 'control'
+            }
             if (remember) this.record(kind, 'remember', at, 'ok', instance.relay?.identity()?.id)
             if (role === 'control') this.record(kind, scopes?.fullAccess ? 'fullAccess' : 'control', at)
           }
@@ -450,6 +572,8 @@ export class MobileRuntime {
 
   async close() {
     this.closed = true
+    clearTimeout(this.bootTimer)
+    this.options.awake?.close()
     await this.stopAll()
     this.log.save()
   }

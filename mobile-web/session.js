@@ -63,6 +63,11 @@ function landing(title, hint, canPair = false) {
   }
   publish()
 }
+function recovering(note) {
+  view = undefined
+  entry = { recovery: { note } }
+  publish()
+}
 function stopPolling() {
   clearTimeout(timer)
   poll?.abort()
@@ -163,8 +168,8 @@ export const commands = {
     }
   }, () => crypto.randomUUID()),
   connect, logout, refresh, acceptLink,
-  send(value, context, saveTask) {
-    if (value.trim()) return submit('send', { text: value, context, ...(saveTask && { saveTask }) })
+  send(value, context, saveTask, taskId) {
+    if (value.trim()) return submit('send', { text: value, context, ...(saveTask && { saveTask }), ...(taskId && { taskId }) })
   },
   cancelReply() {
     if (view?.replyId) return submit('cancelReply', { replyId: view.replyId })
@@ -198,7 +203,7 @@ function render(page) {
     view = page
     // Keep selection and unsent drafts in the mounted component, but remove
     // all private content until a fresh authenticated foreground snapshot.
-    parked = { role: page.role, messages: [], tasks: [], running: false, draft: '' }
+    parked = { role: page.role, permissions: page.permissions, messages: [], tasks: [], running: false, draft: '' }
     lastFull = Date.now()
   } else {
     view = { ...view, cursor: page.cursor, role: page.role, draft: view.draft + page.append, expiresAt }
@@ -263,7 +268,7 @@ async function sync(full = false) {
         token = result.csrf
         expiresAt = result.expiresAt
         try { sessionStorage.setItem(key, token) } catch { /* Keep this tab in memory only. */ }
-        landing(text('已获授权', 'Approved'), text('正在同步…', 'Syncing…'))
+        recovering()
         delay = 0
       } else delay = result.retryAfter * 1000
     } else {
@@ -280,7 +285,9 @@ async function sync(full = false) {
     if ([400, 401, 403, 404].includes(error.status) || (pending && error.status === 409) ||
       (expiresAt && Date.now() >= expiresAt)) return rescan()
     retryOnNetwork = !!token && !error.status
-    landing(error.status === 429 ? limited : disconnected, '')
+    const note = error.status === 429 ? limited : disconnected
+    if (token) recovering(note)
+    else landing(note, '')
     delay = Math.max(error.retry || 0, Math.min(15000, 1000 * 2 ** failures++))
   }
   waiting = false
@@ -292,7 +299,7 @@ function resume() {
   if (pending) landing(text('核对设备', 'Verify this phone'),
     text('在电脑的「手机访问」中输入以上六位数字，核对权限后批准。请保持本页打开。',
       'Enter these six digits under Mobile access on your computer. Check the permissions before approving. Keep this page open.'))
-  else if (token) landing(text('正在验证…', 'Verifying access…'), '')
+  else if (token) recovering()
   else return publish()
   sync(true)
 }

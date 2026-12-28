@@ -16,6 +16,10 @@ export class Limit {
   }
 }
 
+export type DeviceGrant = {
+  role: Role; idleMinutes: number | null; shareStats: boolean; shareWorkspaces?: boolean; shareSessions?: boolean; scopes?: Scopes
+}
+
 type Pending = {
   version: string
   id: string
@@ -23,7 +27,7 @@ type Pending = {
   expiresAt: number
   browser?: { cookie: string; claim: string }
   code: string
-  grant?: { role: Role; idleMinutes: number | null; shareStats: boolean; shareWorkspaces?: boolean; shareSessions?: boolean; scopes?: Scopes }
+  grant?: DeviceGrant
 }
 
 export type Receipt = {
@@ -49,7 +53,7 @@ export class Device {
   readonly shareSessions: boolean
   readonly scopes?: Scopes
   readonly idleMinutes: number | null
-  readonly deadline: number | null
+  private until: number | null
   lastActive: number
   viewing = false
   writing = false
@@ -66,7 +70,13 @@ export class Device {
     this.scopes = grant.scopes
     this.idleMinutes = grant.idleMinutes
     this.lastActive = now
-    this.deadline = deadline
+    this.until = deadline
+  }
+
+  get deadline() { return this.until }
+
+  limit(until: number) {
+    this.until = Math.min(until, this.until ?? until)
   }
 
   get expiresAt() {
@@ -186,6 +196,17 @@ export class Devices {
   acceptLink(binding: () => Binding | undefined) {
     check(this.kind === 'relay' && this.pending?.grant, 409, 'conflict')
     return this.grant(this.pending, binding)!
+  }
+
+  // This device is reserved for one verified identity. No data is sent
+  // until the handset signs the new connection's challenge.
+  restoreRelay(grant: DeviceGrant, binding: Binding, expiresAt: number) {
+    const now = this.now()
+    check(this.kind === 'relay' && !this.sessions.size && !this.pending && !this.invitation &&
+      grant.idleMinutes === null && expiresAt > now && (grant.role === 'view' || binding.control), 403, 'forbidden')
+    const device = new Device(grant, binding.version, now, this.cap(expiresAt))
+    this.sessions.set(device.session, device)
+    return device
   }
 
   private grant(p: Pending, binding: () => Binding | undefined, browser?: { session: string; csrf: string }) {

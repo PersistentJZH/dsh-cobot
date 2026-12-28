@@ -23,6 +23,19 @@ export function progressTool(name?: string, action?: string) {
     ...(name === 'cobot_task' && { action: ['read', 'wait', 'await_user', ...taskActions].find(item => item === action) }) }
 }
 
+export function toolKind(name?: string): 'shell' | 'read' | 'edit' | 'search' | 'team' | 'test' | 'other' {
+  switch (name) {
+    case 'bash': case 'shell': case 'run_code': return 'shell'
+    case 'read': case 'read_file': case 'list_directory': return 'read'
+    case 'edit': case 'write': case 'write_file': case 'edit_file': case 'apply_patch': return 'edit'
+    case 'grep': case 'glob': case 'search': case 'web_search': case 'web_fetch': return 'search'
+    case 'team_task_create': case 'team_task_list': case 'team_task_update': case 'team_task_get':
+    case 'spawn_agent': case 'send_message': case 'wait_agent': return 'team'
+    case 'test': case 'run_tests': return 'test'
+    default: return 'other'
+  }
+}
+
 type Call = {
   name: string
   action?: string
@@ -51,7 +64,8 @@ export function toolActivity(calls: Call[]) {
 
 // Read only the interval preceding this visible reply, even across a page
 // boundary. A steer starts a new interval, including during a silent check.
-export function replyProgress(at: (seq: number) => HostEvent | undefined, end: number, finishedAt?: number) {
+export function replyProgress(at: (seq: number) => HostEvent | undefined, end: number, finishedAt?: number,
+  label: (name?: string, action?: string) => Pick<Call, 'name' | 'action'> = progressTool) {
   const calls: Call[] = []
   const results = new Map<string, { failed: boolean; time?: number }>()
   let count = 0, failed = 0, active = 0
@@ -93,7 +107,7 @@ export function replyProgress(at: (seq: number) => HostEvent | undefined, end: n
     if (state === 'running') active++
     // Bound the payload of long investigations, keeping the newest calls.
     if (calls.length < 50) calls.push({
-      ...progressTool(data.name, data.name === 'cobot_task' ? taskAction(data.arguments) : undefined),
+      ...label(data.name, data.name === 'cobot_task' ? taskAction(data.arguments) : undefined),
       step: data.step, state,
       ms: result?.time !== undefined && time !== undefined ? Math.max(0, result.time - time) : undefined,
     })
