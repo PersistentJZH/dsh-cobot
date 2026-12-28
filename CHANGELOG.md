@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.2.0](https://github.com/PersistentJZH/dsh-cobot/compare/v3.1.0...v3.2.0) (2026-12-28)
+
+
+### Features
+
+* **cobot:** add trusted mobile reconnect and improve team workflows ([#62](https://github.com/PersistentJZH/dsh-cobot/issues/62)) ([cb396ce](https://github.com/PersistentJZH/dsh-cobot/commit/cb396ce5d5e8b5065f68eafb511be1197f7e9269))
+
 ## [3.1.0](https://github.com/PersistentJZH/dsh-cobot/compare/v3.0.0...v3.1.0) (2026-12-27)
 
 
