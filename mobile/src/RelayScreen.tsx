@@ -17,6 +17,7 @@ import { Camera, CameraView } from 'expo-camera'
 import { randomUUID } from 'expo-crypto'
 import { Icon } from './art'
 import { sessionActions } from './session-actions'
+import { inboxCache } from './inbox-cache'
 import { LiveScreen, RecoveryHeader, type LiveContext, type LiveView } from './LiveScreen'
 import { connectRelay, forgetDesktop, parseOffer, rememberedDesktop, type Contact, type RelayClient } from './relay'
 import { disconnectRelay } from './relay-client'
@@ -284,6 +285,7 @@ function Live({
   const { client, host } = session
   const dsh = useMemo(() => sessionActions(() => client.request.bind(client), randomUUID), [client])
   const { view, phase, activity } = useSnapshot(client, lost)
+  const cache = useMemo(() => view && inboxCache(view), [view])
   const [clearDraft, clear] = useState(0)
   const [busy, setBusy] = useState(false)
   const [notice, notify] = useState('')
@@ -291,6 +293,7 @@ function Live({
   const submitting = useRef(false)
   const ready = phase === 'live'
   const recovery = ready || phase === 'hidden' ? undefined : {
+    cache,
     note: phase === 'waitingForHost' ? '等待电脑重新连接中继…' : undefined,
   }
   const write = ready && client.role === 'control' && view?.role === 'control'

@@ -308,9 +308,11 @@ export function Device({ view, actions, host, zh, connectDemo, close }: LiveProp
     [zh ? 'Bot 和群聊' : 'Bots and groups', p?.crew ? chat : hidden],
     [zh ? '工作区' : 'Workspaces', view.workspaces ? String(view.workspaces.length) : hidden],
     [
-      zh ? 'DSH 会话' : 'DSH sessions',
+      zh ? '普通 DSH 会话' : 'Regular DSH sessions',
       !view.sessionsEnabled ? hidden : control && p?.sendSession ? send : read,
     ],
+    ...(view.sessionsEnabled ? [[zh ? 'CoBot 派发的会话' : 'CoBot-assigned sessions',
+      p?.extendedSessions ? read : hidden]] : []),
     [zh ? 'Token 用量' : 'Token usage', view.stats ? shared : hidden],
     ...(control && p?.fullAccess ? [[zh ? '完全访问会话' : 'Full-access sessions', send]] : []),
   ]

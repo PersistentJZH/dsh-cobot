@@ -8,12 +8,72 @@ import { Tap, styles as s, useTheme } from './ui'
 
 type Api = ReturnType<typeof sessionActions>
 export type DshActions = Partial<Api>
-export type DshSession = Awaited<ReturnType<Api['sessions']>>['sessions'][number]
+type SessionList = Awaited<ReturnType<Api['sessions']>>
+export type DshSession = SessionList['sessions'][number]
 type Outcome = Awaited<ReturnType<Api['sendSession']>>
 
 type Target = DshSession & { workspaceId: string }
 type Draft = { text: string; status?: Outcome | 'sending' }
 const key = (target: Target) => target.workspaceId + ':' + target.id
+
+function readOnly(row: DshSession) {
+  return !!(row.readOnly || row.archived || row.source === 'cobot')
+}
+
+export function sessionLabels(row: DshSession, zh: boolean) {
+  return [
+    row.source === 'cobot' && (zh ? 'CoBot 派发' : 'From CoBot'),
+    row.worktree && (zh ? '工作树' : 'Worktree'),
+    row.archived && (zh ? '已归档' : 'Archived'),
+    readOnly(row) && (zh ? '只读' : 'Read only'),
+  ].filter(Boolean).join(' · ')
+}
+
+// Empty pages can arise from grants and privacy checks. Pace those automatic
+// reads and stop when the folder closes or the user refreshes it.
+export function useSessionList(workspaceId: string, sessions: Api['sessions']) {
+  const [request, start] = useState<{ previous?: SessionList }>({})
+  const [result, finish] = useState<SessionList | null>()
+  useEffect(() => {
+    let active = true
+    const { previous } = request
+    const rows = new Map(previous?.sessions.map(row => [row.id, row]))
+    const cursors = new Set<string>()
+    async function load(cursor?: string) {
+      try {
+        if (cursor) cursors.add(cursor)
+        const page = await sessions(workspaceId, cursor)
+        if (!active) return
+        for (const row of page.sessions) rows.set(row.id, row)
+        if (page.next && cursors.has(page.next)) throw Error('Repeated session cursor')
+        if (page.next && !page.sessions.some(row => !row.archived)) {
+          timer = setTimeout(() => void load(page.next), 400)
+          return
+        }
+        finish({ sessions: [...rows.values()], next: page.next })
+      } catch {
+        if (active) finish(null)
+      }
+    }
+    let timer: ReturnType<typeof setTimeout>
+    void load(previous?.next)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [workspaceId, sessions, request])
+  function requestPage(previous?: SessionList) {
+    finish(undefined)
+    start({ previous })
+  }
+  return {
+    value: result === undefined ? request.previous : result,
+    error: result === null,
+    loading: result === undefined,
+    refresh: () => requestPage(),
+    more: () => { if (result?.next) requestPage(result) },
+  }
+}
 
 // Only drafts and the selection survive a foreground transition, never a
 // transcript. Every response (including late receipts) belongs to one target.
@@ -22,7 +82,8 @@ export function useDsh({ view, actions, suspended }: LiveProps, workspace?: Live
   const [drafts, setDrafts] = useState(new Map<string, Draft>())
   const sending = useRef(false)
   const enabled = !!(view.sessionsEnabled && actions.sessions && actions.session)
-  const current = enabled && workspace && target?.workspaceId === workspace.id ? target : undefined
+  const allowed = target?.source !== 'cobot' || view.permissions?.extendedSessions === true
+  const current = enabled && allowed && workspace && target?.workspaceId === workspace.id ? target : undefined
   const draft = current ? drafts.get(key(current)) : undefined
   const busy = [...drafts.values()].some((item) => item.status === 'sending')
   useLayoutEffect(() => {
@@ -63,6 +124,7 @@ export function useDsh({ view, actions, suspended }: LiveProps, workspace?: Live
     const text = draft?.text
     if (
       !current ||
+      readOnly(current) ||
       !text?.trim() ||
       !actions.sendSession ||
       suspended ||
@@ -187,6 +249,7 @@ export function DshChat({
   const { value, error, refresh } = useDshRead(() => actions.session!(workspace.id, target.id), true, onLoading)
   const writable = !!(
     value?.writable &&
+    !readOnly(target) &&
     view.role === 'control' &&
     view.permissions?.sendSession !== false &&
     actions.sendSession
@@ -217,6 +280,7 @@ export function DshChat({
         {...chat}
         {...{ setEditing, zh }}
         dsh
+        readOnlyLabel={readOnly(target) ? sessionLabels(target, zh) : undefined}
         busy={dsh.busy || status === 'uncertain'}
         view={{ role: writable ? 'control' : 'view', draft: value.running ? (value.draft ?? '') : '' }}
         topics={{

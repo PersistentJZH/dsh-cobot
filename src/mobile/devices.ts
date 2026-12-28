@@ -90,6 +90,7 @@ export class Device {
     const scope = this.scopes
     return { id, role, lastActive, expiresAt, idleMinutes, shareStats, shareWorkspaces, shareSessions,
       ...(scope && { scopes: { cobot: scope.cobot, ...(scope.crew && { crew: true }),
+        ...(shareSessions && scope.extendedSessions && { extendedSessions: true }),
         projects: scope.projects?.length, sessions: scope.sessions?.length,
         sendCoBot: role === 'control' && scope.sendCoBot, sendSession: role === 'control' && scope.sendSession,
         cancelTask: role === 'control' && scope.cancelTask, cancelReply: role === 'control' && scope.cancelReply,

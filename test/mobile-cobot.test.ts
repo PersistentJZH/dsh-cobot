@@ -919,6 +919,134 @@ test('ordinary session listing rejects inherited, foreign, mixed-directory, assi
   assert.deepEqual(await list(), [])
 })
 
+async function assignedSession(t: TestContext, goal = false) {
+  const f = await desktopSession(t)
+  const [w] = f.workspaces
+  const task = f.ledger.start('user', 1, randomUUID(), 6)
+  const { row } = f.ledger.reserve(task.id, w.id, w.path, 'delegated', 1)
+  f.ledger.delivered(row, goal ? 'goal' : 'message', 'receipt')
+  const id = row.sessionId
+  w.sessionIds.push(id)
+  const events = []
+  const add = (type, data = {}, extra = {}) => events.push({ type, seq: events.length, time: events.length + 1, data, ...extra })
+  add('session/title', { title: 'Review changes' })
+  add('turn/start')
+  add('user/message', { id: 'receipt', source: goal ? { kind: 'goal', goalId: 'receipt' } :
+    { kind: 'cobot', taskId: task.id }, content: [{ type: 'text', text: 'private-dispatch-instructions' }] })
+  add('user/message', { source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'private-context' }] })
+  add('assistant/message', { message: { content: [{ type: 'thinking', text: 'private-reasoning' }, { type: 'text', text: 'Reviewed' }] } })
+  add('turn/end')
+  add('turn/start')
+  add('user/message', { source: { kind: 'schedule' } })
+  add('assistant/message', { message: { content: [{ type: 'text', text: 'private-schedule' }] } })
+  add('turn/end')
+  const header = { id, cwd: w.path, createdAt: 10 }
+  f.services.sessionQuery = { readSession: async key => key === id ? { session: header, events } : undefined }
+  f.services.sessionController.resolveAgent = () => assert.fail('must not resume a dispatch')
+  return { ...f, w, id, row, assigned: events, header }
+}
+
+test('current CoBot deliveries require explicit sharing, redact instructions and cannot receive prompts', async t => {
+  const { phone, service, read, list, send, prompts, agents, id, row, assigned } = await assignedSession(t)
+  const project = (await service.choices()).projects[0].id
+  assert.equal((await service.choices(project)).sessions.length, 1)
+  const choices = (await service.choices(project, true)).sessions
+  assert.equal(choices.length, 2)
+  assert.equal(choices.find(s => s.source === 'cobot').readOnly, true)
+  assert.equal((await list()).length, 1)
+  phone.scopes.extendedSessions = true
+  const rows = await list()
+  const target = rows.find(s => s.source === 'cobot')
+  assert.equal(target.title, 'Review changes')
+  assert.equal(target.readOnly, true)
+  assert.equal(rows.length, 2)
+  const op = { action: 'session', sessionId: target.id }
+  const result = await read(op)
+  assert.equal(result.writable, false)
+  assert.deepEqual(result.messages.map(m => m.text), ['Reviewed'])
+  for (const hidden of ['private-', id, row.taskId, 'receipt']) assert.ok(!JSON.stringify({ rows, result }).includes(hidden))
+  await assert.rejects(send(target.id), { status: 403, code: 'read_only' })
+  assert.equal(agents.has(id), false)
+  assert.deepEqual(prompts, [])
+  phone.scopes.extendedSessions = false
+  await assert.rejects(read(op), { status: 403 })
+  phone.scopes.extendedSessions = true
+  assigned[2].data.id = 'different-delivery'
+  await assert.rejects(read(op), { status: 409 })
+})
+
+test('a selected archived goal stays tied to the chosen project, delivery and current privacy rules', async t => {
+  const { service, read, services, view, id, assigned, memory, denied } = await assignedSession(t, true)
+  services.workspaceRegistry.archivedSessionIds = [id]
+  const project = (await service.choices()).projects[0].id
+  const selected = (await service.choices(project, true)).sessions.find(s => s.archived)
+  const scopes = { ...inspectOnly, extendedSessions: true, projects: [project], sessions: [selected.id] }
+  const limited = { ...projectAccess, role: 'view', scopes }
+  const workspaceId = (await view(undefined, limited)).workspaces[0].id
+  const rows = (await read({ action: 'sessions', workspaceId }, limited)).sessions
+  assert.equal(rows.length, 1)
+  assert.ok(rows[0].archived && rows[0].readOnly)
+  const op = { action: 'session', workspaceId, sessionId: rows[0].id }
+  assert.equal((await read(op, limited)).messages[0].text, 'Reviewed')
+  scopes.sessions = []
+  await assert.rejects(read(op, limited), { status: 403 })
+  scopes.sessions = [selected.id]
+  denied.add(id)
+  await assert.rejects(read(op, limited), { status: 409 })
+  denied.clear()
+  assigned[2].data.source.principal = 'foreign'
+  await assert.rejects(read(op, limited), { status: 409 })
+  delete assigned[2].data.source.principal
+  t.mock.method(memory.files, 'observedRanges', () => [{ sessionId: id, start: 1, end: 2 }])
+  await assert.rejects(read(op, limited), { status: 409 })
+})
+
+test('only a dispatch in its recorded project checkout can expose worktree history', async t => {
+  const { ledger, phone, list, read, assigned, row, w, workspaces, header } = await assignedSession(t)
+  phone.scopes.extendedSessions = true
+  const tree = { path: join(w.path, '.agents', 'worktrees', 'task'), cleaned: true, decision: 'merged',
+    managed: { created: header.createdAt, identity: 'identity' } }
+  ledger.saveWorktree(row, tree)
+  assigned.unshift({ type: 'workspace-root/change', seq: -1, data: { cwd: tree.path } })
+  const target = (await list()).find(s => s.worktree)
+  const open = () => read({ action: 'session', sessionId: target.id })
+  assert.ok(!(await open()).writable)
+  assigned[0].data.cwd = workspaces[1].path
+  await assert.rejects(open(), { status: 409 })
+  assigned[0].data.cwd = tree.path
+  assigned.push({ type: 'workspace-root/change', seq: 12, data: { cwd: w.path } })
+  await assert.rejects(open(), { status: 409 })
+  assigned.pop()
+  header.createdAt++
+  assert.ok(!(await list()).some(s => s.worktree))
+  header.createdAt--
+  assigned[3].data.source.taskId = randomUUID()
+  assert.ok(!(await list()).some(s => s.worktree))
+})
+
+test('sessions beyond the first 48 candidates use device-local cursors and preserve earlier handles', async t => {
+  const { read, workspaces, session, agents, other, phone, view } = await desktopSession(t)
+  for (let i = 0; i < 50; i++) {
+    const id = 'private-host-session-' + i
+    workspaces[0].sessionIds.push(id)
+    agents.set(id, { id, session: { ...session, id } })
+  }
+  const first = await read({ action: 'sessions' })
+  assert.equal(first.sessions.length, 48)
+  assert.ok(first.next && !JSON.stringify(first).includes('private-host'))
+  const next = { action: 'sessions', cursor: first.next }
+  assert.deepEqual(parse('sessions', { workspaceId: other.id, cursor: first.next }), { ...next, workspaceId: other.id })
+  await assert.rejects(read({ ...next, workspaceId: other.id }), { status: 409 })
+  const second = { ...phone }
+  const workspaceId = (await view(undefined, second)).workspaces[0].id
+  await assert.rejects(read({ ...next, workspaceId }, second), { status: 409 })
+  const page = await read(next)
+  assert.equal(page.sessions.length, 3)
+  assert.equal(page.next, undefined)
+  assert.equal((await read({ action: 'session', sessionId: first.sessions[0].id })).title, 'Project discussion')
+  await assert.rejects(read(next), { status: 409 })
+})
+
 test('cold conversation reads stay passive, and a resume cannot retarget the prompt or bypass revocation', async t => {
   const { agents, agent, list, read, events, session, services, send, prompts, denied } = await desktopSession(t)
   agents.delete(agent.id)

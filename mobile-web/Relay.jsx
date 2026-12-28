@@ -1,9 +1,10 @@
 import { disconnectRelay, openPhone } from '../mobile/src/relay-client.ts'
 import { sessionActions } from '../mobile/src/session-actions'
+import { inboxCache } from '../mobile/src/inbox-cache'
 import { parseOffer, relayURL } from '../src/mobile/protocol/link.ts'
 import { validGrantTime } from '../src/mobile/protocol/resume.ts'
 import { mountPhone } from './Phone'
-import { forgetAutomatic, forgetDesktop, newIdentity, rememberedDesktop } from './identity'
+import { forgetAutomatic, forgetDesktop, newIdentity, rememberedDesktop, storeInbox } from './identity'
 
 const zh = navigator.language.startsWith('zh')
 const text = (cn, en) => zh ? cn : en
@@ -39,6 +40,20 @@ const policy = document.querySelectorAll('meta[name="cobot-device-trust"]')
 const personal = policy.length === 1 && policy[0].content === 'personal'
 const supportsTrust = !!address && (independent || personal) && secure && !!crypto.subtle && 'indexedDB' in window
 let paint, landing, offer, controller, client, view, requestId, grant, automatic, parked
+let cache, storedList, lastSave = 0
+function cacheDirectory(snapshot) {
+  cache = inboxCache(snapshot, automatic?.contact.expiresAt)
+  if (!automatic) return
+  // Streamed text and lease heartbeats do not change the directory. Avoid
+  // touching IndexedDB on every update while a response is being generated.
+  const list = JSON.stringify([cache?.rooms, cache?.workspaces])
+  if (list === storedList && Date.now() - lastSave < 60_000) return
+  storedList = list
+  lastSave = Date.now()
+  const owner = automatic
+  void storeInbox(owner, cache, () => automatic === owner && storedList === list)
+    .catch(() => { if (automatic === owner && storedList === list) storedList = undefined })
+}
 function save() {
   try {
     if (grant) sessionStorage.setItem(storageKey, JSON.stringify({ ...grant, requestId }))
@@ -58,14 +73,18 @@ function restore() {
 }
 let hidden = document.hidden, clearDraft = 0, nextActivity = 0, busy = false, notice = ''
 function publish() {
+  const recovery = landing?.recovery
   paint(hidden || document.hidden ? { parked, clearDraft } : {
-    landing, view, parked, busy, clearDraft, notice, logout: Boolean((grant || automatic) && !view),
+    landing: recovery && cache?.expiresAt > Date.now() ? { recovery: { ...recovery, cache } } : landing,
+    view, parked, busy, clearDraft, notice, logout: Boolean((grant || automatic) && !view),
     lookup: Boolean(requestId && !busy && view?.role === 'control'),
   })
 }
 function reset(title = welcome, hint = instructions, startup = false) {
+  const prior = automatic
+  if (prior) void storeInbox(prior, undefined, () => true).catch(() => {})
   controller?.abort()
-  controller = client = view = offer = requestId = grant = automatic = parked = undefined
+  controller = client = view = offer = requestId = grant = automatic = parked = cache = storedList = undefined
   save()
   busy = false
   nextActivity = 0
@@ -91,6 +110,11 @@ function reset(title = welcome, hint = instructions, startup = false) {
     if (page !== landing) return
     if (startup && saved?.contact.auto) {
       automatic = saved
+      void saved.inbox.then(directory => {
+        if (!directory || automatic !== saved || view || parked || cache) return
+        cache = directory
+        publish()
+      })
       if (!hidden && !document.hidden) void connect(false, true)
       return
     }
@@ -194,6 +218,7 @@ async function connect(enroll = false, known = false) {
       if (current !== controller) return
       if (view?.role !== snapshot.role && snapshot.role !== 'control') clearDraft++
       if (requestId && !busy) notice = uncertain
+      if (view?.messages !== snapshot.messages || view?.expiresAt !== snapshot.expiresAt) cacheDirectory(snapshot)
       view = snapshot
       parked = { role: snapshot.role, permissions: snapshot.permissions, messages: [], tasks: [], draft: '', running: false }
       landing = undefined
@@ -244,7 +269,7 @@ function startSession(render) {
   restore()
   if (!grant) reset(welcome, instructions, true)
   // Clear the visible tree synchronously, before any app-switcher snapshot.
-  // Never restore a cached screen. A new authenticated snapshot is required.
+  // Only a non-interactive directory can appear before a fresh snapshot.
   let away = false
   function update() {
     hidden = away || document.hidden
@@ -293,7 +318,7 @@ mountPhone(startSession, {
     const current = controller, connection = client
     const remove = automatic || landing?.recovery?.manual
     const forgotten = remove ? forgetAutomatic(address).then(() => true, () => false) : true
-    controller = client = view = parked = grant = automatic = requestId = undefined
+    controller = client = view = parked = grant = automatic = requestId = cache = storedList = undefined
     save()
     landing = { title: text('正在断开连接…', 'Disconnecting…') }
     publish()

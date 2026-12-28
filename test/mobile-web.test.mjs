@@ -96,7 +96,7 @@ function desktop(language) {
     t,
     useView(method, input) {
       assert.equal(method, 'mobile')
-      if (input.op === 'choices') return { data: { choices: rpc.choices(input.project) } }
+      if (input.op === 'choices') return { data: { choices: rpc.choices(input.project, input.extendedSessions) } }
       assert.equal(input.op, 'status')
       return { data }
     },
@@ -168,9 +168,10 @@ test('desktop device details reflect individual grants, including DSH sending an
     assert.ok(details.includes(label(key)), key)
   for (const key of ['sendSession', 'cancelTask', 'fullAccessHelp'])
     assert.ok(!details.includes(label(key)), key)
-  device.scopes = { cobot: false, projects: 2, sessions: 3, sendSession: true, fullAccess: true }
+  device.scopes = { cobot: false, projects: 2, sessions: 3, sendSession: true, fullAccess: true, extendedSessions: true }
   const limited = render()
   assert.ok(limited.details.includes(label('selection', { projects: 2, sessions: 3 })))
+  assert.ok(limited.details.includes(label('extendedSessionsTag')))
   assert.ok(!limited.details.includes(label('cobotData')) && !limited.details.includes(label('sendCoBot')))
   for (const key of ['sendSession', 'fullAccess', 'fullAccessHelp'])
     assert.ok(limited.details.includes(label(key)), key)
@@ -392,6 +393,52 @@ test('desktop read-only policy suppresses writes immediately and never silently 
   data.lan.pending.id = 'read-only'
   assert.equal(render().code.value, '')
   assert.ok(!render().approveControl && render().approveView.disabled)
+})
+
+test('desktop assignment sharing is opt-in and scoped to the selected DSH sessions', () => {
+  for (const language of ['zh', 'en']) {
+    const { data, render, writes, label, rpc } = desktop(language)
+    const project = 'a'.repeat(64), session = 'b'.repeat(64), assigned = 'c'.repeat(64)
+    data.lan = { state: 'ready', devices: [], pending: { id: 'phone', createdAt: Date.now(), expiresAt: Date.now() + 60000 } }
+    rpc.choices = (key, extended) => key ? { sessions: [
+      { id: session, title: 'Regular' },
+      ...(extended ? [{ id: assigned, title: 'Delegated', source: 'cobot', worktree: true, archived: true, readOnly: true }] : []),
+    ] } : { projects: [{ id: project, name: 'Work' }] }
+    const toggle = (key, checked = true) => render()[key].onChange({ target: { checked } })
+    render().code.onChange({ target: { value: '001234' } })
+    assert.equal(render().extendedSessions.checked, false)
+    assert.ok(render().content.includes(label('extendedSessionsHelp')))
+    toggle('extendedSessions')
+    render().viewOnly.onClick()
+    render().adjustPermissions.onClick()
+    toggle('crew', false)
+    render().approveView.onClick()
+    const view = writes.pop()
+    assert.equal(view.scopes.extendedSessions, true)
+    assert.equal(view.scopes.sendSession, false)
+    toggle('shareWorkspaces', false)
+    assert.equal(render().extendedSessions, undefined)
+    toggle('shareWorkspaces')
+    toggle('shareSessions')
+    assert.equal(render().extendedSessions.checked, false)
+    toggle('range')
+    toggle('shareSessions')
+    toggle('project-' + project)
+    assert.equal(render()['session-' + assigned], undefined)
+    toggle('session-' + session)
+    toggle('extendedSessions')
+    assert.equal(render()['session-' + session].checked, false)
+    assert.equal(render().approveView.disabled, true)
+    for (const key of ['extendedSessionsTag', 'worktree']) assert.ok(render().content.includes(label(key)))
+    toggle('session-' + assigned)
+    render().approveView.onClick()
+    const { scopes } = writes.pop()
+    assert.equal(scopes.extendedSessions, true)
+    assert.deepEqual(scopes.sessions, [assigned])
+    toggle('extendedSessions', false)
+    assert.equal(render()['session-' + assigned], undefined)
+    assert.equal(render().approveView.disabled, true)
+  }
 })
 
 test('desktop custom sharing keeps CoBot and DSH writes independent and clears dependent grants', () => {
@@ -1362,7 +1409,7 @@ async function pairedPage(t, engine, executablePath, answer, reducedMotion) {
     if (action === 'finish') return ok({ csrf: 'token', expiresAt, role: 'control' })
     const body = request.postDataJSON()
     if (action === 'view' && body.wait) await new Promise(resolve => setTimeout(resolve, 250))
-    return ok(answer(action, body, expiresAt))
+    return ok(await answer(action, body, expiresAt))
   })
   await page.goto(origin + '/#invite=' + 'a'.repeat(43))
   await page.click('#connect')
@@ -1371,6 +1418,55 @@ async function pairedPage(t, engine, executablePath, answer, reducedMotion) {
 }
 
 for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chromium, chrome]]) {
+  test(engine.name() + ' direct access keeps a read-only inbox only until the next snapshot or tab reload', {
+    timeout: 20000, skip: !existsSync(executablePath) && 'Install browser to run this check',
+  }, async t => {
+    let gate, name = '项目助手'
+    const page = await pairedPage(t, engine, executablePath, async (action, body, expiresAt) => {
+      assert.equal(action, 'view')
+      if (!body.wait && gate) {
+        gate.waiting.resolve()
+        await gate.resume.promise
+      }
+      return { cursor: 'live', role: 'control', expiresAt, permissions: { cobot: true, crew: true },
+        avatar: { name: '小青' }, rooms: [{ id: 'private-room', name, type: 'direct', preview: '消息预览', at: Date.now() }],
+        messages: [{ role: 'assistant', text: '会话正文' }], draft: '未完成的草稿', running: true,
+        tasks: [{ id: 'hidden-task', title: '任务标题', status: 'running' }] }
+    })
+    const hold = () => { gate = { waiting: Promise.withResolvers(), resume: Promise.withResolvers() } }
+    const release = () => { gate?.resume.resolve(); gate = undefined }
+    t.after(release)
+    const visibility = hidden => page.evaluate(hidden => {
+      Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, hidden)
+    await page.locator('#room-0').getByText(name).waitFor()
+    hold()
+    await visibility(true)
+    assert.equal(await page.textContent('#root'), '')
+    name = '新项目助手'
+    await visibility(false)
+    await gate.waiting.promise
+    const inbox = page.locator('#cachedInbox')
+    await inbox.getByText('项目助手', { exact: true }).waitFor()
+    await inbox.getByText('小青').waitFor()
+    assert.doesNotMatch(await page.textContent('#root'), /会话正文|消息预览|草稿|任务标题|新项目助手/)
+    assert.equal(await inbox.locator('button, [role=button], input, textarea, a').count(), 0)
+    assert.deepEqual(await page.evaluate(() => [Object.values(sessionStorage), Object.values(localStorage)]), [['token'], []])
+    release()
+    await page.locator('#room-0').getByText(name).waitFor()
+    assert.equal(await inbox.count(), 0)
+    hold()
+    await page.evaluate(() => { delete document.hidden })
+    await page.reload()
+    await gate.waiting.promise
+    await page.locator('#reconnecting').waitFor()
+    assert.equal(await inbox.count(), 0)
+    assert.doesNotMatch(await page.textContent('#root'), /小青|项目助手|会话正文|消息预览|草稿|任务标题/)
+    release()
+    await page.locator('#room-0').getByText(name).waitFor()
+  })
+
   test(engine.name() + ' keeps the chat tab unread until each new assistant reply is read', {
     timeout: 25000, skip: !existsSync(executablePath) && 'Install browser to run this check',
   }, async t => {
@@ -1502,6 +1598,64 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     assert.match(await page.textContent('#dshSession-0'), /Review a/)
     await page.click('#back')
     await page.locator('#workspace-1').waitFor()
+  })
+
+  test(engine.name() + ' pages through CoBot assignments, toggles archives and keeps the session read only', {
+    timeout: 25000, skip: !existsSync(executablePath) && 'Install browser to run this check',
+  }, async t => {
+    const cursors = [], reads = []
+    const assigned = { id: 'delegated', title: '接口联调', running: false, readOnly: true, source: 'cobot', worktree: true }
+    const archived = { ...assigned, id: 'archived', title: '历史派发', archived: true }
+    const ordinary = { id: 'manual', title: '普通对话', running: false }
+    const permissions = { cobot: true, extendedSessions: true, sendSession: true }
+    const page = await pairedPage(t, engine, executablePath, (action, body, expiresAt) => {
+      if (action === 'view') return { cursor: 'snapshot', role: 'control', expiresAt, sessionsEnabled: true,
+        permissions,
+        workspaces: [{ id: 'a', name: 'Atlas' }], messages: [], running: false, draft: '', tasks: [] }
+      if (action === 'sessions') {
+        cursors.push(body.cursor)
+        if (!body.cursor) return { sessions: [], next: 'page2' }
+        if (body.cursor === 'page2') return { sessions: [assigned, archived], next: 'page3' }
+        return { sessions: [assigned, ordinary] }
+      }
+      reads.push({ action, ...body })
+      return { title: assigned.title, running: false, writable: false, messages: [{ role: 'assistant', text: '已完成联调' }] }
+    })
+    await page.click('#workspaces')
+    await page.click('#workspace-0')
+    const list = page.locator('#dshSessions')
+    await list.getByText('CoBot 派发 · 工作树 · 只读').waitFor()
+    assert.equal(await list.getByText(archived.title).count(), 0)
+    await list.getByText('显示更多会话').click()
+    await list.getByText(ordinary.title).waitFor()
+    assert.deepEqual(cursors, [undefined, 'page2', 'page3'])
+    assert.equal(await list.getByText(assigned.title).count(), 1)
+    await list.getByText('显示已归档').click()
+    await list.getByText(archived.title).waitFor()
+    await list.getByText('CoBot 派发 · 工作树 · 已归档 · 只读').waitFor()
+    await list.getByText('隐藏已归档').click()
+    await list.getByText(archived.title).waitFor({ state: 'hidden' })
+    await list.getByText(assigned.title).click()
+    const session = page.locator('#dshSession')
+    await session.getByText('已完成联调').waitFor()
+    await session.getByText('CoBot 派发 · 工作树 · 只读').waitFor()
+    assert.equal(await session.locator('#input, #send').count(), 0)
+    assert.doesNotMatch(await session.textContent(), /授权发送/)
+    assert.deepEqual(reads[0], { action: 'session', workspaceId: 'a', sessionId: assigned.id })
+    delete permissions.extendedSessions
+    await page.getByText('内容暂不可用').waitFor()
+    assert.equal(await page.getByText('已完成联调').count(), 0)
+  })
+
+  test(engine.name() + ' explains how to share CoBot assignments on existing regular-only grants', {
+    timeout: 20000, skip: !existsSync(executablePath) && 'Install browser to run this check',
+  }, async t => {
+    const page = await pairedPage(t, engine, executablePath, (action, _body, expiresAt) =>
+      action === 'view' ? { cursor: 'snapshot', role: 'view', expiresAt, sessionsEnabled: true,
+        workspaces: [{ id: 'a', name: 'Atlas' }], messages: [], running: false, draft: '', tasks: [] } : { sessions: [] })
+    await page.click('#workspaces')
+    await page.click('#workspace-0')
+    await page.locator('#dshSessions').getByText(/重新配对.*同时共享 CoBot 派发的会话/).waitFor()
   })
 
   test(engine.name() + ' opens project details without requesting sessions when session sharing is off', {

@@ -90,7 +90,7 @@ async function fixture(t: TestContext, directory?: string, dialErrors: string[] 
     },
     sessions: async project => {
       assert.equal(project, target.project)
-      return [{ id: target.id, key: target.key, title, running: false }]
+      return { rows: [{ id: target.id, key: target.key, title, running: false }] }
     },
     session: async selected => {
       assert.deepEqual(selected, target)

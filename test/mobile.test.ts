@@ -7,9 +7,11 @@ import { pathToFileURL } from 'node:url'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { MobileAudit } from '../src/mobile/audit.ts'
-import { Devices } from '../src/mobile/devices.ts'
+import { Device, Devices, type DeviceGrant } from '../src/mobile/devices.ts'
 import { assets } from '../src/mobile/http.ts'
 import { MobileRuntime } from '../src/mobile/runtime.ts'
+import { permissions } from '../src/mobile/scopes.ts'
+import { TrustedDevices } from '../src/mobile/trust.ts'
 import { tempDirectory } from './temp-directory.ts'
 
 const host = 'mobile-test.trycloudflare.com'
@@ -107,7 +109,7 @@ async function fixture(t: TestContext, minutes?: number) {
     }
     return value
   }
-  async function connect(role = 'view', idleMinutes?, shareStats?, grants: { shareWorkspaces?: boolean; shareSessions?: boolean } = {}) {
+  async function connect(role = 'view', idleMinutes?, shareStats?, grants: Pick<DeviceGrant, 'shareWorkspaces' | 'shareSessions' | 'scopes'> = {}) {
     const pair = await call('pair/start', { invite: await invite() })
     assert.equal(pair.status, 200)
     const { pending } = (await status()).tunnel
@@ -300,6 +302,37 @@ test('DSH sessions require a separate Desktop grant, and viewing sessions never 
   assert.equal((await viewer.call('send', { requestId: randomUUID(), text: 'x' })).status, 403)
   assert.equal((await controller.call('view')).body.shared, true)
   assert.deepEqual((await status()).tunnel.devices.map(d => d.shareSessions), [false, true, true])
+})
+
+test('CoBot assignments require separate desktop consent and never imply sending', async t => {
+  const { connect, service, status } = await fixture(t)
+  service.view = async (_input, _guard, _signal, device) => permissions(device)
+  const grants = { shareWorkspaces: true, shareSessions: true }
+  const scopes = { cobot: true, sendCoBot: false, sendSession: false, cancelReply: false, cancelTask: false, extendedSessions: true }
+  const regular = await connect('control', 15, false, grants)
+  assert.equal((await regular.call('view')).body.extendedSessions, undefined)
+  assert.equal((await regular.call('view', { extendedSessions: true })).status, 400)
+  assert.equal((await regular.call('sessions', { workspaceId: randomUUID(), extendedSessions: true })).status, 400)
+  const reader = await connect('view', 15, false, { ...grants, scopes })
+  const view = (await reader.call('view')).body
+  assert.equal(view.extendedSessions, true)
+  assert.equal(view.sendSession, false)
+  assert.deepEqual((await status()).tunnel.devices.map(device => device.scopes.extendedSessions), [undefined, true])
+})
+
+test('automatic grants retain only explicitly shared CoBot assignments', { skip: process.platform === 'win32' }, () => {
+  const url = 'wss://relay.cobot.test/v1/link'
+  for (const extendedSessions of [undefined, true]) {
+    const dir = tempDirectory('mobile-access-')
+    const scopes = { cobot: true, sendCoBot: false, sendSession: false, cancelReply: false, cancelTask: false,
+      ...(extendedSessions && { extendedSessions }) }
+    const device = new Device({ role: 'view', idleMinutes: null, shareStats: false, shareSessions: true, shareWorkspaces: true,
+      scopes }, binding.version, Date.now(), null)
+    const saved = new TrustedDevices(dir).remember(url, 'a'.repeat(64), { device, binding, room: random(), profile: 'desktop' })
+    const { grant } = new TrustedDevices(dir).restore(saved.info.id, url, 'desktop', binding)
+    assert.equal(grant.scopes?.extendedSessions, extendedSessions)
+    assert.equal(grant.scopes?.sendSession, false)
+  }
 })
 
 test('scope changes, denial, replacement and unclaimed approvals invalidate the pending page', async t => {
@@ -548,19 +581,29 @@ test('a host policy change cuts off active requests and cannot be undone by rest
 test('approval choices are desktop-only, tied to a live request, and writes require an explicit grant', async t => {
   const { service, call, manage, status, invite } = await fixture(t)
   const project = 'a'.repeat(64), session = 'b'.repeat(64)
-  service.choices = async key => key
-    ? { sessions: [{ id: session, title: 'private session' }] }
+  service.choices = async (key, extended) => key
+    ? { sessions: [{ id: session, title: 'private session', ...(extended && { source: 'cobot' }) }] }
     : { projects: [{ id: project, name: 'private project' }] }
   const pair = await call('pair/start', { invite: await invite() })
   const { id } = (await status()).tunnel.pending
   assert.equal((await call('choices', {})).status, 404)
   await assert.rejects(manage({ op: 'choices', id: 'other' }), /conflict/)
   assert.equal((await manage({ op: 'choices', id })).choices.projects[0].id, project)
-  assert.equal((await manage({ op: 'choices', id, project })).choices.sessions[0].id, session)
+  const choices = { op: 'choices', id, project }
+  assert.deepEqual((await manage(choices)).choices.sessions[0], { id: session, title: 'private session' })
+  assert.equal((await manage({ ...choices, extendedSessions: true })).choices.sessions[0].source, 'cobot')
+  await assert.rejects(manage({ ...choices, extendedSessions: 'true' }), /invalid_input/)
   const approve = { op: 'approve', id, code: pair.body.code, role: 'control', shareWorkspaces: true, shareSessions: true }
   await assert.rejects(manage(approve), /invalid_input/)
   const scopes = { projects: [project], sessions: [session], cobot: false, sendCoBot: false,
     sendSession: true, cancelReply: false, cancelTask: false }
+  for (const extendedSessions of [null, 'true', 1])
+    await assert.rejects(manage({ ...approve, scopes: { ...scopes, extendedSessions } }), /invalid_input/)
+  const limited = { ...scopes, sessions: undefined, sendSession: false, extendedSessions: true }
+  for (const shareSessions of [false, true])
+    await assert.rejects(manage({ ...approve, role: 'view', shareSessions, scopes: limited }), /invalid_input/)
+  await assert.rejects(manage({ ...approve, role: 'view', shareSessions: false, scopes: { ...limited, projects: undefined } }),
+    /invalid_input/)
   await assert.rejects(manage({ ...approve, scopes, remember: true }), /invalid_input/)
   await manage({ ...approve, scopes })
   await assert.rejects(manage({ op: 'choices', id }), /conflict/)

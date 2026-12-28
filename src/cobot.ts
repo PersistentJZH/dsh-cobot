@@ -346,7 +346,12 @@ export function registerCoBot(ctx: Host, memory: ProjectMemory, experiments: Exp
   })
   const maintenance = taskMaintenance(memory, ledger, projectsApi, () => stream.notify())
   const dsh = dshHost(memory, {
-    owner: mobileAgent, workspaces: projectsApi.workspaces, assigned: sessionId => !!ledger.find(sessionId),
+    owner: mobileAgent, workspaces: projectsApi.workspaces,
+    assignment(sessionId) {
+      const row = ledger.find(sessionId)
+      if (!row) return
+      return { row, tree: ledger.worktree(sessionId), granted: projectsApi.granted(row.taskId, row.workspace) }
+    },
     preview: previewText,
   })
   const { permitted, scopes, resolve, clearPlan } = projectsApi

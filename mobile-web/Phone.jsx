@@ -125,8 +125,8 @@ function Pair({ landing, logout, photoInput, photo, setPhoto, commands }) {
                   value={enroll} onValueChange={requestTrust} />
               </View>
               <Text style={[s.sub, { color: t.sub }]}>
-                {zh ? '电脑批准后，30 天内打开网页自动重连。仅在个人手机上且信任此网站和服务器时开启。会替换已保存的电脑。' :
-                  'With computer approval, reconnect automatically for 30 days. Only enable on your own phone if you trust this site and server. Replaces the saved computer.'}
+                {zh ? '电脑批准后，30 天内打开网页自动重连。手机会加密保存会话和工作区名称，最长 24 小时，重连时可见。仅在个人手机上且信任此网站和服务器时开启。会替换已保存的电脑。' :
+                  'With computer approval, reconnect automatically for 30 days. Encrypted chat and workspace names appear during reconnection for up to 24 hours. Only enable on your own phone if you trust this site and server. Replaces the saved computer.'}
               </Text>
             </View>
           )}

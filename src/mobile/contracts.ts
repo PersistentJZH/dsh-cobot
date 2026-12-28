@@ -58,8 +58,9 @@ export function parse(action: Route, body: unknown) {
       return { action, wait, active, cursor: cursor === undefined ? undefined : id(cursor) } as const
     }
     case 'sessions':
-      only('workspaceId')
-      return { action, workspaceId: id(input.workspaceId) } as const
+      only('workspaceId', 'cursor')
+      return { action, workspaceId: id(input.workspaceId),
+        ...(input.cursor !== undefined && { cursor: id(input.cursor) }) } as const
     case 'session':
       only('workspaceId', 'sessionId')
       return { action, workspaceId: id(input.workspaceId), sessionId: id(input.sessionId) } as const

@@ -249,8 +249,9 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
       h('span', null, title, help && h('small', null, help)))
   }
 
-  function Choices({ kind, id, project, selected, update, disabled, sessions }) {
-    const { data, error } = useView('mobile', { op: 'choices', kind, id, ...(project && { project }) })
+  function Choices({ kind, id, project, selected, update, disabled, sessions, extendedSessions }) {
+    const { data, error } = useView('mobile', { op: 'choices', kind, id, ...(project && { project }),
+      ...(project && extendedSessions && { extendedSessions: true }) })
     if (error) return issue(error.code || 'unavailable')
     if (!data?.choices) return h('small', { role: 'status' }, label('loadingChoices'))
     const rows = project ? data.choices.sessions : data.choices.projects
@@ -261,7 +262,8 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
         rows.map(row => h('div', { key: row.id },
           option('session-' + row.id, list.includes(row.id), disabled,
             checked => update({ ...selected, [project]: checked ? [...list, row.id] : list.filter(x => x !== row.id) }),
-            row.title || label('untitled')))))
+            row.title || label('untitled'), [row.source === 'cobot' && label('extendedSessionsTag'),
+              row.worktree && label('worktree'), row.archived && t('archived')].filter(Boolean).join(' · ')))))
     }
     return h('div', { className: 'mb-mobile-project-list' }, rows.map(row => {
       const checked = Object.hasOwn(selected, row.id)
@@ -272,7 +274,7 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
           else delete next[row.id]
           update(next)
         }, row.name),
-        checked && sessions && h(Choices, { kind, id, project: row.id, selected, update, disabled }))
+        checked && sessions && h(Choices, { kind, id, project: row.id, selected, update, disabled, extendedSessions }))
     }))
   }
 
@@ -292,6 +294,7 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
     })
     const { restricted = false, shareStats, crew, shareSessions } = access
     const shareWorkspaces = access.shareWorkspaces || restricted
+    const extendedSessions = shareWorkspaces && shareSessions && !!access.extendedSessions
     const projects = Object.keys(selected)
     const sessions = Object.values(selected).flat()
     const sendCoBot = canControl && !restricted && !!access.control
@@ -302,6 +305,7 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
     const fullAccess = sending && !!access.fullAccess
     const role = sending || cancelReply || cancelTask ? 'control' : 'view'
     const scopes = { cobot: !restricted, sendCoBot, sendSession, cancelReply, cancelTask, fullAccess, ...(crew && { crew }),
+      ...(extendedSessions && { extendedSessions }),
       ...(restricted && { projects, ...(shareSessions && { sessions }) }) }
     const selectionIssue = restricted && (!projects.length ? 'needProject' : shareSessions && !sessions.length ? 'needSession' :
       projects.length > 256 || sessions.length > 512 ? 'tooManySelections' : undefined)
@@ -328,9 +332,13 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
         next.crew = false
         next.shareSessions = false
       }
-      if (!next.shareSessions) next.sendSession = false
-      if (name === 'shareSessions') update(Object.fromEntries(projects.map(key => [key, []])))
-      if (['control', 'sendSession', 'shareSessions', 'shareWorkspaces', 'crew'].includes(name)) next.fullAccess = false
+      if (!next.shareSessions) {
+        next.sendSession = false
+        next.extendedSessions = false
+      }
+      if (name === 'shareSessions' || name === 'extendedSessions')
+        update(Object.fromEntries(projects.map(key => [key, []])))
+      if (['control', 'sendSession', 'shareSessions', 'shareWorkspaces', 'crew', 'extendedSessions'].includes(name)) next.fullAccess = false
       change(next)
     }
     const write = (name, checked, help) => option(name, checked, locked || !canControl,
@@ -368,6 +376,7 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
             h('span', null, label('operations')), h('span', null, operations.filter(Boolean).join(' · ') || label('view'))),
           selectionIssue && h('small', { className: 'mb-mobile-risk', role: 'status' }, label(selectionIssue)),
           sending && h('small', { className: 'mb-mobile-cost' }, label('controlHelp')),
+          shareSessions && share('extendedSessions', label('extendedSessionsHelp')),
           !expanded && fullAccess && h('p', { className: 'mb-mobile-risk' }, label('fullAccess'), ' · ', label('fullAccessHelp')),
           expanded && h('div', { className: 'mb-mobile-custom' },
             option('range', restricted, locked, limited => {
@@ -376,7 +385,7 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
             }, label('limitedScope'), restricted && label('limitedHelp')),
             restricted ? h(React.Fragment, null,
               share('shareSessions', shareSessions && label('chooseSessions')),
-              h(Choices, { kind, id, selected, disabled: locked, sessions: shareSessions, update: next => {
+              h(Choices, { kind, id, selected, disabled: locked, sessions: shareSessions, extendedSessions, update: next => {
                 update(next)
                 if (fullAccess) toggle('fullAccess', false)
               } })) :
@@ -401,7 +410,7 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
           return run('mobile', { op: 'approve', kind, id, role, code,
             ...(remember && { remember: true, ...(auto && { auto: true }) }), ...(shareStats && { shareStats: true }),
             ...(shareWorkspaces && { shareWorkspaces: true }), ...(shareSessions && { shareSessions: true }),
-            ...((restricted || crew || role === 'control' || (remember && auto)) && { scopes }) })
+            ...((restricted || crew || extendedSessions || role === 'control' || (remember && auto)) && { scopes }) })
         }, true)))
   }
 
@@ -512,6 +521,7 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
     const shared = limited ? [label('selection', { projects: scopes.projects, sessions: scopes.sessions ?? 0 })] :
       [label('cobotData'), shareWorkspaces && label('workspacesTag'), scopes.crew && label('crewView'),
         shareSessions && label('sessionsTag'), shareStats && label('statsTag')]
+    if (shareSessions && scopes.extendedSessions) shared.push(label('extendedSessionsTag'))
     const actions = [scopes.sendCoBot && label('sendCoBot'), scopes.sendCoBot && scopes.crew && label('teamActions'),
       scopes.sendSession && label('sendSession'), scopes.cancelReply && label('cancelReply'), scopes.cancelTask && label('cancelTask')]
     const join = items => items.filter(Boolean).join(' · ')

@@ -1,9 +1,14 @@
+import { realpathSync } from 'node:fs'
+import { isAbsolute, normalize } from 'node:path'
+import type { Dispatch, Worktree } from '../cobot-ledger.ts'
 import { CoBotStream, type AssistantFrame } from '../cobot-stream.ts'
 import { directUser } from '../cobot-projects.ts'
+import { assignmentInput } from '../cobot-reports.ts'
+import { worktreeIdentity } from '../cobot-worktrees.ts'
 import { replyProgress } from '../cobot-progress.ts'
 import { mobileTool } from './steps.ts'
 import { human } from '../conversation-search.ts'
-import { digest } from '../domain.ts'
+import { digest, inside } from '../domain.ts'
 import { messageText, type Agent, type HostEvent, type Session } from '../host.ts'
 import type { ProjectMemory } from '../service.ts'
 import { check } from './contracts.ts'
@@ -11,22 +16,28 @@ import { canPrompt } from './scopes.ts'
 import { mobileProjects } from './topics.ts'
 
 type Workspace = { id: string; path: string; title: string; sessionIds: string[] }
-type Target = { project: string; id: string; key: string }
+type Target = { project: string; id: string; key: string; readOnly?: boolean }
+type Assignment = { row: Dispatch; tree?: Worktree; granted: boolean }
+type SessionRow = {
+  id: string; key: string; at: number; title: string; running: boolean; since?: number
+  source?: 'cobot'; readOnly?: boolean; archived?: boolean; worktree?: boolean
+}
 type Watch = { stream: CoBotStream; through: number }
 type Replies = { key: string; created: number; next: number; foreground: boolean; revision: number }
 type Options = {
   owner(write?: boolean): Agent
   workspaces(): Workspace[]
-  assigned(id: string): boolean
+  assignment(id: string): Assignment | undefined
   preview(text: string): string
 }
 
 // DSH retains prior cwd and fork history in its journal. Membership in the
 // current workspace alone is not enough to expose that history to a phone.
-function disqualifies(e: HostEvent) {
-  return e.type === 'workspace-root/change' ||
+function disqualifies(e: HostEvent, assignment?: Assignment) {
+  return (e.type === 'workspace-root/change' && !assignment?.tree) ||
     (e.type === 'agent-preset/selected' && 'agentPreset' in e.data && e.data.agentPreset === 'cobot') ||
-    (e.type === 'user/message' && (e.data.source?.principal !== undefined || e.data.source?.kind === 'cobot'))
+    (e.type === 'user/message' && (e.data.source?.principal !== undefined ||
+      (e.data.source?.kind === 'cobot' && (!assignment || e.data.source.taskId !== assignment.row.taskId))))
 }
 
 function ordinary(session: Session, path: string) {
@@ -35,9 +46,31 @@ function ordinary(session: Session, path: string) {
     !h.isSeeded && !session.inheritedEventCount && h.agentPreset !== 'cobot'
 }
 
-// Keep only direct owner text and the replies to it. A replacement,
-// developer context, tool payload or background turn is never a chat bubble.
-function transcript(events: HostEvent[], running: boolean) {
+// A dispatch is identified by the local ledger, never by a message label alone.
+// Repeated deliveries in the same project retain their task id.
+function dispatchInput(row: Dispatch, event: HostEvent) {
+  if (event.type !== 'user/message' || event.sourceEventSeqs?.length || typeof event.surfaceOp === 'object') return false
+  const source = event.data.source
+  return source?.kind === 'cobot' && source.taskId === row.taskId ||
+    source?.kind === 'goal' && !!row.goalId && source.goalId === row.goalId
+}
+
+// Only the recorded checkout entered before the first turn belongs to this
+// delivery. A cleaned checkout is history only, never a target for a prompt.
+function checkout(memory: ProjectMemory, tree: Worktree, path: string, session: Session, events: HostEvent[]) {
+  const changes = events.filter(e => e.type === 'workspace-root/change')
+  if (!isAbsolute(tree.path) || normalize(tree.path) !== tree.path || !inside(path, tree.path) || tree.path === path ||
+    changes.length !== 1 || changes[0].data.cwd !== tree.path ||
+    events.some(e => e.type === 'turn/start' && e.seq < changes[0].seq) ||
+    (tree.managed && tree.managed.created !== session.header.createdAt)) return false
+  if (tree.cleaned) return !!tree.decision
+  return realpathSync(tree.path) === tree.path && memory.projects.linkedCheckout(path, tree.path) &&
+    (!tree.managed || tree.managed.identity === worktreeIdentity(path, tree))
+}
+
+// Show replies to verified deliveries without copying model instructions,
+// developer context, tool payloads or background turns into the conversation.
+function transcript(events: HostEvent[], running: boolean, row?: Dispatch) {
   const rows: number[] = []
   let foreground = false
   for (const [i, event] of events.entries()) {
@@ -47,7 +80,9 @@ function transcript(events: HostEvent[], running: boolean) {
     }
     if (typeof event.surfaceOp === 'object' || event.sourceEventSeqs?.length) continue
     const user = human(event)
-    if (user) foreground = true
+    if (user || (row && dispatchInput(row, event))) foreground = true
+    else if (event.type === 'user/message' && ['schedule', 'goal', 'cobot'].includes(event.data.source?.kind ?? ''))
+      foreground = false
     if (!user && !(foreground && event.type === 'assistant/message')) continue
     const message = user ? event.data : event.data.message
     if (message?.content?.some(part => part.type === 'text' && part.text)) rows.push(i)
@@ -117,7 +152,7 @@ export function dshHost(memory: ProjectMemory, options: Options) {
     else active.stream.clear()
   }
 
-  function scope(project: string, write = false) {
+  function scope(project: string, extended = false, write = false) {
     const owner = options.owner(write)
     const available = options.workspaces()
     const index = mobileProjects(available).findIndex(w => w.project === project)
@@ -132,9 +167,15 @@ export function dshHost(memory: ProjectMemory, options: Options) {
     const hidden = new Set([...globalMasks, ...localMasks].map(r => r.sessionId))
     const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds)
     const ids = new Set(workspace.sessionIds)
-    const allows = (id: string) => ids.has(id) && id !== owner.id && !hidden.has(id) && !archived.has(id) &&
-      !options.assigned(id) && memory.permits(id)
-    return { project, path: workspace.path, ids, allows }
+    const allows = (id: string) => {
+      if (!ids.has(id) || id === owner.id || hidden.has(id) || !memory.permits(id)) return false
+      const assignment = options.assignment(id)
+      if (!assignment) return !archived.has(id)
+      const { row, granted } = assignment
+      return extended && !write && granted && row.workspace === workspace.id && row.path === workspace.path &&
+        !!(row.messageId || row.goalId)
+    }
+    return { project, path: workspace.path, ids, allows, archived }
   }
 
   function current(agent: Agent, session: Session, path: string) {
@@ -144,17 +185,26 @@ export function dshHost(memory: ProjectMemory, options: Options) {
 
   function inspect(access: ReturnType<typeof scope>, id: string, session: Session) {
     if (!access.allows(id) || session.id !== id) return
+    const assignment = options.assignment(id)
+    const tree = assignment?.tree
     const agent = ctx.agents.get(id)
-    if (agent && !current(agent, session, access.path)) return
+    if (agent && !current(agent, session, tree?.path ?? access.path)) return
     const events = session.snapshotEvents()
-    if (!ordinary(session, access.path) || events.some(disqualifies)) return
-    const first = events.find(e => human(e) && typeof e.surfaceOp !== 'object')
+    if (!ordinary(session, access.path) || events.some(e => disqualifies(e, assignment))) return
+    if (tree && !checkout(memory, tree, access.path, session, events)) return
+    if (assignment && !events.some(e => assignmentInput(assignment.row, e) &&
+      !e.sourceEventSeqs?.length && typeof e.surfaceOp !== 'object')) return
+    const visibleInput = (e: HostEvent) => (human(e) && typeof e.surfaceOp !== 'object') ||
+      !!assignment && dispatchInput(assignment.row, e)
+    const first = events.find(visibleInput)
     if (!first) return
     const name = events.findLast(e => e.type === 'session/title')?.data
-    const title = name && 'title' in name && typeof name.title === 'string' ? name.title : messageText(first.data)
-    const key = digest(JSON.stringify([access.project, id, session.header.createdAt, first.seq, first.data.id ?? first.time]))
-    const at = events.findLast(e => human(e) || e.type === 'assistant/message')?.time ?? session.header.createdAt
-    if (agent) {
+    const title = name && 'title' in name && typeof name.title === 'string' ? name.title :
+      human(first) ? messageText(first.data) : 'CoBot'
+    const key = digest(JSON.stringify([access.project, id, session.header.createdAt, first.seq, first.data.id ?? first.time,
+      ...(assignment ? ['cobot', assignment.row.taskId, tree?.path] : [])]))
+    const at = events.findLast(e => visibleInput(e) || e.type === 'assistant/message')?.time ?? session.header.createdAt
+    if (agent && !assignment) {
       const next = events.at(-1)!.seq + 1
       const prior = replies.get(session)
       if (prior?.key !== key || prior.next !== next) {
@@ -163,7 +213,11 @@ export function dshHost(memory: ProjectMemory, options: Options) {
           foreground: !!last && human(last) && typeof last.surfaceOp !== 'object' })
       }
     }
-    return { agent, events, row: { id, key, since: revision, title: options.preview(title) || 'DSH', at, running: agent?.status === 'running' } }
+    return { agent, events, assignment, row: {
+      id, key, title: options.preview(title) || 'DSH', at, running: agent?.status === 'running',
+      ...(assignment ? { source: 'cobot' as const, readOnly: true, ...(tree && { worktree: true }),
+        ...(access.archived.has(id) && { archived: true }) } : { since: revision }),
+    } }
   }
 
   // Targets come from this device's approved session lists. Recheck only
@@ -190,13 +244,17 @@ export function dshHost(memory: ProjectMemory, options: Options) {
     return changes
   }
 
-  async function sessions(project: string) {
-    const access = scope(project)
-    const rows = []
-    // The DSH registry orders new sessions first. Bound cold I/O and never
-    // resume a session just to enumerate its title or read its transcript.
-    const ids = [...access.ids].filter(access.allows).slice(0, 48)
-    for (const id of ids) {
+  async function sessions(project: string, extended = false, page?: { start?: string; signal: AbortSignal }) {
+    const access = scope(project, extended)
+    const rows: SessionRow[] = []
+    // Keep cold reads bounded per phone request. The local approval picker
+    // can enumerate the whole project without resuming any session.
+    const ids = [...access.ids].filter(access.allows)
+    const start = page?.start === undefined ? 0 : ids.indexOf(page.start)
+    check(start >= 0, 409, 'conflict')
+    const end = page ? start + 48 : ids.length
+    for (const id of ids.slice(start, end)) {
+      page?.signal.throwIfAborted()
       try {
         const session = await memory.history.session(id)
         const item = session && inspect(access, id, session)
@@ -206,25 +264,26 @@ export function dshHost(memory: ProjectMemory, options: Options) {
         // another agent or prevent access to other, independent sessions.
       }
     }
-    const current = scope(project)
-    return rows.filter(r => current.allows(r.id)).sort((a, b) => b.at - a.at)
+    const current = scope(project, extended)
+    return { rows: rows.filter(r => current.allows(r.id) && !!r.readOnly === !!options.assignment(r.id))
+      .sort((a, b) => b.at - a.at), next: ids[end] }
   }
 
-  function validate(target: Target, session: Session, write = false) {
-    const item = inspect(scope(target.project, write), target.id, session)
-    check(item && item.row.key === target.key, 409, 'conflict')
+  function validate(target: Target, session: Session, write = false, extended = false) {
+    const item = inspect(scope(target.project, extended, write), target.id, session)
+    check(item && item.row.key === target.key && !!target.readOnly === !!item.assignment, 409, 'conflict')
     return item
   }
 
-  async function read(target: Target) {
-    check(scope(target.project).allows(target.id), 409, 'conflict')
+  async function read(target: Target, extended = false) {
+    check(scope(target.project, extended).allows(target.id), 409, 'conflict')
     const session = await memory.history.session(target.id)
     check(session, 409, 'conflict')
-    return validate(target, session)
+    return validate(target, session, false, extended)
   }
 
-  function writable({ agent, events }: ReturnType<typeof validate>, fullAccess: boolean) {
-    if (typeof controller()?.prompt !== 'function') return false
+  function writable({ agent, events, assignment }: ReturnType<typeof validate>, fullAccess: boolean) {
+    if (assignment || typeof controller()?.prompt !== 'function') return false
     // A cold transcript is not a live Session projection. Read the persisted
     // override first and check the real sandbox again after explicit resume.
     if (agent) return canPrompt(memory, agent.session, fullAccess)
@@ -233,19 +292,20 @@ export function dshHost(memory: ProjectMemory, options: Options) {
       canPrompt(memory, undefined, fullAccess, policy ? policy.data?.mode ?? null : undefined)
   }
 
-  async function session(target: Target, fullAccess = false) {
-    const item = await read(target)
-    const { agent, events, row } = item
-    const stream = agent && watch(agent)
-    const owner = agent && row.running && directUser(agent)
+  async function session(target: Target, fullAccess = false, extended = false) {
+    const item = await read(target, extended)
+    const { agent, events, row, assignment } = item
+    const stream = agent && !assignment ? watch(agent) : undefined
+    const owner = stream && agent && row.running && directUser(agent)
     const draft = agent && owner && stream?.read(agent, String(owner.seq))
-    return { messages: transcript(events, row.running), title: row.title, running: row.running, writable: writable(item, fullAccess),
+    return { messages: transcript(events, row.running, assignment?.row), title: row.title, running: row.running, writable: writable(item, fullAccess),
       draft: draft && !draft.preparing ? draft.text : undefined }
   }
 
   async function sendSession(target: Target, text: string, requestId: string, guard: () => void, signal: AbortSignal, fullAccess = false) {
     const commit = () => { signal.throwIfAborted(); guard() }
     commit()
+    check(!target.readOnly, 403, 'read_only')
     const prior = await read(target)
     commit()
     check(writable(prior, fullAccess), 403, 'read_only')

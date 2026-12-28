@@ -38,15 +38,16 @@ export class MobileService {
 
   // Called only by the local desktop. No paths or host session IDs are
   // needed by its grant picker. Listing sessions must not activate them.
-  async choices(project?: string) {
+  async choices(project?: string, extendedSessions = false) {
     const binding = this.binding()
     check(binding, 409, 'conflict')
     const projects = this.api.projects().map(({ project, name }) => ({ id: project, name }))
     if (project === undefined) return { projects }
     check(projects.some(p => p.id === project), 409, 'conflict')
-    const rows = await this.api.sessions(project)
+    const { rows } = await this.api.sessions(project, extendedSessions)
     check(this.binding()?.version === binding.version, 409, 'conflict')
-    return { projects, sessions: rows.map(({ key, title }) => ({ id: key, title })) }
+    return { projects, sessions: rows.map(({ key, title, readOnly, source, archived, worktree }) =>
+      ({ id: key, title, ...(readOnly && { readOnly, source, archived, worktree }) })) }
   }
 
   async view(input: { cursor?: string; wait?: boolean }, guard: () => void, signal: AbortSignal, device: Grant) {
@@ -102,21 +103,26 @@ export class MobileService {
       if (input.action === 'sessions') {
         const project = projection.project(input.workspaceId)
         checkSelection(device, project)
-        const rows = await this.api.sessions(project)
+        const start = projection.sessionStart(project, input.cursor)
+        const { rows, next } = await this.api.sessions(project, device.scopes?.extendedSessions === true, { start, signal })
         verify()
         checkSelection(device, project)
-        check(projection.project(input.workspaceId) === project, 409, 'conflict')
+        check(projection.project(input.workspaceId) === project && projection.sessionStart(project, input.cursor) === start, 409, 'conflict')
         const allowed = device.scopes?.sessions
-        return projection.sessionList(project, allowed ? rows.filter(row => allowed.includes(row.key)) : rows)
+        const shared = rows.filter(row => (!row.readOnly || device.scopes?.extendedSessions === true) &&
+          (!allowed || allowed.includes(row.key)))
+        return projection.sessionList(project, shared, start, next)
       }
       const target = projection.sessionTarget(input.workspaceId, input.sessionId)
       checkSelection(device, target.project, target.key)
-      const page = await this.api.session(target, permissions(device).fullAccess)
+      check(!target.readOnly || device.scopes?.extendedSessions === true, 403, 'forbidden')
+      const page = await this.api.session(target, permissions(device).fullAccess, device.scopes?.extendedSessions === true)
       verify()
       const current = projection.sessionTarget(input.workspaceId, input.sessionId)
       check(current.key === target.key && current.id === target.id, 409, 'conflict')
       checkSelection(device, current.project, current.key)
-      return sessionPage(page, permissions(device).sendSession)
+      check(!current.readOnly || device.scopes?.extendedSessions === true, 403, 'forbidden')
+      return sessionPage(page, !current.readOnly && permissions(device).sendSession)
     } finally {
       reads.active--
     }
@@ -154,6 +160,7 @@ export class MobileService {
         const projection = this.sessionProjection(device)
         const resolve = () => projection.sessionTarget(input.workspaceId, input.sessionId)
         const target = resolve()
+        check(!target.readOnly, 403, 'read_only')
         const authorize = () => {
           commit()
           const current = resolve()

@@ -1,4 +1,5 @@
 import { sessionActions } from '../mobile/src/session-actions'
+import { inboxCache } from '../mobile/src/inbox-cache'
 
 // Keep the invitation out of history even if storage is blocked.
 const invitation = /^#invite=([A-Za-z0-9_-]{43})$/
@@ -16,7 +17,7 @@ const checkTrust = text('如果浏览器显示「不安全」，请停止配对�
   'If the browser says “Not Secure”, stop pairing. Verify and trust the certificate using the first connection guide in Mobile access before scanning again.')
 const lan = /^(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\./.test(location.hostname)
 const key = 'cobot.csrf'
-let token, pending, view, parked, requestId, busy = false, active = false
+let token, pending, view, parked, cache, requestId, busy = false, active = false
 let poll, timer, lastFull = 0, expiresAt = 0, failures = 0, session = new AbortController()
 let waiting = false, refreshQueued = false, suspended = false, retryOnNetwork = false
 let paint, entry, clearDraft = 0, notice = ''
@@ -65,7 +66,7 @@ function landing(title, hint, canPair = false) {
 }
 function recovering(note) {
   view = undefined
-  entry = { recovery: { note } }
+  entry = { recovery: { note, ...(cache?.expiresAt > Date.now() && { cache }) } }
   publish()
 }
 function stopPolling() {
@@ -81,7 +82,7 @@ function reset() {
   busy = active = false
   failures = expiresAt = 0
   try { sessionStorage.removeItem(key) } catch { /* Storage disabled. */ }
-  entry = view = parked = undefined
+  entry = view = parked = cache = undefined
   notice = ''
   clearDraft++
 }
@@ -201,6 +202,7 @@ function render(page) {
   if (view?.role !== page.role && page.role !== 'control') clearDraft++
   if (page.messages) {
     view = page
+    cache = inboxCache(page)
     // Keep selection and unsent drafts in the mounted component, but remove
     // all private content until a fresh authenticated foreground snapshot.
     parked = { role: page.role, permissions: page.permissions, messages: [], tasks: [], running: false, draft: '' }

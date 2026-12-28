@@ -2,8 +2,9 @@
 // private key or lease. Only use this on a trusted HTTPS origin.
 // Scripts delivered by this origin can still use that key to request access.
 import { bytes, contact, hex } from '../src/mobile/protocol/identity.ts'
+import { validInbox } from '../mobile/src/inbox-cache.ts'
 
-function record(url, value, automaticOnly = false) {
+function record(url, value) {
   return new Promise((resolve, reject) => {
     const open = indexedDB.open('cobot.devicetrust', 1)
     open.onupgradeneeded = () => open.result.createObjectStore('contacts')
@@ -14,9 +15,12 @@ function record(url, value, automaticOnly = false) {
         const tx = db.transaction('contacts', value === undefined ? 'readonly' : 'readwrite')
         tx.onabort = () => reject(Error('identity_storage'))
         const store = tx.objectStore('contacts')
-        const request = value === undefined || automaticOnly ? store.get(url) : value === null ? store.delete(url) : store.put(value, url)
-        if (automaticOnly) request.onsuccess = () => {
-          if (request.result?.contact?.auto === true) store.delete(url)
+        const update = typeof value === 'function'
+        const request = value === undefined || update ? store.get(url) : value === null ? store.delete(url) : store.put(value, url)
+        if (update) request.onsuccess = () => {
+          const next = value(request.result)
+          if (next === null) store.delete(url)
+          else if (next) store.put(next, url)
         }
         tx.oncomplete = () => resolve(request.result)
       } catch (error) {
@@ -29,7 +33,46 @@ function record(url, value, automaticOnly = false) {
 }
 
 export const forgetDesktop = url => record(url, null)
-export const forgetAutomatic = url => record(url, null, true)
+export const forgetAutomatic = url => record(url, entry => entry?.contact?.auto === true ? null : undefined)
+
+// Attach the encrypted directory only to the exact approved identity. A late
+// write must never recreate a forgotten contact or transfer names to a new one.
+const encode = value => new TextEncoder().encode(JSON.stringify(value))
+const binding = ({ contact: c, identity }) =>
+  encode(['cobot.inbox.v1', c.url, c.room, c.hostKey, identity.publicKey, c.expiresAt])
+
+export async function storeInbox(saved, cache, current) {
+  const { contact: c, identity } = saved
+  if (!c.auto) return
+  let inbox
+  if (cache) {
+    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: binding(saved) }, key, encode(cache))
+    inbox = { key, iv, data }
+  }
+  if (!current()) return
+  await record(c.url, entry => {
+    const prior = entry?.contact
+    if (!current() || !prior?.auto || prior.url !== c.url || prior.room !== c.room ||
+      prior.hostKey !== c.hostKey || prior.expiresAt !== c.expiresAt || entry.publicKey !== identity.publicKey) return
+    if (inbox && validInbox(cache, c.expiresAt)) entry.inbox = inbox
+    else delete entry.inbox
+    return entry
+  })
+}
+
+async function restoreInbox(saved, inbox) {
+  if (!inbox || !saved.contact.auto) return
+  try {
+    const { key, iv, data } = inbox
+    if (key?.extractable !== false || key.algorithm.name !== 'AES-GCM' || iv?.byteLength !== 12 ||
+      !(data instanceof ArrayBuffer) || data.byteLength > 192 * 1024) return
+    const decoded = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: binding(saved) }, key, data)
+    const cache = JSON.parse(new TextDecoder().decode(decoded))
+    if (validInbox(cache, saved.contact.expiresAt)) return cache
+  } catch { /* A stale or unreadable directory must never prevent authentication. */ }
+}
 
 export async function rememberedDesktop(url) {
   const entry = await record(url)
@@ -40,8 +83,9 @@ export async function rememberedDesktop(url) {
   }
   const { privateKey, publicKey } = entry
   if (privateKey?.extractable !== false || privateKey.type !== 'private' || privateKey.algorithm.name !== 'Ed25519') return
-  const saved = contact(entry.contact, url)
-  return { contact: saved, identity: await signer(url, privateKey, publicKey, saved.auto) }
+  const info = contact(entry.contact, url)
+  const saved = { contact: info, identity: await signer(url, privateKey, publicKey, info.auto) }
+  return { ...saved, inbox: restoreInbox(saved, entry.inbox) }
 }
 
 async function signer(url, privateKey, publicKey, auto) {

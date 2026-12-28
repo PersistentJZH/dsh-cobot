@@ -14,8 +14,10 @@ import { Motion, Scene, useReveal } from './motion'
 import { Icon, Portrait, type Glyph } from './art'
 import { DshChat, useDsh, type DshSession } from './DshSessions'
 import { LiveChat, RoomChat } from './LiveChat'
+import type { InboxCache } from './inbox-cache'
 import {
   Brand,
+  CachedInbox,
   Inbox,
   Search,
   Workspaces,
@@ -53,6 +55,7 @@ export type LiveView = {
   permissions?: {
     cobot: boolean
     crew?: boolean
+    extendedSessions?: boolean
     sendCoBot: boolean
     sendSession: boolean
     cancelReply: boolean
@@ -110,7 +113,7 @@ export type LiveProps = {
   lookup: boolean
   clearDraft: number
   suspended?: boolean
-  recovery?: { note?: string }
+  recovery?: { note?: string; cache?: InboxCache }
   actions: Actions
   activity?: () => void
   connectDemo?: () => void
@@ -292,14 +295,18 @@ function TabBar({
   )
 }
 
-// Resume with navigation only. No names, counts, chat content or editor
-// may appear until the desktop has revalidated this particular grant.
+// Cold starts use this shell without mounting LiveScreen. Unread markers,
+// drafts and actionable targets must start from a verified desktop snapshot.
 export function RecoveryHeader({
-  top, zh, note, logout, page = 'chat', back, inbox,
+  top, zh, note, logout, cache, page = cache?.workspaces.length && !cache.rooms.length ? 'workspaces' : 'chat',
+  back, inbox, tab, dense,
 }: Pick<LiveProps, 'top' | 'zh'> & {
   note?: string
+  cache?: InboxCache
   logout: () => void
   page?: Page
+  tab?: number
+  dense?: boolean
   back?: () => void
   inbox?: (spinner: React.ReactNode) => React.ReactNode
 }) {
@@ -320,7 +327,7 @@ export function RecoveryHeader({
     </View>
   )
   return (
-    <View style={{ paddingTop: top }}>
+    <View style={{ flex: 1, paddingTop: top }}>
       {inbox ? inbox(spinner) : <Header
         zh={zh}
         back={back}
@@ -340,6 +347,9 @@ export function RecoveryHeader({
             <Text style={{ color: t.ink, fontSize: 14 }}>{zh ? '断开连接' : 'Disconnect'}</Text>
           </Tap>
         </View>
+      )}
+      {cache && (page === 'chat' || page === 'workspaces') && (
+        <CachedInbox {...{ cache, zh, tab, dense }} workspaces={page === 'workspaces'} />
       )}
     </View>
   )
@@ -618,13 +628,13 @@ export function LiveScreen(props: LiveProps) {
     return (
       <View style={{ flex: 1, backgroundColor: t.paper }}>
         <RecoveryHeader
-          {...{ page, zh, top }}
+          {...{ page, zh, top, tab, dense }}
           logout={actions.logout}
           note={props.recovery.note}
+          cache={page === 'chat' && scopeId ? undefined : props.recovery.cache}
           inbox={page === 'chat' ? inbox : undefined}
           back={stack.length > 1 ? back : undefined}
         />
-        <View style={{ flex: 1 }} />
         {hasNav && <TabBar {...{ page, zh, bottom }} pending={0} go={home} />}
       </View>
     )

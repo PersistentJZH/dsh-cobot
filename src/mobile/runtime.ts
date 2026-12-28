@@ -468,10 +468,11 @@ export class MobileRuntime {
         check(p && !p.approved && p.id === id && p.expiresAt > this.now(), 409, 'conflict')
       }
       verify()
-      const project = input.project
+      const { project, extendedSessions = false } = input
       check(project === undefined || typeof project === 'string' && /^[a-f0-9]{64}$/.test(project))
+      check(typeof extendedSessions === 'boolean' && (!extendedSessions || project !== undefined))
       check(this.service.choices, 503, 'unavailable')
-      const choices = await this.service.choices(project)
+      const choices = await this.service.choices(project, extendedSessions)
       if (instance) this.sweep(instance, this.service.binding())
       verify()
       return { ...this.status(true), choices }

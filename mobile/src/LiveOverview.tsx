@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react'
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { Scene } from './motion'
-import { Icon, InkDot, Portrait, type Glyph } from './art'
-import { DshLoading, useDshRead, type DshActions, type DshSession } from './DshSessions'
+import { Avatar, BotFace, Icon, InkDot, Portrait, type Glyph } from './art'
+import type { InboxCache } from './inbox-cache'
+import { DshLoading, sessionLabels, useSessionList, type DshActions, type DshSession } from './DshSessions'
 import type { LiveRoom, LiveView, Thread } from './LiveScreen'
 import { Header, Row, Section, Tabs, Tool } from './LiveSheet'
 import { phase, phaseNames } from './task-state'
@@ -143,6 +144,63 @@ export function Brand({ children }: { children?: React.ReactNode }) {
   )
 }
 
+// The recovery screen has no live handles. Render a separate directory, never
+// ChatRows, so cached names cannot become conversation or workspace targets.
+export function CachedInbox({ cache, workspaces, zh, tab = 0, dense }: {
+  cache: InboxCache
+  workspaces: boolean
+  zh: boolean
+  tab?: number
+  dense?: boolean
+}) {
+  const t = useTheme()
+  const [expired, expire] = useState<number>()
+  const { expiresAt } = cache
+  useEffect(() => {
+    const timer = setTimeout(() => expire(expiresAt), Math.max(0, expiresAt - Date.now()))
+    return () => clearTimeout(timer)
+  }, [expiresAt])
+  if (expired === expiresAt || !(expiresAt > Date.now())) return null
+  const rows = cache.rooms.filter(room =>
+    tab === 0 || (tab === 2 && room.type === 'group') || (tab === 3 && room.type !== 'group'))
+  if (!(workspaces ? cache.workspaces.length : rows.length)) return null
+  const size = dense ? 39 : 46
+  const labels = zh
+    ? { main: '主助手', direct: 'Bot', group: '群聊' }
+    : { main: 'Main assistant', direct: 'Bot', group: 'Group' }
+  return (
+    <ScrollView nativeID="cachedInbox" style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 19 }}>
+      <Text style={[s.sub, { color: t.sub, paddingVertical: 10 }]}>
+        {zh ? '上次同步 ' : 'Last synced '}{time(cache.savedAt, zh)}{zh ? ' · 正在更新…' : ' · Updating…'}
+      </Text>
+      {workspaces ? cache.workspaces.map((name, i) => (
+        <View key={i} style={[s.row, { minHeight: 60, gap: 10, borderBottomColor: t.line, borderBottomWidth: StyleSheet.hairlineWidth }]}>
+          <Icon name="folders" size={21} color={t.sub} />
+          <Text numberOfLines={2} style={[s.label, { flex: 1, color: t.ink }]}>{name}</Text>
+        </View>
+      )) : rows.map((room, i) => (
+        <View key={i} style={[s.row, { gap: 13 }]}>
+          {room.type === 'main' ? <Avatar size={size} dark={t.dark} />
+            : room.type === 'direct' ? <BotFace size={size} avatar={room.avatar} />
+            : <View style={[s.center, { width: size, height: size, borderRadius: size * 0.32, backgroundColor: t.dim }]}>
+                <Icon name="group" size={size * 0.56} color={t.sub} />
+              </View>}
+          <View style={{ flex: 1, minHeight: dense ? 62 : 74, justifyContent: 'center', gap: dense ? 3 : 6,
+            borderBottomWidth: StyleSheet.hairlineWidth, borderColor: t.line }}>
+            <View style={[s.row, { gap: 6 }]}>
+              <Text numberOfLines={1} style={[s.label, { flexShrink: 1, color: t.ink }]}>{room.name}</Text>
+              {room.pinned && <Icon name="pin" size={13} color={t.sub} fill={t.sub} />}
+              <View style={{ flex: 1 }} />
+              {!!room.at && <Text style={{ color: t.quiet, fontSize: 12 }}>{time(room.at, zh)}</Text>}
+            </View>
+            <Text style={[s.sub, { color: t.sub }]}>{labels[room.type]}</Text>
+          </View>
+        </View>
+      ))}
+    </ScrollView>
+  )
+}
+
 export function Inbox(
   props: Shared & {
     tab: number
@@ -165,14 +223,14 @@ export function Inbox(
       <Header
         zh={zh}
         title={<Brand>{reconnecting}</Brand>}
-        tools={
-          <View style={s.row} pointerEvents={reconnecting ? 'none' : 'auto'} aria-hidden={!!reconnecting}>
+        tools={!reconnecting && (
+          <View style={s.row}>
             <Tool nativeID="search" icon="search" label={zh ? '搜索' : 'Search'} press={search} />
             {create && (
               <Tool nativeID="create" icon="plus" solid label={zh ? '新建' : 'Create'} press={create} />
             )}
           </View>
-        }
+        )}
       />
       <Tabs
         labels={(zh ? ['全部', '未读', '群聊', 'Bot'] : ['All', 'Unread', 'Groups', 'Bots']).slice(
@@ -181,11 +239,9 @@ export function Inbox(
         )}
         value={tab}
         change={setTab}
-        tools={
-          <View pointerEvents={reconnecting ? 'none' : 'auto'} aria-hidden={!!reconnecting}>
-            <Tool icon="filter" label={zh ? '会话筛选' : 'Filter chats'} nativeID="filter" press={filter} />
-          </View>
-        }
+        tools={!reconnecting && (
+          <Tool icon="filter" label={zh ? '会话筛选' : 'Filter chats'} nativeID="filter" press={filter} />
+        )}
       />
       {!reconnecting && <Scene route={tab}>
         <ScrollView contentContainerStyle={{ paddingHorizontal: 19 }}>
@@ -316,6 +372,7 @@ function Sessions({
   workspace,
   sessions,
   openSession,
+  extended,
   zh,
   index,
   onRead,
@@ -323,20 +380,25 @@ function Sessions({
   workspace: LiveWorkspace
   sessions: NonNullable<DshActions['sessions']>
   openSession: OpenSession
+  extended: boolean
   zh: boolean
   index?: number
   onRead?: (id: string, activity: string) => void
 }) {
   const t = useTheme()
-  const { value, error, refresh } = useDshRead(() => sessions(workspace.id))
+  const { value, error, loading, refresh, more: nextPage } = useSessionList(workspace.id, sessions)
   const inline = index !== undefined
   const [limit, setLimit] = useState(6)
-  const list = value?.sessions ?? []
+  const [showArchived, setShowArchived] = useState(false)
+  const all = (value?.sessions ?? []).filter(row => extended || row.source !== 'cobot')
+  const archived = all.filter(row => row.archived).length
+  const list = showArchived ? all : all.filter(row => !row.archived)
   useEffect(() => {
     if (value && workspace.activity) onRead?.(workspace.id, workspace.activity)
   }, [value, workspace.id, workspace.activity, onRead])
   const rows = inline ? list.slice(0, limit) : list
   const more = zh ? '显示更多会话' : 'Show more sessions'
+  const archive = showArchived ? (zh ? '隐藏已归档' : 'Hide archived') : (zh ? '显示已归档' : 'Show archived')
   return (
     <View
       nativeID={index ? 'dshSessions-' + index : 'dshSessions'}
@@ -346,40 +408,71 @@ function Sessions({
         <DshLoading {...{ error, refresh, zh }} />
       ) : (
         <>
-          {!inline && (
-            <View style={s.between}>
-              <Section>
-                {zh ? '电脑上的会话' : 'Desktop sessions'} · {list.length}
-              </Section>
-              <Tool label={zh ? '刷新' : 'Refresh'} icon="running" press={refresh} />
+          {(!inline || archived > 0) && (
+            <View style={[s.row, { gap: 8 }]}>
+              <View style={{ flex: 1 }}>
+                {!inline && (
+                  <Section>
+                    {zh ? '电脑上的会话' : 'Desktop sessions'} · {list.length}{value.next ? '+' : ''}
+                  </Section>
+                )}
+              </View>
+              {archived > 0 && (
+                <Tap label={archive} expanded={showArchived}
+                  onPress={() => {
+                    setShowArchived(!showArchived)
+                    if (!showArchived) setLimit(Math.max(limit, all.length))
+                  }}
+                  style={[s.row, { minHeight: 44, gap: 5 }]}
+                >
+                  <Icon name="filter" size={15} color={t.sub} />
+                  <Text style={[s.sub, { color: t.sub }]}>{archive} · {archived}</Text>
+                </Tap>
+              )}
+              {!inline && <Tool label={zh ? '刷新' : 'Refresh'} icon="running" press={refresh} />}
             </View>
           )}
           {rows.map((row, i) => {
             const name = row.title || (zh ? '无标题会话' : 'Untitled session')
             const stamp = row.running ? (zh ? '进行中' : 'Running') : time(row.at, zh)
+            const labels = sessionLabels(row, zh)
             return (
               <Tap
                 key={row.id}
                 nativeID={'dshSession-' + (index ? index + '-' : '') + i}
-                label={name}
+                label={labels ? name + ' · ' + labels : name}
                 onPress={() => openSession(workspace, row)}
                 style={[s.row, { minHeight: inline ? 46 : 54, gap: 9, paddingVertical: 7 }]}
               >
                 <Icon name={row.running ? 'running' : 'chat'} size={17} color={row.running ? t.positive : t.quiet} />
-                <Text numberOfLines={2} style={{ flex: 1, fontSize: 15, lineHeight: 21, color: t.ink }}>{name}</Text>
+                <View style={{ flex: 1, gap: 3 }}>
+                  <Text numberOfLines={2} style={{ fontSize: 15, lineHeight: 21, color: t.ink }}>{name}</Text>
+                  {!!labels && <Text style={{ fontSize: 12, lineHeight: 17, color: t.sub }}>{labels}</Text>}
+                </View>
                 {!!stamp && <Text style={{ fontSize: 12, color: row.running ? t.positive : t.quiet }}>{stamp}</Text>}
               </Tap>
             )
           })}
-          {list.length > rows.length && (
-            <Tap label={more} onPress={() => setLimit(limit + 16)} style={[s.row, { minHeight: 44, gap: 6 }]}>
+          {loading ? (
+            <DshLoading {...{ error, refresh, zh }} />
+          ) : (list.length > rows.length || !!value.next) && (
+            <Tap label={more} onPress={() => {
+              if (rows.length === list.length) nextPage()
+              setLimit(limit + 16)
+            }} style={[s.row, { minHeight: 44, gap: 6 }]}>
               <Icon name="down" size={15} color={t.sub} />
-              <Text style={[s.sub, { color: t.sub }]}>{more} · {list.length - rows.length}</Text>
+              <Text style={[s.sub, { color: t.sub }]}>
+                {more}{value.next ? '' : ' · ' + (list.length - rows.length)}
+              </Text>
             </Tap>
           )}
-          {!list.length && (
+          {!all.length && !value.next && (
             <Text style={[s.sub, { color: t.sub, paddingVertical: 12 }]}>
-              {zh ? '暂无可访问的 DSH 会话' : 'No shared DSH sessions'}
+              {extended
+                ? (zh ? '暂无共享的 DSH 会话' : 'No shared DSH sessions')
+                : zh
+                  ? '暂无共享的普通 DSH 会话。重新配对时，可在电脑上勾选「同时共享 CoBot 派发的会话（只读）」。'
+                  : 'No regular DSH sessions shared. Pair again and select “Share CoBot-assigned sessions (read-only)” on your computer.'}
             </Text>
           )}
         </>
@@ -413,6 +506,7 @@ export function Workspaces(
     })
   }
   const scoped = view.permissions?.cobot === false
+  const extended = view.permissions?.extendedSessions === true
   const projects = view.workspaces
   const add = create && (
     <Tool nativeID="newTask" label={zh ? '新建任务' : 'New task'} press={create} solid icon="plus" />
@@ -433,7 +527,8 @@ export function Workspaces(
         {labels.length > 1 && <Tabs labels={labels} value={tab} change={setTab} />}
         <ScrollView contentContainerStyle={{ paddingHorizontal: 19 }}>
           {sessions && tab === 0 ? (
-            <Sessions key={workspace.activity} {...{ workspace, sessions, openSession, zh }} onRead={props.onRead} />
+            <Sessions key={[workspace.activity, extended].join(':')} {...{ workspace, sessions, openSession, extended, zh }}
+              onRead={props.onRead} />
           ) : !scoped && tab === labels.length - 1 ? (
             <>
               {create && (
@@ -547,7 +642,8 @@ export function Workspaces(
                     )}
                   </View>
                   {sessions && opened && (
-                    <Sessions key={p.activity} workspace={p} index={i} {...{ sessions, openSession, zh }} onRead={props.onRead} />
+                    <Sessions key={[p.activity, extended].join(':')} workspace={p} index={i}
+                      {...{ sessions, openSession, extended, zh }} onRead={props.onRead} />
                   )}
                 </View>
               )

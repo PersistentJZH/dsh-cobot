@@ -21,6 +21,7 @@ type ChatProps = Pick<LiveProps, 'zh' | 'busy' | 'activity'> & {
   actions?: Pick<LiveProps['actions'], 'cancelReply'>
   lookup?: boolean
   dsh?: boolean
+  readOnlyLabel?: string
   focusInput?: number
   room?: LiveRoom
   directory?: LiveView
@@ -439,7 +440,7 @@ export function LiveChat(props: ChatProps) {
         <View style={[s.center, s.row, { gap: 6, paddingHorizontal: 14, paddingVertical: 12 }]}>
           <Icon name="eye" color={t.sub} size={15} />
           <Text style={{ color: t.sub, fontSize: 13, flexShrink: 1 }}>
-            {zh ? '仅查看 · 请在电脑端授权发送消息' : 'View only · Enable messages on the computer'}
+            {props.readOnlyLabel ?? (zh ? '仅查看 · 请在电脑端授权发送消息' : 'View only · Enable messages on the computer')}
           </Text>
           {stopOnly && (
             <Tap

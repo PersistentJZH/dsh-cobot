@@ -18,6 +18,11 @@ const url = 'wss://' + host + '/v1/link'
 const workspaces = ['Atlas', 'Comet', 'Luna'].map(name => ({ id: randomUUID(), name }))
 const avatar = { name: '小蓝', uri: 'data:image/webp;base64,' +
   readFileSync(new URL('../avatars/whale-girl/portrait/idle.webp', import.meta.url)).toString('base64') }
+const at = Date.now() - 60_000
+const rooms = [
+  { id: randomUUID(), name: '审查助手', type: 'direct', avatar: 2, preview: '未公开的审查记录', role: '仅在线可见', at },
+  { id: randomUUID(), name: '发布小组', type: 'group', members: [randomUUID()], pinned: true, preview: '未公开的群聊', at },
+]
 
 async function until(check) {
   for (let n = 0; n < 250; n++) {
@@ -57,10 +62,11 @@ async function desktop(t, webOrigin, configured = false) {
         return { cursor: randomUUID(), append }
       }
       return { cursor: randomUUID(), draft: running ? draft : '', running, tasks, avatar,
+        ...(device.scopes?.crew && { rooms, permissions: device.scopes }),
         ...(device.shareStats && { stats: { workspaces: 3 } }),
         ...(device.shareWorkspaces && { workspaces }),
         ...(device.shareSessions && { sessionsEnabled: true }),
-        messages: [{ role: 'assistant', text: '来自本机的对话' }] }
+        messages: [{ role: 'assistant', text: '来自本机的对话', at }] }
     },
     async readSession(op, guard, _signal, device) {
       guard()
@@ -149,46 +155,91 @@ async function routePhone(page, { files, origin, loopback, calls, errors, person
   })
 }
 
-// Inspect the actual browser profile without serializing any key material.
-// An automatic contact needs only a non-exportable signer and public routing
-// information. No bearer, messages, drafts or scopes belong in web storage.
-async function checkPhoneStorage(page, remembered) {
-  const storage = await page.evaluate(async address => {
+// Check the isolated test profile without exporting either key. Inspect the
+// decrypted allowlist as well as the shape of the persisted contact.
+async function checkPhoneStorage(page, mode, session = 0) {
+  const automatic = mode === 'automatic'
+  const inspect = () => page.evaluate(async address => {
     const database = await new Promise((resolve, reject) => {
       const open = indexedDB.open('cobot.devicetrust')
       open.onsuccess = () => resolve(open.result)
       open.onerror = () => reject(open.error)
     })
     try {
-      const records = await new Promise((resolve, reject) => {
+      const entries = await new Promise((resolve, reject) => {
         const tx = database.transaction('contacts')
         const store = tx.objectStore('contacts')
         const keys = store.getAllKeys(), values = store.getAll()
-        tx.oncomplete = () => resolve(values.result.map((entry, index) => {
-          const { privateKey, publicKey, contact } = entry
-          return {
-            fields: Object.keys(entry).sort(), contact: Object.keys(contact).sort(),
-            pinned: keys.result[index] === address && contact.url === address && contact.auto === true &&
-              Number.isSafeInteger(contact.expiresAt) && contact.expiresAt > Date.now() &&
-              /^[A-Za-z0-9_-]{43}$/.test(contact.room) && /^[a-f0-9]{64}$/.test(contact.hostKey) &&
-              /^[a-f0-9]{64}$/.test(publicKey),
-            signer: privateKey instanceof CryptoKey && privateKey.type === 'private' && !privateKey.extractable &&
-              privateKey.algorithm.name === 'Ed25519' && privateKey.usages.join() === 'sign',
-          }
-        }))
+        tx.oncomplete = () => resolve(values.result.map((entry, i) => [keys.result[i], entry]))
         tx.onabort = () => reject(tx.error)
       })
-      return { local: localStorage.length, session: sessionStorage.length,
-        stores: Array.from(database.objectStoreNames), records }
+      const records = []
+      for (const [origin, entry] of entries) {
+        const { privateKey, publicKey, contact, inbox } = entry
+        const record = {
+          fields: Object.keys(entry).sort(), contact: Object.keys(contact).sort(), automatic: contact.auto === true,
+          pinned: origin === address && contact.url === address &&
+            Number.isSafeInteger(contact.expiresAt) && contact.expiresAt > Date.now() &&
+            /^[A-Za-z0-9_-]{43}$/.test(contact.room) && /^[a-f0-9]{64}$/.test(contact.hostKey) &&
+            /^[a-f0-9]{64}$/.test(publicKey),
+          signer: privateKey instanceof CryptoKey && privateKey.type === 'private' && !privateKey.extractable &&
+            privateKey.algorithm.name === 'Ed25519' && privateKey.usages.join() === 'sign',
+        }
+        if (inbox) {
+          const { key, iv, data } = inbox
+          record.sealed = Object.keys(inbox).sort().join() === 'data,iv,key' && iv instanceof Uint8Array &&
+            iv.byteLength === 12 && data instanceof ArrayBuffer && data.byteLength > 16 &&
+            key instanceof CryptoKey && key.type === 'secret' && !key.extractable && key.algorithm.name === 'AES-GCM' &&
+            key.algorithm.length === 256 &&
+            [...key.usages].sort().join() === 'decrypt,encrypt'
+          const additionalData = new TextEncoder().encode(JSON.stringify(
+            ['cobot.inbox.v1', contact.url, contact.room, contact.hostKey, publicKey, contact.expiresAt]))
+          const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData }, key, data)
+          const { savedAt, expiresAt, ...summary } = JSON.parse(new TextDecoder().decode(plain))
+          record.fresh = Number.isSafeInteger(savedAt) && savedAt <= Date.now() && expiresAt > Date.now() &&
+            expiresAt <= Math.min(savedAt + 86400000, contact.expiresAt)
+          record.summary = summary
+        }
+        records.push(record)
+      }
+      return { local: localStorage.length, session: sessionStorage.length, stores: Array.from(database.objectStoreNames), records }
     } finally {
       database.close()
     }
   }, url)
-  assert.deepEqual(storage, { local: 0, session: 0, stores: ['contacts'], records: remembered ? [{
-    fields: ['contact', 'privateKey', 'publicKey'], contact: ['auto', 'expiresAt', 'hostKey', 'room', 'url'],
-    pinned: true, signer: true,
-  }] : [] })
+  let storage = await inspect()
+  if (automatic && !storage.records[0]?.fresh)
+    await until(async () => (storage = await inspect()).records[0]?.fresh)
+  const expected = {
+    pinned: true, signer: true, automatic,
+    fields: ['contact', ...(automatic ? ['inbox'] : []), 'privateKey', 'publicKey'],
+    contact: [...(automatic ? ['auto'] : []), 'expiresAt', 'hostKey', 'room', 'url'],
+    ...(automatic && { sealed: true, fresh: true, summary: {
+      workspaces: workspaces.map(w => w.name),
+      rooms: [
+        { name: avatar.name, type: 'main', pinned: true, at },
+        { name: rooms[1].name, type: 'group', pinned: true, at },
+        { name: rooms[0].name, type: 'direct', avatar: 2, at },
+      ],
+    } }),
+  }
+  assert.deepEqual(storage, { local: 0, session, stores: ['contacts'], records: mode === 'empty' ? [] : [expected] })
   assert.equal((await page.context().cookies()).length, 0)
+}
+
+async function checkCachedInbox(page) {
+  const inbox = page.locator('#cachedInbox')
+  for (const { name } of [avatar, ...rooms]) await inbox.getByText(name, { exact: true }).waitFor()
+  assert.match(await inbox.textContent(), /上次同步.*正在更新/)
+  assert.match(await inbox.textContent(), /主助手/)
+  assert.match(await inbox.textContent(), /群聊/)
+  await inbox.getByText('Bot', { exact: true }).waitFor()
+  assert.match(await inbox.textContent(), /[0-9]{1,2}:[0-9]{2}/)
+  assert.equal(await inbox.locator('button, [role=button], input, textarea, a').count(), 0)
+  assert.equal(await page.locator('#pair,#history,#input,#primaryChat,#room-0').count(), 0)
+  assert.doesNotMatch(await page.textContent('#root'), /正在恢复连接|请保持网络畅通|来自本机的对话|草稿|核对发布清单|合并发布分支|未公开|仅在线可见/)
+  const markup = await inbox.innerHTML()
+  for (const { id } of [...rooms, ...workspaces]) assert.ok(!markup.includes(id))
 }
 
 for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chromium, chrome]]) {
@@ -253,7 +304,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     const { pending } = await status()
     if (remember) assert.ok((await page.textContent('#deviceFingerprint')).includes((await status()).identity.fingerprint))
     await cmd('approve', { id: pending.id, role: 'control', code, remember, shareStats: true, shareWorkspaces: true, shareSessions: true,
-      scopes: { cobot: true, sendCoBot: true, sendSession: true, cancelReply: false, cancelTask: false } })
+      scopes: { cobot: true, crew: true, sendCoBot: true, sendSession: true, cancelReply: false, cancelTask: false } })
     await page.locator('#chat[aria-selected=true]').waitFor()
     const changeVisibility = hidden => page.evaluate(hidden => {
       Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
@@ -280,22 +331,23 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     await until(() => heldFrames.length > 0)
     await page.locator('#reconnecting').waitFor()
     await page.getByText('CoBot', { exact: true }).waitFor()
-    assert.equal(await page.locator('#pair,#history,#input').count(), 0)
+    await checkCachedInbox(page)
     assert.ok(await page.isHidden('#session'))
-    assert.doesNotMatch(await page.textContent('#root'), /正在恢复连接|请保持网络畅通|来自本机的对话|草稿|小蓝|核对发布清单/)
     for (const forward of heldFrames) forward()
     heldFrames = undefined
     await page.locator('#chat').waitFor()
     await page.locator('#reconnecting').waitFor({ state: 'hidden' })
+    assert.equal(await page.locator('#cachedInbox').count(), 0)
     assert.equal(writes.length, 0)
     await checkDevice()
     assert.equal((await status()).devices[0].expiresAt, device.expiresAt)
     assert.equal(calls.length, 2)
     const stored = await page.evaluate(() => [JSON.stringify(sessionStorage), localStorage.length])
     assert.equal(stored[1], 0)
-    for (const secret of [relayOffer, '来自本机的对话', '草稿', relayOffer.split('|').at(-1)]) {
+    for (const secret of [relayOffer, '来自本机的对话', '草稿', relayOffer.split('|').at(-1), avatar.name, ...rooms.map(r => r.name)]) {
       assert.ok(!stored[0].includes(secret))
     }
+    if (remember) await checkPhoneStorage(page, 'manual', 1)
     await page.tap('#workspaces')
     await page.getByText('已共享 3 个', { exact: true }).waitFor()
     for (const { name } of workspaces) await page.getByText(name, { exact: true }).first().waitFor()
@@ -390,7 +442,15 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     assert.equal(await page.inputValue('#input'), '')
     assert.ok(await page.isHidden('#lastReply'))
     finishReply()
+    // An ordinary tab grant can reconnect after reload. Its list is memory-only.
+    heldFrames = []
     await page.reload()
+    await until(() => heldFrames.length > 0)
+    await page.locator('#reconnecting').waitFor()
+    assert.equal(await page.locator('#cachedInbox').count(), 0)
+    assert.doesNotMatch(await page.textContent('#root'), /小蓝|发布小组|审查助手|草稿/)
+    for (const forward of heldFrames) forward()
+    heldFrames = undefined
     await page.tap('#primaryChat')
     await page.locator('#lastReply').waitFor()
     assert.ok(await page.isHidden('#code'))
@@ -449,6 +509,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     await until(async () => (await status()).devices.length === 0)
     assert.equal(page.url(), origin + '/')
     assert.ok(await page.isHidden('#session'))
+    assert.equal(await page.locator('#cachedInbox').count(), 0)
     assert.deepEqual(await page.evaluate(() => [sessionStorage.length, localStorage.length]), [0, 0])
     assert.equal(writes.length, 2)
     const [op] = writes
@@ -460,6 +521,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     assert.match(op.context.threadId, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/)
     assert.ok(calls.length >= 6 && calls.every(call => call === url))
     if (remember) {
+      await checkPhoneStorage(page, 'manual')
       await until(async () => (await status()).state === 'off')
       const [device] = (await cmd('status')).trusted
       await page.reload()
@@ -499,13 +561,31 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     const files = assets(new URL('../dist/relay-web/', import.meta.url))
     const { loopback, cmd, status, relayOffer, invite, restart, writes, views } = await desktop(t, origin, true)
     const calls = [], errors = []
-    const open = async () => {
+    const open = async ({ held, expired } = {}) => {
       const page = await context.newPage()
-      await routePhone(page, { files, origin, loopback, calls, errors, personal: true })
+      if (expired) await page.addInitScript(() => {
+        const now = Date.now
+        Date.now = () => now() + 25 * 3600000
+        window.resetTime = () => { Date.now = now }
+      })
+      await routePhone(page, { files, origin, loopback, calls, errors, personal: true,
+        receive: forward => { if (held) held.push(forward); else forward() },
+      })
       await page.goto(origin + '/')
+      if (held) {
+        await until(() => held.length > 0)
+        await page.locator('#reconnecting').waitFor()
+        if (expired) {
+          assert.equal(await page.locator('#cachedInbox').count(), 0)
+          assert.doesNotMatch(await page.textContent('#root'), /小蓝|发布小组|审查助手/)
+          await page.evaluate(() => window.resetTime())
+        } else await checkCachedInbox(page)
+        for (const forward of held) forward()
+        held = undefined
+      }
       return page
     }
-    const scopes = { cobot: true, sendCoBot: true, sendSession: false, cancelReply: false, cancelTask: false }
+    const scopes = { cobot: true, crew: true, sendCoBot: true, sendSession: false, cancelReply: false, cancelTask: false }
     const approve = async (page, offer) => {
       await page.tap('#pastePair')
       await page.fill('#pairLink', offer)
@@ -525,6 +605,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     }
     const connected = async page => {
       await page.locator('#chat[aria-selected=true]').waitFor()
+      assert.equal(await page.locator('#cachedInbox').count(), 0)
       await page.tap('#primaryChat')
       assert.equal(await page.textContent('#lastReply'), '来自本机的对话')
       assert.equal(await page.inputValue('#input'), '')
@@ -542,7 +623,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
       assert.equal(trusted.length, 1)
       assert.equal(relay.identity.id, trusted[0].id)
       await page.fill('#input', '不应保存的草稿')
-      await checkPhoneStorage(page, true)
+      await checkPhoneStorage(page, 'automatic')
       return trusted[0].id
     }
     const close = async page => {
@@ -553,7 +634,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     await approve(page, relayOffer)
     const remembered = await connected(page)
     await close(page)
-    page = await open()
+    page = await open({ held: [] })
     assert.equal(await connected(page), remembered)
     await close(page)
     const instance = (await status()).instanceId
@@ -564,7 +645,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     assert.equal(restored.phoneConnected, false)
     assert.equal(restored.devices.length, 1)
     assert.equal(restored.pending, undefined)
-    page = await open()
+    page = await open({ held: [], expired: true })
     assert.equal(await connected(page), remembered)
     assert.deepEqual(writes, [])
 
@@ -576,13 +657,13 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     await page.locator('#scan').waitFor()
     await until(async () => (await status()).state === 'off')
     assert.deepEqual((await cmd('status')).trusted, [])
-    await checkPhoneStorage(page, false)
+    await checkPhoneStorage(page, 'empty')
     await page.close()
     const prior = calls.length
     page = await open()
     await page.locator('#scan').waitFor()
     assert.equal(calls.length, prior)
-    assert.equal(await page.locator('#knownDevice').count(), 0)
+    assert.equal(await page.locator('#knownDevice,#cachedInbox').count(), 0)
 
     // Desktop revocation wins even while the PWA and its signer are active.
     await approve(page, (await invite()).relayOffer)
@@ -596,7 +677,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     if (await page.isVisible('#cancelConnect')) await page.tap('#cancelConnect')
     await page.tap('#forgetDevice')
     await page.locator('#knownDevice').waitFor({ state: 'hidden' })
-    await checkPhoneStorage(page, false)
+    await checkPhoneStorage(page, 'empty')
     await page.close()
     await restart()
     page = await open()

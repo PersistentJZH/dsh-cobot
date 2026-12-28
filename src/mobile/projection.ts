@@ -9,7 +9,7 @@ import type { Topic } from './topics.ts'
 
 type Frame = ReturnType<CoBot['mobile']['frame']>
 type Snapshot = ReturnType<CoBot['mobile']['snapshot']>
-type SessionRow = Awaited<ReturnType<CoBot['mobile']['sessions']>>[number]
+type SessionRow = Awaited<ReturnType<CoBot['mobile']['sessions']>>['rows'][number]
 type SessionPage = Awaited<ReturnType<CoBot['mobile']['session']>>
 type RoomPage = Awaited<ReturnType<CoBot['mobile']['room']>>
 type MobileTask = {
@@ -78,7 +78,8 @@ export class Projection {
   private tasks = new Map<string, { id: string; room?: string; archived?: boolean; canReference: boolean; workspaceIds: string[] }>()
   private rooms = new Map<string, string>()
   private workspaces = new Map<string, string>()
-  private sessions = new Map<string, { project: string; id: string; key: string; since?: number }>()
+  private sessions = new Map<string, { project: string; id: string; key: string; since?: number; readOnly?: boolean }>()
+  private sessionPages = new Map<string, { token: string; start: string }>()
   private activity = new Map<string, { revision: number; marker: string }>()
 
   project(workspaceId: string) {
@@ -87,23 +88,37 @@ export class Projection {
     return project
   }
 
+  sessionStart(project: string, cursor?: string) {
+    if (!cursor) return
+    const page = this.sessionPages.get(project)
+    check(page?.token === cursor, 409, 'conflict')
+    return page.start
+  }
+
   // Keep handles stable across refreshes but never across a remount, a
   // different device, or re-use of the same host id for a new session.
-  sessionList(project: string, rows: SessionRow[]) {
+  sessionList(project: string, rows: SessionRow[], start?: string, next?: string) {
     const previous = new Map<string, { token: string; since?: number }>()
     for (const [token, prior] of this.sessions) {
       if (prior.project !== project) continue
       previous.set(JSON.stringify([prior.id, prior.key]), { token, since: prior.since })
-      this.sessions.delete(token)
+      if (!start) this.sessions.delete(token)
     }
-    const sessions = rows.slice(0, 128).map(({ id, key, title, running, at, since: baseline }) => {
+    const sessions = rows.map(({ id, key, title, running, at, since: baseline, readOnly, archived, worktree }) => {
       const prior = previous.get(JSON.stringify([id, key]))
       const token = prior?.token ?? randomUUID()
       const since = prior?.since ?? baseline
-      this.sessions.set(token, { project, id, key, ...(since !== undefined && { since }) })
-      return { id: token, title: text(title, 160), running, ...(at && Number.isFinite(at) && at > 0 && { at }) }
+      this.sessions.set(token, { project, id, key, ...(readOnly && { readOnly }), ...(since !== undefined && { since }) })
+      return { id: token, title: text(title, 160), running, ...(at && Number.isFinite(at) && at > 0 && { at }),
+        ...(readOnly && { readOnly: true, source: 'cobot' as const, ...(archived && { archived }), ...(worktree && { worktree }) }) }
     })
     while (this.sessions.size > 512) this.sessions.delete(this.sessions.keys().next().value!)
+    if (next) {
+      const token = randomUUID()
+      this.sessionPages.set(project, { token, start: next })
+      return { sessions, next: token }
+    }
+    this.sessionPages.delete(project)
     return { sessions }
   }
 
@@ -213,6 +228,7 @@ export class Projection {
     })
     this.activity = activity
     for (const [token, target] of this.sessions) if (!projects.has(target.project)) this.sessions.delete(token)
+    for (const project of this.sessionPages.keys()) if (!projects.has(project)) this.sessionPages.delete(project)
     function context(topic?: Topic) {
       if (!topic) return
       if (!topic.project) return { threadId: topic.threadId }

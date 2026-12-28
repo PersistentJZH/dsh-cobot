@@ -2,7 +2,19 @@ import type { LiveMessage } from './LiveScreen'
 
 type Write = 'sendSession' | 'sendRoom' | 'createBot' | 'createGroup'
 type Request = (action: Write | 'sessions' | 'session' | 'room' | 'result', data: Record<string, unknown>) => Promise<unknown>
-type List = { sessions: { id: string; title: string; running: boolean; at?: number }[] }
+type List = {
+  sessions: {
+    id: string
+    title: string
+    running: boolean
+    at?: number
+    readOnly?: boolean
+    source?: 'cobot'
+    worktree?: boolean
+    archived?: boolean
+  }[]
+  next?: string
+}
 type Conversation = { messages: LiveMessage[]; running: boolean; draft?: string }
 type Page = Conversation & { writable: boolean; title: string }
 type Receipt = { status: 'accepted' | 'rejected' | 'uncertain'; roomId?: string }
@@ -35,8 +47,8 @@ export function sessionActions(connection: () => Request, randomId: () => string
     }
   }
   return {
-    async sessions(workspaceId: string) {
-      return await connection()('sessions', { workspaceId }) as List
+    async sessions(workspaceId: string, cursor?: string) {
+      return await connection()('sessions', { workspaceId, ...(cursor && { cursor }) }) as List
     },
     async session(workspaceId: string, sessionId: string) {
       return await connection()('session', { workspaceId, sessionId }) as Page
