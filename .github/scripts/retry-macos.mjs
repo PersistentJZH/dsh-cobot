@@ -6,6 +6,12 @@ import { fileURLToPath } from 'node:url'
 // A capacity warning alone can also appear on jobs that ran normally.
 const allocationFailure = 'The job was not acquired by Runner of type hosted even after multiple attempts'
 
+function eligibleRunner(labels, attempt) {
+  if (!Array.isArray(labels) || labels.length !== 1) return false
+  // Older workflow revisions still request macos-latest on their second attempt.
+  return labels[0] === 'macos-latest' || (attempt === 2 && labels[0] === 'macos-26-intel')
+}
+
 export function retryMacOS(run, repository, api) {
   if (run.status !== 'completed' || run.conclusion !== 'failure' || ![1, 2].includes(run.run_attempt) ||
       run.head_repository?.full_name !== repository) return 'Ineligible run or retry limit reached.'
@@ -19,7 +25,7 @@ export function retryMacOS(run, repository, api) {
   const targets = jobs.filter(job => job.name === (release ? 'verify' : 'appkit'))
   const [job] = targets
   if (targets.length !== 1 || job.status !== 'completed' || job.conclusion !== 'cancelled' ||
-      job.runner_id || job.runner_name || job.steps?.length !== 0 || !job.labels.includes('macos-latest') ||
+      job.runner_id || job.runner_name || job.steps?.length !== 0 || !eligibleRunner(job.labels, run.run_attempt) ||
       job.run_attempt !== run.run_attempt || job.started_at < run.run_started_at)
     return 'No unassigned macOS job in this attempt.'
 

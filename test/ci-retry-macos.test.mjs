@@ -35,10 +35,32 @@ function simulate({ release = false, attempt = 1, event, job, annotation, curren
   return requests
 }
 
-test('only the unassigned macOS job is retried, at most twice', () => {
-  assert.deepEqual(simulate(), ['actions/jobs/52/rerun'])
-  assert.deepEqual(simulate({ release: true, attempt: 2 }), ['actions/jobs/52/rerun'])
-  assert.deepEqual(simulate({ attempt: 3 }), [])
+test('both jobs accept the Intel fallback only on attempt two and keep older macos-latest runs eligible', () => {
+  const intel = { labels: ['macos-26-intel'] }
+  for (const release of [false, true]) {
+    assert.deepEqual(simulate({ release }), ['actions/jobs/52/rerun'])
+    assert.deepEqual(simulate({ release, attempt: 2 }), ['actions/jobs/52/rerun'])
+    assert.deepEqual(simulate({ release, attempt: 3 }), [])
+    assert.deepEqual(simulate({ release, job: intel }), [])
+    assert.deepEqual(simulate({ release, attempt: 2, job: intel }), ['actions/jobs/52/rerun'])
+    assert.deepEqual(simulate({ release, attempt: 3, job: intel }), [])
+  }
+})
+
+test('reject other runners, mixed labels and malformed labels even on the fallback attempt', () => {
+  for (const labels of [
+    ['macos-15-intel'], ['macos-26'], ['self-hosted', 'macos-26-intel'], ['macos-latest', 'self-hosted'],
+    [], undefined, 'macos-26-intel',
+  ]) assert.deepEqual(simulate({ attempt: 2, job: { labels } }), [])
+})
+
+test('the Intel fallback still requires a fresh allocation failure and an unpublished current release', () => {
+  const fallback = { release: true, attempt: 2, job: { labels: ['macos-26-intel'] } }
+  assert.deepEqual(simulate({ ...fallback, annotation: { annotation_level: 'notice' } }), [])
+  assert.deepEqual(simulate({ ...fallback, job: { ...fallback.job, runner_id: 42 } }), [])
+  assert.deepEqual(simulate({ ...fallback, current: { run_attempt: 3 } }), [])
+  assert.deepEqual(simulate({ ...fallback, published: 'success' }), [])
+  assert.deepEqual(simulate({ ...fallback, latest: 42 }), [])
 })
 
 test('capacity notices, user cancellations and failures on a runner never trigger a retry', () => {

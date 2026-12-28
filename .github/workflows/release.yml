@@ -9,6 +9,10 @@ on:
         description: 'To retry a publish, enter the verified artifact ID from the original release run'
         required: false
         type: string
+      rebuild_tag:
+        description: 'Rebuild and publish the latest stable release on Intel macOS after verification was cancelled (e.g. v3.2.0)'
+        required: false
+        type: string
 
 permissions: {}
 
@@ -22,19 +26,49 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read
+      checks: read
       contents: write
       pull-requests: write
       issues: write # Release Please manages release labels.
     outputs:
       created: ${{ steps.release.outputs.release_created }}
-      tag: ${{ steps.retry.outputs.tag || steps.release.outputs.tag_name }}
-      sha: ${{ steps.release.outputs.sha }}
+      tag: ${{ steps.rebuild.outputs.tag || steps.retry.outputs.tag || steps.release.outputs.tag_name }}
+      sha: ${{ steps.rebuild.outputs.sha || steps.release.outputs.sha }}
       retry_artifact: ${{ steps.retry.outputs.artifact }}
       source_run: ${{ steps.retry.outputs.run }}
     steps:
       - id: release
-        if: ${{ !inputs.retry_artifact_id }}
+        if: ${{ !inputs.retry_artifact_id && !inputs.rebuild_tag }}
         uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4
+      - name: Resolve a cancelled release to its original main commit
+        id: rebuild
+        if: inputs.rebuild_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.rebuild_tag }}
+          ARTIFACT_ID: ${{ inputs.retry_artifact_id }}
+        run: |
+          [[ -z "$ARTIFACT_ID" ]] || { echo 'Choose either a rebuild or an artifact retry.' >&2; exit 1; }
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected a stable release tag.' >&2; exit 1; }
+          api="repos/$GITHUB_REPOSITORY"
+          sha=$(gh api "$api/git/ref/tags/$TAG" | jq -er 'select(.object.type == "commit") | .object.sha')
+          gh api "$api/releases/latest" | jq -e --arg tag "$TAG" --arg sha "$sha" '
+            .tag_name == $tag and .target_commitish == $sha and .draft == false and .prerelease == false'
+          run=$(gh api "$api/actions/workflows/release.yml/runs?event=push&branch=main&head_sha=$sha&per_page=1" |
+            jq -er --arg sha "$sha" --arg repo "$GITHUB_REPOSITORY" '.workflow_runs[0] |
+              select(.head_sha == $sha and .head_repository.full_name == $repo and .conclusion == "failure"
+                and .event == "push" and .head_branch == "main" and .path == ".github/workflows/release.yml") | .id')
+          check=$(gh api "$api/actions/runs/$run/jobs" | jq -er '
+            select(any(.jobs[]; .name == "release" and .conclusion == "success") and
+              any(.jobs[]; .name == "publish" and .conclusion == "skipped")) |
+            .jobs[] | select(.name == "verify" and .conclusion == "cancelled" and .runner_id == 0 and .steps == []) |
+            .check_run_url | capture("/check-runs/(?<id>[0-9]+)$").id')
+          gh api "$api/check-runs/$check/annotations" | jq -e '
+            any(.[]; .annotation_level == "failure" and
+              .message == "The job was not acquired by Runner of type hosted even after multiple attempts")'
+          echo "Rebuilding $TAG at $sha from release run $run"
+          printf 'tag=%s\nsha=%s\n' "$TAG" "$sha" >> "$GITHUB_OUTPUT"
       - name: Identify the verified artifact from the original release
         id: retry
         if: inputs.retry_artifact_id != ''
@@ -64,9 +98,9 @@ jobs:
 
   verify:
     needs: release
-    if: needs.release.outputs.created == 'true'
-    # Pack both macOS architectures so the desktop helper needs no local SDK.
-    runs-on: macos-latest
+    if: needs.release.outputs.created == 'true' || inputs.rebuild_tag != ''
+    # Rerunning a historical job uses its original workflow. A tag rebuild starts on Intel.
+    runs-on: ${{ (inputs.rebuild_tag || github.run_attempt == '2') && 'macos-26-intel' || 'macos-latest' }}
     permissions:
       contents: read
     steps:
@@ -81,21 +115,32 @@ jobs:
       - name: Check release identity
         env:
           RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          RELEASE_SHA: ${{ needs.release.outputs.sha }}
         run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
           node -e "const p = require('./package.json'); require('node:assert/strict').equal(p.name, 'dsh-cobot'); require('node:assert/strict').equal('v' + p.version, process.env.RELEASE_TAG)"
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
       - run: npm ci
       - run: npm test
       - name: Pack and verify the installable bundle
+        env:
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
         run: |
           mkdir -p "$RUNNER_TEMP/release"
           npm pack --pack-destination "$RUNNER_TEMP/release"
-          bundle=$(find "$RUNNER_TEMP/release" -name '*.tgz')
+          bundle="$RUNNER_TEMP/release/dsh-cobot-${RELEASE_TAG#v}.tgz"
+          # npm pack rebuilds dist. Check the bytes that users will actually install.
+          helper="$RUNNER_TEMP/CoBotPet"
+          tar -xOf "$bundle" package/dist/CoBotPet > "$helper"
+          lipo "$helper" -verify_arch x86_64
+          lipo "$helper" -verify_arch arm64
+          codesign --verify --strict --all-architectures "$helper"
           npm install --global --no-audit --no-fund pnpm@11.28.5 @deepseek-ai/dsh@0.3.0-rc.4
           export DSH_CLI="$(command -v dsh)"
           export DSH_INSTALL_DIR="$(npm root --global)/@deepseek-ai/dsh"
           export DSH_EXPECT_VERSION="$(node -p "require(process.env.DSH_INSTALL_DIR + '/package.json').version")"
           npm run verify:install -- "$bundle"
+          echo "Verified $RELEASE_TAG from $(git rev-parse HEAD) on $RUNNER_ARCH (workflow $GITHUB_SHA)." >> "$GITHUB_STEP_SUMMARY"
       - id: artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -132,6 +177,18 @@ jobs:
           github-token: ${{ github.token }}
           merge-multiple: true
           path: bundle
+      - name: Confirm the rebuilt tag is still the latest release
+        if: inputs.rebuild_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+          SHA: ${{ needs.release.outputs.sha }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY"
+          gh api "$api/releases/latest" | jq -e --arg tag "$TAG" --arg sha "$SHA" '
+            .tag_name == $tag and .target_commitish == $sha and .draft == false and .prerelease == false'
+          gh api "$api/git/ref/tags/$TAG" | jq -e --arg sha "$SHA" '.object.type == "commit" and .object.sha == $sha'
       - name: Publish the verified tarball and check the registry
         shell: bash
         env:
@@ -148,8 +205,8 @@ jobs:
             200)
               jq -e '.name == "dsh-cobot" and (.versions | type == "object")' "$metadata" >/dev/null
               published=$(jq -r --arg version "$version" '.versions | has($version)' "$metadata")
-              # Without latest, guard against rolling back past an existing stable release.
-              current=$(jq -r '."dist-tags".latest // (.versions | keys[] | select(test("^[0-9]+[.][0-9]+[.][0-9]+$")))' "$metadata" | sort -V | tail -1)
+              # A delayed rebuild must not roll back latest, even if that tag lags the newest release.
+              current=$(jq -r '(."dist-tags".latest // empty), (.versions | keys[] | select(test("^[0-9]+[.][0-9]+[.][0-9]+$")))' "$metadata" | sort -V | tail -1)
               ;;
             404)
               jq -e '.error == "Not found"' "$metadata" >/dev/null

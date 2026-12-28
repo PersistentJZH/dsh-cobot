@@ -39,14 +39,17 @@ jobs:
           python -I -B -X utf8 test/pet-qt.py
 
   appkit:
-    runs-on: macos-latest
+    # Use the Intel pool on the first retry, then return to Apple silicon.
+    runs-on: ${{ github.run_attempt == '2' && 'macos-26-intel' || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v7
       - name: Compile the universal helper and both AppKit harnesses
         run: |
           mkdir -p dist
           node scripts/build-pet.mjs
-          codesign --verify dist/CoBotPet
+          lipo dist/CoBotPet -verify_arch x86_64
+          lipo dist/CoBotPet -verify_arch arm64
+          codesign --verify --strict --all-architectures dist/CoBotPet
           clang -fobjc-arc -framework Cocoa -framework ImageIO -framework CoreGraphics test/desktop-pet.m -o "$RUNNER_TEMP/pet"
           clang -fobjc-arc -framework Cocoa test/cobot-chat.m -o "$RUNNER_TEMP/chat"
 
