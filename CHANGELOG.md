@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.3.0](https://github.com/PersistentJZH/dsh-cobot/compare/v3.2.0...v3.3.0) (2026-12-28)
+
+
+### Features
+
+* **mobile:** show read-only CoBot assignments and cache the inbox on reconnect ([#65](https://github.com/PersistentJZH/dsh-cobot/issues/65)) ([3baa22b](https://github.com/PersistentJZH/dsh-cobot/commit/3baa22bcf60b3ba465b4c071142d7c0ccd1116db))
+* **mobile:** swipe right to go back from chats, search and detail pages ([#69](https://github.com/PersistentJZH/dsh-cobot/issues/69)) ([2df1042](https://github.com/PersistentJZH/dsh-cobot/commit/2df1042da7e8c3a0e5c501cc7d242cb60181e16c))
+
+
+### Bug Fixes
+
+* **mobile:** align search focus rings with rounded fields ([#68](https://github.com/PersistentJZH/dsh-cobot/issues/68)) ([d660024](https://github.com/PersistentJZH/dsh-cobot/commit/d660024fe26c143144b6799308e3a49997bcaa43))
+
 ## [3.2.0](https://github.com/PersistentJZH/dsh-cobot/compare/v3.1.0...v3.2.0) (2026-12-28)
 
 
