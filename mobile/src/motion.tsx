@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AccessibilityInfo, Animated, Easing, Platform, View } from 'react-native'
+import { useSwipeBack } from './swipe-back'
 
 // Share one system preference across the mounted screen, including web's
 // prefers-reduced-motion. Keep the first frame still until it is known.
@@ -37,13 +38,16 @@ function animate(value: Animated.Value, toValue: number, duration: number, layou
 export function Scene({
   route,
   depth = 0,
+  swipeBack,
   children,
 }: {
   route: string | number
   depth?: number
+  swipeBack?: () => void
   children: React.ReactNode
 }) {
   const reduced = useContext(Reduced)
+  const { drag, handlers } = useSwipeBack(route, depth, reduced, swipeBack)
   const previous = useRef({ route, depth })
   const [offset] = useState(() => new Animated.Value(0))
   useLayoutEffect(() => {
@@ -62,11 +66,12 @@ export function Scene({
   }, [route, depth, reduced, offset])
   return (
     <Animated.View
+      {...handlers}
       style={{
         flex: 1,
         opacity: offset.interpolate({ inputRange: [-1, 0, 0.25, 1], outputRange: [0.52, 1, 0.64, 0.42] }),
         transform: [
-          { translateX: offset.interpolate({ inputRange: [-1, 0, 1], outputRange: [-18, 0, 28] }) },
+          { translateX: Animated.add(drag, offset.interpolate({ inputRange: [-1, 0, 1], outputRange: [-18, 0, 28] })) },
         ],
       }}
     >

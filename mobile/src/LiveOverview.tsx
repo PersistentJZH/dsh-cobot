@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { Scene } from './motion'
+import { reserveTouch } from './swipe-back'
 import { Avatar, BotFace, Icon, InkDot, Portrait, type Glyph } from './art'
 import type { InboxCache } from './inbox-cache'
 import { DshLoading, sessionLabels, useSessionList, type DshActions, type DshSession } from './DshSessions'
@@ -290,10 +291,9 @@ function TaskRows({ items, zh, onTask }: { items: LiveTask[]; zh: boolean; onTas
   )
 }
 
-export function Search(props: Shared) {
-  const { view, zh, back, onProject } = props
+export function Search(props: Shared & { query: string; setQuery: (text: string) => void }) {
+  const { view, zh, back, onProject, query, setQuery } = props
   const t = useTheme()
-  const [query, setQuery] = useState('')
   const q = query.trim().toLowerCase()
   const hit = (...values: (string | undefined)[]) => values.some((v) => v?.toLowerCase().includes(q))
   const chats = q
@@ -332,6 +332,7 @@ export function Search(props: Shared) {
             placeholder={zh ? '搜索会话、任务或工作区' : 'Search chats, tasks and projects'}
             accessibilityLabel={zh ? '搜索关键词' : 'Search'}
             placeholderTextColor={t.quiet}
+            onTouchStart={reserveTouch}
             style={{ flex: 1, minHeight: 42, fontSize: 16, color: t.ink }}
           />
         </View>

@@ -1387,6 +1387,26 @@ test('desktop device alert contains no device details and never requests notific
   assert.doesNotMatch(JSON.stringify(notices), /private-ticket|192\.168|GitHub/)
 })
 
+// Exercise the same touch path in WebKit and Chromium. Keep the original
+// target even when the finger moves outside its bounds.
+async function swipe(locator, moves = [[24, 1], [138, 4]], finish = 'touchend') {
+  await locator.evaluate((target, { moves, finish }) => {
+    const { left, top } = target.getBoundingClientRect()
+    const emit = (type, [dx, dy], fingers = 1) => {
+      const event = new Event(type, { bubbles: true, cancelable: true })
+      const points = Array.from({ length: fingers }, (_, identifier) => ({
+        target, identifier, clientX: left + 28 + dx, pageX: left + 28 + dx,
+        clientY: top + 12 + dy, pageY: top + 12 + dy,
+      }))
+      const touches = type === 'touchend' || type === 'touchcancel' ? [] : points
+      target.dispatchEvent(Object.assign(event, { touches, targetTouches: touches, changedTouches: points }))
+    }
+    emit('touchstart', [0, 0])
+    for (const point of moves) emit('touchmove', point, point[2])
+    emit(finish, moves.at(-1))
+  }, { moves, finish })
+}
+
 async function pairedPage(t, engine, executablePath, answer, reducedMotion) {
   const browser = await engine.launch({ executablePath, headless: true })
   t.after(() => browser.close())
@@ -1868,6 +1888,92 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     assert.ok(writes[3].saveTask)
     assert.equal(writes[3].text, '明天核对')
     assert.deepEqual(external, [], 'HTML and Markdown in a message must never load external images')
+  })
+
+  test(engine.name() + ' swipes back one level from chats and search without losing the query or draft', {
+    timeout: 25000, skip: !existsSync(executablePath) && 'Install browser to run this check',
+  }, async t => {
+    const writes = []
+    const page = await pairedPage(t, engine, executablePath, (action, body, expiresAt) => {
+      if (action === 'view') return {
+        cursor: 'snapshot', role: 'control', expiresAt, tasks: [], running: false, draft: '',
+        messages: [{ role: 'assistant', text: 'Atlas update\n\n|Column|B|C|D|\n|---|---|---|---|\n|1|2|3|4|' }],
+      }
+      writes.push({ action, ...body })
+      return { status: 'accepted' }
+    }, 'reduce')
+    await page.click('#search')
+    await page.fill('#query', 'Atlas')
+    await swipe(page.locator('#query'))
+    await page.click('#primaryChat')
+    await page.fill('#input', 'keep this draft')
+    const reply = page.locator('#lastReply').getByText('Atlas update')
+    await swipe(page.locator('#input'))
+    await swipe(page.locator('#lastReply').getByText('Column'))
+    await reply.evaluate(el => window.getSelection().selectAllChildren(el))
+    await swipe(reply)
+    await page.evaluate(() => window.getSelection().removeAllRanges())
+    await page.evaluate(() => { Object.defineProperty(visualViewport, 'scale', { value: 2, configurable: true }) })
+    await swipe(reply)
+    await page.evaluate(() => { delete visualViewport.scale })
+    await swipe(reply, [[5, 22], [140, 29]]) // a scroll that turns sideways
+    await swipe(reply, [[-22, 0], [130, 0]]) // a leftward start
+    await swipe(reply, [[22, 0], [39, 0]]) // too short
+    await swipe(reply, [[130, 0], [24, 0]]) // pulled back
+    await swipe(reply, [[24, 0], [140, 0, 2]]) // second finger
+    await swipe(reply, [[22, 0], [140, 0]], 'touchcancel')
+    await page.click('#more')
+    await swipe(page.locator('#dailyReport'))
+    await page.click('#closeSheet')
+    await page.locator('#closeSheet').waitFor({ state: 'hidden' })
+    await swipe(reply)
+    assert.equal(await page.inputValue('#query'), 'Atlas')
+    await swipe(page.locator('#primaryChat'))
+    await page.locator('#tabBar').waitFor()
+    await swipe(page.locator('#primaryChat'))
+    await page.click('#primaryChat')
+    assert.equal(await page.inputValue('#input'), 'keep this draft')
+    await swipe(reply)
+    await page.click('#search')
+    assert.equal(await page.inputValue('#query'), '')
+    await page.getByText('取消', { exact: true }).click()
+    await page.click('#create')
+    await page.click('#newTask')
+    await page.getByLabel('任务目标').fill('unsaved task')
+    await swipe(page.getByText('新建任务', { exact: true }))
+    assert.equal(await page.getByLabel('任务目标').inputValue(), 'unsaved task')
+    assert.deepEqual(writes, [])
+  })
+
+  test(engine.name() + ' swipes back through nested task and workspace pages and preserves expanded folders', {
+    timeout: 25000, skip: !existsSync(executablePath) && 'Install browser to run this check',
+  }, async t => {
+    const page = await pairedPage(t, engine, executablePath, (action, _body, expiresAt) => {
+      if (action === 'view') return {
+        cursor: 'snapshot', role: 'view', expiresAt, running: false, messages: [], draft: '',
+        tasks: [{ id: 'review', title: 'Check the release', status: 'waiting' }],
+        workspaces: [{ id: 'atlas', name: 'Atlas' }], sessionsEnabled: true,
+      }
+      if (action === 'sessions') return { sessions: [{ id: 'chat', title: 'Build', running: false }] }
+      return { title: 'Build', running: false, writable: false, messages: [{ role: 'assistant', text: 'Ready' }] }
+    })
+    await page.click('#primaryChat')
+    await page.click('#tasks')
+    await page.click('#taskSources')
+    await swipe(page.locator('#closeSheet'))
+    await page.click('#closeSheet')
+    await page.click('#task-0')
+    await swipe(page.getByText('Check the release', { exact: true }))
+    await swipe(page.locator('#task-0'))
+    await swipe(page.locator('#history'))
+    await page.click('#tabBar #workspaces')
+    await page.click('#workspace-0')
+    await page.click('#dshSession-0')
+    await swipe(page.locator('#dshSession').getByText('Ready'))
+    await page.locator('#dshSession-0').waitFor()
+    await page.click('#workspace-detail-0')
+    await swipe(page.getByText('项目任务', { exact: true }))
+    await page.locator('#workspace-0').waitFor()
   })
 
   test(engine.name() + ' respects reduced motion and settles rapid tab, sheet and task transitions', {

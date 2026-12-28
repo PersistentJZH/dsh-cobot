@@ -6,6 +6,7 @@ import type { LiveTask } from './LiveOverview'
 import { DshLoading, useDshRead } from './DshSessions'
 import type { useRooms } from './LiveThreads'
 import { Tool } from './LiveSheet'
+import { reserveTouch } from './swipe-back'
 import { MessageBody } from './MessageBody'
 import { Calls, TaskActions } from './MessageActivity'
 import { canQuote } from './task-state'
@@ -454,7 +455,7 @@ export function LiveChat(props: ChatProps) {
         </View>
       ) : (
         !lookup && (
-          <View nativeID="compose">
+          <View nativeID="compose" onTouchStart={reserveTouch}>
             {props.feedback}
             <Composer {...props} />
           </View>

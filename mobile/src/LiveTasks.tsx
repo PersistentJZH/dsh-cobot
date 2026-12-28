@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native'
 import { Fold, Scene } from './motion'
+import { reserveTouch } from './swipe-back'
 import { Icon, Portrait } from './art'
 import { Header, LiveSheet, Row, Section, Tool } from './LiveSheet'
 import type { LiveProps, LiveView } from './LiveScreen'
@@ -326,6 +327,7 @@ export function LiveTasks(props: TaskProps) {
           onChangeText={setSearch}
           accessibilityLabel={searchLabel}
           placeholder={searchLabel}
+          onTouchStart={reserveTouch}
           placeholderTextColor={t.quiet}
           style={{
             marginHorizontal: 18,

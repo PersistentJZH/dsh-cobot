@@ -1,6 +1,7 @@
 import React from 'react'
 import { Animated, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useSheetMotion } from './motion'
+import { reserveTouch } from './swipe-back'
 import { Icon, type Glyph } from './art'
 import { Tap, styles as s, useTheme } from './ui'
 
@@ -192,6 +193,7 @@ export function LiveSheet({
     <View
       style={[StyleSheet.absoluteFill, { justifyContent: 'flex-end', paddingTop: top }]}
       accessibilityViewIsModal
+      onTouchStart={reserveTouch}
       onAccessibilityEscape={dismiss}
     >
       <Animated.View

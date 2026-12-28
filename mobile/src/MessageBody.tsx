@@ -2,6 +2,7 @@ import React from 'react'
 import { Platform, ScrollView, Text, View } from 'react-native'
 import { Lexer, type MarkedToken, type Token } from 'marked'
 import { useTheme } from './ui'
+import { reserveTouch } from './swipe-back'
 
 type Props = { text: string; compact?: boolean; nativeID?: string }
 const mono = Platform.select({ ios: 'Menlo', default: 'monospace' })
@@ -86,7 +87,7 @@ export const MessageBody = React.memo(function MessageBody({ text, compact, nati
         case 'table': {
           const width = b.header.length <= 2 ? 132 : 115
           return (
-            <ScrollView key={i} horizontal contentContainerStyle={{ flexGrow: 1 }}>
+            <ScrollView key={i} horizontal onTouchStart={reserveTouch} contentContainerStyle={{ flexGrow: 1 }}>
               <View style={{ flexGrow: 1 }}>
                 {[b.header, ...b.rows].map((row, r) => (
                   <View key={r} style={{ flexDirection: 'row', borderBottomWidth: 1, borderColor: t.line }}>

@@ -380,6 +380,7 @@ export function LiveScreen(props: LiveProps) {
   const [loadingChat, setLoadingChat] = useState(false)
   const [focusInput, focus] = useState(0)
   const [tab, setTab] = useState(0)
+  const [query, setQuery] = useState('')
   const [filter, onFilter] = useState(-1)
   const [scopeId, setScope] = useState<string>()
   const [sortUnread, sort] = useState(false)
@@ -457,6 +458,7 @@ export function LiveScreen(props: LiveProps) {
   const detail = view.tasks.find((task) => task.id === id)
   const inBoard = page === 'tasks' || page === 'detail'
   const hasNav = !scoped && stack.length === 1
+  const creating = page === 'newTask' || page === 'newGroup' || page === 'newBot'
   const close = () => setSheet(undefined)
   function show(layer?: Sheet) {
     setEditing(false)
@@ -469,6 +471,7 @@ export function LiveScreen(props: LiveProps) {
   }
   function home(page: Tab) {
     show()
+    setQuery('')
     onFilter(-1)
     setStack([{ page }])
   }
@@ -478,6 +481,7 @@ export function LiveScreen(props: LiveProps) {
       return
     }
     if (page === 'dsh') dsh.select(undefined)
+    if (page === 'search') setQuery('')
     show()
     setStack((old) => (old.length > 1 ? old.slice(0, -1) : old))
   }
@@ -647,7 +651,7 @@ export function LiveScreen(props: LiveProps) {
   const tree = page === 'workspaces' || (page === 'dsh' && stack.at(-2)?.page === 'workspaces')
   function content() {
     if (page === 'chat') return inbox()
-    if (page === 'search') return <Search {...shared} />
+    if (page === 'search') return <Search {...shared} {...{ query, setQuery }} />
     if (page === 'mine' || page === 'usage')
       return (
         <LiveProfile
@@ -837,7 +841,7 @@ export function LiveScreen(props: LiveProps) {
         </>
       )
     }
-    if (writable && (page === 'newTask' || page === 'newGroup' || page === 'newBot')) {
+    if (writable && creating) {
       return (
         <LiveCreate
           {...props}
@@ -1088,7 +1092,11 @@ export function LiveScreen(props: LiveProps) {
           aria-hidden={!!sheet}
           pointerEvents={sheet ? 'none' : 'auto'}
         >
-          <Scene route={[page, id, workspaceId].join('/')} depth={stack.length}>
+          <Scene
+            route={[page, id, workspaceId].join('/')}
+            depth={stack.length}
+            swipeBack={stack.length > 1 && !sheet && !creating ? back : undefined}
+          >
             {/* Preserve expanded folders and scroll while a session is open.
                 A suspended device still unmounts the entire tree above. */}
             {tree && (
