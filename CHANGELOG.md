@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.4.0](https://github.com/PersistentJZH/dsh-cobot/compare/v3.3.0...v3.4.0) (2026-12-29)
+
+
+### Features
+
+* add bot cleanup previews, per-assistant skills and DSH 0.4.0-rc.2 support ([#75](https://github.com/PersistentJZH/dsh-cobot/issues/75)) ([261f884](https://github.com/PersistentJZH/dsh-cobot/commit/261f8845a2800c0207d2817802de4b70bf3f153a))
+
+
+### Bug Fixes
+
+* **memory:** check cold log size before conversation search ([#71](https://github.com/PersistentJZH/dsh-cobot/issues/71)) ([c8ac8e3](https://github.com/PersistentJZH/dsh-cobot/commit/c8ac8e3441e1f7da45c72707a95af642ea7d7f9e))
+
 ## [3.3.0](https://github.com/PersistentJZH/dsh-cobot/compare/v3.2.0...v3.3.0) (2026-12-28)
 
 
