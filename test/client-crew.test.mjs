@@ -21,7 +21,7 @@ function panel(page = 'chat', room = 'team') {
     workspaces: [{ id: 'app', title: 'App' }], note: { text: 'original', version: 'v1' },
     messages: [{ id: 1, room, sender: 'qa', text: 'draft' }],
   }
-  const ui = { data, calls: [], open: {} }
+  const ui = { data, calls: [], open: page === 'chat' && room === 'cobot' ? { workspaces: true, connectors: true } : {} }
   ui.main = { cobotEnabled: true, readOnly: false, workspaces: [{ id: 'app', title: 'App', path: '/app', granted: true }] }
   const { summarize } = createTaskCenter({ React: {}, t: key => key,
     settled: status => ['complete', 'ended', 'failed', 'stopped'].includes(status) })
@@ -32,8 +32,9 @@ function panel(page = 'chat', room = 'team') {
     indices[component] = (indices[component] || 0) + 1
     return component + ':' + indices[component]
   }
-  const { Panel, Overview, Connectors, AssistantPermissions, RoomAction } = createCrew({
-    createReplyText,
+  const { Panel, Overview, Connectors, AssistantPermissions, RoomAction, BotSelection } = createCrew({
+    createReplyText, date: value => 'time-' + value,
+    ctx: { get: service => service === 'contextMenus' && { notify: text => { ui.notification = text } } },
     createComposerMenus, createMentions, hasFileMention, explain: error => 'error.' + error.code,
     React: {
       createContext: () => ({ Provider: ({ children }) => children }),
@@ -51,7 +52,8 @@ function panel(page = 'chat', room = 'team') {
       },
     },
     createCrewForms, crewTargets, avatars: { Still: () => '' }, Problem: () => '', Markdown: ({ text }) => text,
-    t: (key, args) => key === 'language' ? 'zh' : key + (args?.name || args?.tool || ''),
+    t: (key, args) => key === 'language' ? 'zh' : key === 'crew.selectedSkills' ? key + '-' + args.count :
+      key + (args?.name || args?.tool || ''),
     useView(method, args, interval, merge) {
       if (method === 'settings') {
         ui.settingsRead = [method, args, interval]
@@ -62,6 +64,17 @@ function panel(page = 'chat', room = 'team') {
         return ui.detailView || {}
       }
       if (args?.action === 'list') ui.directoryRead = [method, args, interval]
+      if (args?.action === 'removePreview') {
+        ui.previewRead = args
+        return !method || ui.loading ? {} : { data: { items: args.rooms.map(room => ({
+          room, version: 'v1-' + room, messages: 5, tasks: 1, sessions: 2, native: 1, worktrees: 1, schedules: 0,
+          ...ui.preview?.[room],
+        })) } }
+      }
+      if (args?.action === 'cleanupList') {
+        ui.cleanupRead = [method, args, interval]
+        return { data: { items: ui.cleanups || [] } }
+      }
       if (args?.action === 'chat' && merge) ui.merge = merge
       if (args?.action === 'chat' && !merge && args.limit === 1) ui.rowRead = args
       if (method && args?.action === 'chat' && args.before) {
@@ -98,7 +111,9 @@ function panel(page = 'chat', room = 'team') {
       assert.equal(method, 'cobot')
       assert.equal(args.op, 'crew')
       ui.calls.push(args)
-      if (ui.failed) throw Error('delivery_uncertain')
+      if (ui.failed || (ui.failRoom && ui.failRoom === args.room)) throw Error('delivery_uncertain')
+      if (args.action === 'remove' || args.action === 'cleanupRetry')
+        return ui.result || { status: 'done', cleaned: 1, retained: 0, failed: 0 }
       return { id: 'new' }
     },
     openCrew: (...args) => { ui.opened = args },
@@ -117,10 +132,14 @@ function panel(page = 'chat', room = 'team') {
         return result
       }
       if (props?.['data-memory']) ui.controls[props['data-memory'].replace(/^crew-/, '')] = props
+      if (props?.['data-memory'] === 'crew-select-bot') ui.picks[props.value] = props
       if (props?.['data-memory'] === 'room-connector') ui.grants[props['data-app']] = props
       if (props?.['data-memory'] === 'bot-permissions') ui.botRows[props['data-bot']] = props
       if (props?.className === 'mb-bot-permissions') props.ref.current = {
-        querySelector: () => ui.controls['save-workspaces'] && { closest: () => ({ dataset: { id: 'workspaces' } }) },
+        querySelector: () => {
+          const id = ['workspaces', 'skills'].find(key => ui.controls['save-' + key])
+          return id && { closest: () => ({ dataset: { id } }) }
+        },
       }
       if (props?.['data-memory'] === 'workspace-grant') ui.mainGrants.push(props)
       if (type === 'input' || type === 'textarea') ui.fields[props.name || 'composer'] = props
@@ -177,6 +196,7 @@ function panel(page = 'chat', room = 'team') {
     ui.grants = {}
     ui.mainGrants = []
     ui.botRows = {}
+    ui.picks = {}
     ui.save = undefined
     ui.cancel = undefined
     ui.profile = undefined
@@ -187,11 +207,20 @@ function panel(page = 'chat', room = 'team') {
       onSkills: () => { ui.selected = 'skills' } })
     if (page === 'row-settings' || page === 'row-remove') return RoomAction({ target: { kind: page, id: room },
       close() { ui.closed = true }, removed(id) { ui.removed = id } })
+    if (page === 'batch') {
+      const bots = data.bots.filter(bot => bot.id !== 'cobot').map(bot => ({
+        room: bot.id, bots: [bot], inGroup: data.groups.some(group => group.members.includes(bot.id)), ...bot.status,
+      }))
+      return BotSelection({ bots, renderRooms: pick => bots.map(entry => pick(entry.room, entry.bots[0].name)),
+        close() { ui.closed = true }, created(id) { ui.created = id }, removing(active) { ui.removing = active },
+        removed(id) { (ui.deleted ??= []).push(id) } })
+    }
     if (page === 'overview') return Overview({ room: { id: room, name: '小鱼', role: '主助手' }, data,
       Automations, open: ui.open, toggle: key => { ui.open[key] = !ui.open[key] },
       overview: { all: 'all-tasks', tree: () => 'task-overview' },
       settings: () => { ui.selected = 'assistant' }, close: () => { ui.closed = true } })
-    if (room === 'cobot') return Connectors({ room, name: 'CoBot', close() {}, settings: ui.hubSettings, onSettings: ui.onSettings })
+    if (room === 'cobot') return Connectors({ room, name: 'CoBot', close() { ui.closed = true },
+      settings: ui.hubSettings, onSettings: ui.onSettings, onSkills: ui.onSkills })
     const text = Panel({ page, room, Automations, takeTask: ui.takeTask, useRoomTasks(options) {
       ui.tasks = options
       const tasks = (data.tasks || []).filter(task => !task.room || task.room === room)
@@ -207,6 +236,7 @@ function panel(page = 'chat', room = 'team') {
     return text
   }
   ui.click = name => { ui.controls[name].onClick(); return ui.render() }
+  ui.toggleAll = () => { ui.controls['select-all'].onChange(); return ui.render() }
   ui.settings = () => {
     const info = ui.click('info')
     return data.groups.some(g => g.id === room) ? info : ui.click('settings')
@@ -241,9 +271,88 @@ test('sidebar settings and deletion use the requested Bot, without opening its c
 
   const deleted = panel('row-remove', 'edit')
   await deleted.save()
-  assert.deepEqual(deleted.calls, [{ op: 'crew', action: 'remove', room: 'edit' }])
+  assert.deepEqual(deleted.calls, [{ op: 'crew', action: 'remove', room: 'edit', version: 'v1-edit', projects: false }])
   assert.equal(deleted.removed, 'edit')
   assert.equal(deleted.opened, undefined)
+  assert.match(deleted.notification, /crew.cleanupCounts/)
+})
+
+test('deletion previews guard consent across loading, a changed version and a new task', async () => {
+  const ui = panel('row-remove', 'edit')
+  assert.deepEqual(ui.previewRead, { op: 'crew', action: 'removePreview', rooms: ['edit'] })
+  assert.match(ui.render(), /crew.resources.messages 5.*crew.resources.native 1.*crew.keepProjects/)
+  assert.equal(ui.fields.projects.checked, false)
+  ui.loading = true
+  ui.render()
+  assert.equal(ui.controls.confirm.disabled, true)
+  await ui.save()
+  assert.deepEqual(ui.calls, [])
+  ui.loading = false
+  ui.render()
+  ui.fields.projects.onChange({ target: { checked: true } })
+  assert.match(ui.render(), /crew.deleteProjectsHint/)
+  ui.preview = { edit: { version: 'updated' } }
+  ui.render()
+  assert.equal(ui.fields.projects.checked, false)
+  ui.preview.edit.blocked = 'task_in_progress'
+  assert.match(ui.render(), /error.task_in_progress/)
+  assert.equal(ui.controls.confirm.disabled, true)
+  delete ui.preview.edit.blocked
+  ui.render()
+  ui.fields.projects.onChange({ target: { checked: true } })
+  ui.render()
+  ui.result = { status: 'pending', cleaned: 1, retained: 1, failed: 2 }
+  await ui.save()
+  assert.deepEqual(ui.calls, [{ op: 'crew', action: 'remove', room: 'edit', version: 'updated', projects: true }])
+  assert.match(ui.notification, /crew.cleanup.pending/)
+})
+
+test('cleanup list only scans on demand and requires review before reclaiming historical resources', async () => {
+  const ui = panel('list')
+  assert.equal(ui.cleanupRead, undefined)
+  assert.match(ui.click('cleanup'), /crew.cleanupEmpty/)
+  assert.deepEqual(ui.cleanupRead, ['cobot', { op: 'crew', action: 'cleanupList' }, 5000])
+  ui.cleanups = [{ room: 'historical', created: 0, status: 'legacy', sessions: 3, tasks: 1, version: 'legacy' }]
+  assert.match(ui.render(), /crew.cleanup.legacy/)
+  assert.deepEqual(ui.calls, [])
+  ui.click('review-cleanup')
+  assert.equal(ui.fields.projects, undefined)
+  await ui.save()
+  assert.deepEqual(ui.calls, [{ op: 'crew', action: 'cleanupRetry', room: 'historical', version: 'legacy', projects: false }])
+  assert.match(ui.render(), /crew.cleanupCounts/)
+})
+
+test('pending cleanup keeps its original consent and disables stale retries', async () => {
+  const ui = panel('list')
+  const record = { room: 'pending', created: 16000, status: 'pending', sessions: 3, tasks: 1, version: 'pending', projects: true }
+  ui.cleanups = [{ ...record, active: true }]
+  assert.match(ui.click('cleanup'), /crew.cleanup.running/)
+  assert.equal(ui.controls['review-cleanup'], undefined)
+  ui.cleanups = [record]
+  assert.match(ui.render(), /time-16000/)
+  assert.match(ui.click('review-cleanup'), /crew.cleanupRetryHint/)
+  assert.equal(ui.fields.projects, undefined)
+  ui.cleanups = [{ ...record, version: 'completed', status: 'done' }]
+  assert.match(ui.render(), /error.conflict/)
+  assert.equal(ui.controls.confirm.disabled, true)
+  await ui.save()
+  assert.deepEqual(ui.calls, [])
+  ui.cleanups = [record]
+  ui.render()
+  await ui.save()
+  assert.deepEqual(ui.calls, [{ op: 'crew', action: 'cleanupRetry', room: 'pending', version: 'pending', projects: true }])
+})
+
+test('retained sessions need fresh, explicit consent and a server grant for deeper cleanup', async () => {
+  const ui = panel('list')
+  ui.cleanups = [{ room: 'retained', status: 'retained', projects: true, canDeep: true, sessions: 3, version: 'new' }]
+  ui.click('cleanup')
+  ui.click('review-cleanup')
+  assert.equal(ui.fields.projects.checked, false)
+  ui.fields.projects.onChange({ target: { checked: true } })
+  ui.render()
+  await ui.save()
+  assert.deepEqual(ui.calls, [{ op: 'crew', action: 'cleanupRetry', room: 'retained', version: 'new', projects: true }])
 })
 
 test('the sidebar confirmation respects a fresh read-only, group, reply or task restriction', () => {
@@ -261,6 +370,117 @@ test('the sidebar confirmation respects a fresh read-only, group, reply or task 
     delete ui.data[key]
   }
   assert.deepEqual(ui.calls, [])
+})
+
+test('multi-select keeps bot identities through reordering and prefills only the selected group members', async () => {
+  const ui = panel('batch')
+  assert.equal(ui.controls['select-remove'].disabled, true)
+  assert.equal(ui.picks.qa['aria-label'], '小测')
+  assert.equal(ui.controls['select-all'].checked, false)
+  ui.picks.qa.onChange({ target: { checked: true } })
+  ui.data.bots.reverse()
+  ui.render()
+  assert.equal(ui.picks.qa.checked, true)
+  assert.equal(ui.picks.edit.checked, false)
+  assert.equal(ui.controls['select-group'].disabled, true)
+  ui.toggleAll()
+  assert.equal(ui.controls['select-all'].checked, true)
+  assert.equal(ui.controls['select-group'].disabled, false)
+  ui.data.bots.push({ id: 'other', name: 'Other' })
+  ui.render()
+  assert.equal(ui.picks.other.checked, false)
+  ui.click('select-group')
+  ui.fill('name', 'Review team')
+  assert.deepEqual(ui.calls, [])
+  await ui.save(new Map([['goal', 'Check changes']]))
+  assert.deepEqual(ui.calls, [{ op: 'crew', action: 'saveGroup',
+    group: { name: 'Review team', members: ['edit', 'qa'], goal: 'Check changes' } }])
+  assert.equal(ui.created, 'new')
+})
+
+test('the group limit never silently truncates selection or limits batch deletion', () => {
+  const ui = panel('batch')
+  for (let i = 0; i < 5; i++) ui.data.bots.push({ id: String(i), name: 'Bot ' + i })
+  ui.render()
+  assert.match(ui.toggleAll(), /crew.chooseMembers/)
+  assert.equal(ui.controls['select-group'].disabled, true)
+  assert.equal(ui.controls['select-remove'].disabled, false)
+  ui.picks.qa.onChange({ target: { checked: false } })
+  ui.render()
+  assert.equal(ui.controls['select-group'].disabled, false)
+  ui.click('select-group')
+  ui.fill('name', 'Team')
+  ui.data.bots.pop()
+  assert.match(ui.render(), /error.conflict/)
+  assert.equal(ui.controls.confirm.disabled, true)
+  assert.deepEqual(ui.calls, [])
+})
+
+test('batch confirmation never expands its targets or deletes protected bots after a refresh', async () => {
+  const ui = panel('batch')
+  ui.data.bots.push({ id: 'pending', name: 'Pending', status: { attentionCount: 1 } },
+    { id: 'busy', name: 'Busy', status: { taskState: 'running' } }, { id: 'free', name: 'Free' })
+  ui.render()
+  ui.toggleAll()
+  const prompt = ui.click('select-remove')
+  assert.match(prompt, /crew.inGroup/)
+  assert.match(prompt, /error.task_in_progress/)
+  ui.cancel()
+  ui.render()
+  assert.ok(Object.values(ui.picks).every(pick => pick.checked))
+  assert.deepEqual(ui.calls, [])
+  ui.click('select-remove')
+  ui.data.groups = []
+  ui.data.bots.find(bot => bot.id === 'edit').status = { running: true }
+  ui.data.bots.push({ id: 'new', name: 'New' })
+  assert.match(ui.render(), /crew.replying/)
+  await ui.save()
+  assert.deepEqual(ui.calls, [{ op: 'crew', action: 'remove', room: 'free', version: 'v1-free', projects: false }])
+  assert.deepEqual(ui.deleted, ['free'])
+  assert.equal(ui.closed, true)
+})
+
+test('batch preview excludes blocked bots, aggregates counts and binds the opt-in to every selected version', async () => {
+  const ui = panel('batch')
+  ui.data.groups = []
+  ui.data.bots.push({ id: 'locked', name: 'Locked' })
+  ui.preview = { locked: { blocked: 'in_group' } }
+  ui.render()
+  ui.toggleAll()
+  assert.match(ui.click('select-remove'), /crew.resources.messages 10.*crew.resources.sessions 4.*crew.inGroup/)
+  assert.equal(ui.fields.projects.checked, false)
+  ui.fields.projects.onChange({ target: { checked: true } })
+  ui.preview.edit = { version: 'updated' }
+  ui.render()
+  assert.equal(ui.fields.projects.checked, false)
+  ui.fields.projects.onChange({ target: { checked: true } })
+  ui.render()
+  await ui.save()
+  assert.deepEqual(ui.calls, [
+    { op: 'crew', action: 'remove', room: 'qa', version: 'v1-qa', projects: true },
+    { op: 'crew', action: 'remove', room: 'edit', version: 'updated', projects: true },
+  ])
+  assert.match(ui.notification, /crew.cleanupCounts/)
+})
+
+test('batch deletion stops at a failure and unchecks only confirmed deletions', async () => {
+  const ui = panel('batch')
+  ui.data.groups = []
+  ui.data.bots.push({ id: 'later', name: 'Later' })
+  ui.render()
+  ui.toggleAll()
+  ui.click('select-remove')
+  ui.failRoom = 'edit'
+  await assert.rejects(ui.save(), /delivery_uncertain/)
+  assert.match(ui.render(), /crew.removeStopped小编/)
+  assert.equal(ui.removing, true, 'keep an interruption warning if the sidebar loses its connection')
+  assert.equal(ui.save, undefined)
+  assert.equal(ui.closed, undefined)
+  assert.deepEqual(ui.calls.map(call => call.room), ['qa', 'edit'])
+  assert.deepEqual(ui.deleted, ['qa'])
+  assert.equal(ui.picks.qa.checked, false)
+  assert.equal(ui.picks.edit.checked, true)
+  assert.equal(ui.picks.later.checked, true)
 })
 
 test('the add menu offers images and room-appropriate references without changing the draft', () => {
@@ -511,6 +731,7 @@ test('Only groups keep separate tasks and memory buttons and dialog-based settin
     ui.settings()
     assert.match(ui.profile, /auto\.title/)
     assert.match(ui.profile, /connectors\.title/)
+    assert.equal(ui.controls.tools, undefined)
     for (const action of ['automations', 'connectors', 'note', 'edit-tags']) {
       assert.equal(ui.controls[action]['aria-haspopup'], 'dialog')
     }
@@ -646,17 +867,18 @@ test('Private skill choices distinguish scopes and save together after the bot f
   const ui = panel('chat', 'qa')
   ui.fill('composer', 'draft')
   assert.equal(ui.read, undefined)
-  ui.catalog = { skillsEnabled: true, items: [
+  ui.catalog = { items: [
     { id: 'a', name: 'review', description: 'Personal checks', selected: true },
     { id: 'b', name: 'review', description: 'Project checks', workspaceTitle: 'App', selected: false },
   ] }
   ui.click('info')
-  assert.match(ui.click('skills'), /skills.personal.*App/)
+  assert.match(ui.click('skills'), /crew.selectedSkills-1.*skills.personal.*App/)
+  assert.deepEqual(Object.keys(ui.skills), ['a', 'b'])
   assert.deepEqual(ui.read, ['cobot', { op: 'crew', action: 'skills', room: 'qa' }])
   assert.equal(ui.controls['save-skills'], undefined)
   assert.ok(ui.skills.a.checked && !ui.skills.b.checked)
   ui.skills.a.onChange({ target: { checked: false } })
-  assert.match(ui.render(), /crew.unsaved/)
+  assert.match(ui.render(), /crew.selectedSkills-0.*crew.unsaved/)
   assert.equal(ui.controls['save-skills'].disabled, false)
   ui.click('cancel-skills')
   assert.ok(ui.skills.a.checked && !ui.skills.b.checked)
@@ -682,14 +904,12 @@ test('Private skill choices distinguish scopes and save together after the bot f
   assert.ok(!ui.skills.a.checked && ui.skills.b.checked)
 })
 
-test('Skill choices honor disabled, empty and read-only states and link to the skills page', () => {
+test('Skill choices honor empty and read-only states and link to the skills page', () => {
   const ui = panel('chat', 'qa')
   ui.click('info')
-  ui.catalog = { skillsEnabled: false, items: [] }
-  assert.match(ui.click('skills'), /skills.paused/)
+  ui.catalog = { items: [] }
+  assert.match(ui.click('skills'), /crew.skillsEmpty/)
   assert.equal(ui.controls['save-skills'], undefined)
-  ui.catalog.skillsEnabled = true
-  assert.match(ui.render(), /crew.skillsEmpty/)
   ui.catalog.items.push({ id: 'a', name: 'review', description: 'checks', selected: true })
   ui.catalog.readOnly = true
   ui.render()
@@ -701,6 +921,44 @@ test('Skill choices honor disabled, empty and read-only states and link to the s
   ui.click('manage-skills')
   assert.deepEqual(ui.hub, ['skills'])
   assert.deepEqual(ui.calls, [])
+})
+
+test('Primary and child permissions assign built-in skills by ID without granting a workspace', async () => {
+  for (const room of ['cobot', 'edit']) {
+    const main = room === 'cobot'
+    const ui = main ? panel('chat', room) : panel('permissions')
+    ui.main.workspaces[0].granted = false
+    ui.hubSettings = ui.main
+    ui.onSkills = () => { ui.selected = 'skills' }
+    ui.catalog = { items: [
+      { id: 'pack', name: 'cobot-avatar-creator', bundled: true, selected: false, description: 'raw' },
+      { id: 'server', name: 'cobot-relay-deploy', bundled: true, selected: false, description: 'raw' },
+    ] }
+    if (!main) ui.botRows[room].onClick()
+    ui.render()
+    assert.deepEqual(ui.capabilities, ['workspaces', 'connectors', 'skills'])
+    assert.deepEqual(ui.read, ['cobot', { op: 'crew', action: 'skills', room }])
+    const picker = ui.click('skills')
+    assert.match(picker, /crew.selectedSkills-0.*skills.cobot-avatar-creator.*skills.bundled.*skills.cobot-relay-deploy/)
+    assert.deepEqual(Object.keys(ui.skills), ['pack', 'server'])
+    assert.doesNotMatch(picker, /raw|skills.personal/)
+    ui.skills.pack.onChange({ target: { checked: true } })
+    assert.match(ui.render(), /crew.selectedSkills-1.*crew.unsaved/)
+    assert.match(ui.click('connector-close'), /prefs.finishAccess/)
+    assert.match(ui.click('connector-settings'), /prefs.finishAccess/)
+    assert.equal(ui.closed, undefined)
+    assert.equal(ui.selected, undefined)
+    assert.deepEqual(ui.calls, [])
+    await ui.controls['save-skills'].onClick()
+    assert.deepEqual(ui.calls, [{ op: 'crew', action: 'setSkills', room, changes: { add: ['pack'], remove: [] } }])
+    ui.catalog.items[0].selected = true
+    ui.render()
+    assert.ok(ui.skills.pack.checked)
+    assert.equal((main ? ui.mainGrants[0] : ui.spaces.app).checked, false)
+    ui.click('manage-skills')
+    assert.equal(ui.selected, 'skills')
+    assert.equal(ui.hub, undefined)
+  }
 })
 
 test('Connector access is scoped to the assistant, bot or group and denied when unavailable', async () => {
@@ -905,11 +1163,12 @@ test('A running bot can lose all workspace access without changing its profile, 
   assert.equal(ui.controls['save-workspaces'], undefined)
 })
 
-test('The main overview keeps direct grants, main connector permissions and its own inline automations', async () => {
+test('The main overview keeps direct grants, main connector permissions, skills and its own inline automations', async () => {
   const ui = panel('overview', 'cobot')
   ui.apps = { items: [{ id: 'github', enabled: true, allowed: true }] }
   assert.match(ui.render(), /小鱼.*主助手.*all-tasks.*crew.capabilities.*connectors.mainHint.*schedule-cobot.*task-overview/)
-  assert.deepEqual(ui.capabilities, ['workspaces', 'connectors', 'automations'])
+  assert.deepEqual(ui.capabilities, ['workspaces', 'connectors', 'skills', 'automations'])
+  assert.deepEqual(ui.read, ['cobot', { op: 'crew', action: 'skills', room: 'cobot' }])
   assert.equal(ui.controls['chat-settings'].title, 'assistantSettings')
   assert.equal(ui.controls.identity.title, 'assistantSettings')
   assert.deepEqual(ui.settingsRead, ['settings', {}, 0])
@@ -1359,9 +1618,10 @@ test('group routing and waiting for a member never add a chat row or annotate an
     assert.ok(ui.controls.stop)
   }
   ui.data.progress = { ...speaker, preparing: true }
-  assert.match(ui.render(), /小测.*chatProgress.preparing/)
+  assert.doesNotMatch(ui.render(), /chatProgress/)
   ui.data.progress = { ...speaker, name: 'web_search' }
-  assert.match(ui.render(), /小测.*chatProgress.tool.web_search/)
+  assert.doesNotMatch(ui.render(), /chatProgress/)
+  assert.deepEqual(ui.rowIds, [2])
   ui.data.progress = speaker
   ui.data.draft = { sender: 'qa', text: '你好！' }
   assert.match(ui.render(), /你们好.*小测.*你好！/)
@@ -1372,6 +1632,21 @@ test('group routing and waiting for a member never add a chat row or annotate an
     assert.doesNotMatch(ui.render(), /chatProgress/)
     assert.deepEqual(ui.rowIds, [2, 3])
   }
+})
+
+test('old group tool records never appear between the owner and member messages', () => {
+  const ui = panel()
+  ui.data.messages = [
+    { id: 2, room: 'team', sender: 'user', text: 'What is my name?', steps: [
+      { sender: 'qa', name: 'conversation_search', state: 'done', afterId: 2 },
+      { sender: 'cobot', name: 'conversation_search', state: 'running', afterId: 2 },
+    ] },
+    { id: 3, room: 'team', sender: 'qa', text: 'Could you tell me?' },
+  ]
+  const text = ui.render()
+  assert.match(text, /What is my name.*Could you tell me/)
+  assert.doesNotMatch(text, /conversation_search|chatProgress/)
+  assert.deepEqual(ui.rowIds, [2, 3])
 })
 
 test('a waiting reply shows the speaker and real tool activity without interrupting streamed text', () => {
@@ -1921,37 +2196,31 @@ test('a blocked merge overrides a previous reply prompt and clears when work res
   assert.doesNotMatch(resumed, /worktree.dirtySource|crew.task.blocked|crew.answer/)
 })
 
-test('private cards distinguish a user decision, report retry, and unverified completion', async () => {
-  const ui = privateRun()
+test('private cards distinguish a user decision, report failure, and unverified completion', async t => {
+  const ui = awaitingReply(t)
   const task = ui.data.tasks[0]
   task.projects = [{ sessionId: 'first', title: 'Check pricing', status: 'complete' }]
-  Object.assign(task, { phase: 'awaiting_user', canReference: true, question: 'Which plan?' })
-  ui.data.messages[1].text = task.question
   const prompt = ui.render()
-  assert.match(prompt, /Which plan\?.*crew.answer/)
+  assert.match(prompt, /Which account should I use\?.*crew.answer/)
   assert.doesNotMatch(prompt, /crew.phase.awaiting_user/)
   assert.equal(ui.controls.progress['data-waiting'], true)
   assert.equal(ui.controls.removeMessage.disabled, true)
   assert.match(ui.settings(), /error.task_in_progress/)
   assert.equal(ui.controls.remove.disabled, true)
   ui.click('close')
-  Object.assign(task, { phase: 'report_failed', canRetryReport: true })
-  assert.match(ui.render(), /crew.phase.report_failed.*crew.retryReport/)
-  assert.equal(ui.controls['retry-report'].title, 'crew.retryReportHint')
-  ui.data.running = true
-  ui.render()
-  assert.equal(ui.controls['retry-report'].disabled, true)
-  ui.data.running = false
-  ui.render()
-  await ui.controls['retry-report'].onClick()
-  assert.deepEqual(ui.calls, [{ op: 'crew', action: 'retryReport', room: 'qa', taskId: task.id }])
-  ui.data.readOnly = true
-  ui.render()
-  assert.equal(ui.controls.reference, undefined)
+  task.phase = 'report_failed'
+  assert.match(ui.render(), /crew.phase.report_failed.*crew.reference.*crew.reportFailedHint/)
   assert.equal(ui.controls['retry-report'], undefined)
+  ui.click('reference')
+  assert.equal(ui.referenceId, task.id)
+  ui.fill('composer', '再汇总一下')
+  await ui.submit({ preventDefault() {} })
+  assert.deepEqual(ui.calls, [{ op: 'crew', action: 'send', room: 'qa', taskId: task.id, text: '再汇总一下' }])
+  ui.data.readOnly = true
+  assert.doesNotMatch(ui.render(), /crew.reportFailedHint/)
+  assert.equal(ui.controls.reference, undefined)
   ui.data.readOnly = false
   task.phase = 'failed'
-  task.canRetryReport = false
   task.projects[0].status = 'ended'
   assert.match(ui.render(), /crew.viewTask.*center.unverified/)
   assert.ok(ui.controls.reference)
@@ -2163,7 +2432,7 @@ test('Assistant settings use the live directory, keep bots independent and prote
   const ui = panel('permissions')
   ui.main.workspaces[0].granted = false
   ui.apps = { items: [{ id: 'github', allowed: false, enabled: true }] }
-  ui.catalog = { skillsEnabled: true, items: [] }
+  ui.catalog = { items: [] }
   const overview = ui.render()
   assert.match(overview, /crew.primary.*小测.*小编/)
   assert.doesNotMatch(overview, /开发组/)

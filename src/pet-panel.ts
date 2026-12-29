@@ -3,7 +3,8 @@ import type { PetAssistant } from './pet-assistant.ts'
 type Event = Record<string, unknown>
 const operations = new Set(['send', 'cancel', 'cancelTask', 'drop'])
 const errors = ['assistant_disabled', 'file_unavailable', 'read_only', 'invalid_input', 'model_unavailable',
-  'project_unavailable', 'task_missing', 'unavailable']
+  'project_unavailable', 'task_missing', 'unavailable',
+  'image_limit', 'image_invalid', 'image_unavailable', 'model_image_unsupported']
 
 // Only an open, explicitly requested mini window gets conversation data.
 // Navigation invalidates pending reads. Never replay a command after a crash.

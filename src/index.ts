@@ -176,7 +176,7 @@ export function apply(ctx: Host, config: { experiments?: Experiments } = {}) {
     warn: code => ctx.logger.warn('CoBot mobile: ' + code),
   })
   registerMemoryTools(memory)
-  registerBundledSkills(ctx)
+  registerBundledSkills(ctx, memory)
   registerLearnedSkills(ctx, memory)
   registerUI(ctx, memory, memory.cobot, registerUsage(memory, experiments))
   memory.mcp.sync()

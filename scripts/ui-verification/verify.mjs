@@ -2,7 +2,7 @@
 // Uses an offline model, a throwaway HOME and a separate DSH profile.
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -170,12 +170,18 @@ const launcher = () => page.locator('[data-memory="cobot-launch"]:visible')
 const hub = () => page.locator('.mb-hub:visible')
 const hubControl = key => hub().locator('[data-memory="' + key + '"]:visible')
 const settingsGroups = {
-  general: ['general', 'limits', 'appearance', ...(mode === 'desktop' ? ['power'] : [])],
-  models: ['models', 'workspaces', 'learning'],
+  general: ['general', 'limits', 'appearance'],
+  models: ['models', 'workspaces'],
+  ...(mode === 'desktop' ? { mobile: ['mobile', 'power'] } : {}),
 }
 const settingsGroup = tab => Object.keys(settingsGroups).find(group => settingsGroups[group].includes(tab)) || tab
-const navigation = ['overview', 'library', 'skills', 'activity', 'usage', 'nav-general', 'nav-models', 'nav-apps', 'nav-mcp',
-  ...(mode === 'desktop' ? ['nav-mobile'] : [])]
+const navigationGroups = {
+  bot: ['overview', 'skills', 'nav-general', 'nav-apps'],
+  memory: ['library', 'nav-models'],
+  connections: ['nav-mcp', ...(mode === 'desktop' ? ['nav-mobile'] : [])],
+  records: ['activity', 'usage'],
+}
+const navigation = Object.values(navigationGroups).flat()
 const currentPage = key => hub().locator('.mb-hub-modes [data-memory="' + key + '"][aria-current=page]')
 async function navigateHub(key) {
   const menu = hubControl('menu')
@@ -195,8 +201,14 @@ async function selectReport(mode, ready) {
   if (!await view.isVisible()) await button.click()
   await view.waitFor()
 }
+async function verifyNavigationGroups() {
+  const groups = await hub().locator('.mb-hub-modes > section:visible').evaluateAll(sections => sections.map(section =>
+    [section.querySelector('h2').innerText, Array.from(section.querySelectorAll('button'), button => button.dataset.memory)]))
+  assert.deepEqual(groups, Object.entries(navigationGroups).map(([name, keys]) => [t('hub.' + name), keys]))
+}
 async function verifyNavigation() {
   await hubControl('collapse-nav').waitFor()
+  await verifyNavigationGroups()
   const links = hub().locator('.mb-hub-modes button:visible')
   const rows = await links.evaluateAll(nodes => nodes.map(node => {
     const { x, y, width, height } = node.getBoundingClientRect()
@@ -211,7 +223,12 @@ async function verifyNavigation() {
   assert.equal(await hubControl('about').count(), 1)
   assert.equal(await hubControl('nav-mobile').count(), mode === 'desktop' ? 1 : 0)
   await hubControl('about').click()
-  await hub().locator('dialog[open]').filter({ hasText: 'MIT' }).waitFor()
+  const about = hub().locator('dialog[open]').filter({ hasText: 'MIT' })
+  const github = about.getByRole('link', { name: 'GitHub', exact: true })
+  await github.click({ trial: true })
+  assert.equal(await github.getAttribute('href'), 'https://github.com/PersistentJZH/dsh-cobot')
+  assert.equal(await github.getAttribute('target'), '_blank')
+  assert.equal(await github.getAttribute('rel'), 'noopener noreferrer')
   await hubControl('about-close').click()
   await hubControl('about-close').waitFor({ state: 'hidden' })
   const before = await hubControl('overview-page').boundingBox()
@@ -274,6 +291,21 @@ async function openHub() {
   await navigateHub('overview')
   await hubControl('overview-memory').click()
   await expectSettings('workspaces')
+  await hubControl('search-all').click()
+  await hub().locator('.mb-command input').fill(t('auto.memory'))
+  await hubControl('hit').getByText(t('modelsAndLimits'), { exact: true }).click()
+  await expectSettings('models')
+  assert.equal(await hub().locator('.mb-bookcase').count(), 0, 'Memory settings open independently of the library')
+  await hubControl('search-all').click()
+  for (const key of ['hub.overview', 'skills.library', 'prefs.assistant', 'prefs.apps'])
+    await hub().getByRole('option', { name: t(key) + ' ' + t('hub.bot'), exact: true }).waitFor()
+  if (mode === 'web') {
+    for (const key of ['mobile.title', 'mobile.awake'])
+      assert.equal(await hubControl('hit').getByText(t(key), { exact: true }).count(), 0)
+  }
+  await hub().locator('.mb-command input').fill(t('hub.bot'))
+  await hub().getByRole('option', { name: t('prefs.assistant') + ' ' + t('hub.bot'), exact: true }).click()
+  await expectSettings('general')
   await navigateHub('overview')
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
   await hub().locator('.mb-command input').waitFor()
@@ -302,6 +334,8 @@ async function openHub() {
   await hubControl('nav-general').waitFor()
   assert.equal(await memoryPanel().getAttribute('aria-current'), 'page')
   assert.equal(await hub().locator('.mb-explorer .mb-search input:visible').count(), 1)
+  assert.equal(await hub().locator('.mb-hub-content').getByRole('button', { name: t('modelsAndLimits'), exact: true }).count(), 0)
+  assert.equal(await hubControl('auto-organize').count(), 0)
   assert.equal(await hubControl('library').getAttribute('aria-current'), 'page')
   assert.equal(await hubControl('hub-back').count(), 0)
   return hub()
@@ -505,6 +539,13 @@ async function verifyMobileSettings() {
   assert.equal(await field('certPath').count(), 0)
   assert.equal(await field('keyPath').count(), 0)
   await screenshot(hub(), 'mobile-settings')
+  await hubControl('tab-power').click()
+  await expectSettings('power')
+  await field('awakeMode').waitFor()
+  assert.equal(await hub().locator('.mb-mobile-choices:visible').count(), 0)
+  await hubControl('tab-mobile').click()
+  await expectSettings('mobile')
+  await select('lan')
   if (await field('startLan').count()) {
     const advanced = hub().locator('.mb-mobile-advanced > summary')
     await advanced.click()
@@ -600,13 +641,27 @@ async function verifyWelcome() {
   const overview = await chatOverview(chat)
   assert.equal(await overview.locator('[data-memory=crew-capabilities]').innerText(), t('crew.capabilities'))
   assert.deepEqual(await overview.locator('.mb-crew-capability').evaluateAll(nodes => nodes.map(n => n.dataset.id)),
-    ['workspaces', 'connectors', 'automations'])
+    ['workspaces', 'connectors', 'skills', 'automations'])
   await expand(overview.locator('[data-memory=crew-workspaces]'))
   const grants = overview.locator('[data-memory="workspace-grant"]')
   await grants.nth(1).waitFor()
   assert.equal(await grants.and(page.locator(':not(:checked)')).count(), 0, 'All workspaces are granted by default')
   await expand(overview.locator('[data-memory=crew-connectors]'))
   await overview.locator('[data-memory="room-connector"]').first().waitFor()
+  await expand(overview.locator('[data-memory=crew-workspaces]'), false)
+  await expand(overview.locator('[data-memory=crew-connectors]'), false)
+  await expand(overview.locator('[data-memory=crew-skills]'))
+  const save = overview.locator('[data-memory=crew-save-skills]')
+  const avatar = overview.locator('input[name=skillIds][value="bundled:cobot-avatar-creator"]')
+  await avatar.check()
+  await save.click()
+  await save.waitFor({ state: 'hidden' })
+  await avatar.and(page.locator(':checked')).waitFor()
+  await screenshot(overview, 'assistant-skills')
+  await avatar.uncheck()
+  await save.click()
+  await save.waitFor({ state: 'hidden' })
+  await avatar.and(page.locator(':not(:checked)')).waitFor()
   await chatSettings(chat)
   await expectSettings('general')
   const enabled = hubControl('cobotEnabled')
@@ -641,6 +696,7 @@ async function verifyWelcome() {
   await screenshot(hub(), 'cobot-setup')
   assert.equal(await hubControl('main-permissions').and(page.locator(':enabled')).count(), 0, 'Workspace grants require enabling CoBot')
   await settingsTab('models')
+  assert.equal(await hub().locator('.mb-bookcase').count(), 0, 'Opening memory settings does not load any files')
   assert.equal(await hubControl('enabled').isChecked(), true, 'Memory is independent of assistant setup')
   await settingsTab('workspaces')
   await hubControl('project').first().and(page.locator(':enabled')).waitFor()
@@ -776,6 +832,7 @@ async function verifyLibrary(moduleRoot, profile, { sessionId, workspaceId, arch
       assert.equal(await editor.inputValue(), value, 'Changing files cannot discard a draft')
       await settingsTab('workspaces')
       await returnToLibrary()
+      await editor.waitFor()
       assert.equal(await editor.inputValue(), value, 'Switching modes preserves unsaved memory edits')
       await click('save')
       await editor.waitFor({ state: 'hidden' })
@@ -833,6 +890,7 @@ async function verifyLibrary(moduleRoot, profile, { sessionId, workspaceId, arch
     await shown(topic)
     assert.equal(files.view(project).summary, summary)
     if (mode === 'web') await verifySkills(moduleRoot, profile, project, source(2))
+    else await verifyDesktopSkills()
     await click('activity')
     await click('report-operations')
     await control('activity-days').selectOption('30')
@@ -993,6 +1051,7 @@ async function verifyLibrary(moduleRoot, profile, { sessionId, workspaceId, arch
       await page.setViewportSize({ width: 470, height: 740 })
       await expand(control('menu'))
       await control('nav-general').waitFor()
+      await verifyNavigationGroups()
       assert.ok(await hub().locator('.mb-hub-modes').evaluate(node => {
         const bounds = node.getBoundingClientRect()
         return [...node.querySelectorAll('button')].every(button => {
@@ -1027,6 +1086,10 @@ async function verifyLibrary(moduleRoot, profile, { sessionId, workspaceId, arch
       await entries.filter({ hasText: recent }).waitFor()
       assert.equal(await entries.count(), 1)
       await narrow('.mb-paper', 'search-narrow', 235)
+      await settingsTab('models')
+      await returnToLibrary()
+      await entries.filter({ hasText: recent }).waitFor()
+      assert.equal(await search.inputValue(), recent, 'The narrow menu preserves library search across memory settings')
       await click('activity')
       await control('activity-source').selectOption('all')
       await journal.first().click()
@@ -1064,9 +1127,10 @@ async function verifyLibrary(moduleRoot, profile, { sessionId, workspaceId, arch
       await settingsTab('models')
       await control('auto-organize').waitFor()
       await narrow('.mb-prefs-scroll', 'memory-settings-narrow', 235)
-      await settingsTab('learning')
+      await navigateHub('skills')
       await control('skillsEnabled').waitFor()
-      await narrow('.mb-prefs-scroll', 'learning-narrow', 235)
+      await control('skill-bundled').first().waitFor()
+      await narrow('.mb-skills', 'learning-narrow', 235)
       await settingsTab('apps')
       await narrow('.mb-prefs-scroll', 'apps-narrow', 235)
       await settingsTab('mcp')
@@ -1264,6 +1328,127 @@ async function verifyLibrary(moduleRoot, profile, { sessionId, workspaceId, arch
   }
 }
 
+async function openManualSkill() {
+  await hubControl('skill-tab-create').click()
+  await hubControl('skill-name').waitFor()
+  assert.equal(await hub().locator('.mb-skills h2:visible').innerText(), t('skills.install'))
+  const tabs = mode === 'desktop' ? ['local', 'file', 'github', 'create'] : ['file', 'github', 'create']
+  for (const tab of tabs)
+    assert.equal(await hubControl('skill-tab-' + tab).getAttribute('aria-pressed'), String(tab === 'create'))
+}
+
+async function verifyManualDraft(description, body) {
+  const fields = { name: 'check-preview', description, body }
+  for (const [key, value] of Object.entries(fields)) await hubControl('skill-' + key).fill(value)
+  await hubControl('skill-tab-file').click()
+  await hubControl('skill-file').waitFor()
+  if (mode === 'desktop' && process.platform === 'darwin') {
+    await hubControl('skill-directory').and(page.locator('button')).waitFor()
+    await screenshot(hub(), 'skills-file')
+  }
+  await openManualSkill()
+  for (const [key, value] of Object.entries(fields)) assert.equal(await hubControl('skill-' + key).inputValue(), value)
+}
+
+async function verifyDesktopSkills() {
+  // The native shell and this fixture share the throwaway HOME and bblog checkout.
+  function seed(root, name, description, body) {
+    const folder = join(root, 'skills', name)
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'SKILL.md'), '---\nname: ' + name + '\ndescription: ' + description + '\n---\n\n' + body, { flag: 'wx' })
+    return hubControl('skill-local-row').and(page.locator('[data-skill="' + name + '"]'))
+  }
+  const notes = seed(join(home, '.claude'), 'release-notes',
+    copy('整理发布说明', 'Draft release notes'), copy('按功能、修复和文档分组。', 'Group changes by feature, fix and documentation.'))
+  const notesFile = join(home, '.claude', 'skills', 'release-notes', 'SKILL.md')
+  const original = readFileSync(notesFile, 'utf8')
+  await navigateHub('skills')
+  const scope = hubControl('skill-scope')
+  const workspace = await scope.locator('option').filter({ hasText: 'bblog' }).getAttribute('value')
+  await hubControl('skill-install').and(page.locator(':enabled')).waitFor()
+  await screenshot(hub(), 'skills-entry')
+  await scope.selectOption(workspace)
+  await hubControl('skill-install').click()
+  await hubControl('skill-tab-local').waitFor()
+  await notes.waitFor()
+  assert.equal(await scope.inputValue(), workspace)
+  const body = copy('确认预览链接仅限团队访问。', 'Check that only the team can open the preview.')
+  const description = copy('发布前检查预览权限', 'Check preview access before publishing')
+  await openManualSkill()
+  await verifyManualDraft(description, body)
+  await page.mouse.move(0, 0)
+  await screenshot(hub(), 'skills-manual')
+  await hubControl('skill-tab-local').click()
+  await notes.waitFor()
+  const checks = seed(join(repo, '.agents'), 'release-check', description, body)
+  await hubControl('skill-rescan').click()
+  await checks.waitFor()
+  const source = hubControl('skill-local-source')
+  await source.selectOption('claude')
+  await notes.waitFor()
+  await checks.waitFor({ state: 'hidden' })
+  await source.selectOption('all')
+  const search = hubControl('skill-local-search')
+  await search.fill('release-check')
+  await notes.waitFor({ state: 'hidden' })
+  await checks.locator('summary').click()
+  await checks.getByText(body).waitFor()
+  await search.fill('release')
+  await notes.locator('input[type=checkbox]').check()
+  await checks.locator('input[type=checkbox]').check()
+  await page.mouse.move(0, 0)
+  await screenshot(hub(), 'skills-local')
+  await hubControl('skill-add-local').click()
+  await hubControl('skill-install').waitFor()
+  assert.equal(await scope.inputValue(), workspace)
+  await hubControl('skill-filter-installed').click()
+  const releaseNotes = page.locator('[data-skill="cobot-learned-release-notes"]')
+  const target = hubControl('skill-open').and(releaseNotes)
+  const remove = hubControl('skill-delete').and(releaseNotes)
+  const other = hubControl('skill-open').and(page.locator('[data-skill="cobot-learned-release-check"]'))
+  await target.waitFor()
+  await other.waitFor()
+  await target.getByText(copy('本机引用', 'Local link')).waitFor()
+  await screenshot(hub(), 'skills-local-installed')
+  const edit = copy('补充本次更新的兼容性说明。', 'Include compatibility notes for this update.')
+  const revised = original + '\n\n' + edit
+  writeFileSync(notesFile, revised)
+  await target.click()
+  await hub().getByText(edit, { exact: false }).first().waitFor({ timeout: 5000 })
+  await hub().getByText('~/.claude/skills/release-notes/SKILL.md').waitFor()
+  assert.equal(await hubControl('skill-edit').count(), 0)
+  await screenshot(hub(), 'skills-linked-detail')
+  await hubControl('skill-back').click()
+  await target.waitFor()
+  await target.hover()
+  await remove.waitFor()
+  const before = await remove.boundingBox()
+  await screenshot(hub(), 'skills-row-hover')
+  await remove.click()
+  await hubControl('skill-confirm').waitFor()
+  await other.waitFor()
+  assert.equal((await remove.boundingBox()).y, before.y, 'Opening the confirmation keeps the skill row in place')
+  await page.mouse.move(0, 0)
+  await screenshot(hub(), 'skills-row-delete')
+  await hubControl('skill-cancel').click()
+  await hubControl('skill-confirm').waitFor({ state: 'hidden' })
+  await target.waitFor()
+  await other.waitFor()
+  await target.hover()
+  await remove.click()
+  await hubControl('skill-confirm').click()
+  await hubControl('skill-confirm').waitFor({ state: 'hidden' })
+  await target.waitFor({ state: 'hidden' })
+  await other.waitFor()
+  assert.equal(await hubControl('skill-open').count(), 1)
+  assert.equal(readFileSync(notesFile, 'utf8'), revised, 'Unlinking a skill preserves its source file')
+  rmSync(join(repo, '.agents', 'skills', 'release-check', 'SKILL.md'))
+  await scope.selectOption('-2')
+  await other.getByText(copy('源文件不可用', 'Source unavailable')).waitFor()
+  await screenshot(hub(), 'skills-source-unavailable')
+  rmSync(notesFile)
+}
+
 async function verifySkills(moduleRoot, profile, project, source) {
   const { ProjectMemory } = require(join(moduleRoot, 'dist/service.js'))
   const memory = new ProjectMemory({ get() {}, agents: new Map() }, profile, () => assert.fail())
@@ -1277,23 +1462,105 @@ async function verifySkills(moduleRoot, profile, project, source) {
   const body = copy('确认预览链接仅限团队访问。', 'Check that only the team can open the preview.')
   const updated = copy('核对团队成员和预览有效期。', 'Review the team members and preview expiry.')
   try {
-    await click('skills')
-    assert.ok(await hubControl('skill-settings').evaluate(button => {
-      const centerY = rect => rect.top + rect.height / 2
-      const icon = button.querySelector('svg')
-      return Math.abs(centerY(icon.getBoundingClientRect()) - centerY(button.getBoundingClientRect())) < 1
-    }), 'The gear is vertically centered in the Settings button')
-    await screenshot(hub().locator('.mb-skills .mb-empty'), 'skills-disabled')
-    await click('skill-settings')
-    await expectSettings('learning')
+    await click('search-all')
+    await hub().locator('.mb-command input').fill(t('skillsEnabled'))
+    await hub().getByRole('option', { name: t('skills.library') + ' ' + t('hub.bot'), exact: true }).click()
+    await currentPage('skills').waitFor({ state: 'attached' })
     assert.equal(await hubControl('skillsEnabled').isChecked(), false)
+    for (const id of ['cobot-avatar-creator', 'cobot-relay-deploy'])
+      await hubControl('skill-bundled').and(page.locator('[data-skill="' + id + '"]')).waitFor()
+    const scope = hubControl('skill-scope')
+    const workspace = await scope.locator('option').filter({ hasText: 'bblog' }).getAttribute('value')
+    await scope.selectOption(workspace)
+    await screenshot(hub().locator('.mb-skills'), 'skills-disabled')
+    const viewport = page.viewportSize()
+    const panel = await hub().boundingBox()
+    const desktop = { width: Math.round(viewport.width - panel.width + 970), height: Math.round(viewport.height - panel.height + 820) }
+    for (const compact of [false, true]) {
+      await page.setViewportSize(compact ? { width: 470, height: 740 } : desktop)
+      await hubControl(compact ? 'menu' : 'collapse-nav').waitFor()
+      const learning = await hubControl('skillsEnabled').boundingBox()
+      assert.ok(learning.y + learning.height <= (await hubControl('skill-search').boundingBox()).y,
+        'Skill learning appears above the search field')
+      await click('skill-install')
+      await hubControl('skill-file').waitFor()
+      await openManualSkill()
+      assert.equal(await scope.count(), 0)
+      assert.equal(await hubControl('skill-save').isDisabled(), true)
+      await page.mouse.move(0, 0)
+      const suffix = compact ? '-narrow' : ''
+      await narrow('.mb-hub', 'skill-create' + suffix, 300)
+      const cancel = await hubControl('skill-cancel').boundingBox()
+      const save = await hubControl('skill-save').boundingBox()
+      const gap = save.x - cancel.x - cancel.width
+      assert.ok(Math.abs(save.y - cancel.y) <= 2 && gap >= 0 && gap <= 24, 'Cancel sits beside Save')
+      if (compact) {
+        const usage = await hubControl('skill-mode').boundingBox()
+        const footer = await hub().locator('.mb-skill-actions:visible').boundingBox()
+        assert.ok(usage.y + usage.height <= footer.y, 'Sticky actions leave the usage selector visible')
+      }
+      await verifyManualDraft(description, body)
+      await click('skill-preview')
+      await hubControl('skill-editor').getByText(body).waitFor()
+      assert.equal(await hubControl('skill-save').isEnabled(), true)
+      await screenshot(hub(), 'skill-create-preview' + suffix)
+      await click('skill-cancel')
+      assert.equal(await scope.inputValue(), workspace)
+      assert.deepEqual(memory.skills.list(project), [])
+    }
+    await page.setViewportSize(viewport)
+    await hubControl('collapse-nav').waitFor()
+    await click('skill-install')
+    await hubControl('skill-tab-file').waitFor()
+    assert.equal(await hubControl('skill-tab-local').count(), 0, 'Web installation only offers manual sources')
+    await click('skill-tab-github')
+    await hubControl('skill-url').waitFor()
+    await click('skill-tab-file')
+    await hubControl('skill-file').setInputFiles({ name: 'SKILL.md', mimeType: 'text/markdown',
+      buffer: Buffer.from('---\nname: check-preview\ndescription: ' + description + '\n---\n\n' + body) })
+    await hubControl('skill-body').waitFor()
+    assert.deepEqual(memory.skills.list(project), [])
+    await click('skill-save')
+    await hubControl('skill-open').filter({ hasText: description }).waitFor()
+    await scope.selectOption('-2')
+    await hubControl('skill-open').filter({ hasText: description }).waitFor()
+    await screenshot(hub(), 'skill-library')
+    await click('skill-filter-installed')
+    await page.setViewportSize({ width: 470, height: 740 })
+    await hubControl('menu').waitFor()
+    await hubControl('skill-open').hover()
+    await click('skill-delete')
+    await hubControl('skill-confirm').waitFor()
+    await narrow('.mb-skills', 'skills-row-delete-narrow', 235)
+    await click('skill-cancel')
+    await hubControl('skill-confirm').waitFor({ state: 'hidden' })
+    await hubControl('skill-open').filter({ hasText: description }).waitFor()
+    assert.equal(memory.skills.list(project)[0]?.name, name)
+    await page.setViewportSize(viewport)
+    await hubControl('collapse-nav').waitFor()
+    await hubControl('skill-search').fill('no-matches')
+    await hubControl('skill-open').waitFor({ state: 'hidden' })
+    await hubControl('skill-search').fill('check-preview')
+    await click('skill-open')
+    await click('skill-remove')
+    await click('skill-confirm')
+    await hubControl('skill-install').and(page.locator(':enabled')).waitFor()
+    await until(() => memory.skills.list(project).length === 0, 'skill removal')
+    await scope.selectOption(workspace)
     await toggle('skillsEnabled', true)
+    await hubControl('skill-install').and(page.locator(':enabled')).waitFor()
     memory.skills.propose(project, { name, description, body }, source, false)
     await toggle('skillsEnabled', false)
     await hubControl('skills').locator('b').waitFor({ state: 'hidden' })
+    await hubControl('skill-proposal').filter({ hasText: description }).waitFor()
+    assert.equal(await hubControl('skill-install').and(page.locator(':enabled')).count(), 1)
+    await click('skill-proposal')
+    await hub().locator('.mb-skill-detail').filter({ hasText: body }).waitFor()
+    for (const key of ['skill-edit', 'skill-approve', 'skill-dismiss', 'skill-mode'])
+      assert.equal(await hubControl(key).and(page.locator(':enabled')).count(), 1, 'Learning is independent of managing drafts')
+    await click('skill-back')
     await toggle('skillsEnabled', true)
     await hubControl('skills').locator('b').filter({ hasText: '1' }).waitFor()
-    await click('skills')
     await click('skill-proposal')
     await click('skill-edit')
     await hubControl('skill-body').fill(updated)
@@ -1325,9 +1592,8 @@ async function verifySkills(moduleRoot, profile, project, source) {
     await click('skill-open')
     await click('skill-remove')
     await click('skill-confirm')
-    await hub().getByText(t('skills.empty')).waitFor()
+    await hubControl('skill-install').and(page.locator(':enabled')).waitFor()
     assert.deepEqual(memory.skills.list(project), [])
-    await settingsTab('learning')
     await toggle('skillsEnabled', false)
     await settingsTab('workspaces')
   } finally {
@@ -1348,7 +1614,7 @@ async function verifySkillReminder(moduleRoot, profile, project, source) {
   }
   await launcher().click()
   await chatSettings(chat)
-  await settingsTab('learning')
+  await navigateHub('skills')
   await hubControl('skillsEnabled').click()
   await hubControl('skillsEnabled').and(page.locator(':checked:enabled')).waitFor()
   const { ProjectMemory } = require(join(moduleRoot, 'dist/service.js'))
@@ -1384,7 +1650,7 @@ async function verifySkillReminder(moduleRoot, profile, project, source) {
   }
   await chat.locator('[data-memory="chat-back"]').click()
   await chatSettings(chat)
-  await settingsTab('learning')
+  await navigateHub('skills')
   await hubControl('skillsEnabled').click()
   await hubControl('skillsEnabled').and(page.locator(':not(:checked)')).waitFor()
 }
@@ -1482,6 +1748,8 @@ async function verifySettings(workspaceId, archiveWorkspaceId) {
   await settingsTab('models')
   assert.equal(await toggle(t('enabled')).isChecked(), true)
   assert.equal(await organize.isChecked(), true)
+  await hubControl('memoryModel').waitFor()
+  await screenshot(panel, 'memory-service')
   await change(organize, false)
   assert.equal(await toggle(t('enabled')).isChecked(), true, 'Pausing automatic organization keeps memory available')
   const recording = hubControl('activity-enabled')
@@ -1503,7 +1771,7 @@ async function verifySettings(workspaceId, archiveWorkspaceId) {
   await navigateHub('overview')
   await hubControl('overview-memory').click()
   await expectSettings('models')
-  await settingsTab('learning')
+  await navigateHub('skills')
   assert.equal(await hubControl('skillsEnabled').isDisabled(), true)
   await settingsTab('models')
   assert.equal(await organize.isDisabled(), true)
@@ -1534,6 +1802,10 @@ async function verifySettings(workspaceId, archiveWorkspaceId) {
   await settingsTab('models')
   await hubControl('memoryModel').selectOption({ label: 'ui-offline / fixture' })
   assert.equal(await toggle(t('cross')).isChecked(), false)
+  await returnToLibrary()
+  await settingsTab('models')
+  assert.equal(await hubControl('memoryModel').locator('option:checked').innerText(), 'ui-offline / fixture',
+    'Opening the library preserves the unsaved memory model selection')
   await save('save-memory')
   assert.equal(await hubControl('cobotModel').count(), 0)
   await settingsTab('limits')
@@ -1741,7 +2013,7 @@ async function verifySettings(workspaceId, archiveWorkspaceId) {
   if (mode === 'desktop') {
     await hubControl('search-all').click()
     await hub().locator('.mb-command input').fill(t('mobile.acOnly'))
-    await hubControl('hit').getByText(t('mobile.awake'), { exact: true }).click()
+    await hub().getByRole('option', { name: t('mobile.awake') + ' ' + t('mobile.title'), exact: true }).click()
     await expectSettings('power')
     await hubControl('mobile-awakeMode').waitFor()
     assert.equal(await hubControl('mobile-awakeMode').inputValue(), 'always')
@@ -2692,8 +2964,9 @@ fi
       ['--user-data-dir=' + area, '--remote-debugging-port=' + endpointPort], { cwd: repo, env, detached: true })
   host.stdout.on('data', b => { output += b })
   host.stderr.on('data', b => { output += b })
-  await until(() => existsSync(marker), 'the isolated example session')
-  const seed = JSON.parse(readFileSync(marker, 'utf8'))
+  // The fixture can create the file a moment before writing its JSON.
+  const seed = JSON.parse(await until(() => existsSync(marker) && readFileSync(marker, 'utf8'),
+    'the isolated example session'))
   assert.ok(!seed.error, seed.error)
   const webPetRequests = []
   if (mode === 'web') {
@@ -2731,8 +3004,9 @@ fi
     const worktrees = () => execFileSync('git', ['-C', repo, 'worktree', 'list', '--porcelain', '-z'], { encoding: 'utf8' })
     async function withPendingChange(verify) {
       const trees = worktrees().split('\0').filter(field => field.startsWith('worktree ')).map(field => field.slice(9))
-      const source = trees.find(path => existsSync(join(path, 'links.txt')) && !existsSync(join(path, 'style.txt')))
-      assert.ok(source, 'Expected the links worktree of the isolated fixture')
+      const source = process.env.DSH_COBOT_CLEANUP_ONLY && trees.length === 2 ? trees[1] :
+        trees.find(path => existsSync(join(path, 'links.txt')) && !existsSync(join(path, 'style.txt')))
+      assert.ok(source, 'Expected a temporary worktree of the isolated fixture')
       const pending = join(source, 'pending-review.txt')
       writeFileSync(pending, 'Pending review', { flag: 'wx' })
       try { await verify() } finally { rmSync(pending) }
@@ -2744,9 +3018,22 @@ fi
       assert.equal(change, 'Keep the original-directory change')
       return { trees: worktrees(), change }
     }
+    function cleanupSnapshot() {
+      const files = readdirSync(join(temp, 'sessions'), { recursive: true })
+      const present = suffix => {
+        const marker = release.project + suffix
+        return existsSync(marker) && files.some(file => file.includes(readFileSync(marker, 'utf8')))
+      }
+      const branches = execFileSync('git', ['-C', repo, 'branch', '--list'], { encoding: 'utf8' })
+      return { trees: worktrees(), branches, native: present('.native'), project: present('.started') }
+    }
     await verifyCrew(page, seed.workspaceId, screenshot, (suffix = '') => writeFileSync(release.project + suffix, 'done'),
-      crewExample, withPendingChange, projectSnapshot, openExample)
-    console.log(process.env.DSH_COBOT_APPROVAL_ONLY
+      crewExample, withPendingChange, projectSnapshot, openExample, cleanupSnapshot)
+    console.log(process.env.DSH_COBOT_CLEANUP_ONLY
+      ? 'Verified Bot cleanup previews, session deletion, Git reclamation and cleanup history with DSH ' + hostVersion
+      : process.env.DSH_COBOT_BATCH_ONLY
+      ? 'Verified Bot selection, group creation, guarded batch deletion, draft retention and narrow layout with DSH ' + hostVersion
+      : process.env.DSH_COBOT_APPROVAL_ONLY
       ? 'Verified native project approval and rejection in a private Bot conversation with DSH ' + hostVersion
       : process.env.DSH_COBOT_HANDOFF_ONLY
       ? 'Verified session handoff, source navigation, cross-workspace delivery and Bot reassignment with DSH ' + hostVersion

@@ -204,11 +204,17 @@ export function desktopPet(state: State, status: () => Status, avatar: ReturnTyp
       ready()
     }, { once: true })
     lines.on('line', line => {
-      if (child !== proc || line.length > 256 * 1024) return
+      // Allow the base64 expansion of 8 MiB only for an image send. Keep
+      // the original event limit for text, paths and other controls.
+      if (child !== proc || line.length > 11 * 1024 * 1024) return
       try {
         if (!active()) return stop()
         const event = JSON.parse(line)
         const { type, x, y } = event
+        if (line.length > 256 * 1024) {
+          const { images, ...rest } = event
+          if (type !== 'send' || !Array.isArray(images) || JSON.stringify(rest).length > 256 * 1024) return
+        }
         if (type === 'ready') {
           clearTimeout(timeout)
           ready()

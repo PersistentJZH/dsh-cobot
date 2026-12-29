@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { check, integrationReady, type Dispatch, type Handoff, type Worktree } from './cobot-ledger.ts'
 import { human } from './conversation-search.ts'
 import { integrationReport } from './cobot-worktrees.ts'
@@ -36,10 +37,13 @@ export function assignmentInput(row: Dispatch, event: HostEvent) {
     : draftMessage(row, event) || source?.kind === 'cobot' && !!row.messageId && event.data.id === row.messageId)
 }
 
+// Only the project that received the whole request can opt into direct delivery.
+export const directAnswerGuide = 'If you have fully addressed the owner’s request and your answer is ready to send verbatim, put COBOT_FINAL alone on the first line. Omit it for partial results, blockers, questions or work needing coordination.\n'
+
 // A user can continue chatting in a delegated session before CoBot catches up.
 // Only quote the final answer to the assignment, never a later turn, a tool
 // result or an intermediate step. A settled turn alone proves no file change.
-function assignedAnswer(memory: ProjectMemory, row: Dispatch, agent: Agent) {
+export function assignedAnswer(memory: ProjectMemory, row: Dispatch, agent: Agent) {
   const events = agent.session.snapshotEvents()
   const index = events.findLastIndex(event => assignmentInput(row, event))
   if (index < 0) return
@@ -52,7 +56,9 @@ function assignedAnswer(memory: ProjectMemory, row: Dispatch, agent: Agent) {
   const turn = events.slice(index + 1, end)
   const last = turn.findLast(event => ['assistant/message', 'tool/call', 'tool/result'].includes(event.type))
   if (last?.type !== 'assistant/message' || memory.hidden(row.sessionId, last.seq, row.path)) return
-  const text = redact(messageText(last.data.message)).trim()
+  const reply = redact(messageText(last.data.message)).trim()
+  const direct = /^COBOT_FINAL(?:\r?\n|$)/u.test(reply) && messageText(events[index].data).startsWith(directAnswerGuide)
+  const text = direct ? reply.slice('COBOT_FINAL'.length).trim() : reply
   if (!text) return
   // The final step belongs to this exact delivery, even if the user has
   // since continued the session. No additional log scan or tool content.
@@ -60,7 +66,7 @@ function assignedAnswer(memory: ProjectMemory, row: Dispatch, agent: Agent) {
   const from = events[start].time
   const to = events[end].time
   const seconds = from !== undefined && to !== undefined && to >= from ? Math.round((to - from) / 1000) : undefined
-  return { seq: last.seq, text, ...(steps && { lastTurn: { steps, seconds } }) }
+  return { seq: last.seq, text, ...(direct && { direct }), ...(steps && { lastTurn: { steps, seconds } }) }
 }
 
 const excerptGap = '\n[…]\n'
@@ -134,6 +140,17 @@ export function quotaNotice(zh: boolean, provider?: string) {
   return zh
     ? `执行时，${provider || '模型提供商'} 提示额度不足。我已停止自动重试。额度恢复后可以让我继续，也可以指定其他提供商重新派发。`
     : `${provider || 'The execution provider'} reported insufficient credits. I’ve stopped automatic retries. Ask me to resume once credits are available or specify another provider for a new assignment.`
+}
+
+// The log carries the stable code. Show the same explanation as the UI in chat.
+export function reportFailure(zh: boolean, code: string) {
+  if (code === 'daily_budget') return zh ? '今日自动唤醒次数已用完。' : 'Today’s automatic wakeup limit was reached.'
+  let reason = code
+  try {
+    const { ui } = JSON.parse(readFileSync(new URL(zh ? '../locale/zh.json' : '../locale/en.json', import.meta.url), 'utf8'))
+    reason = ui['memoryFailure.' + code] ?? ui['error.' + code] ?? code
+  } catch { /* A missing translation must not prevent delivery of the results. */ }
+  return zh ? '汇总失败（' + reason + '）。' : 'The report failed (' + reason + ').'
 }
 
 function resultPrefix(project: Project, zh: boolean) {

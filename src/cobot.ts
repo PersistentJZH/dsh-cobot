@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { summarizeHandoff } from './cobot-handoff.ts'
 import { cobotCrew } from './cobot-crew.ts'
 import { crewProjects } from './cobot-crew-projects.ts'
-import { crewUsageRun } from './cobot-crew-store.ts'
+import { botAllows, crewUsageRun } from './cobot-crew-store.ts'
 import { cobotUsageRun, type UsageOrigin } from './model.ts'
 import { mobileProjects, readTopic, topicInput, type Topic } from './mobile/topics.ts'
 import { dshHost } from './mobile/dsh-host.ts'
@@ -59,6 +59,7 @@ import { endReply, mobileUsage, recordConnector, recordIdle, startReply } from '
 import { CoBotStream, type AssistantFrame } from './cobot-stream.ts'
 import { replyProgress, taskActions, toolActivity } from './cobot-progress.ts'
 import { attachReplyFiles, droppedFiles, searchFiles, validateFiles } from './cobot-files.ts'
+import { imageErrorCode, imageUploads, messageImages, readImages, type ImageUpload } from './cobot-images.ts'
 import { check as mobileCheck } from './mobile/contracts.ts'
 
 const preset = 'cobot'
@@ -129,6 +130,7 @@ type Status = {
 }
 type ViewMessage = {
   id: string
+  imageCount?: number
   topic?: Topic
   at: number
   role: 'activity' | 'user' | 'assistant' | 'notification'
@@ -185,8 +187,11 @@ export function conversation(session: Session, allowed: (path: string) => boolea
     }
     if (owner(event)) {
       foreground = seq
-      if (include(seq, seq)) messages.push({ ...stamp, role: 'user', text: messageText(data),
-        ...(withTopics && { topic: readTopic(data) }) })
+      if (include(seq, seq)) {
+        const imageCount = !withTopics && human(event) ? messageImages(data).length : 0
+        messages.push({ ...stamp, role: 'user', text: messageText(data),
+          ...(imageCount && { imageCount }), ...(withTopics && { topic: readTopic(data) }) })
+      }
     }
     // A page can begin mid-turn. Check the earlier part of this turn only
     // when deciding whether its assistant text belongs in the foreground.
@@ -370,6 +375,28 @@ export function registerCoBot(ctx: Host, memory: ProjectMemory, experiments: Exp
   function delegatedAccess(path: string, session: string) {
     const row = ledger.find(session)
     return !!row && row.path === path && permitted(row)
+  }
+  // A workspace may later be continued directly by the owner. Only an
+  // actual delivery in the current turn inherits the accepting Bot's skills.
+  // Provider lookups inside pre-step can precede the host's user/message.
+  const enteringAssignment = new WeakMap<Agent, Message>()
+  function delegatedSkillIds(agent: Agent) {
+    const native = crew.native.skillIds(agent)
+    if (native) return native
+    const row = ledger.find(agent.id)
+    if (!row) return
+    const input = enteringAssignment.get(agent) ?? currentTurn(agent).find(e => assignmentInput(row, e))?.data
+    if (!input) return
+    if (!open() || input.source?.principal !== undefined || (input.role !== undefined && input.role !== 'user') ||
+      (input.source?.taskId !== undefined && input.source.taskId !== row.taskId) ||
+      !assignmentInput(row, { type: 'user/message', seq: 0, data: input }) ||
+      !ledger.active(row) || !projectsApi.current(row, agent)) return []
+    const bot = ledger.taskBot(row.taskId)
+    const room = ledger.taskRoom(row.taskId)
+    if (!bot || !room) return []
+    if (room !== bot && (!crew.taskRequestId(room, row.taskId, bot) ||
+      !crew.participants(room).members.every(member => botAllows(member, row.workspace)))) return []
+    return state.get<string[]>('crewSkills:' + bot, [])
   }
   function usageAssignment(sessionId: string): UsageOrigin | undefined {
     if (!enabled()) return
@@ -571,6 +598,26 @@ export function registerCoBot(ctx: Host, memory: ProjectMemory, experiments: Exp
       stream.notify()
       return reportChanges()
     }, apps, spendWakeup)
+
+  // Private CoBot runs in its own DSH session, outside the crew reply loop.
+  // List only assigned skills and resolve the selection again on every read.
+  function mainSkill(agent: Agent, args: Args) {
+    check(available(agent) && directUser(agent) && !memory.foreignTurn.has(agent), 'unavailable')
+    const workspace = args.workspace === undefined ? undefined : field(args.workspace)
+    const rows = crew.mainSkills(workspace)
+    function record(row: typeof rows[number]) {
+      if (row.workspace) track(agent, row.workspace.path)
+      if (!row.bundled) memory.trackSkills?.(agent.id, row.scope, row.sources)
+      return { id: row.id, name: row.name, description: row.description,
+        ...(row.workspace && { workspace: row.workspace.id, workspaceTitle: row.workspace.title }) }
+    }
+    if (args.action === 'list') return { records: rows.map(record) }
+    check(args.action === 'read', 'invalid_action')
+    const matches = rows.filter(row => args.id !== undefined ? row.id === args.id : row.name === args.name)
+    check(matches.length === 1, 'unavailable')
+    const { row, ...result } = crew.readMainSkill(matches[0].id, workspace, args)
+    return { ...record(row), ...result }
+  }
 
   let handoff: { at: number; sessionId: string } | undefined
   let reminder: { at: number; kind: ReminderKind; sessionId: string; workspaces: string[]; skill?: string } | undefined
@@ -1200,8 +1247,13 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     name: 'cobot:assistant',
     order: 25,
     interpolate: false,
-    text: ({ agent }: { agent?: Agent } = {}) =>
-      available(agent) ? persona + (connected() ? proactive : '') + '\n' + replyStyle + petVoice(state) : '',
+    text: ({ agent }: { agent?: Agent } = {}) => {
+      if (!available(agent)) return ''
+      const skills = state.get<string[]>('crewSkills:cobot', []).length
+        ? '\nAssigned workflows are optional guidance available via memory_skill (list, read by id). Respect workspace boundaries and existing permissions.'
+        : ''
+      return persona + (connected() ? proactive : '') + '\n' + replyStyle + petVoice(state) + skills
+    },
   })
   const toolPrefix = cobotToolPrefix(toolNames)
   ctx.on(
@@ -1214,6 +1266,8 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
   )
   ctx.tools.guard(({ agent, name, arguments: args }) => {
     if (!agent) return
+    const denied = crew.native.guard(agent)
+    if (denied) return denied
     if (isCoBot(agent.id) || presets()?.presetForSession?.(agent.session) === preset) {
       if (!available(agent) || state.get('cobotRetire', false) || !toolNames.has(name)) return 'Unavailable in CoBot.'
       // A shared tick can still advance the existing local plan before
@@ -1359,6 +1413,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
   ctx.on('agent/pre-step', async ({ agent, messages, step = 1, signal }: {
     agent: Live; messages: Message[]; step?: number; signal?: AbortSignal
   }, next) => {
+    if (!crew.native.admit(agent, messages)) return { kind: 'reject' }
     if (isCoBot(agent.id)) {
       if (!available(agent)) return { kind: 'reject' }
       retire(agent)
@@ -1445,8 +1500,12 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     if (!row) return next()
     const ours = (m: Message) =>
       m.id === row.messageId || (row.goalId && (m.source as { goalId?: string })?.goalId === row.goalId)
-    if (!messages.some(ours)) return next()
-    const decision = await next()
+    const input = messages.find(ours)
+    if (!input) return next()
+    enteringAssignment.set(agent, input)
+    let decision
+    try { decision = await next() }
+    finally { enteringAssignment.delete(agent) }
     if (decision.kind === 'enter' && (!ledger.active(row) || !projectsApi.current(row, agent))) {
       // A cancellation can land after DSH claims a mixed batch. Keep other
       // human inputs pending just as the host's Goal driver does.
@@ -1462,8 +1521,11 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
 
   let checking: Promise<void> | undefined
   function poll() {
-    if (closed || !writable() || !controller() || !ctx.get('workspaceRegistry')) return
+    if (closed || !writable()) return
     return (checking ??= (async () => {
+      try { crew.removal.poll() }
+      catch { ctx.logger.warn('CoBot will retry pending room cleanup.') }
+      if (!controller() || !ctx.get('workspaceRegistry')) return
       crew.resumeQueued()
       const previous = state.get('cobotLatest', 0)
       await Promise.all([projectsApi.reconcile(), schedules.fallback(), crew.automations.deliver()])
@@ -1535,6 +1597,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
   }
   ctx.on('session/event', (session: Session, event: HostEvent) => {
     if (closed) return
+    crew.native.event(session, event)
     dsh.onEvent(session, event)
     if (event.type === 'user/message' && event.data.source?.kind === 'user') acceptDraft(session, event)
     if (event.type === 'turn/end') drafts.delete(session)
@@ -1873,15 +1936,22 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     return { messages, tasks, running, draft }
   }
 
-  async function submit(agent: Live, requestId: string, content: { type: string; text: string }[],
+  async function submit(agent: Live, requestId: string, content: ({ type: string; text: string } | ImageUpload)[],
     signal: AbortSignal, clientTimeZone?: string, separate = false) {
-    if (agent.status !== 'running') startReply(agent.session)
-    const result = await controller().prompt({
-      sessionId: agent.id, requestId, mode: !separate && agent.status === 'running' ? 'steer' : 'queue',
-      content, ...(clientTimeZone && { clientTimeZone }),
-    }, signal)
-    if (!result.accepted) endReply(agent.session)
-    return { accepted: result.accepted }
+    const running = agent.status === 'running'
+    if (!running) startReply(agent.session)
+    try {
+      const result = await controller().prompt({
+        sessionId: agent.id, requestId, mode: !separate && running ? 'steer' : 'queue',
+        content, ...(clientTimeZone && { clientTimeZone }),
+      }, signal)
+      if (!result.accepted) endReply(agent.session)
+      return { accepted: result.accepted }
+    } catch (error: any) {
+      if (!running) endReply(agent.session)
+      if (error?.code === 'session/attachment-invalid') throw Error(imageErrorCode(error.details?.reason))
+      throw error
+    }
   }
 
   // The owner binding always requires the already mounted CoBot session.
@@ -2833,8 +2903,14 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     if (args.op === 'automations') return automations(args, signal)
     if (args.op === 'crew') {
       check(enabled() && memory.permits())
+      if (args.action === 'setSkills' && args.room === 'cobot' && sessionId)
+        check((ctx.agents.get(sessionId) as Live | undefined)?.status !== 'running', 'conflict')
       const result = await crew.call(args, signal)
-      if (args.action === 'finishTask') stream.notify()
+      if (args.action === 'setSkills') {
+        memory.skills?.changed?.()
+        stream.notify()
+      }
+      if (args.action === 'finishTask' || args.action === 'remove' || args.action === 'cleanupRetry') stream.notify()
       if (args.action === 'setConnector' && args.room === 'cobot') connectorChanged()
       const edit = args.action === 'saveBot' ? args.bot as Args : undefined
       const modified = args.action === 'workspaces' ? args.room
@@ -2859,7 +2935,8 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       crew.participants(room)
     }
     if (args.op === 'approvalCurrent') {
-      return { current: !!(sessionId && open() && memory.permits(sessionId) && projectsApi.approvalCurrent(room, args)) }
+      return { current: !!(open() && memory.permits(sessionId) &&
+        (crew.native.approvalCurrent(room, args) || (sessionId && projectsApi.approvalCurrent(room, args)))) }
     }
     if (args.op === 'assignments') {
       check(Array.isArray(args.sessionIds) && args.sessionIds.length <= 128, 'invalid_input')
@@ -2911,6 +2988,26 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       check(trusted(agent) && enabled(), 'task_unavailable')
       return archivedTasks(agent, args, false, room)
     }
+    if (args.op === 'images') {
+      // Never accept an attachment ID from the client. The same journal
+      // sequence can refer to a different message after a session reset.
+      check(sessionId && args.sessionId === sessionId && enabled(), 'image_unavailable')
+      check(typeof args.id === 'string', 'invalid_input')
+      const seq = Number(args.id)
+      check(Number.isSafeInteger(seq) && seq >= 0 && String(seq) === args.id, 'invalid_input')
+      const agent = await resolve(sessionId)
+      const session = agent.session
+      const visible = () => enabled() && trusted(agent) && agent.session === session &&
+        !signal.aborted && history(session, sources()).include(seq, seq)
+      check(visible(), 'image_unavailable')
+      const event = session.eventAt ? session.eventAt(seq) : session.snapshotEvents()[seq]
+      check(event?.seq === seq && human(event), 'image_unavailable')
+      const blocks = messageImages(event.data)
+      check(blocks.length, 'image_unavailable')
+      const images = await readImages(ctx, blocks, signal)
+      check(visible(), 'image_unavailable')
+      return { images }
+    }
     if (args.op === 'view') {
       if (!enabled()) return { messages: [], tasks: [], running: false }
       const agent = sessionId ? await resolve(sessionId) : undefined
@@ -2930,7 +3027,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
             ...roomTask(task, room, args.language),
             ...(link && { phase: link.phase,
               ...(link.question && { question: link.question, requestId: link.requestId, replyId: link.replyId }),
-              canReference: link.canReference, canRetryReport: link.canRetryReport, canFinish: link.canFinish,
+              canReference: link.canReference, canFinish: link.canFinish,
               reviewReason: link.reviewReason, resuming: link.resuming }),
             ...(archivedSessions && { archivedSessions }), ...(canArchiveSessions && { canArchiveSessions }),
             ...(ledger.retention(task.id)?.retained && { retained: true }),
@@ -3273,9 +3370,13 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       agent.cancel({ kind: 'user' }, { keepInbox: true })
       return {}
     }
-    const text = field(args.text, 24000)
+    const images = imageUploads(args.images)
+    const input = args.text === undefined ? '' : args.text
+    check(typeof input === 'string' && input.length <= 24000, 'invalid_input')
+    const text = input.trim()
+    check(text || images.length, 'invalid_input')
     const files = validateFiles(projectsApi.workspaces, state.directory, text, args.files)
-    const content = [{ type: 'text', text }]
+    const content = text || args.taskId !== undefined ? [{ type: 'text', text }] : []
     if (files.length) {
       const refs = files.map(({ token, workspace, path }) => ({ token, workspace, path }))
       content.push({ type: 'text', text: fileReferenceHeader + JSON.stringify(refs) })
@@ -3290,7 +3391,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     }
     if (args.language === 'zh' || args.language === 'en') state.set('cobotLanguage', args.language)
     const requestId = field(args.requestId, 128)
-    const result = await submit(agent, requestId, content, signal, args.zone ? field(args.zone) : undefined)
+    const result = await submit(agent, requestId, [...content, ...images], signal, args.zone ? field(args.zone) : undefined)
     if (!sessionId) await schedules.reconcile()
     return result
   }
@@ -3327,6 +3428,10 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     crewName: (room: string) => enabled() && memory.permits() ? crew.name(room) : undefined,
     usageCatalog: () => enabled() && memory.permits(id()) ? crew.usageCatalog() : { bots: [], rooms: [] },
     usageAssignment,
+    delegatedSkillIds,
+    mainSkill,
+    crewSkillScope: crew.native.skillScope,
+    crewUsage: crew.native.usage,
     // A native draft starts with an owner message. A later Goal in the same
     // session may belong to someone else. Match the exact delivery in both cases.
     usageActor(sessionId: string, message: Message) {
@@ -3373,7 +3478,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       stream.clear()
       clearTimeout(resultTimer)
       clearInterval(timer)
-      await Promise.allSettled([crew.stop(), changes, checking, starting, reporting, schedules.close(), maintenance.close()])
+      await Promise.allSettled([crew.stop(), crew.removal.close(), changes, checking, starting, reporting, schedules.close(), maintenance.close()])
       toolPrefix.close()
       if (registration) await (await registration)()
     },

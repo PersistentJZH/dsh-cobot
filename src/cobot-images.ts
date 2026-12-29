@@ -1,11 +1,16 @@
 import { check } from './cobot-ledger.ts'
-import type { Host } from './host.ts'
+import type { Host, Message } from './host.ts'
 import type { ModelRoute } from './model.ts'
 import { modelErrorCode } from './model-errors.ts'
 
 export type ImageBlock = {
   type: 'image'
   attachment: { attachmentId: string; mediaType: string; bytes: number; width: number; height: number }
+}
+export type ImageUpload = { type: 'image'; mediaType: string; data: string }
+
+export function messageImages(message: Message) {
+  return message.content?.filter((part): part is ImageBlock => part.type === 'image' && 'attachment' in part) ?? []
 }
 
 export async function supportsImages(ctx: Host, { provider, model }: ModelRoute, signal: AbortSignal) {
@@ -16,16 +21,14 @@ export async function supportsImages(ctx: Host, { provider, model }: ModelRoute,
   } catch (error) { throw Error(modelErrorCode(error)) }
 }
 
-// Accept uploads only. A client-provided attachment ID could reference a
-// different conversation. DSH validates, normalizes and stores the whole batch.
-export async function admitImages(ctx: Host, images: unknown, signal: AbortSignal,
-  routes: ModelRoute[] = []): Promise<ImageBlock[]> {
+// Wire callers may only supply uploads. The session controller admits these
+// itself, while crew messages must be admitted before going into the store.
+export function imageUploads(images: unknown): ImageUpload[] {
   if (images === undefined) return []
   check(Array.isArray(images), 'image_invalid')
-  if (!images.length) return []
   check(images.length <= 4, 'image_limit')
   let bytes = 0
-  const parts = images.map(url => {
+  return images.map(url => {
     check(typeof url === 'string', 'image_invalid')
     const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,/.exec(url)
     check(match && url.length > match[0].length, 'image_invalid')
@@ -34,6 +37,23 @@ export async function admitImages(ctx: Host, images: unknown, signal: AbortSigna
     check(bytes <= 8 * 1024 * 1024, 'image_limit')
     return { type: 'image', mediaType: match[1], data }
   })
+}
+
+export function imageErrorCode(reason: unknown) {
+  switch (reason) {
+    case 'MODEL_DOES_NOT_SUPPORT_IMAGES': return 'model_image_unsupported'
+    case 'IMAGE_TOO_LARGE': case 'IMAGES_TOO_LARGE': case 'IMAGE_TOO_MANY_PIXELS':
+    case 'IMAGE_DIMENSION_TOO_LARGE': case 'TOO_MANY_IMAGES': return 'image_limit'
+    case 'INVALID_IMAGE_BASE64': case 'UNSUPPORTED_IMAGE_TYPE': case 'INVALID_IMAGE':
+    case 'IMAGE_TYPE_MISMATCH': return 'image_invalid'
+    default: return 'image_unavailable'
+  }
+}
+
+export async function admitImages(ctx: Host, images: unknown, signal: AbortSignal,
+  routes: ModelRoute[] = []): Promise<ImageBlock[]> {
+  const parts = imageUploads(images)
+  if (!parts.length) return []
   const attachments = ctx.get('attachments')
   check(attachments?.admitPromptContent, 'image_unavailable')
   for (const route of routes) check(await supportsImages(ctx, route, signal), 'model_image_unsupported')
@@ -44,11 +64,7 @@ export async function admitImages(ctx: Host, images: unknown, signal: AbortSigna
     return blocks
   } catch (error: any) {
     signal.throwIfAborted()
-    if (['IMAGE_TOO_LARGE', 'IMAGES_TOO_LARGE', 'IMAGE_TOO_MANY_PIXELS', 'IMAGE_DIMENSION_TOO_LARGE',
-      'TOO_MANY_IMAGES'].includes(error?.code)) throw Error('image_limit')
-    if (['INVALID_IMAGE_BASE64', 'UNSUPPORTED_IMAGE_TYPE', 'INVALID_IMAGE', 'IMAGE_TYPE_MISMATCH'].includes(error?.code))
-      throw Error('image_invalid')
-    throw Error('image_unavailable')
+    throw Error(imageErrorCode(error?.code))
   }
 }
 

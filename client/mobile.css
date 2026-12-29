@@ -91,7 +91,8 @@
 }
 .mb .mb-mobile-setup h3, .mb .mb-mobile-scan h3 { font-size: 16px }
 .mb .mb-mobile-listen { user-select: text; margin-top: 9px }
-.mb .mb-mobile-hint { color: var(--mb-muted); margin-top: 6px; line-height: 1.6; font-size: 13px }
+.mb .mb-mobile-hint { color: var(--mb-muted); margin-top: 6px; line-height: 1.6; font-size: 13px; user-select: text }
+.mb .mb-mobile-hint a { color: var(--mb-text); text-decoration: underline; text-underline-offset: 3px; white-space: nowrap }
 .mb .mb-mobile-setup > button.mb-solid { display: flex; min-height: 38px; margin: 18px 0 0; font-size: 14px }
 .mb .mb-mobile-setup .mb-mobile-check { font-size: 14px }
 .mb .mb-mobile-token-note { line-height: 1.6; margin-top: 6px }

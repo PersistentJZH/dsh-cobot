@@ -1,4 +1,4 @@
-export function createCrewForms({ React, h, t, label, Face, Problem, useView, useAction, request, enter,
+export function createCrewForms({ React, h, t, label, Face, Problem, useView, useAction, request, enter, date, explain, notify,
   openHub, openCoBot, openCrew, tool, icon, portraitIds, RoomMemory, MainWorkspaces }) {
   const { useState, useRef } = React
   const field = (key, control) => h('label', { className: 'mb-crew-field' }, label(key), control)
@@ -161,8 +161,8 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
           className: 'mb-solid', onClick: save }, t('save'))))
   }
 
-  function Options({ items, render }) {
-    const [limit, more] = useState(24)
+  function Options({ items, render, initialLimit = 24 }) {
+    const [limit, more] = useState(initialLimit)
     return h('div', { className: 'mb-access-options' }, items.slice(0, limit).map(render),
       items.length > limit && h('button', { type: 'button', className: 'mb-access-link', onClick: () => more(limit + 24) },
         label('moreItems', { count: Math.min(items.length - limit, 24) })))
@@ -229,21 +229,25 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
   function Skills({ data, room, Section, readOnly, manageSkills }) {
     const { data: catalog, error, onExpand } = useAccessView('skills', room.id)
     const action = useAction('cobot')
-    const items = catalog?.skillsEnabled ? catalog.items : []
+    const items = catalog?.items ?? []
     const { ids, changed, changes, checkbox, reset } = useSelection(items, item => item.selected)
     const locked = !!(readOnly || catalog?.readOnly)
-    const summary = changed ? label('unsaved') : label(ids.length ? 'skillsOn' : 'skillsOff', { count: ids.length })
+    const summary = label('selectedSkills', { count: ids.length }) + (changed ? ' · ' + label('unsaved') : '')
+    function render(item) {
+      const name = item.bundled ? t('skills.' + item.name) : item.name.replace(/^cobot-learned-/, '')
+      const hint = item.bundled ? t('skills.' + item.name + 'Hint') : item.description
+      const source = item.bundled ? t('skills.bundled') : item.workspaceTitle || t('skills.personal')
+      return h('label', { key: item.id, title: hint },
+        checkbox(item, 'skillIds', locked || action.busy), icon('skills', 16),
+        h('span', { dir: 'auto' }, name), h('small', { dir: 'auto' }, source))
+    }
     return h(Section, { id: 'skills', icon: 'skills', title: t('skills.title'), onExpand,
       summary: error ? '' : catalog ? summary : t('loading') },
       error ? h(Problem, { error }) : !catalog ? h('small', { role: 'status' }, t('loading')) :
-        h('small', { title: label('skillsHint') }, catalog.skillsEnabled ? label(items.length ? 'accessSkills' : 'skillsEmpty') : t('skills.paused')),
-      !!items.length && h(Options, { items, render: item =>
-        h('label', { key: item.id, title: item.description }, checkbox(item, 'skillIds', locked || action.busy),
-          icon('skills', 16), h('span', { dir: 'auto' }, item.name),
-          h('small', { dir: 'auto' }, item.workspaceTitle || t('skills.personal'))) }),
-      locked ? h('small', null, t('error.read_only')) :
-        h('button', { type: 'button', className: 'mb-access-link', 'data-memory': 'crew-manage-skills',
-          disabled: changed, onClick: manageSkills || (() => openHub('skills')) }, label('manageSkills'), icon('right', 14)),
+        items.length ? h(Options, { items, render }) : h('small', null, label('skillsEmpty')),
+      !locked && h('button', { type: 'button', className: 'mb-access-link', 'data-memory': 'crew-manage-skills',
+        disabled: changed || action.busy, onClick: manageSkills || (() => openHub('skills')) }, label('manageSkills'), icon('right', 14)),
+      locked && h('small', null, t('error.read_only')),
       changed && data.running && h('small', { role: 'status' }, label('accessBusy')),
       changed && h(SaveChanges, { id: 'skills', action, cancel: reset, disabled: locked || data.running,
         payload: { action: 'setSkills', room: room.id, changes } }))
@@ -282,12 +286,12 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
         payload: { action: 'saveNote', room: room.id, version: draft.version, text } }))
   }
 
-  function Access({ data, room, Section, manageApps, manageSkills }) {
+  function Access({ data, room, Section, manageApps, manageSkills, settings }) {
     const props = { data, room, Section, readOnly: !!data.readOnly || data.enabled === false }
     const main = room.id === 'cobot'
     return h(React.Fragment, null,
-      h(main ? MainWorkspaces : Workspaces, props), h(Apps, { ...props, manageApps }),
-      !main && h(Skills, { ...props, manageSkills }))
+      h(main ? MainWorkspaces : Workspaces, { ...props, settings }), h(Apps, { ...props, manageApps }),
+      h(Skills, { ...props, manageSkills }))
   }
 
   function Editor({ data, room, kind, include, close, created = enter, addMember }) {
@@ -297,9 +301,9 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
     const selection = useSelection(group || room ? [] : data.workspaces, () => false)
     const [name, rename] = useState(room?.name || '')
     const [avatar, choose] = useState(room?.avatar || 1)
-    const [members, setMembers] = useState(() => room?.members ||
-      (include && include !== 'cobot' && data.bots.some(b => b.id === include) ? ['cobot', include] : ['cobot']))
-    const invalid = group && (members.length < 2 || members.length > 6 || members.some(id => !data.bots.some(b => b.id === id)))
+    const [members, setMembers] = useState(() => room?.members || include || ['cobot'])
+    const missing = group && members.some(id => !data.bots.some(b => b.id === id))
+    const invalid = group && (members.length < 2 || members.length > 6 || missing)
     function toggle(id) {
       setMembers(members.includes(id) ? members.filter(i => i !== id) : [...members, id])
     }
@@ -332,6 +336,7 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
         field('goal', h('textarea', { dir: 'auto', name: 'goal', rows: 2, maxLength: 1200,
           defaultValue: room?.goal, placeholder: label('goalHint') })),
         h('div', { className: 'mb-crew-field' }, label('chooseMembers', { count: members.length }),
+          missing && h('small', { role: 'alert' }, t('error.conflict')),
           data.bots.length < 2 && h('button', { type: 'button', className: 'mb-crew-link', 'data-memory': 'crew-add-member',
             'aria-haspopup': 'dialog', onClick: () => add(true) },
             icon('plus'), label('needBot')),
@@ -403,8 +408,173 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
     }
     return h(Form, { close, onSave: remove, disabled: data.readOnly || data.running || !!blocked, danger: true, title: label('confirmRemove') },
       item && h('p', { className: 'mb-crew-preview', dir: 'auto' }, item.text),
-      h('p', null, item ? label('removeMessageHint') : label('removeHint', { name: room.name })),
+      h('p', null, item ? label('removeMessageHint') : label('removeGroupHint', { name: room.name })),
       blocked && h('small', null, blocked))
+  }
+
+  const counts = ['messages', 'schedules', 'tasks', 'native', 'sessions', 'worktrees']
+  function total(items, key) { return items.reduce((sum, item) => sum + (item[key] ?? 0), 0) }
+  function Resources({ items, history, projects, choose }) {
+    const sessions = total(items, 'sessions')
+    return h(React.Fragment, null,
+      h('dl', { className: 'mb-crew-resources', 'data-memory': 'crew-resources' },
+        counts.filter(key => !history || items[0][key] !== undefined).map(key =>
+          h('div', { key }, h('dt', null, label('resources.' + key)), h('dd', null, String(total(items, key)))))),
+      h('div', { className: 'mb-crew-field' },
+        sessions > 0 && choose && h('label', { className: 'mb-crew-check' },
+          h('input', { type: 'checkbox', name: 'projects', checked: projects, 'data-memory': 'crew-delete-projects',
+            onChange: e => choose(e.target.checked) }), label('deleteProjects', { count: sessions })),
+        sessions > 0 && h('small', { role: 'status' }, label(projects ? 'deleteProjectsHint' : 'keepProjects')),
+        h('small', null, label('cleanupSafety'))))
+  }
+
+  // A choice to delete project sessions belongs to this exact set of previews.
+  // If a refresh changes the selection or any version, require a fresh opt-in.
+  function useRemoval(targets) {
+    const [consent, confirm] = useState()
+    const rooms = targets.map(target => target.id)
+    const { data, error } = useView(rooms.length ? 'cobot' : null, { op: 'crew', action: 'removePreview', rooms })
+    const skipped = [], ready = []
+    const rows = new Map(data?.items?.map(item => [item.room, item]))
+    if (data) for (const target of targets) {
+      const item = rows.get(target.id)
+      const blocked = item?.blocked === 'in_group' ? label('inGroup') :
+        item?.blocked ? explain({ code: item.blocked }) : !item?.version ? t('error.conflict') : undefined
+      if (blocked) skipped.push({ ...target, blocked })
+      else ready.push({ ...target, item })
+    }
+    const items = ready.map(target => target.item)
+    const key = JSON.stringify(items.map(item => [item.room, item.version]))
+    const projects = consent === key
+    const preview = error ? h(Problem, { error }) : !rooms.length ? null :
+      !data ? h('small', { role: 'status' }, t('loading')) :
+        !!items.length && h(Resources, { items, projects, choose: value => confirm(value ? key : undefined) })
+    function remove(item) {
+      return request('remove', { room: item.room, version: item.version, projects: projects && item.sessions > 0 })
+    }
+    return { ready, skipped, preview, remove }
+  }
+
+  function summary(results, status = true) {
+    const values = { cleaned: total(results, 'cleaned'), retained: total(results, 'retained'), failed: total(results, 'failed') }
+    const pending = status && results.some(row => row.status === 'pending')
+    return label('cleanupCounts', values) + (pending ? ' · ' + label(values.failed ? 'cleanup.pending' : 'cleanup.running') : '')
+  }
+
+  function RemoveBot({ room, data, close, removed, blocked }) {
+    const locked = data.readOnly || data.running || !!blocked
+    const { ready, skipped, preview, remove } = useRemoval(locked ? [] : [room])
+    const reason = blocked || skipped[0]?.blocked
+    async function submit() {
+      if (!ready.length || locked) return
+      const result = await remove(ready[0].item)
+      if (removed) removed(room.id)
+      else openCrew('list')
+      notify(summary([result]))
+    }
+    return h(Form, { close, onSave: submit, disabled: locked || !ready.length, danger: true, title: label('confirmRemove') },
+      h('p', null, label('removeHint', { name: room.name })), preview,
+      reason && h('small', { role: 'alert' }, reason))
+  }
+
+  function RemoveBots({ targets, bots, close, start, done, removed }) {
+    const [progress, report] = useState()
+    const mounted = useRef(true)
+    React.useLayoutEffect(() => {
+      mounted.current = true
+      return () => { mounted.current = false }
+    }, [])
+    const live = new Map(bots.map(entry => [entry.room, entry]))
+    const eligible = [], skipped = []
+    function reason(entry) {
+      if (entry.inGroup) return label('inGroup')
+      if (entry.running) return label('replying')
+      if (entry.taskState || entry.attentionCount) return t('error.task_in_progress')
+    }
+    // A status refresh may disqualify a target, never add another one to the confirmation.
+    for (const entry of targets) {
+      const id = entry.room
+      const name = entry.bots[0].name
+      const current = live.get(id)
+      const blocked = !current || current.group || id === 'cobot' || current.bots[0].name !== name
+        ? t('error.conflict') : reason(entry) || reason(current)
+      if (blocked) skipped.push({ id, name, blocked })
+      else eligible.push({ id, name })
+    }
+    const confirmed = useRemoval(eligible)
+    const { ready, preview } = confirmed
+    skipped.push(...confirmed.skipped)
+    async function remove() {
+      // Reuse the single-room guards and draft cleanup. Stop on the first failure
+      // or disconnect instead of retrying an operation with an uncertain outcome.
+      start()
+      const results = []
+      for (const [count, { id, name, item }] of ready.entries()) {
+        if (!mounted.current) return
+        const step = { count, total: ready.length, name }
+        report(step)
+        try { results.push(await confirmed.remove(item)) }
+        catch (error) { report({ ...step, failed: true, partial: results.length ? summary(results) : undefined }); throw error }
+        removed(id)
+      }
+      if (mounted.current) { done(); notify(summary(results)) }
+    }
+    return h(Modal, { title: label('removeBot'), close, ready: true },
+      h(Form, { close, danger: true, onSave: ready.length && !progress ? remove : undefined,
+        title: label('confirmRemoveBots', { count: ready.length }) },
+        progress ? h('div', { role: 'status' }, label(progress.failed ? 'removeStopped' : 'removingBots', progress),
+          progress.partial && h('small', null, progress.partial),
+          !progress.failed && h('progress', { max: progress.total, value: progress.count })) :
+        h(React.Fragment, null,
+          ready.length > 0 && h('div', { className: 'mb-crew-field' },
+            h('p', null, label('removeBotsHint', { count: ready.length })),
+            ready.map(({ id, name }) => h('bdi', { key: id }, name))),
+          preview,
+          skipped.length > 0 && h('div', { className: 'mb-crew-field' }, label('skippedBots'),
+            skipped.map(({ id, name, blocked }) => h('div', { key: id }, h('bdi', null, name), h('small', null, blocked)))))))
+  }
+
+  function CleanupDialog({ close, readOnly }) {
+    const { data, error } = useView('cobot', { op: 'crew', action: 'cleanupList' }, 5000)
+    const [selected, select] = useState()
+    const [deep, choose] = useState(false)
+    const [notice, report] = useState()
+    const locked = readOnly || data?.readOnly
+    const items = data?.items ?? []
+    const pending = selected?.status === 'pending'
+    const canDeep = selected?.canDeep && !pending && selected.sessions > 0
+    const projects = pending ? !!selected.projects : !!canDeep && deep
+    const current = selected?.version && items.some(row =>
+      !row.active && row.room === selected.room && row.version === selected.version)
+    const identify = item => [item.created && date(item.created), '#' + item.room.slice(-8)].filter(Boolean).join(' · ')
+    function review(item) {
+      choose(false)
+      report()
+      select(item)
+    }
+    async function retry() {
+      if (locked || !current) return
+      const result = await request('cleanupRetry', { room: selected.room, version: selected.version, projects })
+      report(identify(selected) + ' · ' + summary([result]))
+      select()
+    }
+    return h(Modal, { title: label('cleanup'), close, ready: !!data },
+      selected ? h(Form, { key: selected.room, close: () => review(), onSave: retry, disabled: !!locked || !current,
+        danger: true, title: pending ? t('retry') : t('center.confirmCleanup') },
+        h('p', null, identify(selected)), h(Resources, { items: [selected], history: true, projects, choose: canDeep && choose }),
+        pending && h('small', null, label('cleanupRetryHint')),
+        locked || !current ? h('small', { role: 'alert' }, t(locked ? 'error.read_only' : 'error.conflict')) : null) :
+      h(Form, { key: 'list', close },
+        notice && h('p', { role: 'status' }, notice),
+        error ? h(Problem, { error }) : !data ? h('small', { role: 'status' }, t('loading')) :
+          !items.length ? h('p', null, label('cleanupEmpty')) : h(React.Fragment, null,
+            h('small', null, label('cleanupHistory')),
+            items.map(item => h('section', { key: item.room, className: 'mb-crew-cleanup' },
+              h('div', null, h('strong', null, label('cleanup.' + (item.active ? 'running' : item.status))),
+                h('small', { title: item.room }, identify(item)),
+                h('small', null, item.status === 'legacy' ? label('cleanupLegacy', item) : summary([item], false))),
+              !item.active && item.status !== 'done' && h('button', { type: 'button', 'data-memory': 'crew-review-cleanup',
+                disabled: !!locked || !item.version, onClick: () => review(item) }, label('reviewCleanup')))))))
   }
 
   function Modal({ title, close, ready, profile, children }) {
@@ -430,7 +600,7 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
     const { modal, room, close, data, error } = props
     const creating = modal.kind === 'newbot' || modal.kind === 'newgroup'
     const ready = !!data && (!creating || (data.enabled && !data.readOnly))
-    const forms = { bot: Editor, group: Editor, tags: Tags, relay: Relay, note: Note }
+    const forms = { bot: Editor, group: Editor, tags: Tags, relay: Relay, note: Note, remove: room?.members ? Confirm : RemoveBot }
     const title = creating ? modal.kind : { bot: 'editBot', group: 'editGroup', tags: 'editTags',
       note: room.members ? 'groupNote' : 'botNote', remove: room.members ? 'removeGroup' : 'removeBot' }[modal.kind] || modal.kind
     return h(Modal, { title: label(title), close, ready },
@@ -438,5 +608,5 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
         creating ? h(Editor, { ...props, room: undefined, kind: modal.kind === 'newbot' ? 'bot' : 'group', include: modal.include }) :
           h(forms[modal.kind] || Confirm, { ...props, kind: modal.kind }))
   }
-  return { Modal, Dialog, Access, Editor, BotNote }
+  return { Modal, Dialog, Access, Editor, BotNote, RemoveBots, CleanupDialog }
 }

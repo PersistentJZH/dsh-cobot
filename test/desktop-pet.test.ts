@@ -46,7 +46,7 @@ test('A new skill reminder gets one generic bubble', () => {
 })
 
 function fixture(t: TestContext, status: Parameters<typeof desktopPet>[1] = () => idle,
-  preview?: (at: number) => string | undefined) {
+  preview?: (at: number) => string | undefined, panel?: Parameters<typeof desktopPet>[5]) {
   const state = new State(tempDirectory('pet-'))
   const avatar = avatars(state)
   const frames: any[] = []
@@ -69,7 +69,7 @@ function fixture(t: TestContext, status: Parameters<typeof desktopPet>[1] = () =
     child.stdin.on('finish', () => child.emit('close'))
     return child
   }
-  const pet = desktopPet(state, status, avatar, () => allowed, launch, undefined, () => enabled, preview)
+  const pet = desktopPet(state, status, avatar, () => allowed, launch, panel, () => enabled, preview)
   const call = (op: string, value?: unknown, signal = new AbortController().signal) =>
     pet.call({ op, value, lang: 'zh' }, signal)
   const emit = (data: object) => children.at(-1)!.stdout.emit('data', JSON.stringify(data) + '\n')
@@ -523,6 +523,28 @@ test('Check-ins use local time, remain silent while busy and never repeat on res
   assert.equal(greetings().length, 2)
   await call('set', false)
   await new Promise(resolve => setImmediate(resolve))
+})
+
+test('large image sends reach the pet panel while oversized text and control frames stay blocked', async t => {
+  const received = []
+  const { call, emit, frames } = fixture(t, undefined, undefined, {
+    async view() { return { enabled: true, running: false, draft: '', messages: [], tasks: [] } },
+    async command(event) {
+      received.push(event)
+      throw Error('model_image_unsupported')
+    },
+  })
+  await call('sync')
+  emit({ type: 'panel', visible: true })
+  const payload = 'A'.repeat(300 * 1024)
+  emit({ type: 'cancel', images: [payload] })
+  emit({ type: 'send', text: payload, images: [] })
+  const send = { type: 'send', text: '', images: ['data:image/png;base64,' + payload] }
+  emit(send)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(received, [send])
+  assert.deepEqual(frames.find(f => f.type === 'result'),
+    { type: 'result', op: 'send', ok: false, error: 'model_image_unsupported' })
 })
 
 test('Hidden panels never fetch or send, discard late reads and do not duplicate pending commands', async () => {

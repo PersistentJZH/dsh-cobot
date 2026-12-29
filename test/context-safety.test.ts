@@ -427,7 +427,7 @@ test('a standalone export outside CoBot does not withdraw a chat after restart',
   assert.match(JSON.stringify(visible()), /Instructions from a workspace file/)
 })
 
-test('a skill catalog and loaded instructions are withdrawn on source revocation or feature disable', async t => {
+test('a skill catalog survives a learning pause and is withdrawn on source revocation or memory disable', async t => {
   for (const revoke of [true, false]) {
     const { memory, add, agent, visible, denied, source, safety, request, scope } = fixture(t)
     const name = 'cobot-learned-release'
@@ -439,9 +439,12 @@ test('a skill catalog and loaded instructions are withdrawn on source revocation
     const entry = { source: { kind: 'skill-catalog', entries: [{ name, description }] }, content: content(description) }
     await trackSkillCatalog(memory, agent, [entry])
     add('user/message', entry)
+    await memory.update({ skillsEnabled: false })
     safety.check(request)
+    safety.prepare(agent, true)
+    assert.match(JSON.stringify(visible()), /Check release/)
     if (revoke) denied.add(source.sessionId)
-    else await memory.update({ skillsEnabled: false })
+    else await memory.update({ enabled: false })
     assert.throws(() => safety.check(request), /memory_context_changed/)
     safety.prepare(agent, true)
     assert.doesNotMatch(JSON.stringify(visible()), /Check release/)

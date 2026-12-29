@@ -7,6 +7,7 @@ const { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } = requ
 const { createRequire } = require('node:module')
 const { join } = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAKUlEQVR4nO3BAQ0AAAzDoPo3/etYAlRdAAAAAAAAAAAAAAAAAAAAwLIHP8QBADhnLVcAAAAASUVORK5CYII='
 
 exports.name = 'cobot-host-fixture'
 exports.inject = [
@@ -22,7 +23,7 @@ exports.inject = [
   'goals',
   'schedule',
 ]
-exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors, worktrees, mobileSessions, followup: followupTest }) => {
+exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors, worktrees, mobileSessions, crewTools, followup: followupTest }) => {
   assert.equal(ctx.profileContext.dir, join(dir, 'home/dsh/profiles/web'))
   const { ProjectMemory } = await import('../dist/service.js')
   const { registerCoBot } = await import('../dist/cobot.js')
@@ -34,8 +35,11 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
   const sdk = requireHost('@deepseek-ai/dsh-llm')
   const { LlmAdapter } = sdk
   let crewTurn, holdContract
-  const memory = new ProjectMemory(ctx, ctx.profileContext.dir, async ({ kind, input, tools }) => {
+  const chatModel = crewTools && (await import('../dist/model.js')).hostModel(ctx, sdk)
+  const memory = new ProjectMemory(ctx, ctx.profileContext.dir, async request => {
+    const { kind, input, tools } = request
     if (kind === 'clean') return { complete: true, summary: '', edits: {} }
+    if (kind === 'chat' && chatModel) return chatModel(request)
     if (kind === 'chat' && crewTurn) return crewTurn(input, tools)
     throw Error('Unexpected memory model call')
   })
@@ -54,6 +58,25 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
   const workers = new Set()
   const checks = new Set()
   const cobotSchemas = []
+  const nativeCalls = []
+  const approvals = []
+  let pauseApproval = false
+  if (crewTools) {
+    ctx.on('tools/pre-execute', async (exec, next) => exec.name === 'read' && cobot.crewUsage(exec.agent?.id)
+      ? { kind: 'ask', reason: 'Verify native crew approval' } : next(), { prepend: true })
+    ctx.on('approval/request', async (request, next) => {
+      const { agent, toolName, callId } = request
+      const actor = cobot.crewUsage(agent.id)
+      if (!actor || toolName !== 'read') return next()
+      const current = async (room, id = callId) => (await cobot.call({
+        op: 'approvalCurrent', room, sessionId: agent.id, toolName, callId: id,
+      }, signal)).current
+      approvals.push([await current(actor.room), await current('cobot'), await current(actor.room, 'stale')])
+      if (!pauseApproval) return 'allowed-once'
+      await new Promise(resolve => request.signal.addEventListener('abort', resolve, { once: true }))
+      return 'cancelled'
+    }, { prepend: true })
+  }
   let switchAttempt, teamLead
   let latest,
     readInProject,
@@ -72,7 +95,7 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       return { provider, id, name: id, ...(worktrees && { inputModalities: ['text', 'image'] }) }
     }
     async *stream(req) {
-      if (++requests > (worktrees ? 64 : context ? 48 : 30)) throw Error('Exceeded fixture budget')
+      if (++requests > (worktrees ? 64 : context ? 48 : 31)) throw Error('Exceeded fixture budget')
       if (context) sent.push({ purpose: req.purpose, messages: req.messages })
       if (req.purpose === 'compaction') {
         const text = JSON.stringify(req.messages).includes('ERASE-ONE') ? 'Summarized ERASE-ONE' : 'Synthetic checkpoint.'
@@ -84,7 +107,27 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       }
       if (req.tools?.length) {
         let call
-        if (cobot.isCoBot(req.sessionId)) {
+        if (crewTools && req.messages[0]?.source?.kind === 'cobot-chat') {
+          const { owner } = JSON.parse(req.messages[0].content[0].text)
+          const names = req.tools.map(t => t.name)
+          if (owner.includes('native.txt') || owner === 'Continue here') {
+            assert.ok(names.includes('cobot_execute'))
+            call = ['cobot_execute', {}]
+          } else if (owner === 'Hello') assert.ok(names.includes('cobot_execute') && names.includes('cobot_task'))
+          else assert.ok(!names.includes('cobot_execute'))
+        } else if (crewTools && !cobot.isCoBot(req.sessionId)) {
+          nativeCalls.push({ room: cobot.crewUsage(req.sessionId)?.room, req })
+          if (!workers.has(req.sessionId)) {
+            workers.add(req.sessionId)
+            // Neither conversation can finish before both have entered this checkout.
+            await until(() => workers.size >= 2, 'parallel crew sessions in the same directory')
+            call = ['read', { file_path: 'native.txt' }]
+          } else if (!checks.has(req.sessionId)) {
+            checks.add(req.sessionId)
+            const file_path = JSON.stringify(req.messages).includes('PRIVATE-DM-MARKER') ? 'icon.svg' : 'README.md'
+            call = ['write', { file_path, content: req.sessionId }]
+          }
+        } else if (cobot.isCoBot(req.sessionId)) {
           // The live registry may already have changed by pre-step. Inspect
           // the actual declarations delivered to the adapter on cold start.
           if (followupTest) sent.push(req)
@@ -145,6 +188,10 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
         assert.ok(input.content.some(p => p.type === 'image'))
         assert.doesNotMatch(JSON.stringify(req.messages), /PRIVATE-OWNER-TEXT|two contracts together/)
         reply = 'Screenshot received.'
+      }
+      if (worktrees && JSON.stringify(req.messages).includes('Verify the README heading.')) {
+        assert.match(JSON.stringify(req.messages), /COBOT_FINAL/)
+        reply = 'COBOT_FINAL\nThe README heading is correct.'
       }
       if (mobileSessions && JSON.stringify(req.messages).includes('CONTINUE-FROM-PHONE')) {
         assert.match(JSON.stringify(req.messages), /START-ON-DESKTOP/)
@@ -216,6 +263,71 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
     const send = (text) => cobot.call({ op: 'send', text, requestId: randomUUID() }, signal)
     const view = () => cobot.call({ op: 'view' }, signal)
     const brief = async sessionId => (await cobot.call({ op: 'assignment', sessionId }, signal)).brief
+    if (crewTools) {
+      writeFileSync(join(a.path, 'native.txt'), 'DSH-FILE-CANARY')
+      const crew = args => cobot.call({ op: 'crew', ...args }, signal)
+      const { id: bot } = await crew({ action: 'saveBot', bot: { name: 'Researcher', workspaceIds: [a.id] } })
+      const { id: group } = await crew({ action: 'saveGroup', group: { name: 'Team', members: [bot, 'cobot'] } })
+      const grant = workspaceIds => crew({ action: 'workspaces', room: bot, workspaceIds })
+      async function post(room, text) {
+        const start = nativeCalls.length
+        await crew({ action: 'send', room, text })
+        const chat = () => crew({ action: 'chat', room })
+        await until(async () => !(await chat()).running, 'native reply')
+        const page = await chat()
+        assert.equal(page.error, undefined, JSON.stringify({ text, error: page.error, calls: nativeCalls.length }))
+        assert.equal(page.messages.at(-1).text, 'Checked.')
+        return nativeCalls.slice(start).findLast(call => call.room === room)?.req
+      }
+      await post(bot, 'Hello')
+      assert.equal(nativeCalls.length, 0)
+      const [first, other] = await Promise.all([
+        post(bot, 'Read native.txt and write icon.svg PRIVATE-DM-MARKER'),
+        post(group, '@Researcher Read native.txt and write README.md GROUP-MARKER'),
+      ])
+      assert.notEqual(first.sessionId, other.sessionId)
+      assert.equal(readFileSync(join(a.path, 'icon.svg'), 'utf8'), first.sessionId)
+      assert.equal(readFileSync(join(a.path, 'README.md'), 'utf8'), other.sessionId)
+      assert.match(JSON.stringify(first.messages), /DSH-FILE-CANARY/)
+      assert.doesNotMatch(JSON.stringify(first.messages), /GROUP-MARKER/)
+      assert.equal((await post(bot, 'Continue here')).sessionId, first.sessionId)
+      assert.doesNotMatch(JSON.stringify(other.messages), /PRIVATE-DM-MARKER/)
+      assert.match(JSON.stringify(other.messages), /DSH-FILE-CANARY/)
+      const names = other.tools.map(t => t.name)
+      for (const name of ['read', 'write', 'grep', 'bash', 'ask_member'])
+        assert.ok(names.includes(name), name + ' missing from ' + names)
+      if (await ctx.get('web')?.fetchReady?.('cobot-offline')) assert.ok(names.includes('web_fetch'))
+      assert.ok(!names.includes('memory_search') && !names.includes('crew_conversation_search'))
+      assert.deepEqual(approvals, [[true, false, false], [true, false, false]])
+      const count = nativeCalls.length
+      await post(group, '@all check')
+      await grant([])
+      await post(bot, 'Chat without a workspace')
+      await post(group, '@Researcher chat')
+      assert.equal(nativeCalls.length, count)
+      pauseApproval = true
+      await grant([a.id])
+      await crew({ action: 'send', room: group, text: '@Researcher Read native.txt again' })
+      await until(() => approvals.length === 3, 'pending native approval')
+      await grant([])
+      const chat = () => crew({ action: 'chat', room: group })
+      await until(async () => !(await chat()).running, 'stopped after revocation')
+      assert.equal((await chat()).messages.at(-1).sender, 'user')
+      // A direct native execution session is disposable. The group ran in
+      // the very same checkout and must keep its session and files.
+      await crew({ action: 'remove', room: group })
+      await grant([a.id])
+      const plan = await crew({ action: 'removePreview', room: bot })
+      assert.equal(plan.native, 1, JSON.stringify(plan))
+      const removal = await crew({ action: 'remove', room: bot, version: plan.version })
+      await until(async () => (await crew({ action: 'cleanupList' })).items.some(item =>
+        item.room === bot && item.status === 'done'), 'verified private session removal ' + JSON.stringify(removal))
+      const records = await ctx.get('sessionQuery').listSessions(signal)
+      assert.ok(!records.some(record => record.header.id === first.sessionId))
+      assert.ok(records.some(record => record.header.id === other.sessionId))
+      assert.equal(readFileSync(join(a.path, 'icon.svg'), 'utf8'), first.sessionId)
+      return
+    }
     if (mobileSessions) {
       const { MobileService } = await import('../dist/mobile/service.js')
       const service = new MobileService(cobot, memory)
@@ -587,16 +699,59 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
       assert.equal(readFileSync(join(b.path, 'contract.txt'), 'utf8'), 'verified')
 
       // Forward the admitted image alongside a scoped brief, keeping the owner's text private.
+      let reportAttempts = 0
       crewTurn = async ({ results }, tools) => {
-        if (results) return { text: results[0].answer }
+        if (results) {
+          reportAttempts++
+          throw Error('model_timeout')
+        }
         const sent = await tools.cobot_task.run({ action: 'delegate', workspace: a.id, key: 'compare', title: 'Preview',
           brief: 'Compare the screenshot.', includeImages: true })
         assert.ok(sent.dispatched, JSON.stringify(sent))
         return { text: 'Checking preview.' }
       }
-      const png = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAKUlEQVR4nO3BAQ0AAAzDoPo3/etYAlRdAAAAAAAAAAAAAAAAAAAAwLIHP8QBADhnLVcAAAAASUVORK5CYII='
       await crew({ action: 'send', room, text: 'Check this design. PRIVATE-OWNER-TEXT', images: ['data:image/png;base64,' + png] })
-      await until(async () => (await chat()).messages.at(-1)?.text === 'Screenshot received.', 'scoped image handoff')
+      await until(async () => (await chat()).messages.at(-1)?.text.endsWith('Screenshot received.'), 'scoped image fallback')
+      assert.equal(reportAttempts, 2)
+      const failed = (await chat()).tasks.find(t => t.phase === 'report_failed')
+      assert.ok(failed)
+      const budget = () => memory.state.get('cobotBudget', {}).count
+      const beforeRequest = budget()
+      crewTurn = async ({ results, activeTasks, supplements }, { cobot_task }) => {
+        if (!results) {
+          const target = activeTasks.find(t => t.phase === 'report_failed')
+          assert.ok((await cobot_task.run({ action: 'supplement', ref: target.ref })).supplemented)
+          return { text: 'Using the existing result.' }
+        }
+        assert.deepEqual(supplements, ['Summarize that again.'])
+        assert.equal(results[0].answer, 'Screenshot received.')
+        const reply = 'Preview confirmed.'
+        assert.ok((await cobot_task.run({ action: 'finish', reply })).finished)
+        return { text: reply }
+      }
+      await crew({ action: 'send', room, text: 'Summarize that again.' })
+      await until(async () => (await chat()).messages.at(-1)?.text === 'Preview confirmed.', 'report from chat')
+      const recovered = (await chat()).tasks.find(t => t.id === failed.id)
+      assert.equal(recovered.phase, 'delivered')
+      assert.deepEqual(recovered.projects.map(p => p.sessionId), failed.projects.map(p => p.sessionId))
+      assert.equal(budget(), beforeRequest)
+
+      // A single project can return the complete answer without a second Bot call.
+      let directTurns = 0
+      crewTurn = async ({ results }, tools) => {
+        directTurns++
+        if (results) return { text: 'Unexpected summary.' }
+        const sent = await tools.cobot_task.run({ action: 'delegate', workspace: a.id })
+        assert.ok(sent.dispatched, JSON.stringify(sent))
+        return { text: 'Checking the heading.' }
+      }
+      const count = (await chat()).messages.length
+      await crew({ action: 'send', room, text: 'Verify the README heading.' })
+      await until(async () => (await chat()).messages.length >= count + 3, 'direct project delivery')
+      const direct = await chat()
+      assert.equal(directTurns, 1)
+      assert.equal(direct.messages.at(-1).text, 'The README heading is correct.')
+      assert.equal(direct.tasks.find(t => t.replyId === direct.messages.at(-1).id)?.phase, 'delivered')
       await memory.update({ workspaces: [b.id] })
       assert.equal(await brief(sessionId), undefined)
       await assert.rejects(cobot.call({ op: 'review', sessionId: assignments[1].sessionId }, signal))
@@ -1301,6 +1456,17 @@ exports.apply = async (ctx, { dir, marker, ptc, context, compression, connectors
     assert.deepEqual(await notices(), ['Walk'])
     assert.equal(requests, before)
     assert.equal(memory.state.get('cobotBudget', {}).count, count)
+    // Exercise the real controller's image admission and the owner's history read.
+    const upload = images => cobot.call({ op: 'send', text: '', images, requestId: randomUUID() }, signal)
+    await assert.rejects(upload(['data:image/png;base64,YWJj']), /image_invalid/)
+    assert.ok((await upload(['data:image/png;base64,' + png])).accepted)
+    await root.whenIdle()
+    assert.ok(latest.findLast(m => m.source?.kind === 'user').content.some(p => p.type === 'image'))
+    const photo = (await view()).messages.findLast(m => m.role === 'user')
+    assert.equal(photo.imageCount, 1)
+    assert.equal(photo.text, '')
+    const receipt = await cobot.call({ op: 'images', sessionId: root.id, id: photo.id }, signal)
+    assert.match(receipt.images[0], /^data:image\//)
   }
   function finish(result) {
     writeFileSync(marker + '.tmp', result)

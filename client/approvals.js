@@ -73,6 +73,13 @@ export function createApprovals({ React, h, ctx, t, call, refresh }) {
     const source = ctx.get('uiSession')?.pendingInteractions || empty
     const pending = React.useSyncExternalStore(source.subscribe, source.getSnapshot)
     const cards = []
+    if (model.nativeSession) {
+      const project = model.nativeSession
+      const q = pending?.get(project.sessionId)
+      const request = q?.kind === 'approval' && q.sessionId === project.sessionId && q.answerable ? q : undefined
+      cards.push(h(Prompt, { key: project.sessionId + '/' + (request?.key ?? ''), room, project,
+        request, source, SessionProvider, renderSlot }))
+    }
     for (const { task } of model.current) {
       if (task.status !== 'active' || (task.room ?? 'cobot') !== room) continue
       for (const project of task.projects) {

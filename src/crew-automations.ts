@@ -15,6 +15,7 @@ type Runner = {
 type Outcome = { status: 'running'; id: string; until: number } | { status: 'failed'; error: string } |
   { status: 'completed' | 'cancelled' | 'skipped' }
 type Plan = { owner: string; title: string; text: string; marker: string; through?: string; type?: 'briefing'; last?: Outcome }
+export type DetachedSchedule = { id: string; marker: string; session: string }
 type Delivery = { messageId: string; targetSessionId: string; scheduledAt: string; deliveredAt: string; prompt?: string }
 type Run = { owner: string; runId: string; controller: AbortController; done?: Promise<void> }
 
@@ -71,6 +72,34 @@ export function crewAutomations(memory: ProjectMemory, store: CrewStore, open: (
       if (row && entries()[id]?.owner === entry.owner) await remove(id, row)
     }
   }
+  // Detach from the local scheduler in the same transaction as the room.
+  // The retry record only needs the random marker, never the private prompt.
+  function bindings(owner: string): DetachedSchedule[] {
+    const session = root()
+    return Object.entries(entries()).filter(([, plan]) => plan.owner === owner)
+      .map(([id, plan]) => ({ id, marker: plan.marker, session }))
+  }
+  function detach(owner: string) {
+    const rows = entries()
+    const pending = bindings(owner)
+    for (const { id } of pending) delete rows[id]
+    if (pending.length) state.set(key, rows)
+    return pending
+  }
+  async function retire({ id, marker, session }: DetachedSchedule, valid: () => boolean) {
+    const scheduler = api()
+    const allowed = () => valid() && !!session && memory.permits(session) && memory.writable(memory.ctx.agents.get(session)?.session)
+    if (!scheduler || !allowed()) return 'failed'
+    if (session !== root() || entries()[id]) return 'retained'
+    const row = await scheduler.view({ id })
+    if (row?.code === 'schedule_not_found') return 'cleaned'
+    if (!allowed() || row?.id !== id) return 'failed'
+    // The host can reassign a schedule or let the owner edit its prompt.
+    // Never delete an unrelated schedule, even if its ID was reused.
+    if (session !== root() || entries()[id] || !owns(row) || !marker || row.prompt !== marker) return 'retained'
+    const result = await scheduler.edit({ id, action: 'delete', expectedUpdatedAt: row.updatedAt ?? null }, session)
+    return result?.deleted || result?.code === 'schedule_not_found' ? 'cleaned' : 'failed'
+  }
   async function list(owner?: string) {
     if (owner !== undefined) check(exists(owner), 'invalid_input')
     if (!api() || !root()) return []
@@ -103,11 +132,15 @@ export function crewAutomations(memory: ProjectMemory, store: CrewStore, open: (
       const row: Schedule = await api().create({ target: { kind: 'session', sessionId: root() },
         title: 'CoBot · ' + entry.marker.slice(-8), prompt: entry.marker, timing: automationTiming(args.timing) }, root())
       check(owns(row), 'schedule_failed')
-      if (!writable() || !exists(owner)) {
+      const saved = state.write(() => {
+        if (!writable() || !exists(owner)) return false
+        save(row.id, entry)
+        return true
+      })
+      if (!saved) {
         await remove(row.id, row)
         throw Error('revoked')
       }
-      save(row.id, entry)
       return { id: row.id }
     }
     const id = field(args.id)
@@ -275,5 +308,5 @@ export function crewAutomations(memory: ProjectMemory, store: CrewStore, open: (
         .catch(() => memory.ctx.logger.warn('CoBot could not settle a room automation.'))
     }
   }
-  return { list, manage, clear, deliver, stop }
+  return { list, manage, clear, bindings, detach, retire, deliver, stop }
 }

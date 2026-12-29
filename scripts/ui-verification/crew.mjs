@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 
 // Run with DSH_COBOT_CREW_ONLY=1 npm run verify:web. For a focused check add
-// DSH_COBOT_APPROVAL_ONLY=1, DSH_COBOT_HANDOFF_ONLY=1 or DSH_COBOT_ROW_ACTIONS_ONLY=1.
-export async function verifyCrew(page, workspace, screenshot, finish, example, withPendingChange, projectSnapshot, openExample) {
+// DSH_COBOT_APPROVAL_ONLY=1, DSH_COBOT_HANDOFF_ONLY=1, DSH_COBOT_BATCH_ONLY=1, DSH_COBOT_CLEANUP_ONLY=1 or DSH_COBOT_ROW_ACTIONS_ONLY=1.
+export async function verifyCrew(page, workspace, screenshot, finish, example, withPendingChange, projectSnapshot, openExample, cleanupSnapshot) {
   const crew = page.locator('.mb-crew')
   async function revealCall(row) {
     await row.waitFor({ state: 'attached' })
@@ -133,6 +133,264 @@ export async function verifyCrew(page, workspace, screenshot, finish, example, w
     await grant.check()
     await submit()
     await overview.waitFor()
+  }
+  if (process.env.DSH_COBOT_CLEANUP_ONLY) {
+    const before = cleanupSnapshot()
+    await createReviewer()
+    await write('Use the dedicated cleanup test session')
+    await crew.getByText('Dedicated session ready.', { exact: true }).waitFor()
+    await write('Review private documents')
+    await crew.getByText('Review started.').waitFor()
+    finish()
+    finish('.private')
+    await crew.getByText('Review complete.', { exact: true }).waitFor({ timeout: 30000 })
+    await idleOverview()
+    const active = cleanupSnapshot()
+    assert.ok(active.native && active.project)
+    assert.notEqual(active.trees, before.trees)
+    const row = page.locator('[data-memory=crew-launch][aria-label=Reviewer]:visible')
+    const actions = id => page.locator('[data-memory=crew-room-actions][data-room="' + id + '"]')
+    const deep = dialog.locator('[data-memory=crew-delete-projects]')
+    async function preview(native, optIn) {
+      await row.hover()
+      await actions(await row.getAttribute('data-room')).click()
+      await choice('row-remove').click()
+      await deep.waitFor()
+      assert.equal(await deep.isChecked(), false)
+      assert.deepEqual((await dialog.locator('dd').allTextContents()).slice(2), ['1', native, '1', '1'])
+      if (optIn) await deep.check()
+    }
+    await preview('1', true)
+    await screenshot(dialog, 'crew-cleanup-preview')
+    await cancelDialog()
+    assert.deepEqual(cleanupSnapshot(), active)
+    await preview('1', true)
+    await submit()
+    await crew.getByRole('searchbox').waitFor()
+    await button('cleanup').click()
+    await dialog.locator('.mb-crew-cleanup').waitFor()
+    await screenshot(dialog, 'crew-cleanup-history')
+    await dialog.getByText(zh ? '已完成' : 'Completed', { exact: true }).waitFor()
+    assert.deepEqual(cleanupSnapshot(), before)
+    await cancelDialog()
+    await page.locator('[data-memory=cobot-launch]:visible').hover()
+    await actions('cobot').click()
+    await choice('row-cleanup').click()
+    await dialog.locator('.mb-crew-cleanup').waitFor()
+    await cancelDialog()
+
+    // A fresh bot with the same name receives neither the prior consent
+    // nor its resources. Its project transcript stays in DSH by default.
+    await createReviewer()
+    await write('Review private documents')
+    await crew.getByText('Review complete.', { exact: true }).waitFor({ timeout: 30000 })
+    await idleOverview()
+    const second = cleanupSnapshot()
+    assert.equal(second.project, true)
+    // The dirty checkout, its branch and the session remain untouched until
+    // the fixture removes its own untracked file and a new cleanup is confirmed.
+    await withPendingChange(async () => {
+      await preview('0', false)
+      await submit()
+      await crew.getByRole('searchbox').waitFor()
+      await button('cleanup').click()
+      await button('review-cleanup').waitFor()
+      assert.deepEqual(cleanupSnapshot(), second)
+    })
+    await button('review-cleanup').click()
+    assert.equal(await deep.isChecked(), false)
+    await screenshot(dialog, 'crew-cleanup-retry')
+    await submit()
+    await dialog.getByText(zh ? '已完成' : 'Completed', { exact: true }).nth(1).waitFor()
+    assert.deepEqual(cleanupSnapshot(), { ...before, project: true })
+    await cancelDialog()
+    return
+  }
+  if (process.env.DSH_COBOT_BATCH_ONLY) {
+    const sidebar = page.locator('.mb-launch[data-wide=true]:visible')
+    const row = name => sidebar.getByRole('button', { name, exact: true })
+    const pick = name => sidebar.getByRole('checkbox', { name, exact: true })
+    const draft = crew.locator('.mb-composer textarea')
+    const names = ['Reviewer', 'Editor', 'Test assistant with a long name', 'Writer']
+    for (const name of names) {
+      await button('start').click()
+      await choice('newbot').click()
+      await dialog.locator('[name=name]').fill(name)
+      if (name === 'Reviewer' || name === 'Editor') await tagInput.fill(sharedTag)
+      await submit()
+      await row(name).and(page.locator('[aria-current=page]')).waitFor()
+    }
+    await draft.fill('Keep this draft')
+    await sidebar.evaluate(node => { node.style.maxWidth = '220px' })
+    const narrow = async locator => {
+      const box = await locator.evaluate(node => ({
+        width: node.clientWidth, scroll: node.scrollWidth,
+        overflow: [...node.querySelectorAll('button, input, .mb-chat-preview')].filter(control =>
+          control.getBoundingClientRect().right > node.getBoundingClientRect().right + 1).map(control => control.className),
+      }))
+      assert.deepEqual(box, { width: 220, scroll: 220, overflow: [] }, 'Batch controls fit a narrow sidebar')
+    }
+    const layout = () => sidebar.locator('.mb-launch-room').evaluateAll(rows => rows.map(row => ({
+      name: row.querySelector('.mb-chat-name').textContent,
+      snippet: row.querySelector('.mb-chat-snippet')?.textContent,
+      time: row.querySelector('time')?.textContent,
+      top: row.getBoundingClientRect().top - row.closest('.mb-launch').getBoundingClientRect().top,
+      height: row.getBoundingClientRect().height,
+    })))
+    await narrow(sidebar.locator('.mb-launch-label'))
+    const controls = sidebar.locator('.mb-launch-label > button[data-memory^=crew-]')
+    assert.deepEqual(await controls.evaluateAll(buttons => buttons.map(b =>
+      [b.innerText, !!b.querySelector('svg'), b.offsetWidth, b.offsetHeight])), Array(3).fill(['', true, 28, 28]))
+    const before = await layout()
+    await button('select').click()
+    assert.deepEqual(await layout(), before, 'Multi-select keeps row positions and previews')
+    assert.equal(await button('select-bot').count(), names.length)
+    assert.ok(await sidebar.locator('[data-memory=cobot-launch]').isDisabled())
+    assert.equal(await button('room-actions').count(), 0)
+    assert.ok(await button('select-bot').evaluateAll(checks => checks.every(check => {
+      const box = check.getBoundingClientRect()
+      const avatar = check.closest('label').querySelector('.mb-crew-face').getBoundingClientRect()
+      const all = document.querySelector('.mb-bot-selection [data-memory=crew-select-all]').getBoundingClientRect()
+      return box.left === all.left && box.right < avatar.left && avatar.width === 32 &&
+        Math.abs(box.top + box.height / 2 - avatar.top - avatar.height / 2) < 1
+    })), 'Checks align with Select all and sit before centered avatars')
+    assert.ok(await button('select-remove').isDisabled())
+    await pick('Reviewer').press('Space')
+    assert.ok(await button('select-all').evaluate(node => node.indeterminate))
+    assert.ok(await button('select-group').isDisabled())
+    if (viewport) for (const colorScheme of ['dark', 'light']) {
+      await page.emulateMedia({ colorScheme })
+      await page.waitForFunction(scheme => document.documentElement.style.colorScheme === scheme, colorScheme)
+      const colors = await pick('Reviewer').evaluate(node => ({
+        fill: getComputedStyle(node).backgroundColor, tick: getComputedStyle(node, '::after').borderBottomColor,
+      }))
+      assert.notEqual(colors.fill, colors.tick, 'Check contrasts with its fill in ' + colorScheme + ' mode')
+      await narrow(sidebar.locator('.mb-bot-selection'))
+    }
+    await sidebar.locator('label.mb-launch-room').filter({ hasText: 'Editor' }).locator('.mb-crew-face').click()
+    assert.ok(await pick('Editor').isChecked())
+    await sidebar.getByText('Editor', { exact: true }).click()
+    assert.ok(!await pick('Editor').isChecked())
+    await pick('Editor').check()
+    await narrow(sidebar.locator('.mb-bot-selection'))
+    await button('select-group').click()
+    const checked = dialog.locator('input[name=member]:checked')
+    await checked.first().waitFor()
+    assert.deepEqual((await checked.evaluateAll(inputs => inputs.map(input => input.closest('label').innerText.trim()))).sort(),
+      ['Editor', 'Reviewer'])
+    await cancelDialog()
+    await button('select-group').press('Escape')
+    await button('select').and(page.locator(':focus')).waitFor()
+    assert.equal(await draft.inputValue(), 'Keep this draft')
+    if (viewport) {
+      // Move away from the current chat. Neither entering nor leaving pick mode
+      // should snap the list back to that chat.
+      await page.setViewportSize({ ...viewport, height: 540 })
+      const list = sidebar.locator('.mb-launch-rooms')
+      await sidebar.locator('.mb-launch-rooms[data-below]').waitFor()
+      await list.evaluate(node => { node.scrollTop = node.scrollHeight })
+      await sidebar.locator('.mb-launch-rooms[data-above]').waitFor()
+      const scrolled = await layout()
+      await button('select').click()
+      assert.deepEqual(await layout(), scrolled, 'Selecting keeps the visible rows')
+      await button('select-cancel').click()
+      assert.deepEqual(await layout(), scrolled, 'Cancel keeps the visible rows')
+      await page.setViewportSize(viewport)
+    }
+    await button('select').click()
+    await pick('Reviewer').check()
+    await pick('Editor').check()
+    await button('select-group').click()
+    await dialog.locator('[name=name]').fill('Editorial')
+    await submit()
+    await row('Editorial').and(page.locator('[aria-current=page]')).waitFor()
+    await tagFilter(sharedTag).click()
+    await button('select').click()
+    assert.equal(await tagFilter(sharedTag).getAttribute('aria-pressed'), 'true')
+    assert.ok(await tagFilter(sharedTag).isDisabled())
+    assert.ok((await button('select-all').getAttribute('aria-description')).includes(sharedTag))
+    await button('select-all').click()
+    assert.ok(await button('select-all').isChecked())
+    assert.equal(await sidebar.locator('[data-memory=crew-select-bot]:checked').count(), 2)
+    await button('select-remove').click()
+    await dialog.waitFor()
+    assert.equal(await dialog.locator('[data-memory=crew-confirm]').count(), 0, 'All targets are protected')
+    await cancelDialog()
+    // A live update can remove the last matching tag. Select all must not
+    // suddenly include bots outside the original scope.
+    const url = '**/api/cobot/cobot'
+    async function dropTags(route) {
+      const { payload } = route.request().postDataJSON()
+      if (payload.op !== 'status' || !payload.crew) return route.continue()
+      const response = await route.fetch()
+      const json = await response.json()
+      for (const entry of json.result.value.crew.recent) delete entry.tags
+      await route.fulfill({ json })
+    }
+    await page.route(url, dropTags)
+    try {
+      await sidebar.locator('.mb-bot-selection > small[role=status]').waitFor()
+      assert.equal(await tagFilter(sharedTag).getAttribute('aria-pressed'), 'true')
+      assert.equal(await button('select-bot').count(), 0)
+      assert.ok(await button('select-all').isDisabled())
+      assert.ok(await button('select-remove').isDisabled())
+    } finally { await page.unroute(url, dropTags) }
+    await pick('Editor').waitFor()
+    await button('select-cancel').click()
+    await tagFilter('').click()
+    await row('Writer').click()
+    await row('Writer').and(page.locator('[aria-current=page]')).waitFor()
+    assert.equal(await draft.inputValue(), 'Keep this draft')
+    const withGroup = await layout()
+    await button('select').click()
+    assert.deepEqual(await layout(), withGroup, 'Groups stay in place but cannot be selected')
+    assert.equal(await pick('Editorial').count(), 0)
+    assert.equal(await button('select-bot').count(), names.length, 'Only bots can be selected')
+    await button('select-all').click()
+    await button('select-all').click()
+    assert.equal(await sidebar.locator('[data-memory=crew-select-bot]:checked').count(), 0)
+    await button('select-all').click()
+    await button('select-remove').click()
+    await dialog.getByText(zh ? '以下 Bot 不会被删除' : 'These bots won’t be deleted').waitFor()
+    assert.match(await dialog.locator('[data-memory=crew-confirm]').innerText(), /2/)
+    await cancelDialog()
+    assert.equal(await sidebar.locator('[data-memory=crew-select-bot]:checked').count(), names.length)
+    // Drop one write and its status refresh. Never auto-replay a destructive
+    // request; the warning must survive the loss of the modal and its data.
+    let attempts = 0, failStatus = false
+    async function interrupt(route) {
+      const { rpcId, payload } = route.request().postDataJSON()
+      if (payload.op === 'crew' && payload.action === 'remove') {
+        attempts++
+        failStatus = true
+      } else if (failStatus && payload.op === 'status') failStatus = false
+      else return route.continue()
+      await route.fulfill({ json: { type: 'server-response', rpcId,
+        result: { ok: false, error: { code: 'unavailable', message: 'Offline fixture' } } } })
+    }
+    await page.route(url, interrupt)
+    try {
+      await button('select-remove').click()
+      await submit()
+      const notice = sidebar.locator('.mb-batch-warning')
+      await notice.waitFor()
+      await row('Writer').waitFor()
+      assert.equal(attempts, 1)
+      const message = await notice.innerText()
+      assert.ok(names.every(name => !message.includes(name)))
+      await notice.getByRole('button').click()
+    } finally { await page.unroute(url, interrupt) }
+    await button('select').click()
+    assert.equal(await sidebar.locator('[data-memory=crew-select-bot]:checked').count(), 0)
+    await button('select-all').click()
+    await button('select-remove').click()
+    await submit()
+    await crew.getByRole('searchbox').waitFor()
+    await row('Writer').waitFor({ state: 'detached' })
+    await row(names[2]).waitFor({ state: 'detached' })
+    for (const name of ['Editorial', 'Reviewer', 'Editor']) await row(name).waitFor()
+    assert.equal(await button('launch').count(), 3)
+    return
   }
   if (process.env.DSH_COBOT_APPROVAL_ONLY) {
     await createReviewer()

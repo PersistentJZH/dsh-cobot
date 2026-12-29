@@ -56,7 +56,7 @@ function fixture(t: TestContext) {
   return { state, ledger, api, assign, root, reads, manage }
 }
 
-test('source reservations and continuations share one slot across hosts, rooms and workspace aliases', t => {
+test('parallel source assignments track activity across hosts, rooms and workspace aliases until the last stop', t => {
   const { state, ledger, root } = fixture(t)
   const otherState = new State(join(state.directory, '..'))
   t.after(() => otherState.close())
@@ -65,38 +65,43 @@ test('source reservations and continuations share one slot across hosts, rooms a
   const task = (room: string) => ledger.start('user', 1, 'owner/' + room, 3, { session: root.session, room })
   const first = task('reviewer'), second = task('team')
   const start = () => ledger.reserve(first.id, 'w', path, 'pricing', 1, undefined, 'first')
-  const compete = () => other.reserve(second.id, 'alias', path, 'discount', 1, undefined, 'second')
   const { row } = start()
-  assert.equal(start().fresh, false)
-  assert.throws(compete, /already_delegated/)
-  assert.equal(other.task(second.id).remaining, 3)
-  assert.deepEqual(other.projects(second.id), [])
+  const sibling = other.reserve(second.id, 'alias', path, 'discount', 1, undefined, 'second').row
+  assert.notEqual(row.sessionId, sibling.sessionId)
+  assert.equal(other.sourceBusy(path, sibling.sessionId), true)
+  assert.equal(ledger.sourceBusy(path, row.sessionId), true)
+  assert.equal(other.reserve(first.id, 'w', path, 'pricing', 1).row.sessionId, row.sessionId)
+  assert.equal(ledger.task(first.id).remaining, 2)
+  assert.equal(other.task(second.id).remaining, 2)
   ledger.delivered(row, 'message', 'm1', { owner: -1, language: 'en' })
+  other.delivered(sibling, 'message', 'another')
   ledger.update(row, 'uncertain', true)
-  assert.throws(compete, /already_delegated/)
+  assert.equal(start().fresh, false)
+  assert.equal(other.sourceBusy(path, sibling.sessionId), true)
   ledger.update(row, 'complete', true)
   const completed = ledger.find(row.sessionId)!
-  const resume = () => ledger.continueWork(completed, undefined, 'm2', 1)
-  const competitor = compete().row
-  other.delivered(competitor, 'message', 'another')
-  assert.throws(resume, /already_delegated/)
+  assert.equal(ledger.sourceBusy(path), true)
+  assert.equal(other.sourceBusy(path, sibling.sessionId), false)
+  assert.equal(ledger.continueWork(completed, undefined, 'm2', 2), true)
+  assert.throws(() => other.continueWork(completed, undefined, 'm3', 2), /task_unavailable/)
+  assert.throws(() => other.continueWork(other.find(row.sessionId)!, undefined, 'm3', 2), /still_running/)
+  assert.equal(ledger.task(first.id).remaining, 1)
+  assert.equal(state.get('cobotDelegations', { count: 0 }).count, 1)
   other.closeTask(second.id, 'cancelled')
-  assert.throws(resume, /already_delegated/)
-  assert.equal(ledger.task(first.id).remaining, 2)
-  assert.equal(state.get('cobotDelegations', null), null)
-  other.stop(competitor, true)
+  assert.equal(ledger.find(row.sessionId)?.status, 'queued')
+  assert.equal(ledger.sourceBusy(path, row.sessionId), true)
+  other.stop(sibling, true)
+  assert.equal(ledger.sourceBusy(path, row.sessionId), false)
 
   const isolated = task('cobot')
   const base = { baseCommit: 'a'.repeat(40) }
   const tree = other.reserve(isolated.id, 'w', path, 'tree', 1, undefined, 'second', base).row
-  assert.equal(resume(), true, 'an isolated reservation can run alongside a source assignment')
+  assert.equal(other.sourceBusy(path, row.sessionId), false)
   other.saveWorktree(tree, { ...base, branch: 'review', path: tempDirectory('separate-') })
   other.delivered(tree, 'message', 'isolated')
-  const another = task('writer')
-  const send = () => other.reserve(another.id, 'w', path, 'other', 1)
-  assert.throws(send, /already_delegated/)
+  assert.equal(other.sourceBusy(path), true)
   ledger.update(row, 'complete')
-  assert.equal(send().fresh, true)
+  assert.equal(other.sourceBusy(path), false)
 })
 
 test('each task list is scoped before pagination and only the native workspace sidebar spans rooms', async t => {

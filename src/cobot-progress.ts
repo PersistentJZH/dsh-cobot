@@ -5,7 +5,7 @@ import { messageText, type HostEvent } from './host.ts'
 // separately in cobot-crew-details, without changing the main chat stream.
 const tools = new Set([
   'web_search', 'web_fetch', 'memory_search', 'conversation_search', 'memory_read', 'memory_note',
-  'memory_skill', 'cobot_workspace', 'cobot_connector', 'cobot_task', 'cobot_schedule', 'cobot_notify', 'cobot_crew',
+  'memory_skill', 'cobot_workspace', 'cobot_execute', 'cobot_connector', 'cobot_task', 'cobot_schedule', 'cobot_notify', 'cobot_crew',
 ])
 export const taskActions = ['list', 'save', 'start', 'delegate', 'integrate', 'results', 'cleanup', 'review', 'accept', 'ignore', 'resolve', 'later', 'follow', 'combine', 'history', 'restore', 'status', 'stop', 'continue', 'pause', 'resume', 'supplement', 'finish', 'cancel', 'plan']
 

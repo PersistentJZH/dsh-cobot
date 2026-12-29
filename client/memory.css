@@ -60,17 +60,57 @@
 /* The slot wraps the original new-chat action and retains its narrow mode. */
 .mb-launch { --mb-room-height: 39px; display: flex; flex: 1 1 auto; flex-direction: column }
 .mb-launch > div { display: flex; align-items: center; gap: 6px }
+.mb-launch .mb-launch-label, .mb-launch .mb-launch-tags { display: flex; align-items: center; flex: none }
 .mb-launch .mb-launch-label {
   margin-top: 7px; padding-inline: 4px; min-height: 36px; gap: 2px;
   color: var(--dsw-alias-label-tertiary, var(--mb-muted)); line-height: 20px;
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis; user-select: none
 }
 .mb-launch-label > button { background: transparent; padding: 3px 4px; gap: 5px; font-weight: 400; min-height: 28px }
-.mb-launch-label > button:first-child { flex: 0 1 auto; margin-inline-end: auto; font-size: 13px }
+.mb-launch-label > button:first-child[aria-expanded] { flex: 0 1 auto; font-size: 13px }
 .mb-launch-label > button:first-child[aria-expanded=true] svg { transform: rotate(90deg) }
 .mb-launch-label > button span:first-child { overflow: hidden; text-overflow: ellipsis }
+.mb-launch-label > button span + span { flex: none }
 .mb-launch-label > button[data-memory] { width: 28px; color: var(--mb-muted) }
+.mb-launch-label > button[data-memory=mobile-connected] { width: 24px; color: var(--dsw-alias-state-success-primary, var(--mb-accent)) }
+.mb-launch-label > button[data-memory=crew-list] { margin-inline-start: auto }
 .mb-launch-label > button:has(+ :popover-open) { color: var(--mb-text); background: var(--mb-hover) }
+.mb-bot-selection { display: flex; flex-direction: column; min-height: 0 }
+.mb-bot-selection .mb-launch-label > label {
+  display: flex; align-items: center; gap: 8px; min-height: 28px; margin-inline-end: auto; padding-inline: 5px;
+  font-size: 13px; font-variant-numeric: tabular-nums; color: var(--mb-text); cursor: pointer
+}
+.mb-bot-selection .mb-launch-label [role=status] { overflow: hidden; text-overflow: ellipsis }
+.mb-bot-selection [data-memory=crew-select-remove]:enabled { color: var(--dsw-alias-state-error-primary, var(--mb-text)) }
+.mb-bot-selection .mb-launch-tags [aria-pressed=true] { opacity: 1 }
+.mb-bot-selection .mb-launch-rooms > .mb-launch-room {
+  align-items: center; gap: 8px; min-height: var(--mb-room-height); border-radius: 9px; padding: 3px 9px
+}
+/* Leave the check column empty on the main assistant and group chats. */
+.mb-bot-selection .mb-launch-rooms > div.mb-launch-room, .mb-bot-selection [data-memory=cobot-launch]:disabled {
+  padding-inline-start: 33px; opacity: .5
+}
+.mb-bot-selection label.mb-launch-room { cursor: pointer; user-select: none }
+.mb-bot-selection label.mb-launch-room:hover { background: var(--mb-hover) }
+.mb-bot-selection label.mb-launch-room:has(:checked) { background: color-mix(in srgb, var(--mb-accent) 9%, transparent) }
+.mb-bot-selection .mb-bot-check {
+  appearance: none; flex: none; display: grid; place-items: center; width: 16px; height: 16px; padding: 0; cursor: pointer;
+  border: 1.5px solid color-mix(in srgb, var(--mb-text) 52%, transparent); border-radius: 50%; background: transparent
+}
+.mb-bot-selection label:hover .mb-bot-check { border-color: var(--mb-accent) }
+.mb-bot-selection .mb-bot-check:is(:checked,:indeterminate) { background: var(--mb-accent); border-color: var(--mb-accent) }
+.mb-bot-check:checked::after {
+  content: ""; width: 4px; height: 8px; transform: translateY(-1px) rotate(45deg);
+  border: solid var(--mb-paper); border-width: 0 1.75px 1.75px 0
+}
+.mb-bot-check:indeterminate::after { content: ""; width: 8px; height: 2px; border-radius: 1px; background: var(--mb-paper) }
+@media (forced-colors: active) {
+  .mb-bot-selection .mb-bot-check { appearance: auto }
+  .mb-bot-check:is(:checked,:indeterminate)::after { display: none }
+}
+.mb-bot-selection > small { padding-inline: 8px }
+.mb-batch-warning { font-size: 12px; padding: 4px 8px; color: var(--dsw-alias-state-warn-primary, var(--mb-text)) }
+.mb-batch-warning button { min-height: 26px; padding: 5px; background: transparent }
 .mb-crew-create-menu {
   position: fixed; inset: auto; position-area: bottom span-left; justify-self: end; position-try-fallbacks: flip-block, flip-inline;
   width: max-content; min-width: 158px; margin: 4px 0; padding: 5px; border: 1px solid var(--mb-line);
@@ -88,7 +128,7 @@
   color: color-mix(in srgb, #d63838 74%, var(--mb-text))
 }
 .mb-launch .mb-launch-tags {
-  gap: 3px; flex: none; padding: 0 4px 4px; overflow-x: auto; scrollbar-width: none;
+  gap: 3px; padding: 0 4px 4px; overflow-x: auto; scrollbar-width: none;
   overscroll-behavior-x: contain; scroll-padding-inline: 4px
 }
 .mb-launch-tags button {

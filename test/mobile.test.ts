@@ -390,6 +390,26 @@ test('receipts are scoped to a device and reserve a single write before any asyn
   assert.equal(service.writes, 6)
 })
 
+test('browser presence follows foreground polls, not grants or idle expiry', async t => {
+  const { advance, connect, manage } = await fixture(t)
+  const status = async () => (await manage({ op: 'status', compact: true })).tunnel
+  const phone = await connect('view', 15)
+  const before = await status()
+  assert.equal(before.polling, false)
+  advance(1000)
+  assert.equal((await phone.call('view')).status, 200)
+  advance(1000)
+  assert.equal((await status()).polling, true)
+  advance(5000)
+  const away = await status()
+  assert.equal(away.polling, false)
+  assert.deepEqual(away.devices, before.devices)
+  await phone.call('view')
+  assert.equal((await status()).polling, true)
+  await phone.call('logout')
+  assert.equal((await status()).polling, false)
+})
+
 test('a default tunnel and its approved device survive prolonged inactivity until manually stopped', async t => {
   const { advance, connect, status, manage, run } = await fixture(t)
   const phone = await connect('control')
@@ -471,10 +491,12 @@ test('revocation interrupts outstanding reads, prevents a late commit and denies
   const read = phone.call('view', { wait: true })
   const write = phone.call('send', { text: 'test', requestId: randomUUID() })
   await Promise.all([entered.promise, writing.promise])
+  assert.equal((await status()).tunnel.polling, true)
   assert.equal((await phone.call('view')).status, 429)
   const { id } = (await status()).tunnel.devices[0]
   await manage({ op: 'revoke', id })
   release.resolve()
+  assert.equal((await status()).tunnel.polling, false)
   for (const result of await Promise.all([read, write])) {
     assert.equal(result.status, 401)
     assert.equal(result.body.code, 'unauthorized')

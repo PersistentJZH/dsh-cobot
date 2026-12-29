@@ -1,6 +1,12 @@
+import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { promisify } from 'node:util'
 import { listModels } from './cobot-execution.ts'
 import type { CoBot } from './cobot.ts'
 import { avatars } from './avatars.ts'
+import { bundledSkillNames } from './bundled-skills.ts'
+import { discoverSkills } from './skill-import.ts'
+import { pickSkillDirectory } from './local-skills.ts'
 import { desktopPet } from './desktop-pet.ts'
 import { PetAssistant } from './pet-assistant.ts'
 import { petOptions } from './pet-options.ts'
@@ -97,7 +103,7 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, cobot: CoBot, us
     const currentWorkspace = rows.find((row) => row.path === cwd)?.id
     return {
       ...values, readOnly: readOnly(), directory: memory.state.directory, workspaces: rows, currentWorkspace,
-      sessionProject: !!cwd && !currentWorkspace,
+      sessionProject: !!cwd && !currentWorkspace, bundledSkills: bundledSkillNames,
     }
   }
 
@@ -147,7 +153,7 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, cobot: CoBot, us
 
   // The client can only name a host workspace or a live session. Never accept
   // a directory or a scope id from the request as authority to access files.
-  function scope(method: string, input: Input) {
+  function target(method: string, input: Input) {
     let cwd: string | undefined
     let locked = readOnly()
     if (input.sessionId !== undefined) {
@@ -155,26 +161,58 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, cobot: CoBot, us
       const id = field(input.sessionId)
       const agent = host.agents.get(id)
       check(agent && allowed('session', id) && agent.session.header.origin !== 'subagent', 'unavailable')
-      if (method === 'library' && input.op === 'context') {
-        const sections = memory.contextSections(agent)
-        const current = memory.scope(agent)
-        const project = sections.some((s) => s.scope === 'project') ? current : undefined
-        const blocked = current ? [...new Set(['global', current])].filter(id => memory.files.pending(id)).map(id => ({
-          scope: id === 'global' ? 'global' : 'project',
-          missing: memory.pipeline.jobs.status(id).some(j => j.kind === 'clean' && j.code === 'request_unavailable'),
-        })) : []
-        const path = project && host.workingDirectory.get(agent.session)
-        return { sections, blocked, project, workspaceId: path && workspaces().find((w) => w.path === path)?.id }
-      }
       locked ||= readOnly(agent.session)
       cwd = host.workingDirectory.get(agent.session)
       if (method === 'skills') {
+        check(cwd, 'project_unavailable')
         const registered = workspaceRegistry(host)?.list().find((w: Workspace) => w.path === cwd)
         if (registered) check(allowed('workspace', registered.id), 'project_unavailable')
       }
+      return { cwd, locked, agent }
     } else if (input.workspaceId !== undefined) {
       cwd = workspace(input).path
     } else check(input.scope === 'global')
+    return { cwd, locked }
+  }
+
+  function scope(method: string, input: Input, desktop: boolean) {
+    const { cwd, locked, agent } = target(method, input)
+    if (agent && method === 'library' && input.op === 'context') {
+      const sections = memory.contextSections(agent)
+      const current = memory.scope(agent)
+      const project = sections.some((s) => s.scope === 'project') ? current : undefined
+      const blocked = current ? [...new Set(['global', current])].filter(id => memory.files.pending(id)).map(id => ({
+        scope: id === 'global' ? 'global' : 'project',
+        missing: memory.pipeline.jobs.status(id).some(j => j.kind === 'clean' && j.code === 'request_unavailable'),
+      })) : []
+      return { sections, blocked, project, workspaceId: project && workspaces().find((w) => w.path === cwd)?.id }
+    }
+    if (method === 'skills') return memory.state.write(() => {
+      const { skills } = memory
+      const project = cwd === undefined ? { id: 'global' } : memory.projects.inspect(cwd)
+      check(project && 'id' in project, 'project_unavailable')
+      let id = project.id
+      const enabled = memory.active(id ?? 'global')
+      if (input.op !== 'list') {
+        check(!locked, 'read_only')
+        check(enabled && input.scope === id, 'project_unavailable')
+        // Only bind a new project on an explicit save to the same checkout.
+        if (id === null) {
+          check(cwd === (input.cwd ?? input.path) && (input.op === 'create' || input.op === 'install'), 'project_unavailable')
+          skills.validate(input)
+        }
+        if (cwd !== undefined) {
+          const resolved = memory.project(cwd)?.id
+          check(resolved && (!id || id === resolved), 'project_unavailable')
+          id = resolved
+        }
+        check(id, 'project_unavailable')
+        skills.change(id, input)
+      }
+      const detail = desktop && input.op === 'list' && typeof input.detail === 'string' ? { name: input.detail, cwd } : undefined
+      return { scope: id, ...(id === null && { cwd }), enabled, readOnly: locked, available: !!skills.changed,
+        items: id && enabled ? skills.list(id, false, detail) : [] }
+    })
     // Inspect without binding, even when another checkout has the same remote.
     // A null scope means the user saw a brand-new project in the list.
     let id: string | undefined
@@ -199,17 +237,6 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, cobot: CoBot, us
         else check(!preview.remote && memory.projects.unbound().includes(field(input.projectId)), 'project_unavailable')
       }
       id = memory.project(cwd)?.id
-    }
-    if (method === 'skills') {
-      check(id, 'project_unavailable')
-      const { skills } = memory
-      const enabled = memory.settings().skillsEnabled && memory.active(id)
-      if (input.op !== 'list') {
-        check(!locked, 'read_only')
-        check(input.scope === id && enabled, 'project_unavailable')
-        skills.change(id, input)
-      }
-      return { scope: id, readOnly: locked, enabled, available: !!skills.changed, items: enabled ? skills.list(id) : [] }
     }
     if (method === 'library') {
       check(id && (cwd !== undefined || input.scope === 'global'), 'project_unavailable')
@@ -256,7 +283,96 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, cobot: CoBot, us
     }
   }
 
-  return async (method: string, input: Input, signal: AbortSignal) => {
+  // A native chooser is the authority for directories outside discovery roots.
+  // Desktop can use an Electron-only picker without a host native backend.
+  function folderPicker() {
+    const picker = host.get('directoryPicker')?.capability?.()
+    if (picker?.kind === 'native') return (signal: AbortSignal): Promise<string | null> => picker.pick(signal)
+    if (process.platform === 'darwin' && host.get('desktopFrameReceiver') != null)
+      return async (signal: AbortSignal) => {
+        const script = 'try\nreturn POSIX path of (choose folder with prompt "CoBot · SKILL.md")\non error number -128\nreturn ""\nend try'
+        const { stdout } = await promisify(execFile)('/usr/bin/osascript', ['-e', script], { signal })
+        return stdout.replace(/\n$/, '') || null
+      }
+  }
+  let pendingFolder: { cwd?: string; scope: unknown; folder: string; id: string; token: string; expires: number } | undefined
+  // Scan on demand only. The renderer sends selected identities, never source
+  // paths. Resolve the host grants and the selected files again before saving.
+  async function localSkills(input: Input, signal: AbortSignal) {
+    function destination() {
+      check(!signal.aborted && allowed('global'), 'unavailable')
+      const { cwd, locked } = target('skills', input)
+      check(!locked && memory.writable(), 'read_only')
+      const project = cwd === undefined ? { id: 'global' } : memory.projects.inspect(cwd)
+      check(project && 'id' in project && project.id === input.scope && memory.active(project.id ?? 'global') &&
+        (project.id !== null || cwd === input.cwd), 'project_unavailable')
+      return cwd
+    }
+    const cwd = destination()
+    if (input.op === 'pickFolder') {
+      const pick = folderPicker()
+      check(pick, 'unavailable')
+      const folder = await pick(signal)
+      if (!folder) return null
+      check(cwd === destination(), 'project_unavailable')
+      const row = await pickSkillDirectory(folder).catch(() => null)
+      check(cwd === destination(), 'project_unavailable')
+      if (!row?.link || row.issue) return { issue: row?.issue ?? 'missingFile' }
+      const token = randomUUID()
+      pendingFolder = { cwd, scope: input.scope, folder, id: row.id, token, expires: Date.now() + 15 * 60_000 }
+      return { token, name: row.name, path: row.path, description: row.description, body: row.body }
+    }
+    let scan
+    let ids = input.ids
+    if (input.op === 'linkFolder') {
+      const pending = pendingFolder
+      check(pending && pending.token === input.token && pending.expires > Date.now() &&
+        pending.cwd === cwd && pending.scope === input.scope, 'conflict')
+      const row = await pickSkillDirectory(pending.folder).catch(() => null)
+      check(pendingFolder === pending && row?.link && !row.issue && row.id === pending.id, 'conflict')
+      scan = { items: [row], truncated: false }
+      ids = [row.id]
+    } else scan = await discoverSkills(host, cwd, signal)
+    check(cwd === destination(), 'project_unavailable')
+    if (input.op === 'scanLocal') {
+      if (input.preview !== undefined) {
+        const item = scan.items.find(row => row.id === input.preview)
+        check(item && !item.issue, 'conflict')
+        return { body: item.body }
+      }
+      return { truncated: scan.truncated, items: scan.items.map(({ id, name, description, source, path, aliases, resources, link, issue }) =>
+        ({ id, name, description, source, path, aliases, resources, linked: !!link, issue })) }
+    }
+    check(Array.isArray(ids) && ids.length && ids.length <= 400 && new Set(ids).size === ids.length)
+    const rows = new Map(scan.items.map(row => [row.id, row]))
+    const names = new Set<string>()
+    const selected = ids.map(id => {
+      const row = rows.get(id)
+      check(row && !row.issue && !names.has(row.name), 'conflict')
+      names.add(row.name)
+      return row
+    })
+    const imports = selected.map(({ link, name, description, body }) => {
+      const skill = { op: 'install', name, description, body }
+      memory.skills.validate(skill)
+      return { link, skill }
+    })
+    // Bind a fresh checkout only after the entire selection has been checked.
+    // A failure on one file must not roll back the ledger for files already saved.
+    const id = cwd === undefined ? 'global' : memory.project(cwd)?.id
+    check(id && (input.scope === null || id === input.scope) && memory.active(id), 'project_unavailable')
+    const failed: string[] = []
+    for (const { link, skill } of imports) {
+      try {
+        if (link) memory.skills.link(id, link, skill)
+        else memory.skills.change(id, skill)
+      } catch { failed.push(skill.name) }
+    }
+    if (input.op === 'linkFolder' && !failed.length) pendingFolder = undefined
+    return { added: selected.length - failed.length, failed }
+  }
+
+  return async (method: string, input: Input, signal: AbortSignal, desktop = false) => {
     check(input && typeof input === 'object' && !Array.isArray(input))
     check(!signal.aborted && allowed('global'), 'unavailable')
     let result: unknown
@@ -275,8 +391,9 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, cobot: CoBot, us
       if (!(input.op === 'skillSuggestion' && input.action === 'review') &&
         !(input.op === 'automations' && (input.action === 'list' || input.action === 'history')) &&
         !(input.op === 'crew' && typeof input.action === 'string' &&
-          ['list', 'chat', 'memories', 'memory', 'connectors', 'skills', 'images', 'toolDetail', 'dispatchPolicy'].includes(input.action)) &&
-        (typeof input.op !== 'string' || !['status', 'view', 'taskOverview', 'taskHistory', 'assignments', 'assignment'].includes(input.op)))
+          ['list', 'chat', 'memories', 'memory', 'connectors', 'skills', 'images', 'toolDetail', 'dispatchPolicy',
+            'removePreview', 'cleanupList'].includes(input.action)) &&
+        (typeof input.op !== 'string' || !['status', 'view', 'images', 'taskOverview', 'taskHistory', 'assignments', 'assignment'].includes(input.op)))
         check(!readOnly(), 'read_only')
       const view = await cobot.call(input, signal)
       // The client retains the last full view's name and model across text patches.
@@ -315,23 +432,41 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, cobot: CoBot, us
       }
     } else if (method === 'mcp') {
       result = memory.mcp.view(workspaces(), readOnly())
-    } else if (method === 'skills' && input.op === 'counts') {
-      const rows: { scope: string; workspaceId?: string; count: number }[] = []
+    } else if (method === 'skills' && ['scanLocal', 'installLocal', 'pickFolder', 'linkFolder'].includes(String(input.op))) {
+      check(desktop, 'unavailable')
+      result = await localSkills(input, signal)
+    } else if (method === 'skills' && (input.op === 'counts' || input.op === 'catalog')) {
+      const scopes: { scope: string; workspace?: Workspace }[] = []
       const seen = new Set<string>()
-      const count = (scope: string, workspaceId?: string) => {
+      const add = (scope: string, workspace?: Workspace) => {
         if (seen.has(scope) || !memory.active(scope)) return
         seen.add(scope)
-        const n = memory.skills.list(scope).filter(item => item.draft).length
-        if (n) rows.push({ scope, workspaceId, count: n })
+        scopes.push({ scope, workspace })
       }
-      if (memory.settings().skillsEnabled) {
-        count('global')
+      if (memory.active('global') && (input.op === 'catalog' || memory.settings().skillsEnabled)) {
+        add('global')
         for (const w of workspaces()) {
           const scope = memory.projects.boundId(w.path)
-          if (scope) count(scope, w.id)
+          if (scope) add(scope, w)
         }
       }
-      result = { total: rows.reduce((sum, row) => sum + row.count, 0), rows }
+      if (input.op === 'catalog') {
+        result = { rows: scopes.flatMap(({ scope, workspace }) => {
+          const items = memory.skills.list(scope).map(({ id, name, mode, version, origin, active, draft, linked, unavailable }) => ({
+            id, name, mode, version, origin,
+            ...(linked && { linked }), ...(unavailable && { unavailable }),
+            ...(active && { active: { description: active.description } }),
+            ...(draft && { draft: { description: draft.description, ...(draft.external && { external: true }) } }),
+          }))
+          return items.length ? [{ scope, ...(workspace && { workspaceId: workspace.id, workspacePath: workspace.path }), items }] : []
+        }) }
+      } else {
+        const rows = scopes.flatMap(({ scope, workspace }) => {
+          const count = memory.skills.list(scope).filter(item => item.draft).length
+          return count ? [{ scope, workspaceId: workspace?.id, count }] : []
+        })
+        result = { total: rows.reduce((sum, row) => sum + row.count, 0), rows }
+      }
     } else if (method === 'usage') {
       check(usage, 'unavailable')
       check(input.days === undefined || input.days === 1 || input.days === 7 || input.days === 30)
@@ -380,8 +515,8 @@ export function uiDispatcher(host: Host, memory: ProjectMemory, cobot: CoBot, us
         check(!readOnly(), 'read_only')
         await configure(input, signal)
       }
-      result = settings(input.sessionId)
-    } else result = scope(method, input)
+      result = { ...settings(input.sessionId), ...(desktop && { localSkillScan: true, localSkillFolder: !!folderPicker() }) }
+    } else result = scope(method, input, desktop)
     check(!signal.aborted && allowed('global'), 'unavailable')
     return result
   }
@@ -438,7 +573,7 @@ export function registerUI(ctx: Host, memory: ProjectMemory, cobot: CoBot, usage
             return new Response(null, { status: 400 })
           let result
           try {
-            const value = await dispatch(method, envelope.payload, request.signal)
+            const value = await dispatch(method, envelope.payload, request.signal, !device)
             result = { ok: true, value }
           } catch (error) {
             const cause =

@@ -118,6 +118,56 @@ static void checkTranscript(CoBotChat *chat, NSPanel *panel, NSTextView *history
     assert(![history.string containsString:@"\u202e"] && ![history.string containsString:raw]);
 }
 
+// Never read or replace the user's clipboard. Paste the fixture through a
+// private pasteboard, including the TIFF representation used by AppKit.
+static void checkImages(CoBotChat *chat, NSData *png) {
+    NSPasteboard *board = NSPasteboard.pasteboardWithUniqueName;
+    NSTextView *editor = [chat valueForKey:@"editor"];
+    NSButton *send = [chat valueForKey:@"_send"];
+    NSView *previews = [chat valueForKey:@"previews"];
+    NSUInteger before = events.count;
+    [board setString:@"text" forType:NSPasteboardTypeString];
+    assert(![chat pasteImages:board]);
+    [board clearContents];
+    [board setData:png forType:NSPasteboardTypePNG];
+    assert([chat pasteImages:board] && send.enabled && !previews.hidden);
+    NSImageView *thumbnail = previews.subviews.firstObject;
+    assert(thumbnail.image && !editor.string.length && events.count == before);
+    [chat removeImage:previews.subviews.lastObject];
+    assert(previews.hidden && !send.enabled);
+    [board clearContents];
+    [board setData:[[NSImage alloc] initWithData:png].TIFFRepresentation forType:NSPasteboardTypeTIFF];
+    assert([chat pasteImages:board]);
+    [chat send];
+    assert(events.count == before + 1 && !editor.editable && ![chat pasteImages:board]);
+    NSDictionary *sent = events.lastObject;
+    assert([sent[@"type"] isEqual:@"send"] && ![sent[@"text"] length] && [sent[@"images"] count] == 1);
+    assert([sent[@"images"][0] hasPrefix:@"data:image/png;base64,"]);
+    [chat receive:@{@"type":@"result", @"op":@"send", @"ok":@NO, @"error":@"model_image_unsupported"}];
+    assert(send.enabled && !previews.hidden && [[[chat valueForKey:@"note"] stringValue] containsString:@"模型"]);
+    [board clearContents];
+    [board setData:[NSData data] forType:NSPasteboardTypePNG];
+    assert([chat pasteImages:board] && previews.subviews.count == 2);
+    [board clearContents];
+    [board setData:[NSMutableData dataWithLength:8 * 1024 * 1024] forType:NSPasteboardTypePNG];
+    assert([chat pasteImages:board] && previews.subviews.count == 2 &&
+        [[[chat valueForKey:@"note"] stringValue] containsString:@"8 MiB"]);
+    [board clearContents];
+    [board setData:png forType:NSPasteboardTypePNG];
+    for (int i = 0; i < 4; i++) assert([chat pasteImages:board]);
+    assert(previews.subviews.count == 8 && [[[chat valueForKey:@"note"] stringValue] containsString:@"4"]);
+    [board releaseGlobally];
+    [editor insertText:@"请对比图片" replacementRange:editor.selectedRange];
+    preview(chat, @"images");
+    [chat send];
+    assert([events.lastObject[@"images"] count] == 4 && [events.lastObject[@"text"] isEqual:@"请对比图片"]);
+    [chat receive:@{@"type":@"result", @"op":@"send", @"ok":@YES}];
+    assert(!send.enabled && !editor.string.length && previews.hidden && !previews.subviews.count);
+    [chat receive:@{@"type":@"view", @"enabled":@YES, @"messages":@[
+        @{@"role":@"user", @"text":@"", @"imageCount":@1}]}];
+    assert([[[chat valueForKey:@"history"] string] containsString:@"[图片 × 1]"]);
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -174,6 +224,7 @@ int main(void) {
         [chat send];
         [chat receive:@{@"type":@"result", @"op":@"send", @"ok":@YES}];
         assert(!editor.string.length);
+        checkImages(chat, data);
         state[@"running"] = @YES;
         state[@"draft"] = @"正在检查项目文档";
         [chat receive:state.copy];
@@ -233,10 +284,20 @@ int main(void) {
         editor = [chat valueForKey:@"editor"];
         assert(editor.editable && [editor.string isEqual:@"未发送的草稿"]);
         assert(events.count == count + 1 && [events.lastObject[@"type"] isEqual:@"panel"]);
+        editor.string = @"";
+        NSPasteboard *board = NSPasteboard.pasteboardWithUniqueName;
+        [board setData:data forType:NSPasteboardTypePNG];
+        assert([chat pasteImages:board]);
+        [board releaseGlobally];
+        [chat suspend];
+        [chat showAt:anchor tab:@"chat"];
+        [chat receive:state.copy];
+        assert([[chat valueForKey:@"_send"] isEnabled] && ![[chat valueForKey:@"previews"] isHidden]);
+        [[chat valueForKey:@"editor"] setString:@"放弃这条图文草稿"];
         [chat suspend];
         [chat close];
         [chat showAt:anchor tab:@"chat"];
-        assert(![[[chat valueForKey:@"editor"] string] length]);
+        assert(![[[chat valueForKey:@"editor"] string] length] && [[chat valueForKey:@"previews"] isHidden]);
         [chat close];
     }
 }

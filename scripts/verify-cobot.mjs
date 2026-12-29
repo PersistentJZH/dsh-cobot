@@ -28,6 +28,7 @@ const followup = process.argv.includes('--followup')
 const connectors = followup || process.argv.includes('--connectors')
 const worktrees = process.argv.includes('--worktrees')
 const mobileSessions = process.argv.includes('--mobile-sessions')
+const crewTools = process.argv.includes('--crew-tools')
 const ptc = process.argv.includes('--ptc')
 const socket = createServer().listen(0, '127.0.0.1')
 await once(socket, 'listening')
@@ -94,7 +95,7 @@ else process.exit(1)
         : []),
       { insert: [
         ...(worktrees ? [{ id: 'worktree', name: '@deepseek-ai/dsh-experimental-worktree' }] : []),
-        { id: 'cobot-host-fixture', name: fixture, config: { dir, marker, ptc, context, compression, connectors, worktrees, followup, mobileSessions } },
+        { id: 'cobot-host-fixture', name: fixture, config: { dir, marker, ptc, context, compression, connectors, worktrees, followup, mobileSessions, crewTools } },
       ] },
     ])
   )
@@ -125,6 +126,7 @@ else process.exit(1)
   const result = readFileSync(marker, 'utf8')
   if (result !== 'ok') throw Error(result)
   console.log(
+    crewTools ? '✓ Parallel private and group DSH sessions in one checkout, native reads and writes, isolation and permission changes' :
     mobileSessions ? '✓ Phone resumes live and cold DSH workspace conversations with the original agent and history' :
     followup ? '✓ CoBot routine checks, stable tool prefix, full evidence and foreground recovery. Estimated input ' +
       readFileSync(marker + '.estimates', 'utf8') :

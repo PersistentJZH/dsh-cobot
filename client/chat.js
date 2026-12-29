@@ -34,6 +34,7 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
     branch: 'M6 3v12m0 0a3 3 0 1 0 0 6 3 3 0 1 0 0-6Zm12-6a3 3 0 1 0 0-6 3 3 0 1 0 0 6ZM6 15c8 0 12-1 12-6',
   }
   function icon(name, size = 17) {
+    if (name === 'image' || name === 'close') return crewIcon(name, size)
     return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
       strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
       h('path', { d: paths[name] }))
@@ -610,7 +611,7 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
   // Crew views contain only this room's tasks. Keep their actions and tree
   // reviews here so they never mount the main assistant or its composer.
   function useRoomTasks({ room, name, target, close, dispatch, origin, render, readOnly,
-    privateRoom, visible, back, locateTask, selectTask, showTasks, reference, running }) {
+    privateRoom, visible, back, locateTask, selectTask, showTasks, reference }) {
     const opened = !!target || !!visible
     const { data, error } = useView('cobot', { op: 'view', room }, opened ? 2200 : 5000)
     const { projects, trees, model } = useTaskModel(room, data, opened)
@@ -645,7 +646,6 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
     }
     const actions = { busy, disabled, render, reports: new Map(), review: (sessionId, file) => select({ sessionId, file }), dispatch, roomName: name, ...trees,
       reference: privateRoom && reference,
-      retryReport: !running && (taskId => run('cobot', { op: 'crew', action: 'retryReport', taskId, room })),
       openSession: sessionId => run(() => ctx.uiWorkspace.openSession(sessionId)),
       perform: taskAction(run, room), privateRoom }
     const props = { model, actions, loading: !data && !error, error: error || failed }
@@ -819,7 +819,9 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
         message.project?.worktree && message.summary && title && !message.summary.includes(title) &&
           h('small', { className: 'mb-result-name', dir: 'auto' }, title),
         h('div', { className: 'mb-message-body' },
+          user && !!message.imageCount && h(Composer.MessageImages, { message, sessionId }),
           message.skill ? h(SkillSuggestion, { skill: message.skill, actions, chat: true }) :
+            user && !text ? null :
             h(message.reveal ? ReplyText : Markdown, { text: message.summary ?? text, render: user ? null : render,
               timing: follow && message.reveal, follow, replyFiles: message.replyFiles })),
         message.project && (taskId || message.details || !message.project.worktree) && h(TaskResult, {
@@ -858,9 +860,10 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
       draft: draft && { ...draft, reveal: reveal(draft.text, draft.key === previous.draft?.key && previous.draft, true) } }
   }
 
-  // DSH unmounts inactive panels. Keep the unsent draft in this client only.
+  // DSH unmounts inactive panels. Keep drafts local to the current connection.
   const Composer = createComposer({ React, h, t, icon, call, useView, createMentions, hasFileMention, createComposerMenus })
-  let savedDraft = { text: '', files: [] }
+  const emptyDraft = { text: '', files: [], images: [] }
+  let savedDraft = emptyDraft
   function ConnectorChange({ change, disabled, perform }) {
     const { id, app, action, repo, messageId, number, tag, ref, workflow, text, status } = change
     const label = key => t('connectors.' + key)
@@ -890,9 +893,11 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
     const avatar = useAvatar()
     const { mood, play } = useMood(data)
     const { busy, error: failed, run } = useAction()
-    const [draft, setDraft] = useState(savedDraft)
-    function write(text, files = draft.files, taskId = draft.taskId) {
-      savedDraft = { text, files, taskId }
+    const generation = ctx.connection?.generation?.getSnapshot()
+    const [pendingDraft, setDraft] = useState(savedDraft)
+    const draft = pendingDraft.generation === generation ? pendingDraft : emptyDraft
+    function write(text, files = draft.files, images = draft.images, taskId = draft.taskId) {
+      savedDraft = { text, files, images, taskId, generation }
       setDraft(savedDraft)
     }
     const [activity, setActivity] = useState()
@@ -1044,7 +1049,7 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
     function followTask(task) {
       returnToChat()
       locate(undefined)
-      write(draft.text, draft.files, task.id)
+      write(draft.text, draft.files, draft.images, task.id)
       requestAnimationFrame(() => field.current?.focus())
     }
     function fill(text) {
@@ -1057,12 +1062,12 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
       const task = destination?.takeTask?.()
       if (task) show(task)
     }, [destination, show])
-    async function send(text, files) {
-      if (disabled || missing || !text.trim()) return false
-      const sent = await perform('send', { text, files, requestId: crypto.randomUUID(),
+    async function send(text, files, images = []) {
+      if (disabled || missing || (!text.trim() && !images.length)) return false
+      const sent = await perform('send', { text, files, ...(images.length && { images }), requestId: crypto.randomUUID(),
         ...(draft.taskId && { taskId: draft.taskId }) })
       if (sent) {
-        if (savedDraft === draft) write('', [], null)
+        if (savedDraft === draft) write('', [], [], null)
         if (thread.current) latest()
         field.current?.focus()
       }
@@ -1095,7 +1100,7 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
           title: assignment?.title || message.project?.title || project?.title || (event && model.byId.get(event.taskId)?.title),
           workspace: project?.workspaceTitle || project?.workspace,
           actions: message.skill ? actions : undefined,
-          status: project?.status, sessionId: data.running && message === last ? undefined : data.sessionId }))
+          status: project?.status, sessionId: data.running && message === last && !message.imageCount ? undefined : data.sessionId }))
     }
     return h('section', { className: 'mb mb-chat', lang: t('language'), 'aria-label': title, ref: shell,
       'data-narrow-detail': !wide && details || undefined, onKeyDown: e => {
@@ -1141,7 +1146,7 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
         !data.readOnly && renderApprovals?.('cobot', model),
         h(Composer, { name, field, draft, write, disabled, readOnly: data.readOnly, grants: data.cursor?.grants,
           task: draft.taskId && (missing ? t('center.unavailable') : reference.title), missing,
-          removeTask: () => { write(draft.text, draft.files, null); field.current?.focus() },
+          removeTask: () => { write(draft.text, draft.files, draft.images, null); field.current?.focus() },
           model: data.cobotModel, onModel: choice => run('configure', { setting: 'cobot', ...choice }),
           running: data.running, onSend: send, onStop: () => perform('cancel') }))),
       data?.enabled && activity && h(TaskCenter, { ...taskProps, key: activity.key, target: activity.id, close: () => show(false),

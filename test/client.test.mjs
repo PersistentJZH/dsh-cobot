@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cpSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
@@ -308,7 +308,7 @@ test('CoBot alerts only once in the background, use generic copy and return to t
   cleanup?.()
 })
 
-function sidebar(language, localStorage) {
+function sidebar(language, localStorage, mobile) {
   let plugin, Launcher, index, wide
   const dict = language ? JSON.parse(readFileSync(new URL('../locale/' + language + '.json', import.meta.url), 'utf8')).ui
     : { language: 'zh' }
@@ -321,8 +321,10 @@ function sidebar(language, localStorage) {
   ]
   const data = { enabled: true, crew: { count: 4, recent } }
   runInNewContext('(' + loadMemoryClient + ')({}, "", () => ({}), () => {}, null, () => {}, () => {}, () => ({}), null, ' +
-    '() => ({ Sidebar: "avatar" }), null, null, () => ({}), ...Array(9), createCrew, () => ({}), null, () => {}, {}, () => ({}))', {
-    window: { __ModuleLoader__: { load: value => { plugin = value } }, localStorage }, EventTarget, Event, CustomEvent, createCrew,
+    '() => ({ Sidebar: "avatar" }), null, null, () => ({}), ...Array(6), () => mobile, null, null, ' +
+    'createCrew, () => ({}), null, () => {}, {}, () => ({}))', {
+    window: { __ModuleLoader__: { load: value => { plugin = value } }, localStorage, ...(mobile && { dshDesktop: {} }) },
+    EventTarget, Event, CustomEvent, createCrew, mobile,
   })
   const ctx = {
     effect() {}, inject: (_, mount) => mount(ctx),
@@ -356,11 +358,27 @@ function sidebar(language, localStorage) {
   function render(full = true) {
     index = buttons.length = 0
     wide = full
-    Launcher({ wide, usePanelInfo: () => null })
+    return Launcher({ wide, usePanelInfo: () => null })
   }
   const all = action => buttons.filter(b => b['data-memory'] === action)
   return { all, render, data, recent, calls, buttons }
 }
+
+test('desktop phone indicator sits beside the assistant toggle even when the list is folded', () => {
+  const { render, all, calls } = sidebar('zh', undefined, { SidebarStatus: 'phone-indicator' })
+  const heading = wide => render(wide).children.find(row => row?.className === 'mb mb-launch-label')
+  const [toggle, phone, search] = heading(true).children
+  assert.equal(toggle['aria-expanded'], true)
+  assert.equal(phone.type, 'phone-indicator')
+  assert.equal(search['data-memory'], 'crew-list')
+  toggle.onClick()
+  const folded = heading(true)
+  assert.equal(folded.children[0]['aria-expanded'], false)
+  assert.equal(folded.children[1].type, phone.type)
+  assert.equal(all('crew-launch').length, 0)
+  assert.equal(heading(false), undefined)
+  assert.deepEqual(calls, [])
+})
 
 test('quick access remembers its own fold state independently of the assistant list and compact rail', () => {
   const values = new Map()
@@ -506,6 +524,28 @@ test('sidebar filters bots and groups by tag and pins rooms without switching ch
   render()
   assert.equal(all('crew-tag').length, 0)
   assert.equal(rooms().length, 3)
+})
+
+test('multi-select is only offered for visible bots on a writable wide sidebar', () => {
+  const { all, render, data, calls } = sidebar('zh')
+  const select = () => all('crew-select')[0]
+  render()
+  assert.equal(select()['aria-label'], '多选 Bot')
+  assert.equal(select().title, select()['aria-label'])
+  assert.deepEqual(select().children.map(child => child.type), ['svg'])
+  assert.equal(select().children[0].stroke, all('crew-list')[0].children[0].stroke)
+  all('crew-tag').find(tag => tag['data-tag'] === '研发').onClick()
+  render()
+  assert.equal(select(), undefined, 'the current tag only contains a group')
+  all('crew-tag').find(tag => tag['data-tag'] === 'QA').onClick()
+  render()
+  assert.ok(select(), 'group membership does not prevent creating another group')
+  render(false)
+  assert.equal(select(), undefined)
+  data.readOnly = true
+  render()
+  assert.equal(select(), undefined)
+  assert.deepEqual(calls, [])
 })
 
 test('only Bot rows expose settings and deletion, including protected and read-only Bots', () => {
@@ -707,7 +747,7 @@ test('a loaded skill opens the approved version after rechecking the receipt', a
   assert.equal(targets.length, 1)
 })
 
-test('skill review rechecks workspace, session, scope, read-only access and the feature switch', async t => {
+test('skill review rechecks workspace, session, scope and read-only access independently of learning', async t => {
   const { ctx, services, ws, call, memory } = example(t)
   const sessionId = 'owner'
   ctx.agents = new Map([[sessionId, { session: { id: sessionId, header: { cwd: ws.path } } }]])
@@ -731,8 +771,228 @@ test('skill review rechecks workspace, session, scope, read-only access and the 
   await assert.rejects(call('skills', approve))
   delete services.sandboxPolicy
   assert.ok((await call('skills', approve)).items[0].active)
+  memory.skills.propose(scope, { name, description: 'Release', body: 'Run extra checks.' },
+    { sessionId, start: 5, end: 7, time: 10, origin: 'user' }, false)
   await call('configure', { setting: 'skillsEnabled', value: false })
-  assert.deepEqual((await call('skills', { ...target, op: 'list' })).items, [])
+  const list = () => call('skills', { ...target, op: 'list' })
+  const paused = await list()
+  assert.equal(paused.enabled, true)
+  assert.equal(paused.readOnly, false)
+  assert.equal(paused.items[0].origin, 'learned')
+  assert.equal(paused.items[0].active.body, 'Run checks.')
+  assert.equal(paused.items[0].draft.body, 'Run extra checks.')
+  assert.equal(memory.skills.list(scope, true)[0].active.body, 'Run checks.')
+  assert.equal((await call('skills', { op: 'counts' })).total, 0)
+  const reviewed = await call('skills', { ...approve, version: paused.items[0].version })
+  assert.equal(reviewed.items[0].active.body, 'Run extra checks.')
+  services.remoteAccess = { allows: grant => grant.kind !== 'session' }
+  assert.deepEqual((await list()).items, [])
+  services.remoteAccess = { allows: grant => grant.kind !== 'workspace' }
+  await assert.rejects(list(), /project_unavailable/)
+  delete services.remoteAccess
+  memory.enable(scope, false)
+  const disabled = await list()
+  assert.equal(disabled.enabled, false)
+  assert.deepEqual(disabled.items, [])
+  await assert.rejects(call('skills', { ...approve, version: reviewed.items[0].version }), /project_unavailable/)
+})
+
+test('the skills page shows bundled and personal skills and binds fresh projects only on save', async t => {
+  const { ws, call, memory } = example(t)
+  const settings = await call('settings')
+  assert.equal(settings.skillsEnabled, false)
+  assert.deepEqual(settings.bundledSkills, ['cobot-avatar-creator', 'cobot-relay-deploy'])
+  const target = { workspaceId: ws.id, path: ws.path }
+  const list = await call('skills', { ...target, op: 'list' })
+  assert.equal(list.scope, null)
+  assert.equal(list.cwd, ws.path)
+  assert.equal(list.enabled, true)
+  assert.equal(list.readOnly, false)
+  assert.deepEqual(list.items, [])
+  assert.equal(memory.projects.boundId(ws.path), undefined)
+  const install = { ...target, scope: null, cwd: list.cwd, op: 'install',
+    name: 'review', description: 'Review', body: 'Run checks.' }
+  await assert.rejects(call('skills', { ...install, cwd: '/moved' }), /project_unavailable/)
+  await assert.rejects(call('skills', { ...install, name: '../escape' }), /invalid_input/)
+  assert.equal(memory.projects.boundId(ws.path), undefined)
+  const saved = await call('skills', install)
+  assert.equal(saved.scope, memory.projects.boundId(ws.path))
+  assert.equal(saved.items[0].origin, 'installed')
+  assert.equal(saved.items[0].active.body, 'Run checks.')
+  await assert.rejects(call('skills', install), /project_unavailable/)
+
+  const personal = { scope: 'global', op: 'list' }
+  await call('skills', { scope: 'global', op: 'create', name: 'release', description: 'Release', body: 'Test.' })
+  const created = (await call('skills', personal)).items[0]
+  assert.equal(created.origin, 'created')
+  assert.equal(created.active.body, 'Test.')
+  await call('configure', { setting: 'enabled', value: false })
+  const disabled = await call('skills', personal)
+  assert.equal(disabled.enabled, false)
+  assert.deepEqual(disabled.items, [])
+})
+
+test('the skill catalog exposes only summaries from accessible bound scopes and rechecks source access', async t => {
+  const { ctx, call, memory, services, ws, workspaces } = example(t)
+  ctx.agents = new Map()
+  const fresh = { id: 'fresh', title: 'Fresh', path: tempDirectory('fresh-') }
+  workspaces.push({ ...ws, id: 'duplicate' }, fresh)
+  const scope = memory.project(ws.path).id
+  const name = 'cobot-learned-release'
+  memory.skills.change('global', { op: 'create', name, description: 'Personal', body: 'Private personal steps.' })
+  memory.skills.change(scope, { op: 'install', name, description: 'Project', body: 'Private project steps.' })
+  await memory.update({ skillsEnabled: true })
+  memory.skills.propose(scope, { name, description: 'Update', body: 'Private new steps.' },
+    { sessionId: 'writer', start: 1, end: 4, time: 7, origin: 'user' }, false)
+  await memory.update({ skillsEnabled: false })
+  const catalog = async () => (await call('skills', { op: 'catalog' })).rows
+  const [personal] = memory.skills.list('global')
+  const [project] = memory.skills.list(scope)
+  const rows = await catalog()
+  assert.deepEqual(rows, [
+    { scope: 'global', items: [{ id: personal.id, version: personal.version, name, mode: 'auto',
+      origin: 'created', active: { description: 'Personal' } }] },
+    { scope, workspaceId: ws.id, workspacePath: ws.path, items: [{ id: project.id, version: project.version,
+      name, mode: 'auto', origin: 'installed', active: { description: 'Project' }, draft: { description: 'Update' } }] },
+  ])
+  assert.equal(memory.projects.boundId(fresh.path), undefined)
+  services.remoteAccess = { allows: grant => grant.id !== 'writer' }
+  const [item] = (await catalog())[1].items
+  assert.equal(item.draft, undefined)
+  assert.deepEqual(item.active, { description: 'Project' })
+  services.remoteAccess = { allows: grant => grant.kind !== 'workspace' }
+  assert.deepEqual(await catalog(), [rows[0]])
+  delete services.remoteAccess
+  memory.enable(scope, false)
+  assert.deepEqual(await catalog(), [rows[0]])
+  await memory.update({ enabled: false })
+  assert.deepEqual(await catalog(), [])
+})
+
+function localSkillsFixture(t) {
+  const { ctx, memory, services, ws } = example(t)
+  const home = tempDirectory('skill-home-')
+  const key = process.platform === 'win32' ? 'USERPROFILE' : 'HOME'
+  const previous = process.env[key]
+  process.env[key] = home
+  t.after(() => {
+    if (previous === undefined) delete process.env[key]
+    else process.env[key] = previous
+  })
+  const dispatch = uiDispatcher(ctx, memory, {})
+  const local = args => dispatch('skills', args, new AbortController().signal, true)
+  function write(root, name, body, folder = name) {
+    const dir = join(root, '.claude', 'skills', folder)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Check ${name}\n---\n${body}`)
+  }
+  return { memory, ws, services, home, local, write, dispatch }
+}
+
+test('desktop local import previews by identity and validates the whole selection before binding', async t => {
+  const { ws, home, memory, write, local } = localSkillsFixture(t)
+  write(home, 'release', 'Private release steps.')
+  write(ws.path, 'review', 'Private review steps.')
+  const target = { workspaceId: ws.id, path: ws.path, scope: null, cwd: ws.path }
+  const scan = extra => local({ ...target, op: 'scanLocal', ...extra })
+  const install = ids => local({ ...target, op: 'installLocal', ids })
+  assert.equal(memory.settings().skillsEnabled, false)
+  const { items } = await scan()
+  assert.deepEqual(items.map(row => row.source), ['claude', 'project'])
+  assert.ok(items.every(row => !('body' in row)))
+  assert.ok(!JSON.stringify(items).includes(home) && !JSON.stringify(items).includes(ws.path))
+  const [first, second] = items.map(row => row.id)
+  assert.deepEqual(await scan({ preview: second }), { body: 'Private review steps.' })
+  await assert.rejects(scan({ path: home }), /project_unavailable/)
+  await assert.rejects(scan({ preview: join(home, 'SKILL.md') }), /conflict/)
+  for (const ids of [[], [first, first], Array.from({ length: 401 }, (_, i) => String(i))])
+    await assert.rejects(install(ids), /invalid_input/)
+  write(ws.path, 'review', 'Revised steps.')
+  await assert.rejects(scan({ preview: second }), /conflict/)
+  await assert.rejects(install([first, second]), /conflict/)
+  assert.equal(memory.projects.boundId(ws.path), undefined)
+  const revised = (await scan()).items[1].id
+  assert.deepEqual(await install([revised]), { added: 1, failed: [] })
+  const saved = memory.skills.list(memory.projects.boundId(ws.path))
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].origin, 'installed')
+  assert.equal(saved[0].active.body, 'Revised steps.')
+  assert.equal(saved[0].linked, true)
+  write(ws.path, 'review', 'Latest steps.')
+  assert.equal(memory.skills.list(memory.projects.boundId(ws.path))[0].active.body, 'Latest steps.')
+})
+
+test('the desktop picker grants only the reviewed folder and shows unavailable links without exposing paths', async t => {
+  const { services, local, dispatch, memory, ws } = localSkillsFixture(t)
+  const folder = tempDirectory('picker-')
+  const file = join(folder, 'SKILL.md')
+  const write = body => writeFileSync(file, '---\nname: travel\ndescription: A trip\n---\n' + body)
+  write('Plan first.')
+  let selected = folder
+  services.directoryPicker = { capability: () => ({ kind: 'native', pick: async () => selected }) }
+  const pick = { scope: 'global', op: 'pickFolder' }
+  const add = { scope: 'global', op: 'linkFolder' }
+  await assert.rejects(dispatch('skills', pick, new AbortController().signal, false), /unavailable/)
+  await assert.rejects(local({ ...add, folder, token: file }), /conflict/)
+  const first = await local(pick)
+  assert.equal(first.body, 'Plan first.')
+  assert.ok(!JSON.stringify(first).includes(folder))
+  write('Revised plan.')
+  await assert.rejects(local({ ...add, token: first.token }), /conflict/)
+  const { token } = await local(pick)
+  await assert.rejects(local({ op: 'linkFolder', workspaceId: ws.id, path: ws.path, scope: null, cwd: ws.path, token }), /conflict/)
+  assert.deepEqual(await local({ ...add, token }), { added: 1, failed: [] })
+  await assert.rejects(local({ ...add, token }), /conflict/)
+  selected = null
+  assert.equal(await local(pick), null)
+  const catalog = async () => (await local({ op: 'catalog' })).rows[0].items[0]
+  const item = await catalog()
+  assert.ok(item.linked && item.active && !item.unavailable)
+  const detail = { op: 'list', scope: 'global', detail: item.name }
+  assert.match((await local(detail)).items[0].sourcePath, /picker-.*\/SKILL.md$/)
+  const web = await dispatch('skills', detail, new AbortController().signal, false)
+  assert.equal(web.items[0].sourcePath, undefined)
+  assert.ok(!JSON.stringify(await local({ scope: 'global', op: 'list' })).includes(folder))
+  renameSync(file, file + '.old')
+  const missing = await catalog()
+  assert.ok(missing.linked && missing.unavailable && !missing.active)
+  assert.equal(memory.skills.list('global', true).length, 0)
+  renameSync(file + '.old', file)
+  assert.equal((await catalog()).id, item.id)
+  await local({ scope: 'global', name: item.name, version: item.version, op: 'remove' })
+  assert.match(readFileSync(file, 'utf8'), /Revised plan/)
+})
+
+test('desktop imports refuse same-name selections, preserve existing files and report partial success', async t => {
+  const { home, local, memory, write } = localSkillsFixture(t)
+  write(home, 'release', 'Replacement.')
+  write(home, 'release', 'Different source.', 'other')
+  write(home, 'review', 'New steps.')
+  memory.skills.change('global', { op: 'create', name: 'release', description: 'Keep', body: 'Original.' })
+  const { items } = await local({ scope: 'global', op: 'scanLocal' })
+  const install = ids => local({ scope: 'global', op: 'installLocal', ids })
+  await assert.rejects(install(items.map(row => row.id)), /conflict/)
+  assert.equal(memory.skills.list('global').length, 1)
+  assert.deepEqual(await install([items[2].id, items[0].id]), { added: 1, failed: ['release'] })
+  assert.deepEqual(memory.skills.list('global').map(item => item.active.body), ['Original.', 'New steps.'])
+})
+
+test('desktop imports recheck workspace access after scanning and disallow read-only operations', async t => {
+  const { ws, memory, write, local, services } = localSkillsFixture(t)
+  write(ws.path, 'review', 'Review steps.')
+  const scan = { op: 'scanLocal', workspaceId: ws.id, path: ws.path, scope: null, cwd: ws.path }
+  const install = { ...scan, op: 'installLocal', ids: [(await local(scan)).items[0].id] }
+  services.sandboxPolicy = { resolve: () => ({ mode: 'read-only' }) }
+  await assert.rejects(local(scan), /read_only/)
+  await assert.rejects(local(install), /read_only/)
+  delete services.sandboxPolicy
+  services.skills = { list() {
+    services.remoteAccess = { allows: grant => grant.kind !== 'workspace' }
+    return []
+  } }
+  await assert.rejects(local(install), /project_unavailable/)
+  await assert.rejects(local(scan), /project_unavailable/)
+  assert.equal(memory.projects.boundId(ws.path), undefined)
 })
 
 test('model routes require explicit cross-provider consent and never return adapter options', async (t) => {
@@ -1081,9 +1341,15 @@ test('only owner devices may use the interactive DSH RPC', async (t) => {
   assert.equal((await manage()).status, 403)
   services.desktopFrameReceiver = {}
   assert.equal((await (await manage()).json()).result.value.lan.state, 'off')
+  assert.equal((await (await request()).json()).result.value.localSkillScan, true)
   for (const kind of ['desktop', 'browser', 'phone']) {
     ctx.deviceHub.lookup = () => ({ kind })
     assert.equal((await manage()).status, 403)
+    assert.equal((await (await request()).json()).result.value.localSkillScan, undefined)
+    for (const op of ['scanLocal', 'installLocal']) {
+      const response = await request('cobot/skills', 'skills', { op })
+      assert.equal((await response.json()).result.error.code, 'unavailable')
+    }
   }
   ctx.deviceHub.lookup = () => undefined
   delete services.desktopFrameReceiver

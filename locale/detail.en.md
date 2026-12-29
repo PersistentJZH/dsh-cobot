@@ -1,28 +1,32 @@
-Open **CoBot** in the sidebar. **Overview** shows memory and assistant status, recent activity and token usage for the last 7 days. If you unpin the panel, find it under **More**. Press `⌘K` or `Ctrl+K` to search memory files, settings and the last 30 days of activity.
+Open **CoBot** in the sidebar. If you unpin the panel, find it under **More**. Press `⌘K` or `Ctrl+K` to search memory files, settings and the last 30 days of activity.
 
-**Workspace**
+**Bot**
+
+- **Overview** shows memory and assistant status, recent activity and token usage for the last 7 days. The **CoBot assistant** card opens the main assistant’s permissions.
+- In **Skill library**, search built-in, personal and project skills and filter by source or workspace. Review drafts, change how skills run, restore a version or export `SKILL.md`.
+- Click **＋ Add skill**. Skills default to your personal library. On DSH desktop, select several folders under **Local skills** or use **From file → Link folder**. Supporting files load on demand. Edits take effect on next use. Unlinking keeps the original files.
+- Import a text copy from a single `SKILL.md`, a public **GitHub** file or a folder in the browser. You can also **Create manually**. Assign each new skill to assistants separately.
+- **Enable skill learning** is off by default. Turn it on to ask “Learn this workflow as a skill” after a task and receive suggestions in chat and **Task center**. Turning it off pauses drafting and reminders only. You can manage and use personal and project skills while the relevant memory is enabled and sources are accessible. Built-in skills work independently of both settings.
+- Turn CoBot on or off in **Assistant settings → Assistants and access**. When it is on, select an assistant and open **Permissions & capabilities → Workspaces** to grant it workspace access or **Connectors** to manage app permissions.
+- In the main assistant’s or a bot’s **Conversation overview → Permissions & capabilities → Skills**, check your choices and save. You can select built-ins and skills set to **Automatic** from your personal library or authorized workspaces. Use manual skills by typing `/` followed by the full name on the first line of a DSH project chat.
+- Use **Assistant settings → Task limits** to adjust limits for the main assistant, bots and groups.
+- The chat portrait and desktop pet default to Whale Girl. The desktop app starts the pet automatically. Switch characters or turn the pet off in **Assistant settings → Appearance**.
+- External app access is off by default. Enable Feishu or GitHub individually under **Connected apps**. Optional write access requires approval in chat for each reply, issue closure, release or workflow dispatch.
+
+**Memory**
 
 - In the **Memory library**, read Markdown files and edit summaries or regular notes in place. Use **···** above a file to preview chat memory, view summary history or trace a source.
-- Turn on skill learning in **Memory settings → Skill learning** (off by default). After a task, ask your assistant to “learn this workflow as a skill”. CoBot also suggests recurring workflows in chat and **Task center**. Review sources and steps in **Skills**. Choose automatic or manual use, disable a skill, restore a version or export `SKILL.md`.
+- In **Memory settings → Memory service**, turn memory on or off, manage automatic organization and choose the memory model. **Memory settings → Workspace memory** controls which projects use memory, independently of each assistant’s workspace permissions.
+
+**Connections and access**
+
+- In **Read-only MCP**, enable local MCP and authorize each project or personal memory separately. The configuration contains a local read-only credential. Do not share it or commit it to a repository.
+- Use **Mobile access → Connections** on desktop to pair a phone, review access events or revoke a grant. In **Mobile access → Power and sleep**, choose when the computer should stay awake for all connection methods.
 
 **Activity and usage**
 
 - Filter the **Activity log** by source, outcome, period and keyword. Use **Log settings** to turn **Log activity** on or off. When recording is off, background tasks continue and existing entries expire after 30 days.
 - Review **Token usage** by purpose or date. Token tracking continues when activity logging is off.
-
-**Preferences**
-
-- Turn CoBot on or off in **Assistant settings → Assistants and access**. When it is on, select an assistant and open **Permissions & capabilities → Workspaces** to grant it workspace access or **Connectors** to manage app permissions.
-- You can also open **Permissions & capabilities** in the conversation sidebar for the main assistant or a bot. The **CoBot assistant** card in **Overview** opens the main assistant’s permissions.
-- Use **Assistant settings → Task limits** to adjust limits for the main assistant, bots and groups.
-- The chat portrait and desktop pet default to Whale Girl. The desktop app starts the pet automatically. Switch characters or turn the pet off in **Assistant settings → Appearance**.
-- In **Memory settings → Memory service**, turn memory on or off, manage automatic organization and choose the memory model. **Memory settings → Workspace memory** controls which projects use memory, independently of each assistant’s workspace permissions.
-
-**Connections and access**
-
-- External app access is off by default. Enable Feishu or GitHub individually under **Connected apps**. Optional write access requires approval in chat for each reply, issue closure, release or workflow dispatch.
-- In **Read-only MCP**, enable local MCP and authorize each project or personal memory separately. The configuration contains a local read-only credential. Do not share it or commit it to a repository.
-- Use **Mobile access** on desktop to pair a phone, review access events or revoke a grant.
 
 Open **CoBot assistant** in the sidebar to chat. Choose **＋ → Reference a file** or type `@` to find a file. Click the current model next to **＋** to switch models or select **Use the DSH default**. CoBot saves your choice automatically and applies it on the next turn.
 

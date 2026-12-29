@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs'
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { Ledger } from '../src/cobot-ledger.ts'
@@ -13,6 +13,9 @@ import { automationTiming, CoBotSchedules, heartbeat } from '../src/cobot-schedu
 import { replyStyle } from '../src/cobot-voice.ts'
 import { integrationReport, integrationVerdict } from '../src/cobot-worktrees.ts'
 import { conversation, registerCoBot } from '../src/cobot.ts'
+import { registerBundledSkills } from '../src/bundled-skills.ts'
+import { registerLearnedSkills } from '../src/learned-skills.ts'
+import { invoke, registerMemoryTools } from '../src/memory-tools.ts'
 import { digest } from '../src/domain.ts'
 import { PetAssistant } from '../src/pet-assistant.ts'
 import { petFrame } from '../src/desktop-pet.ts'
@@ -1886,6 +1889,84 @@ function streamingChat(t: TestContext) {
   return { ...f, cobot, frame, delta, view }
 }
 
+test('main chat and pet submit uploads through the controller, including image-only prompts and steering', async t => {
+  const { root, cobot, controls, workspaces } = streamingChat(t)
+  const signal = new AbortController().signal
+  const png = 'data:image/png;base64,YWJj'
+  const upload = { type: 'image', mediaType: 'image/png', data: 'YWJj' }
+  const prompts = []
+  Object.assign(controls, { prompt(input) { prompts.push(input); return { accepted: true } } })
+  const send = (images: unknown, text = '') => cobot.call({ op: 'send', requestId: 'main', text, images }, signal)
+  await assert.rejects(send([], '  '), /invalid_input/)
+  await assert.rejects(send([{ attachmentId: 'another-session' }]), /image_invalid/)
+  await assert.rejects(send(['file:///photo.png']), /image_invalid/)
+  await assert.rejects(send(Array(5).fill(png), 'caption'), /image_limit/)
+  assert.equal(prompts.length, 0)
+  root.status = 'idle'
+  await send([png])
+  assert.deepEqual(prompts[0], { sessionId: root.id, requestId: 'main', mode: 'queue', content: [upload] })
+  root.status = 'running'
+  const pet = new PetAssistant(cobot)
+  const file = { token: '@blog/readme.md', workspace: 'A', path: 'readme.md' }
+  Object.assign(workspaces[0], { title: 'blog' })
+  writeFileSync(join(workspaces[0].path, 'readme.md'), 'private text')
+  const text = 'Compare ' + file.token
+  await pet.command({ type: 'send', text, files: [file], images: [png], requestId: 'pet' }, 'en', signal)
+  const { content, mode, requestId } = prompts[1]
+  assert.equal(mode, 'steer')
+  assert.equal(requestId, 'pet')
+  assert.equal(content[0].text, text)
+  assert.match(content[1].text, /CoBot file references/)
+  assert.deepEqual(content[2], upload)
+  const message = { ...user, seq: 0, data: { ...user.data, content } }
+  assert.equal(passages([message], { sessionId: root.id, start: 0, end: 0 })[0].text, text)
+  const task = { type: 'text', text: taskReferenceHeader + 'task-1' }
+  const both = { ...message.data, content: [content[0], content[1], task, upload] }
+  assert.equal(taskReference(both), 'task-1')
+  assert.equal(passages([{ ...message, data: both }], { sessionId: root.id, start: 0, end: 0 })[0].text, text)
+  for (const [reason, code] of [['MODEL_DOES_NOT_SUPPORT_IMAGES', 'model_image_unsupported'],
+    ['INVALID_IMAGE', 'image_invalid'], ['IMAGE_TOO_LARGE', 'image_limit']]) {
+    Object.assign(controls, { prompt() {
+      throw Object.assign(Error('host diagnostic'), { code: 'session/attachment-invalid', details: { reason } })
+    } })
+    await assert.rejects(send([png], 'caption'), { message: code })
+  }
+})
+
+test('main chat images are fetched only for visible owner rows in the current session', async t => {
+  const { cobot, view, log, root, memory } = streamingChat(t)
+  const signal = new AbortController().signal
+  const attachment = { mediaType: 'image/png', attachmentId: 'private-id', bytes: 3, width: 1, height: 1 }
+  const data = { source: { kind: 'user' }, content: [{ type: 'image', attachment }] }
+  log.push({ ...user, seq: 0, data }, { ...user, seq: 1, data: { ...data, source: { kind: 'user', principal: 'other' } } },
+    { ...user, seq: 2, data: { ...data, source: { kind: 'tool' } } }, { ...user, seq: 3 })
+  const get = memory.ctx.get
+  let reads = 0, erase = false
+  memory.ctx.get = name => name === 'attachments' ? { async readImage(ref) {
+    assert.deepEqual(ref, attachment)
+    reads++
+    if (erase) memory.ranges = () => [{ sessionId: root.id, start: 0, end: 0 }]
+    return { data: Buffer.from('abc') }
+  } } : get(name)
+  const page = await view()
+  assert.equal(page.messages[0].imageCount, 1)
+  assert.equal(page.messages[0].text, '')
+  assert.doesNotMatch(JSON.stringify(page), /private-id|base64/)
+  const pet = await new PetAssistant(cobot).view(signal)
+  assert.deepEqual(pet.messages[0], { id: '0', role: 'user', text: '', imageCount: 1 })
+  const read = (id = '0', sessionId = root.id) => cobot.call({ op: 'images', id, sessionId }, signal)
+  await assert.rejects(read('0', 'another-session'), /image_unavailable/)
+  await assert.rejects(read('-1'), /invalid_input/)
+  for (const id of ['1', '2', '3', '4']) await assert.rejects(read(id), /image_unavailable/)
+  assert.equal(reads, 0)
+  assert.deepEqual(await read(), { images: ['data:image/png;base64,YWJj'] })
+  erase = true
+  await assert.rejects(read(), /image_unavailable/)
+  await assert.rejects(read(), /image_unavailable/)
+  assert.equal(reads, 2)
+  assert.ok(!(await view()).messages.some(m => m.id === '0'))
+})
+
 test('desktop assistant streams only foreground text, validates selected files again and steers the existing chat', async t => {
   const { cobot, log, frame, delta, workspaces, controls, config, memory } = streamingChat(t)
   const pet = new PetAssistant(cobot)
@@ -2521,7 +2602,8 @@ test('parallel checkouts pin the first base, deduplicate, and stop or set aside 
   assert.equal(p.location(a.sessionId, workspaces[0].path, binding.get(b.sessionId)!), false)
   const original = await delegate('ordinary', false)
   assert.equal(original.worktree, undefined)
-  await assert.rejects(delegate('second-original', false), /already_delegated/)
+  assert.equal((await delegate('ordinary', false)).sessionId, original.sessionId)
+  await assert.rejects(delegate('second-original', false), /task_budget_exhausted/)
   await assert.rejects(delegate('search', false), /dispatch_mode_changed/)
   const action = (op: string) => p.projectAction({ op, sessionId: a.sessionId }, new AbortController().signal)
   await assert.rejects(action('discard'))
@@ -3136,7 +3218,7 @@ test('revoked workspace and outside paths never return file contents', (t) => {
   assert.throws(() => p.read(root, { workspace: a.id, path: 'a.md' }))
 })
 
-test('approval wait emits once, retries a busy heartbeat without project data, and does not delegate again', async (t) => {
+test('approval wait deduplicates retries but permits independent work in the same directory', async (t) => {
   const { root, p, ledger, workspaces, agents, controls, api, scheduler, sent, log, goals } = fixture(t)
   log.push(start, user)
   const task = ledger.start('user', user.seq, 'owner', 6)
@@ -3172,11 +3254,14 @@ test('approval wait emits once, retries a busy heartbeat without project data, a
   await p.reconcile()
   assert.equal(ledger.find(row.sessionId)?.pending, 0)
   assert.equal(p.hasFollowUp(), true, 'a waiting label without a verifiable request is not enough to skip')
-  await assert.rejects(
-    p.manage(root, { ...args, key: 'second' }, () => true),
-    /already_delegated/
-  )
+  assert.equal((await p.manage(root, args, () => true)).sessionId, row.sessionId)
   assert.equal(agents.size, 2)
+  const second = await p.manage(root, { ...args, key: 'second', brief: 'Update README' }, () => true)
+  assert.notEqual(second.sessionId, row.sessionId)
+  assert.equal(ledger.find(second.sessionId)?.path, row.path)
+  assert.equal(ledger.find(row.sessionId)?.status, 'waiting')
+  assert.equal(ledger.task(task.id).remaining, 2)
+  assert.equal(agents.size, 3)
   controls.state = async () => ({ pendingInput: [] })
   goals.get(row.sessionId).activation = 'disarmed'
   await p.reconcile()
@@ -4212,7 +4297,7 @@ test('a failed result flush retries once and revoked reports leave cached pages'
 })
 
 async function skillFixture(t: TestContext) {
-  const { memory: host, root, log, workspaces } = fixture(t)
+  const { memory: host, root, log, workspaces, tools } = fixture(t)
   const memory = new ProjectMemory(host.ctx, tempDirectory('cobot-skills-'), async () => assert.fail('no model call'))
   t.after(() => memory.close())
   const get = installSessionStore(memory.state, memory)
@@ -4233,8 +4318,85 @@ async function skillFixture(t: TestContext) {
   const propose = (sessionId: string, automatic = true) => memory.skills.propose(scope,
     { name: automatic ? name : name + '-manual', description: 'Check release', body: 'Private instructions' },
     { sessionId, origin: 'user', start: 0, end: 5, time: 123, provider: 'local' }, automatic)
-  return { memory, cobot, call, log, scope, name, propose, path, denied, sessions: get('sessions') }
+  return { memory, cobot, call, log, scope, name, propose, path, denied, tools, sessions: get('sessions') }
 }
+
+test('Main CoBot uses its own live skill selection independently of learning and other assistants', async t => {
+  const { memory, call, log, scope, denied } = await skillFixture(t)
+  const root = memory.ctx.agents.get('root')!
+  const workspace = memory.settings().workspaces[0]
+  const skill = (args: Record<string, unknown>) => invoke(memory, root, 'memory_skill', args) as Promise<any>
+  const list = async () => (await skill({ action: 'list' })).records
+  const select = (add: string[], remove: string[] = []) =>
+    call('crew', { action: 'setSkills', room: 'cobot', changes: { add, remove } })
+  await memory.update({ skillsEnabled: false })
+  memory.skills.change(scope, { op: 'install', name: 'publish', body: 'Check access.', description: 'Preview' })
+  memory.skills.change('global', { op: 'create', name: 'publish', body: 'Other steps.', description: 'Personal' })
+  const project = memory.skills.list(scope)[0].id
+  const personal = memory.skills.list('global')[0].id
+  const bundled = 'bundled:cobot-avatar-creator'
+  log.push(start, user)
+  assert.deepEqual(await list(), [])
+  await select([project])
+  const rows = await list()
+  assert.deepEqual(rows.map(r => r.id), [project])
+  assert.equal(rows[0].workspace, workspace)
+  assert.equal(rows[0].body, undefined)
+  assert.equal((await skill({ action: 'read', id: project })).body, 'Check access.')
+  await assert.rejects(skill({ action: 'read', id: personal }), /unavailable/)
+  denied.add(workspace)
+  await assert.rejects(skill({ action: 'read', id: project }), /unavailable/)
+  denied.delete(workspace)
+  await select([bundled], [project])
+  await assert.rejects(skill({ action: 'read', id: project }), /unavailable/)
+  await memory.update({ enabled: false })
+  assert.match((await skill({ action: 'read', workspace, id: bundled })).body, /cobot-avatar-creator/)
+  denied.add(workspace)
+  await assert.rejects(skill({ action: 'read', workspace, id: bundled }), /unavailable/)
+})
+
+test('Main CoBot reads assigned project skill references from their live source while authorized', async t => {
+  const { memory, call, log, scope, denied, tools, path: checkout } = await skillFixture(t)
+  const agent = memory.ctx.agents.get('root')!
+  const workspace = memory.settings().workspaces[0]
+  const root = join(checkout, '.agents', 'skills')
+  const folder = join(root, 'publish')
+  const file = join(folder, 'SKILL.md')
+  const path = 'references/check.md'
+  mkdirSync(join(folder, 'references'), { recursive: true })
+  writeFileSync(file, '---\nname: publish\ndescription: Preview\n---\n\nCheck access.')
+  writeFileSync(join(folder, path), 'Local checklist\ntoken=example-value')
+  memory.skills.link(scope, { root, file }, { name: 'publish', description: 'Preview', body: 'Check access.' })
+  const { id, name } = memory.skills.list(scope, true)[0]
+  log.push(start, user)
+  registerMemoryTools(memory)
+  const tool = tools.flatMap(provider => provider.getAll(agent)).find(tool => tool.name === 'memory_skill')
+  assert.deepEqual(tool.parameters.properties.path, { type: 'string' })
+  assert.deepEqual(tool.parameters.properties.offset, { type: 'integer', minimum: 0 })
+  const skill = async (args: Record<string, unknown>) => JSON.parse(await tool.execute(args, { agent }))
+  const read = (options = {}) => skill({ action: 'read', id, ...options })
+  assert.deepEqual(await read({ path }), { status: 'unavailable' })
+  await call('crew', { action: 'setSkills', room: 'cobot', skillIds: [id] })
+  const [summary] = (await skill({ action: 'list' })).records
+  assert.deepEqual(summary, { id, name, workspace, workspaceTitle: 'App', description: 'Preview' })
+  const steps = await read()
+  assert.deepEqual(steps, { ...summary, body: 'Check access.', resources: [path], guidance: steps.guidance })
+  assert.match(steps.guidance, /memory_skill/)
+  assert.ok(!JSON.stringify(steps).includes(root))
+  const page = await read({ path })
+  assert.equal(page.content, 'Local checklist\ntoken=[REDACTED]')
+  assert.equal(page.path, path)
+  assert.equal(page.body, undefined)
+  writeFileSync(join(folder, path), 'Current checklist')
+  assert.equal((await read({ path, offset: 8 })).content, 'checklist')
+  assert.deepEqual(await read({ path: 'absent.md' }), { status: 'unavailable' })
+  denied.add(workspace)
+  assert.deepEqual(await read({ path }), { status: 'unavailable' })
+  denied.delete(workspace)
+  unlinkSync(file)
+  assert.deepEqual(await read({ path }), { status: 'unavailable' })
+  assert.deepEqual((await skill({ action: 'list' })).records, [])
+})
 
 test('CoBot delivers a skill reminder only once across retries', async t => {
   const { memory, cobot, call, log, scope, name, propose, path, sessions } = await skillFixture(t)
@@ -5309,6 +5471,8 @@ test('combined task history paginates across rooms after searching and filtering
 
 test('crew receipt updates the originating card without a main chat receipt, wakeup or main alert', async t => {
   const { call, view, memory, ledger, agents, log, scheduler, sent, cobot } = taskEntry(t)
+  memory.warn = t.mock.fn()
+  memory.projects.checkoutBase = () => undefined
   memory.permits = () => true
   await scheduler().reconcile()
   const { id: room } = await call('crew', { action: 'saveBot', bot: { name: 'Reviewer', workspaceIds: ['A'] } })
@@ -5325,6 +5489,7 @@ test('crew receipt updates the originating card without a main chat receipt, wak
   await cobot.changed()
   assert.equal(ledger.projects(taskId)[0].resultSeq, 3)
   assert.equal(ledger.find(row.sessionId)?.pending, 0)
+  assert.deepEqual(memory.warn.mock.calls[0].arguments[0], { code: 'model_unavailable' })
   assert.equal((await view({ room })).tasks[0].projects[0].status, 'complete')
   Object.assign(memory.ctx.get('workspaceRegistry'), { archivedSessionIds: [], pinnedSessionIds: [] })
   const child = { session: { header: { origin: 'subagent', parentSession: row.sessionId } } }
@@ -5911,4 +6076,95 @@ test('session handoff excludes earlier remote messages and their answers', async
   await handoff()
   assert.match(JSON.stringify(inputs), /Check exports.*Testing CSV/)
   assert.doesNotMatch(JSON.stringify(inputs), /Private remote/)
+})
+
+test('delegated DSH catalogs follow only the accepting Bot through admission and reads, then release the owner session', async t => {
+  const { memory: host, root, controls, agents, listeners, workspaces: [a] } = fixture(t)
+  const memory = new ProjectMemory(host.ctx, tempDirectory('crew-skills-'), async () => assert.fail('unexpected model call'))
+  t.after(() => memory.close())
+  memory.state.set('cobotSession', root.id)
+  const cobot = memory.cobot = registerCoBot(memory.ctx, memory)
+  const store = new CrewStore(memory.state)
+  const bot = store.saveBot({ name: 'Reviewer', workspaceIds: [a.id] }, [a.id]).id
+  const group = store.saveGroup({ name: 'Review', members: ['cobot', bot] })
+  const ledger = new Ledger(memory.state)
+  const task = ledger.start('user', 1, 'crew/review', 1, { session: root.session, room: group.id, botId: bot })
+  store.append(group.id, 'user', 'Review the release', task.id)
+  const row = ledger.reserve(task.id, a.id, a.path, 'review', 1).row
+  const input = { id: 'delivery', source: { kind: 'cobot', taskId: task.id } }
+  ledger.delivered(row, 'message', input.id)
+  await controls.create({ sessionId: row.sessionId, workspaceId: a.id })
+  const agent = agents.get(row.sessionId)!
+  const project = memory.project(a.path)!.id
+  const save = (scope: string, name: string, body: string, mode = 'auto') => {
+    memory.skills.change(scope, { op: 'create', name, body, description: body, mode })
+    return memory.skills.list(scope).find(item => item.active?.body === body)!.id
+  }
+  const personal = save('global', 'release', 'Personal steps')
+  const other = save(project, 'release', 'Workspace steps')
+  const manual = save(project, 'manual', 'Manual steps', 'manual')
+  const relay = 'bundled:cobot-relay-deploy'
+  store.setSkills(bot, [personal, relay, manual])
+  store.setSkills('cobot', [other, 'bundled:cobot-avatar-creator'])
+  const providers = []
+  const registry = { ...memory.ctx, inject(_, mount) {
+    mount({ skills: { registerProvider(create) { providers.push(create({ invalidate() {} })) } } })
+  } }
+  registerBundledSkills(registry, memory)
+  registerLearnedSkills(registry, memory)
+  const [bundled, learned] = providers
+  const lookup = { cwd: a.path, scope: agent }
+  const check = async () => {
+    assert.deepEqual((await bundled.list(lookup)).map(item => item.name), ['cobot-relay-deploy'])
+    const list = await learned.list(lookup)
+    assert.deepEqual(list.map(item => item.description), ['Personal steps'])
+    return list[0]
+  }
+  const preStep = listeners.get('agent/pre-step')
+  await preStep({ agent, messages: [input] }, async () => {
+    await check()
+    return { kind: 'enter', messages: [input] }
+  })
+  const events = agent.session.snapshotEvents()
+  events.push(start, { ...user, data: input })
+  const candidate = await check()
+  assert.equal((await learned.get(candidate, lookup)).content, 'Personal steps')
+  const cached = (await bundled.list(lookup))[0]
+  store.setSkills(bot, [])
+  assert.equal(await bundled.get(cached, lookup), undefined)
+  assert.equal(await learned.get(candidate, lookup), undefined)
+  store.setSkills(bot, [other, relay])
+  assert.deepEqual((await learned.list(lookup)).map(item => item.description), ['Workspace steps'])
+  store.saveGroup({ id: group.id, members: ['cobot', store.saveBot({ name: 'Writer' }).id] })
+  assert.deepEqual(await bundled.list(lookup), [])
+  assert.deepEqual(await learned.list(lookup), [])
+  events.push({ type: 'turn/end', seq: 3, data: {} }, { ...start, seq: 4 }, { ...user, seq: 5 })
+  assert.equal(cobot.delegatedSkillIds(agent), undefined)
+  assert.equal((await bundled.list(lookup)).length, 2)
+  assert.deepEqual((await learned.list(lookup)).map(item => item.description), ['Manual steps', 'Workspace steps'])
+})
+
+test('a delegated Goal uses the live main selection and leaves owner Goals and rejected admissions alone', async t => {
+  const { cobot, ledger, root, state, agents, controls, config, listeners, workspaces: [a] } = streamingChat(t)
+  const task = ledger.start('user', 1, 'release', 1, { session: root.session })
+  const row = ledger.reserve(task.id, a.id, a.path, 'release', 1).row
+  ledger.delivered(row, 'goal', 'selected-goal')
+  await controls.create({ sessionId: row.sessionId, workspaceId: a.id })
+  const agent = agents.get(row.sessionId)!
+  const ids = ['bundled:cobot-avatar-creator']
+  new CrewStore(state).setSkills('cobot', ids)
+  const goal = { source: { kind: 'goal', goalId: 'selected-goal' } }
+  await listeners.get('agent/pre-step')({ agent, messages: [goal] }, () => {
+    assert.deepEqual(cobot.delegatedSkillIds(agent), ids)
+    return { kind: 'reject' }
+  })
+  assert.equal(cobot.delegatedSkillIds(agent), undefined)
+  const events = agent.session.snapshotEvents()
+  events.push(start, { ...user, data: goal })
+  assert.deepEqual(cobot.delegatedSkillIds(agent), ids)
+  config.workspaces = []
+  assert.deepEqual(cobot.delegatedSkillIds(agent), [])
+  events.push({ type: 'turn/end', seq: 3, data: {} }, { ...start, seq: 4 },
+    { ...user, seq: 5, data: { source: { kind: 'goal', goalId: 'owner-goal' } } })
+  assert.equal(cobot.delegatedSkillIds(agent), undefined)
 })

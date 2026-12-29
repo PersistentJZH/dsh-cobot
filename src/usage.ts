@@ -79,6 +79,8 @@ function sourceOf(memory: ProjectMemory, req: StreamRequest, agent: Agent | unde
   const session = digest(agent.id)
   const compact = req.purpose === 'compaction'
   const purpose = isLoop || compact
+  const crew = memory.cobot?.crewUsage?.(agent.id)
+  if (crew && purpose) return { ...shared, session, kind: compact ? 'compaction' : 'chat', attribution: crew }
   if (memory.cobot?.isCoBot(agent.id)) {
     const events = currentTurn(agent)
     const start = events[0]

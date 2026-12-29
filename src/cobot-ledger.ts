@@ -400,10 +400,9 @@ export class Ledger {
     this.state.set('cobotTaskUpdated:' + id, Date.now())
   }
 
-  // The source checkout is shared by every room and workspace registered
-  // at this path. Check it in the same write that acquires the slot. A
-  // preparing worktree already has an isolated base, even before DSH creates
-  // its directory. A pending stop still owns its slot until DSH confirms it.
+  // A scheduling hint for parallel work and a guard for merges. Count every
+  // room using this path until DSH confirms its stop. A pending worktree
+  // already has an isolated base before DSH creates its directory.
   sourceBusy(path: string, excludeSessionId?: string) {
     const live = this.db.prepare(`SELECT * FROM cobot_dispatch WHERE path=? AND ${liveDispatch}`).all(path) as Dispatch[]
     return live.some(row => row.sessionId !== excludeSessionId && !this.worktree(row.sessionId) && !this.reservation(row)?.base)
@@ -431,7 +430,6 @@ export class Ledger {
         if (Number(handoff.owner) === owner) return false
         check(Number(handoff.owner) < owner, 'direct_request_required')
       }
-      check(this.worktree(row.sessionId) || !this.sourceBusy(row.path), 'already_delegated')
       if (!bindPrivateRequest) this.spend(task, 1)
       const updated = this.db.prepare(`UPDATE cobot_dispatch SET messageId=?, goalId=NULL, status='queued', pending=0
         WHERE sessionId=? AND status IN ('complete','failed')`).run(messageId, row.sessionId)
@@ -527,7 +525,6 @@ export class Ledger {
         if (base && prior && !base.snapshot && !prior.snapshot && !base.integration && !prior.integration)
           base = { baseCommit: prior.baseCommit, baseBranch: prior.baseBranch }
       }
-      check(base || !this.sourceBusy(path), 'already_delegated')
       this.spend(task, rounds)
       const id = randomUUID()
       if (part) this.state.set('cobotCrewPart:' + id, part)

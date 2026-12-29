@@ -126,8 +126,9 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     return h('svg', { ...face, viewBox: '0 0 48 48' }, portrait(bot?.avatar))
   }
 
-  const { Modal, Dialog, Access, Editor, BotNote } = createCrewForms({ RoomMemory, React, h, t, label, Face, Problem, useView, useAction, request, enter,
-    openHub, openCoBot, openCrew, tool, icon, MainWorkspaces,
+  const { Modal, Dialog, Access, Editor, BotNote, RemoveBots, CleanupDialog } = createCrewForms({ RoomMemory, React, h, t, label, Face, Problem, useView, useAction, request, enter,
+    openHub, openCoBot, openCrew, tool, icon, MainWorkspaces, date, explain,
+    notify: text => ctx?.get?.('contextMenus')?.notify(text),
     portraitIds: [1, 2, 3, 4, 5, ...Object.keys(comicPortraits).map(Number)] })
   function ActionMenu({ title, menuLabel = title, glyph, control, items, choose, room }) {
     const id = React.useId()
@@ -185,17 +186,66 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
         { key: 'newbot', glyph: 'bot', text: label('newbot') }, { key: 'newgroup', glyph: 'group', text: label('newgroup') },
       ] })
   }
-  function BotMenu({ bot, blocked, choose }) {
+  function BotMenu({ bot, blocked, choose, cleanup }) {
     return h(ActionMenu, { title: label('rowActions', { name: bot.name }), glyph: 'more', control: 'crew-room-actions',
       room: bot.id, choose: key => choose(key, bot.id), items: [
         { key: 'row-settings', glyph: 'settings', text: label('rowSettings'), dialog: bot.id !== 'cobot' },
+        ...(cleanup ? [{ key: 'row-cleanup', glyph: 'clock', text: label('cleanup') }] : []),
         { key: 'row-remove', glyph: 'trash', text: label('rowRemove'), blocked },
       ] })
   }
   // Only the sidebar lacks the full member list and workspace choices.
-  function CreateDialog({ kind, close, created }) {
+  function CreateDialog({ kind, include, close, created }) {
     const { data, error } = useView('cobot', { op: 'crew', action: 'list' }, 5000)
-    return h(Dialog, { modal: { kind }, data, error, close, created })
+    return h(Dialog, { modal: { kind, include }, data, error, close, created })
+  }
+  function BotSelection({ bots, renderRooms, tag, close, created, removed, removing }) {
+    const [ids, select] = useState(() => new Set())
+    const [modal, open] = useState()
+    // Keep checks on identities, not positions: live replies reorder the sidebar.
+    const selected = bots.filter(bot => ids.has(bot.room))
+    const count = selected.length
+    const all = count > 0 && count === bots.length
+    const selectAll = label(all ? 'clearSelection' : 'selectAll')
+    const scope = tag && label('selectTag', { tag })
+    const members = label('chooseMembers', { count })
+    function toggle(id, checked) {
+      select(previous => {
+        const next = new Set(previous)
+        if (checked) next.add(id)
+        else next.delete(id)
+        return next
+      })
+    }
+    function escape(event) {
+      if (event.key !== 'Escape' || modal) return
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+    }
+    function pick(room, name, description) {
+      return h('input', { type: 'checkbox', className: 'mb-bot-check', 'data-memory': 'crew-select-bot', value: room,
+        'aria-label': name, 'aria-description': description, checked: ids.has(room), onChange: event => toggle(room, event.target.checked) })
+    }
+    return h('section', { className: 'mb mb-bot-selection', 'aria-label': label('selectBots'), onKeyDown: escape },
+      h('div', { className: 'mb-launch-label' },
+        h('label', { title: scope ? selectAll + ' · ' + scope : selectAll },
+          h('input', { type: 'checkbox', className: 'mb-bot-check', 'data-memory': 'crew-select-all', autoFocus: true,
+            'aria-label': selectAll, 'aria-description': scope, checked: all, disabled: !bots.length,
+            ref: node => { if (node) node.indeterminate = count > 0 && !all },
+            onChange: () => select(new Set(all ? [] : bots.map(bot => bot.room))) }),
+          h('span', { role: 'status' }, label('selectedBots', { count }))),
+        tool('select-group', 'group', label('newgroup'), () => open({ kind: 'newgroup', include: selected.map(bot => bot.room) }),
+          { 'aria-haspopup': 'dialog', title: label('newgroup') + ' · ' + members, 'aria-description': members, disabled: count < 2 || count > 6 }),
+        tool('select-remove', 'trash', label('rowRemove'), () => open({ kind: 'remove', targets: selected }),
+          { 'aria-haspopup': 'dialog', disabled: !count }),
+        tool('select-cancel', 'close', t('cancel'), close)),
+      renderRooms(pick),
+      (!bots.length || count > 6) && h('small', { role: 'status' }, !bots.length ? label('empty') : members),
+      modal?.kind === 'newgroup' && h(CreateDialog, { ...modal, close: () => open(), created }),
+      modal?.kind === 'remove' && h(RemoveBots, { targets: modal.targets, bots, start: () => removing(true), done: close,
+        close() { removing(false); open() },
+        removed(id) { toggle(id, false); removed(id) } }))
   }
   function Top({ title, back = () => openCrew('list'), children }) {
     return h('header', { className: 'mb-crew-head' }, tool('back', 'back', t('back'), back),
@@ -241,13 +291,15 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     const rooms = [section(false, bots, 'bots', 'newbot'), section(true, groups, 'groups', 'newgroup')]
     return h(React.Fragment, null,
       h(Top, { title: label('list'), back: () => openCoBot() },
+        !readOnly && tool('cleanup', 'clock', label('cleanup'), () => create('cleanup'), { 'aria-haspopup': 'dialog' }),
         tool('library', 'memory', label('library'), () => openHub('manage'))),
       h('div', { className: 'mb-crew-body' },
         h('input', { type: 'search', autoFocus: focusSearch, 'aria-label': label('search'), placeholder: label('search'),
           value: query, onChange: e => search(e.target.value) }),
         rooms[0], rooms[1], !rooms.some(Boolean) && h('small', null, label('empty')),
         readOnly && h('small', null, t('error.read_only'))),
-      creating && h(Dialog, { modal: { kind: creating }, data, close: () => create() }))
+      creating === 'cleanup' ? h(CleanupDialog, { close: () => create(), readOnly }) :
+        creating && h(Dialog, { modal: { kind: creating }, data, close: () => create() }))
   }
   function shortDate(at) {
     const date = new Date(at)
@@ -448,7 +500,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
         !group && h(PetAlerts, { bot: room, readOnly }),
         !group && (!readOnly || !!related.length) && h('section', null,
           heading(label('groups'), related.length, !readOnly &&
-            tool('newgroup', 'plus', label('newgroup'), () => edit({ kind: 'newgroup', include: room.id }),
+            tool('newgroup', 'plus', label('newgroup'), () => edit({ kind: 'newgroup', include: ['cobot', room.id] }),
               { 'aria-haspopup': 'dialog' })),
           related.length ? h(ProfileList, { items: related, kind: 'groups', render: g =>
             h('button', { type: 'button', className: 'mb-crew-item', onClick: () => enterRoom(g.id) },
@@ -463,38 +515,6 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
           !!related.length && h('small', null, label('inGroup')))),
       tabs && h('div', { className: 'mb-profile-body mb-bot-memory', ...pane('note', !memory) },
         h(BotNote, { data, room, draft: noteDraft, setDraft: setNoteDraft })))
-  }
-
-  function Images({ sources, remove, disabled }) {
-    const dialog = useRef(null)
-    return h('div', { className: 'mb-crew-images' },
-      sources.map((src, i) => h('div', { key: i },
-        h('button', { type: 'button', 'data-memory': 'crew-image', 'aria-haspopup': 'dialog',
-          onClick: () => {
-            dialog.current.querySelector('img').src = src
-            dialog.current.showModal()
-          } }, h('img', { alt: label('image') + ' ' + (i + 1), src })),
-        remove && tool('removeImage', 'close', label('removeImage'), () => remove(i), { disabled }))),
-      h('dialog', { className: 'mb-crew-zoom', ref: dialog, 'aria-label': label('image'),
-        onClick: () => dialog.current.close(), onKeyDown: e => e.stopPropagation() },
-        h('img', { alt: label('image') }), tool('closeImage', 'close', t('log.close'))))
-  }
-
-  // Page responses carry only the count. Load image data just for messages
-  // near the viewport, and release it again when they scroll out of view.
-  function MessageImages({ message }) {
-    const ref = useRef(null)
-    const [visible, show] = useState(false)
-    React.useEffect(() => {
-      const observer = new IntersectionObserver(entries => show(entries.at(-1).isIntersecting), { rootMargin: '200px' })
-      observer.observe(ref.current)
-      return () => observer.disconnect()
-    }, [])
-    const { data, error } = useView(visible ? 'cobot' : null,
-      { op: 'crew', action: 'images', room: message.room, id: message.id })
-    return h('div', { className: 'mb-crew-photos', ref },
-      data?.images ? h(Images, { sources: data.images }) :
-        h('small', null, icon('image'), error ? t('error.image_unavailable') : label('image') + ' × ' + message.imageCount))
   }
 
   const needsReply = phase => ['waiting', 'awaiting_user', 'report_failed'].includes(phase)
@@ -554,27 +574,20 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     return done ? t('worktree.progress', { done, count }) : label('sessionsRunning', { count })
   }
 
-  function TaskLink({ room, task, showTasks, reference, data, children, answering, status }) {
-    const { busy, error, run } = useAction('cobot')
+  function TaskLink({ task, showTasks, reference, data, children, answering, status }) {
     if (!task) return h('button', { type: 'button', className: 'mb-crew-task', disabled: true }, t('center.unavailable'))
-    const retry = !data.readOnly && task.canRetryReport
     const canReference = !data.readOnly && reference && task.canReference
     const question = hasQuestion(task)
-    return h(React.Fragment, null,
-      h('div', { className: 'mb-crew-task-actions' },
-        status,
-        h('button', { type: 'button', className: 'mb-crew-task', onClick: () => showTasks(task.id, active(task)) },
-          icon('tasks', 15), label('viewTask'), icon('right', 13),
-          (!reference || !active(task)) &&
-            h('small', null, taskProgress(task))),
-        retry && h('button', { type: 'button', 'data-memory': 'crew-retry-report', className: 'mb-crew-link',
-          disabled: busy || data.running, title: label('retryReportHint'),
-          onClick: () => run(() => request('retryReport', { room, taskId: task.id })) }, label('retryReport')),
-        canReference && h('button', { type: 'button', 'data-memory': 'crew-reference', className: 'mb-crew-link',
-          disabled: answering, onClick: () => reference(task, question ? { locate: true } : undefined) },
-          icon('reply', 14), label(answering ? 'answering' : question ? 'answer' : 'reference')),
-        children),
-      error && h(Problem, { error }))
+    return h('div', { className: 'mb-crew-task-actions' },
+      status,
+      h('button', { type: 'button', className: 'mb-crew-task', onClick: () => showTasks(task.id, active(task)) },
+        icon('tasks', 15), label('viewTask'), icon('right', 13),
+        (!reference || !active(task)) &&
+          h('small', null, taskProgress(task))),
+      canReference && h('button', { type: 'button', 'data-memory': 'crew-reference', className: 'mb-crew-link',
+        disabled: answering, onClick: () => reference(task, question ? { locate: true } : undefined) },
+        icon('reply', 14), label(answering ? 'answering' : question ? 'answer' : 'reference')),
+      children)
   }
 
   function Progress({ progress, privateRoom }) {
@@ -651,7 +664,9 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     const { state, detail } = step
     const name = toolName(step)
     const identifier = step.tool || (step.name !== 'other' && step.name)
-    const status = t(state === 'done' ? 'complete' : state)
+    const status = step.webProblem
+      ? typeof step.webProblem === 'number' ? 'HTTP ' + step.webProblem : label('webProblem.' + step.webProblem)
+      : t(state === 'done' ? 'complete' : state)
     const row = h(detail?.id ? 'summary' : 'div', { className: 'mb-crew-operation', 'data-state': state, title: status },
       icon(toolIcon(step), 16), step.retry && h('small', null, label('retry')),
       h('span', { title: name }, name),
@@ -744,10 +759,11 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
       detached && h(Steps, { steps: task.steps }),
       h(ProjectSteps, { task, room }),
       mergeBlocked(task) && h('small', null, reviewHint(task.reviewReason)),
-      h(TaskLink, { room, task, showTasks, data, reference, answering, status },
+      h(TaskLink, { task, showTasks, data, reference, answering, status },
         cancellable && !confirm && h('button', { type: 'button', className: 'mb-crew-stop',
           'data-memory': 'crew-cancel-task', 'aria-label': t('cancelTask'), title: t('cancelTask'),
           onClick: () => ask(true) }, icon('stop', 13), t('stop'))),
+      phase === 'report_failed' && !data.readOnly && h('small', null, label('reportFailedHint')),
       cancellable && confirm && h('div', { className: 'mb-crew-cancel' },
         h('strong', null, t('center.confirmCancel')), h('p', null, t('center.cancelHint')),
         h('button', { type: 'button', disabled: busy, 'data-memory': 'crew-keep-task',
@@ -762,8 +778,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     const { id, sender, at, text } = message
     // Waiting for a group reply isn't a message from the room or its next speaker.
     const privateRoom = !!reference
-    const showProgress = privateRoom || link || data.progress?.name || data.progress?.preparing
-    if (!id && !text && !showProgress && !before && !steps) return null
+    if (!id && !text && !privateRoom && !link) return null
     const mine = sender === 'user'
     const bot = !mine && find(data.bots, sender)
     const group = !id && !bot && find(data.groups, sender)
@@ -791,14 +806,14 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
             h(Body, { text, render, running: !id, replyFiles: message.replyFiles })),
           id && sender === room && link && task && reviewLinks?.(task, message.referenceSessionId),
           !mine && h(Steps, { steps, delivered }),
-          showProgress && !usingTool && (pending || !id && (!text || data.progress?.name)) && (!working || data.progress?.name) &&
+          (privateRoom || link) && !usingTool && (pending || !id && (!text || data.progress?.name)) && (!working || data.progress?.name) &&
             h(Progress, { progress: data.progress, privateRoom }))),
       mine && h(Steps, { steps, delivered }),
       working ? h(Execution, { key: task.id, room, task, data, showTasks, reference, answering,
         usingTool: steps?.at(-1)?.state === 'running' || before?.at(-1)?.state === 'running',
         prompt: hasQuestion(task) && questionRow(message, task, room) }) :
         link && h(React.Fragment, null, reference && h(ProjectSteps, { task, room }),
-          h(TaskLink, { room, task, data, showTasks, reference })),
+          h(TaskLink, { task, data, showTasks, reference })),
       !!id && !working && !data.readOnly && h('div', { className: 'mb-crew-controls' },
         text && tool('relay', 'forward', label('relay'), () => edit({ kind: 'relay', message, name })),
         text && tool('remember', 'memory', label('remember'), () => edit({ kind: 'note', message })),
@@ -866,7 +881,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     const before = new Map(), after = new Map(), delivered = new Set()
     let usingTool = false
     function place(calls, origin, fallback, task) {
-      if (!calls?.length) return
+      if (!reference || !calls?.length) return
       for (const call of calls) {
         const reply = byId.get(call.afterId)
         const next = !reply && call.afterId != null && botReplies.find(m => m.replyTo === origin && m.id > call.afterId)
@@ -937,35 +952,16 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
       live && !pending && (!active(reporting) || live.text) && row(live, last))
   }
 
-  const { AddMenu, ModelMenu } = createComposerMenus({ React, h, t, icon, useView })
+  const { AddMenu, ModelMenu, useImages, MessageImages } = createComposerMenus({ React, h, t, icon, useView, crew: true })
   function BotModel({ room, data, disabled, field, run }) {
     return h(ModelMenu, { field, model: room.model, inherited: data.defaultModel, bot: true, disabled: disabled || data.running,
       onModel: choice => run(() => request('saveBot', { bot: { id: room.id, model: choice || null } })) })
   }
 
   const { usePicker, serialize } = createMentions({ React, h, t, icon, call, useView, hasFileMention })
-  const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
-  function readImage(file) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onerror = reader.onabort = () => reject('image_invalid')
-      reader.onload = () => {
-        const image = new Image()
-        image.onerror = () => reject('image_invalid')
-        image.onload = () => image.naturalWidth * image.naturalHeight > 64000000
-          ? reject('image_limit') : resolve({ src: reader.result, size: file.size })
-        image.src = reader.result
-      }
-      reader.readAsDataURL(file)
-    })
-  }
-
   function Composer({ room, members, data, field, draft, write, sent, model, locating, answering }) {
     const { busy, error, run } = useAction()
-    const upload = useRef(null)
-    const [reading, read] = useState(false)
-    const [imageError, warn] = useState()
-    const disabled = busy || data.readOnly || reading
+    const locked = busy || data.readOnly
     const group = !!room.members
     const target = !group && draft.reference
     const selected = target && model.byId.get(target.id)
@@ -979,36 +975,14 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     const targets = group && crewTargets(text, room, data.bots, files)
     const audience = !group ? '' : targets.length === 1 ? label('recipient', { name: find(members, targets[0])?.name })
       : targets.length ? label('recipients', { count: targets.length }) : label('groupVisible')
-    const picker = usePicker(field, draft, write, disabled, members.map(m => m.workspaceIds), {
+    const picker = usePicker(field, draft, write, locked, members.map(m => m.workspaceIds), {
       room: room.id, members: group ? [...members, { id: 'all', name: label('all') }] : undefined,
       face: bot => bot.id === 'all' ? h('span', null, icon('group')) : h(Face, { bot, size: 27 }),
     })
+    const media = useImages(field, draft, write, locked, picker.close)
+    const disabled = locked || media.reading
     const canSend = !disabled && !locating && !unavailable &&
       (text || draft.images.length) && text.length <= 24000
-    async function addImages(items) {
-      if (disabled || !items.length) return
-      picker.close()
-      if (items.some(file => !imageTypes.includes(file.type))) return warn('image_invalid')
-      const all = [...draft.images, ...items]
-      if (all.length > 4 || all.reduce((n, file) => n + file.size, 0) > 8 * 1024 * 1024) return warn('image_limit')
-      warn()
-      read(true)
-      try {
-        const images = await Promise.all(items.map(readImage))
-        if (field.current) write(draft.text, draft.files, [...draft.images, ...images])
-      } catch (reason) {
-        warn(reason === 'image_limit' ? reason : 'image_invalid')
-      } finally {
-        read(false)
-        field.current?.focus()
-      }
-    }
-    function paste(event) {
-      const images = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/'))
-      if (!images.length) return
-      event.preventDefault()
-      return addImages(images)
-    }
     async function send(e) {
       e.preventDefault()
       if (!canSend) return
@@ -1018,7 +992,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
         ...(target?.sessionId && { referenceSessionId: target.sessionId }),
         ...(files.length && { files }), ...(images.length && { images }) }))) {
         if (drafts.get(room.id) === draft) write('', [], [], null)
-        warn()
+        media.clearError()
         sent()
         field.current?.focus()
       }
@@ -1034,10 +1008,10 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
           field.current?.focus()
         } }, icon('file', 14), h('span', null, file.title + '/' + file.path), icon('close', 13))
     }
-    const issue = imageError ? t('error.' + imageError) : text.length > 24000 ? t('memoryFailure.model_input_limit') :
+    const issue = media.error ? t('error.' + media.error) : text.length > 24000 ? t('memoryFailure.model_input_limit') :
       error || data.error ? explain(error || { code: data.error }) : null
     return h(React.Fragment, null,
-      issue && h('p', { role: 'alert' }, issue, !!data.retryId && !imageError && !data.readOnly &&
+      issue && h('p', { role: 'alert' }, issue, !!data.retryId && !media.error && !data.readOnly &&
         h('button', { type: 'button', className: 'mb-crew-link', disabled: disabled || data.running, onClick: retry,
           'data-memory': 'crew-retry' }, label(group ? 'retryGroup' : 'retry'))),
       data.readOnly ? h('small', null, t('error.read_only')) :
@@ -1056,26 +1030,16 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
           (unavailable || pending) && h('small', { role: 'status', dir: 'auto' },
             unavailable ? label('referenceUnavailable') : label('referenceHint')),
           !unavailable && !!(draft.files.length || draft.images.length) && h('small', null, label('referenceFilesHint'))),
-        !!draft.images.length && h(Images, { sources: draft.images.map(img => img.src), disabled, remove: index => {
-          warn()
-          write(draft.text, draft.files, draft.images.filter((_, i) => i !== index))
-          field.current?.focus()
-        } }),
+        media.preview,
         !!draft.files.length && h('div', { className: 'mb-references' }, draft.files.map(chip)),
         h('textarea', { ref: field, rows: 1, value: draft.text, maxLength: 24000, readOnly: disabled, dir: 'auto',
           placeholder: group ? label('groupWrite') : !target && model.current.length ? label('followUpWrite') :
             t('write', { name: room.name }),
           'aria-label': t('write', { name: room.name }),
-          ...picker.input, onPaste: paste,
+          ...picker.input, onPaste: media.paste,
           onKeyDown: e => { if (!picker.keyDown(e) && e.key === 'Enter' && !e.shiftKey) void send(e) } }),
         h('div', { className: 'mb-compose-bar' },
-          h('input', { hidden: true, name: 'images', type: 'file', ref: upload, accept: imageTypes.join(','), multiple: true,
-            onChange: e => {
-              const items = Array.from(e.target.files)
-              e.target.value = ''
-              return addImages(items)
-            } }),
-          h(AddMenu, { disabled, group, onFiles: picker.toggle, onImage: () => upload.current.click() }),
+          media.input, h(AddMenu, { disabled, group, onFiles: picker.toggle, onImage: media.choose }),
           !group && h('span', { className: 'mb-compose-hint', 'aria-hidden': true }, t('composerNewline')),
           !group && h(BotModel, { room, data, disabled, field, run }),
           group && h('small', { title: audience, 'aria-live': 'polite', 'data-multiple': targets.length > 1 || undefined }, audience),
@@ -1089,8 +1053,8 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
   // The hub already follows settings. The overview only polls while expanded.
   // Main-assistant grants change one path immediately, independently of bots.
   function MainWorkspaces({ settings, readOnly, Section }) {
-    const [expanded, onExpand] = useState(!Section)
-    const { data, error } = useView(settings ? null : 'settings', {}, expanded ? 15000 : 0)
+    const { open, visible } = React.useContext(AccessState)
+    const { data, error } = useView(settings ? null : 'settings', {}, visible && open.workspaces ? 15000 : 0)
     const { busy, error: failed, run } = useAction()
     const current = settings || data
     const spaces = current?.workspaces || []
@@ -1111,14 +1075,12 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
             setting: 'workspace', workspaceId: id, path, value: e.target.checked,
           }) }))
     }
-    const content = current ? h(React.Fragment, null,
-      h(Section ? 'small' : 'p', null, t('accessHint')),
-      h(Problem, { error: failed }),
-      spaces.length ? h('div', { className: 'mb-main-grants' }, spaces.map(grant)) : h('small', null, t('noWorkspaces'))) :
-      error ? h(Problem, { error }) : h('small', { role: 'status' }, t('loading'))
-    if (Section) return h(Section, { id: 'workspaces', icon: 'folder', title, summary, onExpand }, content)
-    return h('section', { className: 'mb-main-workspaces', 'aria-label': title, 'aria-busy': busy },
-      h('h3', null, title, h('small', null, summary)), content)
+    return h(Section, { id: 'workspaces', icon: 'folder', title, summary },
+      current ? h(React.Fragment, null,
+        h('small', null, t('accessHint')),
+        h(Problem, { error: failed }),
+        spaces.length ? h('div', { className: 'mb-main-grants' }, spaces.map(grant)) : h('small', null, t('noWorkspaces'))) :
+        error ? h(Problem, { error }) : h('small', { role: 'status' }, t('loading')))
   }
 
   function AccessDialog({ room, title, name, busy, close, children }) {
@@ -1140,8 +1102,8 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
         h('div', { className: 'mb-room-access-body' }, children)))
   }
 
-  function BotPermissions({ room, data, close, onSettings, onSkills }) {
-    const [open, expand] = useState({ workspaces: true })
+  function BotPermissions({ room, data, settings, close, onSettings, onSkills }) {
+    const [open, expand] = useState({ workspaces: true, connectors: room.id === 'cobot' })
     const [warning, warn] = useState(false)
     const body = useRef()
     const toggle = key => expand(previous => ({ ...previous, [key]: !previous[key] }))
@@ -1162,8 +1124,9 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
       h('div', { className: 'mb-bot-permissions', ref: body, onClickCapture: () => warn(false) },
         warning && h('small', { role: 'alert' }, t('prefs.finishAccess')),
         h(AccessState.Provider, { value: { open, toggle, visible: true } },
-          h(Access, { room, data, Section, manageApps: () => leave(() => onSettings('apps')),
-            manageSkills: () => leave(onSkills) }))))
+          h(Access, { room, data, settings, Section,
+            manageApps: () => leave(() => onSettings ? onSettings('apps') : openHub('assistant', { tab: 'apps', room: room.id })),
+            manageSkills: () => leave(onSkills || (() => openHub('skills'))) }))))
   }
 
   // The directory supplies each bot's own workspace list. The primary row
@@ -1194,11 +1157,16 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
         close: () => select(undefined), onSettings, onSkills }))
   }
 
-  function Connectors({ room, name, group, readOnly, close, settings, onSettings }) {
+  function Connectors(props) {
+    const { room, name, readOnly, settings } = props
+    if (room === 'cobot') return h(BotPermissions, { ...props, room: { id: room, name },
+      data: { readOnly: readOnly || settings?.readOnly, enabled: settings?.cobotEnabled } })
+    return h(RoomConnectors, props)
+  }
+
+  function RoomConnectors({ room, name, group, readOnly, close, onSettings }) {
     const { data, error } = useView('cobot', { op: 'crew', action: 'connectors', room })
     const { busy, error: failed, run } = useAction('cobot')
-    const main = room === 'cobot'
-    const title = main ? label('capabilities') : t('connectors.title')
     const locked = readOnly || data?.readOnly
     function item({ id, name, enabled, allowed }) {
       const known = id === 'github' || id === 'feishu'
@@ -1213,10 +1181,8 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
             op: 'crew', action: 'setConnector', room, app: id, enabled: e.target.checked,
           }) }))
     }
-    return h(AccessDialog, { room, title, name, busy, close },
-      main && h(MainWorkspaces, { settings, readOnly: locked }),
-      main && h('h3', null, t('connectors.title')),
-      h('p', null, t('connectors.' + (group ? 'groupHint' : main ? 'mainHint' : 'botHint'))),
+    return h(AccessDialog, { room, title: t('connectors.title'), name, busy, close },
+      h('p', null, t('connectors.' + (group ? 'groupHint' : 'botHint'))),
       h(Problem, { error: failed || error }),
       locked && h('small', null, t('error.read_only')),
       !error && !data && h('small', { role: 'status' }, t('loading')),
@@ -1369,7 +1335,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     const { model, panel, overview, loading, reviewLinks } = useRoomTasks({ room: room.id, name: room.name, target: tasks, render,
       privateRoom: !group, visible: details && !group && !settings, selectTask, locateTask, showTasks, reference,
       readOnly: data.readOnly, back: !group && backToOverview, close: group ? () => showTasks() : closePanel,
-      running: data.running, dispatch: () => compose(),
+      dispatch: () => compose(),
       origin: task => {
         returnToChat()
         seek(data.messages.length ? { id: task.id, origin: String(task.origin) } : { failed: true })
@@ -1455,7 +1421,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
             t(jump.failed ? 'center.unavailable' : 'center.locating'),
             h('button', { type: 'button', onClick: () => seek() }, t(jump.failed ? 'log.close' : 'cancel'))),
           !group && h(TaskStatus, { model, showTask, data, away }),
-          !data.readOnly && renderApprovals?.(room.id, model),
+          !data.readOnly && renderApprovals?.(room.id, data.nativeSession ? { ...model, nativeSession: data.nativeSession } : model),
           h(Composer, { room, members, data, field, draft, write, sent: latest, model,
             locating: !!jump?.replyId, answering: !!question }))),
       panel && h(React.Fragment, { key: taskVisit }, panel),
@@ -1508,5 +1474,5 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     }
     return h('section', { className: 'mb mb-crew', lang: t('language'), 'aria-label': label('list') }, content())
   }
-  return { Panel, Overview, useSidebar, Face, icon, Connectors, AssistantPermissions, CreateMenu, CreateDialog, BotMenu, RoomAction, tagKey, taskPreview }
+  return { Panel, Overview, useSidebar, Face, icon, Connectors, AssistantPermissions, CreateMenu, CreateDialog, BotMenu, BotSelection, RoomAction, CleanupDialog, tagKey, taskPreview }
 }

@@ -43,7 +43,7 @@ From your initial request through release, CoBot tracks progress, sends updates,
 - **[Task center](#task-center)** — See tasks that need your attention across assistants and groups. Follow a source link back to the original message.
 - **[Task handoff](#task-center)** — Turn a DSH session into a to-do with the goal, previous attempts and next steps. Resume with another assistant or workspace.
 - **[Cross-session memory](#memory-architecture)** — Carry personal preferences and project conventions into new sessions. Look up original records on demand to save tokens.
-- **[Skill learning](#long-term-memory-and-skills)** — Turn routine work into draft skills you can review and reuse across projects.
+- **[Skill library](#skill-library)** — Find, add or teach workflows. Choose skills for the main assistant and each bot separately.
 - **[Custom bots](#bots-and-group-chats)** — Give each bot a role, model, skills and permissions. Each private chat has its own memory.
 - **[Group chats](#bots-and-group-chats)** — Each member decides whether to speak. Mention one bot to assign work and get the results in the group.
 - **[Connected apps](#external-integrations)** — Cross-check Feishu messages against GitHub issues and pull requests to verify progress and identify next steps.
@@ -159,6 +159,10 @@ For individual replies, try “@all Please introduce yourselves” or mention a 
 
 While a bot or group is replying, new messages and forwards wait in a queue. You can withdraw them before delivery.
 
+Before deleting a bot, remove it from all groups and settle outstanding tasks. The confirmation shows counts for messages, automations, tasks, DSH sessions and temporary worktrees. Deletion clears the bot’s private memory, grants and finished task records. CoBot also reclaims dedicated execution sessions, worktrees and branches when it can verify ownership and safety. **Project sessions stay in DSH by default.** Select the checkbox to delete eligible project sessions too. Group history, shared files and unmerged changes are preserved.
+
+Open **… → Bot cleanup** on the main assistant to check results and review resources left by past deletions. Failed operations retry automatically. You can also retry them manually.
+
 ### Task center
 
 Open **Task center** at the top of the main assistant’s chat to see tasks from all conversations under **Needs your attention**, **In progress** and **Following up**. Select a source to return to the original message. Expand the **Dispatch tree** to review branches, dependencies and results by **task → workspace → session**.
@@ -167,13 +171,13 @@ Open **Task center** at the top of the main assistant’s chat to see tasks from
 - **Delegate task** lets you choose an assistant and workspace. A handoff defaults to the original workspace. Choose another workspace the assistant can access or leave the choice to the assistant. Only the task description goes to the new workspace. Uncommitted changes stay in the original one. If you choose a bot, follow progress and results in its private chat.
 - **Save for later** adds a new task to your list without starting it. To edit the instructions or add attachments first, choose **Draft in workspace**, review the draft in a new session and send it when ready.
 - **Continue the work.** Use **Reference task** or **Reference session** in a private bot chat to add instructions.
-- **Retry a report.** If project work has finished but the report failed, select **Retry report only** in the bot’s private chat to reuse the existing results without rerunning the work.
+- **View results.** In a private bot chat, a single project can deliver its final answer directly. If a report encounters a temporary error, the bot retries once and shows available project replies if the retry fails. You can also say “Summarize the existing results again.”
 - **Approvals.** When a project requests permission, review the DSH card above the composer in the chat where you started the task. Choose **Allow once** or **Reject**. If only a session link appears, open it to review the request in DSH.
 - **Stop work.** Stopping a reply interrupts only the current response. Choose **Cancel task** to stop the whole task and keep the changes already made.
 
 ### External integrations
 
-Enable Feishu or GitHub under **Connections and access → Connected apps**. Feishu uses the official DSH connector. GitHub uses the account signed in to your local GitHub CLI (`gh`).
+Enable Feishu or GitHub under **Bot → Connected apps**. Feishu uses the official DSH connector. GitHub uses the account signed in to your local GitHub CLI (`gh`).
 
 CoBot can cross-check Feishu messages that mention you against GitHub issues and pull requests, verify progress and suggest to-dos. Work starts once you confirm the assignment. **Background checks are read-only.** To reply in Feishu, close an issue, publish a release or trigger a workflow, grant the main assistant write access separately and confirm each action.
 
@@ -189,9 +193,28 @@ Adjust the limits under **Assistant settings → Task limits**. By default, CoBo
 ### Long-term memory and skills
 
 - **Personal memory** carries preferences across projects. **Project memory** captures technical decisions and verification results. Linked worktrees of the same repository share project memory.
-- **Memory library** lets you trace a memory receipt back to its source, correct records, restore summaries or forget specific entries. To turn off automatic consolidation, go to **Memory settings → Memory service**.
-- **Skill learning** can turn recurring work into a draft skill, such as a pre-release checklist. Once you review and approve it, you can reuse it as a project or personal skill and assign it to bots. [See a draft skill](./docs/media/readme/en/skill-suggestion.png)
+- **Memory library** lets you trace a memory receipt back to its source, correct records, restore summaries or forget specific entries. Under **Memory → Memory settings → Memory service**, you can toggle **Organize memory automatically** and choose a memory model.
 - **Read-only MCP** lets other local AI clients query the summaries and notes you authorize. Under **Connections and access → Read-only MCP**, grant access to each source and copy the configuration. Keep it private because it contains credentials. [Setup guide (Chinese)](./docs/architecture.zh-CN.md#本机只读-mcp)
+
+#### Skill library
+
+Open **Bot → Skill library** to search across your personal skills and all visible projects. Filter by source or workspace. The built-in commands `/cobot-avatar-creator` and `/cobot-relay-deploy` create an avatar and desktop pet or deploy a mobile relay. Enter either command on the first line of a local DSH workspace chat.
+
+Click **＋ Add skill**. Skills default to your personal library. To save skills to a project, select its workspace in the library first.
+
+- In the native DSH desktop window, **Local skills** shows skills in common folders. Search, preview and select several at once. Choose a workspace to include project skills. To use another folder, choose **From file → Link folder** and select the folder containing `SKILL.md`.
+- A **Local link** uses the original folder. Supporting files such as `references/` are read on demand. Only link folders you trust. Changes take effect on next use. If the file moves or the skill name changes, restore the original path and name to resume use. Unlinking removes all assistant assignments and leaves the files intact.
+
+- **From file** with a single `SKILL.md`, a public **GitHub** file link, a folder selected in a browser, or a standalone DSH Markdown file imports text only. CoBot stores these editable copies and skills you **Create manually** independently.
+
+Skill files can be up to 64 KiB, with up to 1,024 characters in the description and 32,000 in the body. Existing skills and drafts with the same name are preserved.
+
+Deleting a copy from **My skills** also deletes its draft, history and assistant assignments. The original files and chats remain. To switch an existing copy to a link, check the original folder and export any local edits first. Then delete the copy, link the folder and assign it again.
+
+- **Assign skills.** New skills start unassigned. Select the main assistant or a bot under **Assistant settings → Assistants and access**. Open **Permissions & capabilities → Skills**, check the skills and save. Set personal and project skills to **Automatic** first. Project skills also require a separate grant for that workspace. To use a manual skill in a DSH project chat, enter its full command on the first line, such as `/cobot-learned-release-check`.
+- **Teach a workflow.** Skill learning is off by default. Turn it on and ask “Learn this workflow as a skill” after a task such as a pre-release check. CoBot can also draft recurring workflows for your review. [See a draft skill](./docs/media/readme/en/skill-suggestion.png)
+
+Turning off learning pauses drafting and reminders only. You can still manage and use saved skills while the relevant memory is enabled and their sources remain accessible. Built-in skills work independently of memory and skill learning.
 
 ### Chat avatars and desktop pet
 
@@ -230,7 +253,7 @@ CoBot offers three ways to connect. Use **LAN over HTTPS** on the same trusted n
 
 **Deploy your own relay in one step.** In a local DSH workspace chat, enter [`/cobot-relay-deploy`](./skills/cobot-relay-deploy/SKILL.md). Provide your server’s SSH alias and public address when prompted. The bundled skill checks the environment, deploys the relay and verifies the connection. The native app needs only a relay server. The web client also requires a separate, trusted web server.
 
-Keep your computer and DSH Desktop running. Open **Connections and access → Mobile access**. If you’ve configured a relay, the desktop selects it first and shows its saved address. Verify the address before clicking **Connect and pair**. This sends the deployment token to that address and displays a QR code once connected. Manual entry requires separate confirmation before sending the token. Temporary public access requires your consent each time.
+Keep your computer and DSH Desktop running. Open **Connections and access → Mobile access → Connections**. If you’ve configured a relay, the desktop selects it first and shows its saved address. Verify the address before clicking **Connect and pair**. This sends the deployment token to that address and displays a QR code once connected. Manual entry requires separate confirmation before sending the token. Temporary public access requires your consent each time.
 
 Scan the QR code with your phone. On your computer, enter the six-digit code shown on your phone. **Access starts only after you approve.** The desktop preselects all standard permissions available for this connection, which may include sending messages and managing tasks. Choose **Switch to view only** to disable writes while keeping the selected data visible. Use **Edit permissions** to share less or limit access to specific workspaces and sessions. Sending to sessions in full-access mode and remembering a device each require a separate opt-in. Close the endpoint on your computer when you’re done.
 
@@ -240,7 +263,7 @@ Scan the QR code with your phone. On your computer, enter the six-digit code sho
 
 **While reconnecting**, your phone can show a read-only copy of the last chat list. The desktop refreshes it after reconnecting. Only the relay web app with automatic access saves an encrypted copy across visits. It excludes message text and expires after 24 hours or when access expires, whichever comes first. [See what the phone saves and how to clear it.](./SECURITY.md#mobile-access)
 
-**While away**, you can adjust sleep settings under **Preferences → Assistant settings → Power and sleep**. Once an endpoint is open, **Mobile access** shows the current status. By default, CoBot requests that a plugged-in computer stay awake while any mobile endpoint is open. The screen can still lock and turn off. Keep the laptop lid open. After an unexpected interruption to an approved relay connection, the desktop retries for up to 10 minutes.
+**While away**, you can adjust sleep settings under **Connections and access → Mobile access → Power and sleep**. Once an endpoint is open, you can also click the power status on the **Connections** tab to open these settings. By default, CoBot requests that a plugged-in computer stay awake while any mobile endpoint is open. The screen can still lock and turn off. Keep the laptop lid open. After an unexpected interruption to an approved relay connection, the desktop retries for up to 10 minutes.
 
 Verify the certificate fingerprint the first time you connect over the LAN. For the self-hosted relay’s web client, use a site you trust. With temporary public access, Cloudflare processes the web page, session credentials and chat content.
 

@@ -1,23 +1,31 @@
 import { randomUUID } from 'node:crypto'
 import { lstatSync, rmdirSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { revokeCrewSkill } from './cobot-crew-store.ts'
 import { digest } from './domain.ts'
 import { overlaps, type Source } from './files.ts'
 import { skillText } from './learned-skills.ts'
+import { importLimits, skillMarkdown as markdown } from './local-skills.ts'
 import { redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
-import { directory, readText, writeText } from './state.ts'
+import { linkedSkillLabel, listLinkedResources, readLinkedResource, readLinkedSkill, type SkillLink } from './skill-links.ts'
+import { checkFile, directory, readText, writeText } from './state.ts'
 
 export type SkillText = { name: string; description: string; body: string }
 export type SkillRevision = SkillText & { time: number; sources: Source[]; automatic?: boolean; external?: true }
 type Mode = 'auto' | 'manual' | 'off'
+type Origin = 'installed' | 'created' | 'learned'
 export type SkillItem = {
   id: string
   name: string
+  origin: Origin
   version: string
   mode: Mode
   active?: SkillRevision
   draft?: SkillRevision
+  linked?: true
+  sourcePath?: string
+  unavailable?: true
   canPromote?: boolean
   history: SkillRevision[]
   uses: number
@@ -28,6 +36,8 @@ type Revision = { id: string; hash: string; time: number; sources: Source[]; aut
 type Seed = Source & { steps?: string; purpose?: string }
 type RecordData = {
   id?: string
+  origin?: Origin
+  link?: SkillLink
   version: string
   mode: Mode
   seeds?: Seed[]
@@ -38,7 +48,10 @@ type RecordData = {
   lastUsed?: number
 }
 type Row = { scope: string; name: string; data: string }
-const initial = (): RecordData => ({ version: '', mode: 'auto', history: [], uses: 0 })
+const initial = (origin: Origin = 'learned'): RecordData => ({ version: '', origin, mode: 'auto', history: [], uses: 0 })
+// Older profiles predate installation. Owner-created revisions have no chat sources.
+const originOf = (row: RecordData): Origin => row.origin ??
+  ((row.history.at(-1) ?? row.active ?? row.draft)?.sources?.length === 0 ? 'created' : 'learned')
 const validName = (name: unknown): name is string => typeof name === 'string' && name.length <= 64 &&
   /^cobot-learned-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && redact(name) === name
 const validMode = (mode: unknown): mode is Mode => mode === 'auto' || mode === 'manual' || mode === 'off'
@@ -54,30 +67,30 @@ function fingerprint(value: SkillText) {
   }
 }
 
-function text(name: string, description: unknown, body: unknown): SkillText {
+function text(name: string, description: unknown, body: unknown, origin: Origin = 'learned'): SkillText {
+  const limits = origin === 'installed' ? importLimits : { description: 512, body: 8000 }
   if (!validName(name) || typeof description !== 'string' || typeof body !== 'string' ||
-    description.length > 512 || body.length > 8000) throw Error('invalid_input')
+    description.length > limits.description || body.length > limits.body) throw Error('invalid_input')
   const summary = redact(description.trim())
   const content = redact(body.trim().replace(/\r\n?/g, '\n'))
-  if (!summary || summary.length > 512 || /[\0-\x1f\x7f]/.test(summary) || !content ||
-    content.length > 8000 || content.includes('\0')) throw Error('invalid_input')
-  return { name, description: summary, body: content }
+  if (!summary || summary.length > limits.description || /[\0-\x1f\x7f]/.test(summary) || !content ||
+    content.length > limits.body || content.includes('\0')) throw Error('invalid_input')
+  const value = { name, description: summary, body: content }
+  if (origin === 'installed' && Buffer.byteLength(markdown(value)) > importLimits.bytes) throw Error('invalid_input')
+  return value
 }
 
-function markdown(input: SkillText) {
-  return '---\nname: ' + input.name + '\ndescription: ' + JSON.stringify(input.description) + '\n---\n\n' + input.body + '\n'
-}
-
-function parse(name: string, raw: string, revision: Revision): SkillRevision {
+function parse(name: string, raw: string, revision: Revision, origin: Origin): SkillRevision {
+  if (origin === 'installed' && Buffer.byteLength(raw) > importLimits.bytes) throw Error('invalid_skill')
   const match = /^---\r?\nname: (.+)\r?\ndescription: (.+)\r?\n---\r?\n/.exec(raw)
   if (!match || match[1] !== name) throw Error('invalid_skill')
   const description = match[2].startsWith('"') ? JSON.parse(match[2]) : match[2]
-  return { ...text(name, description, raw.slice(match[0].length).trim()),
+  return { ...text(name, description, raw.slice(match[0].length).trim(), origin),
     sources: revision.sources, time: revision.time, automatic: revision.automatic }
 }
 
-// Only the body and description live in SKILL.md. The profile ledger holds
-// provenance and approval hashes, never executable instructions.
+// Only the user's original SKILL.md or a managed Markdown file holds the
+// instructions. The profile ledger holds provenance and local references.
 export class SkillStore {
   private memory: ProjectMemory
   changed?: () => void
@@ -107,6 +120,12 @@ export class SkillStore {
 
   private save(scope: string, name: string, data: RecordData) {
     const db = this.memory.state.db
+    // Removal, dismissal of an external edit and source erasure can all
+    // retire an approval. A pending replacement may still occupy this name.
+    if (!data.active) {
+      const previous = this.load(scope, name)
+      if (previous?.active) revokeCrewSkill(this.memory.state, previous.id ?? previous.active.id)
+    }
     if (!data.active && !data.draft) {
       // History is only reachable through a current item. Don't leave
       // orphaned copies after a dismissal or erasure.
@@ -170,14 +189,35 @@ export class SkillStore {
     return m.writable() && sources.every(s => m.writable(m.ctx.agents.get(s.sessionId)?.session))
   }
 
+  private linked(name: string, link: SkillLink, revision: string) {
+    const source = readLinkedSkill(link)
+    const value = skillText(source)
+    if (value.name !== name) throw Error('unavailable')
+    return { directory: source.directory, value, version: digest(JSON.stringify([revision, value])) }
+  }
+
   private item(name: string, scope: string, data: RecordData, allowed: (s: Source) => boolean, activeOnly = false):
     SkillItem | undefined {
     const { mode, uses, lastUsed } = data
+    const origin = originOf(data)
+    if (data.link) {
+      if (!data.active || !data.active.sources.every(allowed)) return
+      const base = { id: data.active.id, name, origin, mode, uses, lastUsed, linked: true as const, history: [] }
+      try {
+        const { value, version } = this.linked(name, data.link, data.version)
+        return { ...base, version, active: { ...value, time: data.active.time, sources: [] } }
+      } catch {
+        // A missing or renamed source can still be unlinked by its owner.
+        if (activeOnly) return
+        return { ...base, version: digest(data.version + ':unavailable'), unavailable: true }
+      }
+    }
     const read = (slot: string, r: Revision) => {
       if (!r.sources.every(allowed)) throw Error('access_changed')
       const raw = readText(this.path(scope, name, slot))
       if (!raw) throw Error('unavailable')
-      return { hash: digest(raw), value: parse(name, raw, r) }
+      // Model proposals retain the normal limits even for an installed skill.
+      return { hash: digest(raw), value: parse(name, raw, r, slot === 'draft' ? 'learned' : origin) }
     }
     const current = data.active && read('active', data.active)
     // External edits never inherit the old approval. An edited file may be
@@ -206,21 +246,76 @@ export class SkillStore {
     const version = digest(JSON.stringify([data.version, current?.hash, pending?.hash, versions]))
     const canPromote = !!pending && !data.active && scope !== 'global'
     const id = data.id ?? data.active?.id ?? data.draft!.id
-    return { id, name, version, mode, active, draft, canPromote, history, uses, lastUsed }
+    return { id, name, origin, version, mode, active, draft, canPromote, history, uses, lastUsed }
   }
 
-  list(scope: string, activeOnly = false): SkillItem[] {
+  list(scope: string, activeOnly = false, detail?: { name: string; cwd?: string }): SkillItem[] {
     const m = this.memory
     return m.readMemory(check => {
-      if (!m.settings().skillsEnabled || !m.active(scope)) return []
+      if (!m.active(scope)) return []
       const allowed = this.access(scope, check)
       return this.rows(scope).flatMap(row => {
         try {
-          const item = this.item(row.name, scope, JSON.parse(row.data), allowed, activeOnly)
+          const data: RecordData = JSON.parse(row.data)
+          const item = this.item(row.name, scope, data, allowed, activeOnly)
+          // Only the private desktop detail view needs a display location.
+          // Keep it useful even if the original file has gone missing.
+          if (item && data.link && !activeOnly && detail?.name === row.name)
+            item.sourcePath = linkedSkillLabel(data.link, detail.cwd)
           return item ? [item] : []
         } catch { return [] } // A missing, modified or unavailable record cannot grant access.
       })
     })
+  }
+
+  // Only the host's fresh discovery results can supply a source descriptor.
+  // Never accept a source path through the ordinary editor or import RPC.
+  link(scope: string, link: SkillLink, expected: SkillText) {
+    const m = this.memory
+    const { name } = skillText(expected)
+    if (!validName(name)) throw Error('invalid_input')
+    m.readMemory(() => {
+      if (!m.active(scope)) throw Error('unavailable')
+      if (!m.writable()) throw Error('read_only')
+      const row = this.load(scope, name)
+      if (row?.active || row?.draft || lstatSync(this.path(scope, name, 'active'), { throwIfNoEntry: false }))
+        throw Error('conflict')
+      const descriptor = { root: link.root, file: link.file }
+      const source = readLinkedSkill(descriptor)
+      if (source.name !== expected.name || source.description !== expected.description || source.body !== expected.body)
+        throw Error('conflict')
+      const active = { id: randomUUID(), time: Date.now(), sources: [], hash: digest(markdown(skillText(source))) }
+      this.save(scope, name, { ...initial('installed'), active, link: descriptor })
+    })
+    this.changed?.()
+  }
+
+  private resource<T>(scope: string, name: string, version: string, read: (link: SkillLink, directory: string) => T) {
+    const m = this.memory
+    return m.readMemory(check => {
+      if (!m.active(scope)) throw Error('unavailable')
+      const row = this.load(scope, name)
+      if (!row?.active || row.mode === 'off' || !row.active.sources.every(this.access(scope, check))) throw Error('unavailable')
+      if (!row.link) return
+      const current = this.linked(name, row.link, row.version)
+      if (current.version !== version) throw Error('unavailable')
+      return read(row.link, current.directory)
+    })
+  }
+
+  resourceDirectory(scope: string, name: string, version: string) {
+    return this.resource(scope, name, version, (_, directory) => directory)
+  }
+
+  // Catalog lookups never enumerate a linked skill's resource tree.
+  resources(scope: string, name: string, version: string) {
+    return this.resource(scope, name, version, listLinkedResources) ?? []
+  }
+
+  readResource(scope: string, name: string, version: string, path: string, offset?: number) {
+    const result = this.resource(scope, name, version, link => readLinkedResource(link, path, offset))
+    if (!result) throw Error('unavailable')
+    return result
   }
 
   // Only pending automatic revisions can generate a CoBot notification. Its
@@ -287,6 +382,10 @@ export class SkillStore {
       const allowed = this.access(scope, check)
       if (!allowed(source)) throw Error('access_changed')
       let row = this.load(scope, name) ?? initial()
+      if (row.link) {
+        if (automatic) return false
+        throw Error('conflict')
+      }
       if (automatic && (row.draft || row.mode === 'off')) return false
       if (row.draft) throw Error('conflict')
       if (row.active) {
@@ -338,28 +437,39 @@ export class SkillStore {
     if (saved) this.changed?.()
   }
 
-  change(scope: string, input: Record<string, unknown>) {
-    const m = this.memory
+  // A malformed import must fail before the first save creates project metadata.
+  validate(input: Record<string, unknown>) {
     const { op, mode, personal } = input
-    const name = op === 'create' ? skillText(input).name : input.name
+    if (op === 'link' || input.link !== undefined || input.root !== undefined || input.file !== undefined)
+      throw Error('invalid_input')
+    const create = op === 'create' || op === 'install'
+    const name = create ? skillText(input).name : input.name
     if (!validName(name) || (mode !== undefined && !validMode(mode)) ||
       (personal !== undefined && typeof personal !== 'boolean')) throw Error('invalid_input')
+    return { op, name, mode, personal,
+      create: create ? text(name, input.description, input.body, op === 'install' ? 'installed' : 'created') : undefined }
+  }
+
+  change(scope: string, input: Record<string, unknown>) {
+    const m = this.memory
+    const { op, name, mode, personal, create } = this.validate(input)
     m.readMemory(check => {
-      if (!m.settings().skillsEnabled || !m.active(scope)) throw Error('unavailable')
+      if (!m.active(scope)) throw Error('unavailable')
       const row = this.load(scope, name)
-      if (op === 'create') {
+      if (create) {
         if (!m.writable()) throw Error('read_only')
         if (row?.active || row?.draft || lstatSync(this.path(scope, name, 'active'), { throwIfNoEntry: false }))
           throw Error('conflict')
         // Saving from the owner editor is explicit approval, with no originating chat.
-        const active = this.write(scope, text(name, input.description, input.body), 'active', [])
-        this.save(scope, name, { ...initial(), mode: mode ?? 'auto', active })
+        const active = this.write(scope, create, 'active', [])
+        this.save(scope, name, { ...initial(op === 'install' ? 'installed' : 'created'), mode: mode ?? 'auto', active })
         return
       }
       if (!row) throw Error('unavailable')
       const allowed = this.access(scope, check)
       const item = this.item(name, scope, row, allowed)
       if (!item || item.version !== input.version) throw Error('conflict')
+      row.origin = item.origin
       // Ignoring an update leaves the current approval and its history untouched.
       const affected = op === 'mode' ? [row.active] :
         op === 'dismiss' && row.active && item.draft && !item.draft.external ? [row.draft] :
@@ -367,11 +477,22 @@ export class SkillStore {
       const sources = affected.flatMap(r => r?.sources ?? [])
       if (!sources.every(allowed)) throw Error('access_changed')
       if (!this.writable(sources)) throw Error('read_only')
+      if (row.link) {
+        // Never edit, archive or unlink anything in the source directory.
+        if (op === 'remove') this.save(scope, name, initial())
+        else if (op === 'mode' && validMode(mode)) this.save(scope, name, { ...row, mode })
+        else throw Error('invalid_input')
+        return
+      }
       if (op === 'remove') {
-        if (row.active) this.remove(scope, name, 'active')
-        if (row.draft) this.remove(scope, name, 'draft')
-        for (const r of row.history) this.remove(scope, name, r.id)
+        // Review can omit damaged history. Check every path before deleting
+        // anything, then recheck each file on removal, active copy last.
+        const slots = row.history.map(r => r.id)
+        if (row.draft) slots.push('draft')
+        if (row.active) slots.push('active')
+        for (const slot of slots) checkFile(this.path(scope, name, slot))
         this.save(scope, name, initial())
+        for (const slot of slots) this.remove(scope, name, slot)
         return
       }
       if (op === 'dismiss' && item.draft) {
@@ -388,7 +509,7 @@ export class SkillStore {
         const restore = op === 'restore'
         const value = restore ? typeof input.index === 'number' && item.history[input.index] : item.draft ?? item.active
         if (!value) throw Error('invalid_input')
-        const next = restore ? value : text(name, input.description ?? value.description, input.body ?? value.body)
+        const next = restore ? value : text(name, input.description ?? value.description, input.body ?? value.body, item.origin)
         if (personal) {
           if (restore || !item.canPromote) throw Error('invalid_input')
           if (this.load('global', name)) throw Error('conflict')
@@ -422,7 +543,7 @@ export class SkillStore {
   used(scope: string, name: string) {
     const m = this.memory
     m.readMemory(check => {
-      if (!m.writable() || !m.settings().skillsEnabled || !m.active(scope)) return
+      if (!m.writable() || !m.active(scope)) return
       const row = this.load(scope, name)
       if (!row?.active || row.mode === 'off' || !this.writable(row.active.sources)) return
       if (!this.item(name, scope, row, this.access(scope, check), true)?.active) return

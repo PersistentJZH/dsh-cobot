@@ -6,7 +6,7 @@ import type { ProjectMemory } from '../src/service.ts'
 function turn(text: string, titles: string[], { group = false, forwarded = false } = {}) {
   const rows = titles.map((title, i) => ({ id: 'w' + i, title, path: '/work/' + i }))
   const memory = { settings: () => ({}), ctx: { get() {} }, state: { get() {} } } as unknown as ProjectMemory
-  const store = { note: () => ({ text: '' }) }
+  const store = { note: () => ({ text: '' }), skillIds: () => [] }
   const parts: any[] = []
   const projects = {
     workspaces: () => rows, sourceBusy: () => false, activeAssignments: () => [],

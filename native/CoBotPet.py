@@ -8,13 +8,13 @@ import sys
 from threading import Thread
 from urllib.parse import unquote
 
-from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPoint, QPointF, QRectF, Qt, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QFont, QFontDatabase, QIcon, QMovie, QPainter,
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QFont, QFontDatabase, QIcon, QImage, QImageReader, QMovie, QPainter,
                            QPalette, QPen, QPixmap, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument,
                            QTextFormat, QTextLayout, QTextListFormat, QTextOption)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QLabel,
-                               QMenu, QPlainTextEdit, QPushButton, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
+                               QMenu, QPlainTextEdit, QPushButton, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
 TOOL = Qt.Tool | Qt.WindowStaysOnTopHint
 FLOAT = TOOL | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
@@ -22,11 +22,23 @@ STATES = dict(active='进行中', running='执行中', complete='已完成', end
               failed='失败', waiting='待确认', queued='排队中', cancelled='已取消',
               creating='创建中', stopping='停止中', stopped='已停止', blocked='受阻',
               paused='已暂停', unsent='未发送', resume_required='待恢复', uncertain='待核实')
+IMAGE_TYPES = ('image/png', 'image/jpeg', 'image/webp', 'image/gif')
+CHAT_ERRORS = {
+    'file_unavailable': ('请检查工作区文件权限', 'Check workspace file access'),
+    'image_limit': ('最多 4 张图片，共 8 MiB，每张不超过 6400 万像素',
+                    'Up to 4 images, 8 MiB total, 64 MP each'),
+    'image_invalid': ('无法读取图片', 'Cannot read this image'),
+    'image_unavailable': ('暂时无法处理图片', 'Images are unavailable'),
+    'model_image_unsupported': ('当前模型不支持图片', 'This model does not accept images'),
+}
 
 
 def emit(kind, **fields):
     data = json.dumps(dict(type=kind, **fields), ensure_ascii=False, separators=(',', ':'))
-    if len(data.encode('utf-8')) > 256 * 1024:
+    limit = 256 * 1024
+    if kind == 'send' and fields.get('images'):
+        limit = min(11 * 1024 * 1024, limit + sum(map(len, fields['images'])))
+    if len(data.encode('utf-8')) > limit:
         return False
     print(data, flush=True)
     return True
@@ -211,6 +223,21 @@ class FileDrop:
 
 class Composer(QPlainTextEdit):
     submit = Signal()
+    paste_image = Signal(object)
+
+    @staticmethod
+    def has_image(source):
+        return source.hasImage() or any(source.hasFormat(mime) for mime in IMAGE_TYPES)
+
+    def canInsertFromMimeData(self, source):
+        return self.has_image(source) or super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source):
+        if self.has_image(source):
+            if not self.isReadOnly():
+                self.paste_image.emit(source)
+        else:
+            super().insertFromMimeData(source)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Return, Qt.Key_Enter) and not event.modifiers():
@@ -367,7 +394,11 @@ class Transcript(QTextBrowser):
         cursor.removeSelectedText()
         if not same:
             for item in data['messages']:
-                message(item['role'] == 'user', item['text'],
+                text = item['text']
+                if item['role'] == 'user' and (count := item.get('imageCount')):
+                    caption = t(f'[图片 × {count}]', f'[Images × {count}]')
+                    text = text + '\n' + caption if text else caption
+                message(item['role'] == 'user', text,
                         item.get('links') is True and item['role'] in ('assistant', 'notification'))
             self.draft_start = cursor.position()
         if data['running']:
@@ -384,6 +415,7 @@ class Chat(FileDrop, QDialog):
         self.pet = pet
         self.t = t = pet.t
         self.files = []
+        self.images = []
         self.view = {}
         self.pending = self.confirm = None
         self.setAcceptDrops(True)
@@ -398,12 +430,16 @@ class Chat(FileDrop, QDialog):
         chat = QVBoxLayout(chat_page)
         self.history = Transcript()
         chat.addWidget(self.history)
+        self.previews = QHBoxLayout()
+        self.previews.setAlignment(Qt.AlignLeft)
+        chat.addLayout(self.previews)
         self.entry = Composer()
         self.entry.setAcceptDrops(False)
-        self.entry.setPlaceholderText(t('发消息，或拖入工作区文件', 'Message or drop a workspace file'))
+        self.entry.setPlaceholderText(t('发消息、粘贴图片或拖入工作区文件', 'Message, paste an image or drop a workspace file'))
         self.entry.setMaximumHeight(76)
         self.entry.textChanged.connect(self.controls)
         self.entry.submit.connect(self.submit)
+        self.entry.paste_image.connect(self.add_image)
         chat.addWidget(self.entry)
         row = QHBoxLayout()
         chat.addLayout(row)
@@ -443,6 +479,7 @@ class Chat(FileDrop, QDialog):
         self.pending = None
         self.note.clear()
         self.history.clear()
+        self.clear_images()
         self.entry.clear()
         self.task_details.clear()
         self.task_choice.clear()
@@ -457,7 +494,9 @@ class Chat(FileDrop, QDialog):
         self.entry.setReadOnly(self.pending == 'send' or not self.view.get('enabled'))
         self.stop.setVisible(bool(self.view.get('running')))
         self.stop.setEnabled(ready)
-        self.send.setEnabled(ready and bool(self.entry.toPlainText().strip()))
+        self.send.setEnabled(ready and bool(self.images or self.entry.toPlainText().strip()))
+        for i in range(self.previews.count()):
+            self.previews.itemAt(i).widget().setEnabled(not self.entry.isReadOnly())
         active = self.task_choice.count() > 0
         self.task_choice.setVisible(active)
         self.task_cancel.setVisible(active)
@@ -477,13 +516,80 @@ class Chat(FileDrop, QDialog):
         self.tabs.setCurrentIndex(0)
         self.request('drop', paths=paths)
 
+    def warn(self, code):
+        self.note.setText(self.t(*CHAT_ERRORS.get(code, ('操作未完成，请重试', 'Could not complete. Try again.'))))
+
+    def add_image(self, source):
+        if len(self.images) >= 4:
+            return self.warn('image_limit')
+        remaining = 8 * 1024 * 1024 - sum(size for size, _ in self.images)
+        buf = QBuffer()
+        # Some clipboards offer only encoded bytes. Never resolve HTML or file URLs.
+        mime = next((m for m in IMAGE_TYPES if source.hasFormat(m)), None)
+        if mime:
+            buf.setData(source.data(mime))
+            if buf.size() > remaining:
+                return self.warn('image_limit')
+            buf.open(QIODevice.ReadOnly)
+            reader = QImageReader(buf, mime[6:].encode())
+            reader.setAutoDetectImageFormat(False)
+            reader.setAutoTransform(True)
+            size = reader.size()
+            if size.width() * size.height() > 64000000:
+                return self.warn('image_limit')
+            image = reader.read()
+        else:
+            image = source.imageData()
+            if isinstance(image, QPixmap):
+                image = image.toImage()
+        if not isinstance(image, QImage) or image.isNull():
+            return self.warn('image_invalid')
+        if image.width() * image.height() > 64000000:
+            return self.warn('image_limit')
+        # Keep encoded clipboard formats intact. Only native bitmaps need a PNG conversion.
+        if not mime:
+            mime = 'image/png'
+            buf.open(QIODevice.WriteOnly)
+            if not image.save(buf, 'PNG'):
+                return self.warn('image_invalid')
+            if buf.size() > remaining:
+                return self.warn('image_limit')
+        self.images.append((buf.size(), f'data:{mime};base64,' + base64.b64encode(buf.data()).decode()))
+        preview = QToolButton()
+        preview.setText('×')
+        preview.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        preview.setIconSize(QSize(42, 42))
+        preview.setIcon(QIcon(QPixmap.fromImage(image.scaled(84, 84, Qt.KeepAspectRatio, Qt.SmoothTransformation))))
+        preview.setToolTip(self.t('移除图片', 'Remove image'))
+        preview.setAccessibleName(preview.toolTip())
+        preview.clicked.connect(self.remove_image)
+        self.previews.addWidget(preview)
+        self.note.clear()
+        self.controls()
+
+    def remove_image(self):
+        index = self.previews.indexOf(self.sender())
+        self.images.pop(index)
+        self.previews.takeAt(index).widget().deleteLater()
+        self.note.clear()
+        self.controls()
+        self.entry.setFocus()
+
+    def clear_images(self):
+        self.images.clear()
+        while self.previews.count():
+            self.previews.takeAt(0).widget().deleteLater()
+
     def submit(self):
         if self.send.isEnabled():
             text = self.entry.toPlainText()
             if len(text.encode('utf-16-le')) > 48000:
                 self.note.setText(self.t('消息过长', 'Message too long'))
                 return
-            self.request('send', text=text, files=[f for f in self.files if f['token'] in text])
+            fields = dict(text=text, files=[f for f in self.files if f['token'] in text])
+            if self.images:
+                fields['images'] = [url for _, url in self.images]
+            self.request('send', **fields)
 
     def request(self, kind, **fields):
         if self.pending or not self.isVisible():
@@ -504,11 +610,10 @@ class Chat(FileDrop, QDialog):
                 return
             self.pending = None
             if not data['ok']:
-                self.note.setText(t('请检查工作区文件权限', 'Check workspace file access')
-                                  if data.get('error') == 'file_unavailable'
-                                  else t('操作未完成，请重试', 'Could not complete. Try again.'))
+                self.warn(data.get('error'))
             elif data['op'] == 'send':
                 self.files = []
+                self.clear_images()
                 self.entry.clear()
             elif data['op'] == 'drop':
                 text = self.entry.toPlainText()

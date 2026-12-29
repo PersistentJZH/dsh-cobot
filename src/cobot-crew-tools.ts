@@ -1,3 +1,4 @@
+import { bundledSkillDescriptions, bundledSkillId, bundledSkillNames } from './bundled-skills.ts'
 import { cliHelp } from './cobot-cli.ts'
 import type { connectors } from './cobot-connectors.ts'
 import type { ActiveTask, CrewSkill } from './cobot-crew-chat.ts'
@@ -10,6 +11,7 @@ import {
 import { allowedModel, dispatchChoice, dispatchGuide, dispatchPolicy } from './cobot-dispatch-policy.ts'
 import type { Args } from './cobot-schedule.ts'
 import type { crewAutomations } from './crew-automations.ts'
+import type { Source } from './files.ts'
 import { tokens } from './material.ts'
 import { chatReply, type Tool } from './model.ts'
 import { bounded } from './redact.ts'
@@ -38,7 +40,8 @@ const flag = { type: 'boolean' }
 const object = { type: 'object' }
 
 const privateTasks = ' Use results with a task ref (defaults to selection or latest delivery), then read with project ref and offset for truncated reports. ' +
-  'Use supplement with the active task ref to resume coordination after an owner decision or update. ' +
+  'Use supplement with the active task ref to resume coordination after an owner decision, update or request to retry a failed report. ' +
+  'For a new report, reuse existing results without repeating completed work. ' +
   'For a concrete change, use continue with continueRef or a project ref marked canContinue. ' +
   'Use review with a project ref to check merge readiness. If ready, point the owner to the attached confirmation. ' +
   'For a clear conflict resolution, continue and test in the isolated worktree. Preserve local edits.'
@@ -107,17 +110,70 @@ function relatedTargets(text: string, rows: Workspace[], seen: Map<string, Works
   if (related.length && related.length <= 12) return related
 }
 
+type SkillChoice = {
+  id: string
+  name: string
+  description: string
+  scope: string
+  workspace?: Workspace
+  version: string
+  bundled?: true
+  onDemand?: true
+  sources: Source[]
+}
+
 // Resolve the same approved choices for the owner picker and the current speaker.
 // Looking up a skill must never bind a new project.
-export function crewSkills(memory: ProjectMemory, workspaces: Workspace[]) {
+export function crewSkills(memory: ProjectMemory, workspaces: Workspace[], ids?: string[]): SkillChoice[] {
+  const selected = ids && new Set(ids)
+  const rows: SkillChoice[] = []
+  for (const name of bundledSkillNames) {
+    const id = bundledSkillId(name)
+    if (!selected || selected.has(id)) rows.push({ id, name, scope: 'bundled', bundled: true,
+      description: bundledSkillDescriptions[name], version: id, sources: [] })
+  }
+  if (selected?.size === rows.length || !memory.active('global')) return rows
   const scopes = new Map<string, Workspace | undefined>([['global', undefined]])
   for (const workspace of workspaces) {
     const scope = memory.projects.boundId(workspace.path)
     if (scope && !scopes.has(scope)) scopes.set(scope, workspace)
   }
-  return [...scopes].flatMap(([scope, workspace]) => memory.skills.list(scope, true).flatMap(item =>
-    item.active && item.mode === 'auto' ? [{ scope, workspace, id: item.id, name: item.name,
-      description: item.active.description, version: item.version }] : []))
+  for (const [scope, workspace] of scopes) {
+    for (const item of memory.skills.list(scope, true)) {
+      if (!item.active || item.unavailable || item.mode !== 'auto' || (selected && !selected.has(item.id))) continue
+      rows.push({ scope, workspace, id: item.id, name: item.name, description: item.active.description,
+        sources: item.active.sources, version: item.version,
+        ...((item.active.body.length > 8000 || item.linked) && { onDemand: true }) })
+    }
+  }
+  return rows
+}
+
+// Both chat paths recheck the live skill on every page. Only the native
+// DSH provider receives the absolute source directory.
+export function readCrewSkill(memory: ProjectMemory, row: SkillChoice, { path, offset }: Args = {}) {
+  check(path !== undefined || offset === undefined, 'invalid_input')
+  if (row.bundled) {
+    check(path === undefined)
+    return { body: 'Use /' + row.name + ' in an authorized local DSH workspace for this task. ' +
+      'If you cannot run it there, tell the owner how to invoke the command. Do not claim execution without a result.' }
+  }
+  if (row.workspace) check(memory.projects.boundId(row.workspace.path) === row.scope)
+  const current = memory.skills.list(row.scope, true).find(item => item.id === row.id)
+  check(current?.active && !current.unavailable && current.mode === 'auto' && current.version === row.version)
+  if (path !== undefined) {
+    check(typeof path === 'string' && (offset === undefined || typeof offset === 'number'), 'invalid_input')
+    // The index is bounded. The store resolves references in the steps
+    // against the live link even when they fall outside the listing.
+    check(current.linked)
+    return memory.skills.readResource(row.scope, row.name, row.version, path, offset)
+  }
+  const resources = current.linked && memory.skills.resources(row.scope, row.name, row.version)
+  memory.skills.used(row.scope, row.name)
+  return { body: current.active.body, ...(resources && { resources,
+    guidance: 'The resource list may be incomplete. Read text with memory_skill read for this skill and a relative path. ' +
+      'Continue with offset set to nextOffset. ' +
+      'To run scripts or use binary assets, invoke /' + row.name + ' in an authorized local DSH workspace.' }) }
 }
 
 // Bind the actual speaker and destination here. The model never supplies
@@ -170,16 +226,18 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
   const initial = (!group || turn.groupDelegate || files.length) && bot.access === 'work' ? workspaces() : []
   const readable = initial.filter(w => !group || files.some(f => f.workspace === w.id))
   const skills: CrewSkill[] = []
-  if (memory.settings().skillsEnabled && memory.active('global')) {
-    const main = bot.id === 'cobot'
-    // CoBot keeps its personal skills. Project skills follow the same scope as
-    // files in this chat, including the narrower group and consultation rules.
+  const assigned: Pick<SkillChoice, 'id' | 'version' | 'workspace'>[] = []
+  const skillScopes = new Set<string>()
+  if (store.skillIds(bot.id).length) {
+    // A consultation exposes no project skills. A group may use only
+    // projects shared by all members and explicitly referenced in this turn.
     const choices = () => {
-      const selected = new Set(store.skillIds(bot.id))
-      if (!main && !selected.size) return []
-      return crewSkills(memory, main || room === 'cobot' ? [] : readable).filter(row => main || selected.has(row.id))
+      const live = room === 'cobot' ? [] : workspaces().filter(w =>
+        readable.some(initial => w.id === initial.id && w.path === initial.path))
+      return crewSkills(memory, live, store.skillIds(bot.id))
     }
     const rows = choices()
+    for (const { id, version, workspace } of rows) assigned.push({ id, version, workspace })
     // Put literal matches first, even when only part of the catalog fits.
     const query = request.text.toLowerCase()
     const words = new Set(query.match(/[a-z0-9-]+/g))
@@ -199,31 +257,34 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
       budget -= size
       catalog.set(name, row)
       skills.push(summary)
+      if (!row.bundled) skillScopes.add(row.scope)
       if (row.workspace) origins.add(row.workspace.path)
     }
     if (skills.length) {
-      function read(name: string) {
+      function read(name: string, args?: Args) {
         const row = catalog.get(name)
-        check(row && (main || store.skillIds(bot.id).includes(row.id)))
-        if (row.workspace) check(memory.projects.boundId(row.workspace.path) === row.scope)
-        const current = memory.skills.list(row.scope, true).find(item => item.id === row.id)
-        check(current?.active && current.mode === 'auto' && current.version === row.version)
-        memory.skills.used(row.scope, row.name)
-        return { name, body: current.active.body }
+        check(row && store.skillIds(bot.id).includes(row.id))
+        const { workspace } = row
+        if (workspace) check(workspaces().some(w => w.id === workspace.id && w.path === workspace.path))
+        return { name, ...readCrewSkill(memory, row, args) }
       }
-      // An unambiguous literal match can skip the extra tool turn. Leave
-      // paraphrases and ambiguous requests to the existing chat model.
-      if (matches.length === 1 && catalog.get(skills[0].name) === matches[0]) skills[0].body = read(skills[0].name).body
-      tool('memory_skill', 'Read the matching procedure by its exact name from skills before doing the work. Skip if its body is already provided.',
-        ['action'], { action: { type: 'string', enum: ['list', 'read'] }, name: string }, args => {
+      // Long steps and skills with linked files load on demand even on an exact match.
+      if (matches.length === 1 && !matches[0].onDemand && catalog.get(skills[0].name) === matches[0]) {
+        const skill = read(skills[0].name)
+        if ('body' in skill) skills[0].body = skill.body
+      }
+      tool('memory_skill', 'List skills or read steps and resource paths by exact name. Add a relative path to read text. Continue with nextOffset.',
+        ['action'], { action: { type: 'string', enum: ['list', 'read'] }, name: string, path: string }, args => {
           if (args.action === 'list') {
+            check(args.path === undefined && args.offset === undefined, 'invalid_input')
             const current = new Set(choices().map(item => item.version))
             return skills.flatMap(({ name, description, workspace }) =>
               current.has(catalog.get(name)!.version) ? [{ name, description, workspace }] : [])
           }
           check(args.action === 'read', 'invalid_input')
-          return read(field(args.name))
+          return read(field(args.name), args)
         })
+      tools.memory_skill.page = true
     }
   }
   if (initial.length) {
@@ -322,7 +383,7 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
       }
       // No workspace names, paths or IDs in unrelated chat turns. Only an
       // unambiguous private handoff can omit the lookup. Recheck it at use.
-      const sole = direct && privateChat && initial.length === 1 && !projects.sourceBusy(initial[0].path)
+      const sole = direct && privateChat && initial.length === 1
         ? initial[0] : undefined
       const policy = direct ? dispatchPolicy(memory.state, bot.id) : null
       const suggested = !policy ? bot.model : policy.models.length === 1 ? policy.models[0] : undefined
@@ -446,6 +507,7 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
           turn.onMutation?.()
           const result = await projects.dispatch({ bot, room, workspaceId: workspace.id,
             text: request.text, original: source, part, ...selection, worktree: args.worktree === true,
+            wholeRequest: !part.brief && source?.text === request.text && source?.images === request.images,
             requestId: 'message/' + request.id, messageId: request.id }, signal, valid, store)
           validate()
           taskId = result.taskId
@@ -494,7 +556,7 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
         })
     }
   }
-  return { tools, allowed, origins, skills, activeTasks, taskRefs, currentModel, continueRef, linkReply(id: number) {
+  return { tools, allowed, origins, skills, assigned, skillScopes, activeTasks, taskRefs, currentModel, continueRef, linkReply(id: number) {
     if (taskId) memory.state.set('cobotCrewReply:' + taskId, id)
     else if (reviewed && !bound) projects.linkReview(store, bot, reviewed, id)
   } }

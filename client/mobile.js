@@ -176,6 +176,10 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
     // entered destination still needs consent after the last field edit.
     const disabled = locked || (!configured && !consent) || !validUrl || !validToken
     return h(React.Fragment, null,
+      h('p', { className: 'mb-mobile-hint' }, label('relayDeploy'), ' ',
+        h('a', { 'data-memory': 'mobile-relaySkill',
+          href: 'https://github.com/PersistentJZH/dsh-cobot/blob/main/skills/cobot-relay-deploy/SKILL.md',
+          target: '_blank', rel: 'noopener noreferrer' }, label('relaySkill'))),
       configuredUrl && h('div', { className: 'mb-mobile-relay-source' },
         configured ? h('code', { className: 'mb-mobile-origin', dir: 'ltr' }, url) :
           h('strong', null, label('relayCustom')),
@@ -584,7 +588,7 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
     const locked = busy || disabled
     const save = (mode, acOnly) => !locked && run('mobile', { op: 'awake', mode, acOnly })
     return h('section', { className: 'mb-pref-group mb-mobile-awake' },
-      h('h3', null, label('title'), h(PowerStatus, { awake: data.awake, opened })),
+      h('h3', null, label('awakeStatus'), h(PowerStatus, { awake: data.awake, opened })),
       h('small', null, label('awakeHelp')),
       h('div', { className: 'mb-pref-box' },
         h('label', { className: 'mb-switch-row mb-mobile-power' },
@@ -697,8 +701,8 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
     navigate = fn
     return () => { if (navigate === fn) navigate = undefined }
   }
-  // One compact desktop poll survives switching chats. The header only
-  // subscribes to display state, never to pairing material or device records.
+  // The header and sidebar share one compact desktop poll. Publish only
+  // display state, never pairing material or device records.
   const listeners = new Set()
   let status = null
   const readStatus = () => status
@@ -715,6 +719,11 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
   function Monitor() {
     const { data } = useView('mobile', { op: 'status', compact: true }, 5000)
     const open = kinds.filter(kind => active(data?.[kind]))
+    // An approval or reconnect on another route must not hide a live phone.
+    const onlineMode = open.find(kind => {
+      const entry = data[kind]
+      return entry.state === 'ready' && entry.devices.length && (entry.phoneConnected ?? entry.polling)
+    })
     const waiting = open.find(kind => data[kind].pending && !data[kind].pending.approved)
     const mode = waiting || open.find(kind => data[kind].state === 'reconnecting') ||
       open.find(kind => data[kind].devices.length) || open[0]
@@ -726,7 +735,7 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
       waiting ? label('pending') : label('connected', { count }),
       ...open.map(kind => label('mode.' + kind) + ' · ' + label(health(data[kind]))),
     ].join(' · ')
-    useEffect(() => { publish(mode ? { mode, state, title } : null) }, [mode, state, title])
+    useEffect(() => { publish(mode ? { mode, state, title, onlineMode } : null) }, [mode, state, title, onlineMode])
     useEffect(() => () => publish(null), [])
     useEffect(() => {
       if (!request || typeof window === 'undefined' || !('dshDesktop' in window)) return
@@ -749,5 +758,12 @@ export function createMobile({ h, React, t, date, call, useView, useAction, open
       'data-state': state, 'aria-live': 'polite', 'aria-label': title, title, onClick: () => visit(mode) },
       icon('phone', 19), h('span', { 'aria-hidden': true }))
   }
-  return { Settings, PowerSettings, Monitor, Status, subscribe }
+  function SidebarStatus() {
+    const mode = React.useSyncExternalStore(watch, () => status?.onlineMode)
+    if (!mode) return null
+    const title = label('phoneOnline') + ' · ' + label('mode.' + mode)
+    return h('button', { type: 'button', 'data-memory': 'mobile-connected', title, 'aria-label': title,
+      onClick: () => visit(mode) }, icon('phone', 16))
+  }
+  return { Settings, PowerSettings, Monitor, Status, SidebarStatus, subscribe }
 }

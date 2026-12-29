@@ -181,7 +181,7 @@ async function verifySkills() {
       samples.push({ label, requests: turn.requests.length, ...stats })
       return turn
     }
-    if (skillsOnly) sample('disabled')
+    if (skillsOnly) sample('learning off')
     await memory.update({ skillsEnabled: true })
     const proposed = tool(repoA, 'Learn this release procedure.', 'memory_skill', {
       action: 'propose', name, description: 'Check a synthetic release.', body,
@@ -209,7 +209,8 @@ async function verifySkills() {
     if (skillsOnly) {
       assert.deepEqual(samples.map(s => s.requests), [1, 1, 1, 2])
       assert.deepEqual(samples.map(s => s.body > 0), [false, false, false, true])
-      assert.equal(samples[0].tools, 0)
+      assert.equal(samples[0].catalog, 0)
+      assert.ok(samples[0].tools > 0)
       assert.ok(samples[2].catalog > 0 && samples[2].catalog <= 500)
       console.table(samples)
     }
@@ -223,8 +224,33 @@ async function verifySkills() {
     assert.ok(memory.skills.list(scope).find(s => s.name === name).uses > active.uses)
     await memory.update({ skillsEnabled: false })
     const off = run(repoA, '/' + name).requests[0]
-    assert.ok(!off.tools.includes('memory_skill') && !off.invoked.includes(body))
-    stage('Learned skill approval, native loading, project isolation, explicit invocation and disable')
+    assert.ok(off.tools.includes('memory_skill') && off.invoked.includes(body))
+    const blocked = tool(repoA, 'Learn a new release procedure.', 'memory_skill', {
+      action: 'propose', name: 'new-release-procedure', description: 'Release', body,
+    })
+    assert.equal(blocked.value.status, 'unavailable')
+    const { version } = memory.skills.list(scope).find(s => s.name === name)
+    memory.skills.change(scope, { name, op: 'mode', mode: 'off', version })
+    assert.ok(!run(repoA, '/' + name).requests[0].invoked.includes(body))
+    stage('Learned skill approval, native loading, project isolation, learning pause and per-skill disable')
+    const folder = join(trial, 'linked skill')
+    const file = join(folder, 'SKILL.md')
+    const expected = { name: 'links-test', description: 'Read a reference.', body: 'Read references/check.md' }
+    const command = 'cobot-learned-' + expected.name
+    mkdirSync(join(folder, 'references'), { recursive: true })
+    writeFileSync(join(folder, 'references', 'check.md'), 'DO-NOT-PRELOAD')
+    const save = text => writeFileSync(file, '---\nname: links-test\ndescription: Read a reference.\n---\n' + text)
+    save(expected.body)
+    memory.skills.link(scope, { root: folder, file }, expected)
+    const invoke = () => run(repoA, '/' + command).requests[0].invoked
+    const linked = invoke()
+    assert.ok(linked.includes(expected.body) && linked.includes('Base directory for this skill: ' + folder))
+    assert.ok(!linked.includes('DO-NOT-PRELOAD'))
+    save('Read the revised instructions.')
+    assert.match(invoke(), /revised instructions/)
+    rmSync(file)
+    assert.ok(!run(repoA, 'Hello.').requests[0].skills.includes(command))
+    stage('Linked skill native resource base, live reload and missing source')
   } finally {
     await memory.close()
   }

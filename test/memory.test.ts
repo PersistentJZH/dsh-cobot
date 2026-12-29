@@ -8,7 +8,7 @@ import { ProjectMemory } from '../src/service.ts'
 import { ref } from '../src/conversation-search.ts'
 import { contextSafety } from '../src/context-safety.ts'
 import { registerLearnedSkills } from '../src/learned-skills.ts'
-import { invoke } from '../src/memory-tools.ts'
+import { invoke, registerMemoryTools } from '../src/memory-tools.ts'
 import { tokens } from '../src/material.ts'
 import { bounded, redact } from '../src/redact.ts'
 import { tempDirectory } from './temp-directory.ts'
@@ -2870,8 +2870,7 @@ test('automatic skills piggyback on extraction and never enter the summary or a 
   await m.update({ skillsEnabled: false })
   await complete('opt-out')
   assert.doesNotMatch(calls.at(-1)!.system, /skillHint/)
-  assert.deepEqual(m.skills.list(scope), [])
-  await m.update({ skillsEnabled: true })
+  assert.deepEqual(m.skills.suggestions(), [])
   assert.match(m.skills.list(scope)[0].draft!.body, /new validation/)
   assert.equal(m.skills.list(scope)[0].active?.body, procedure.body)
 })
@@ -2940,6 +2939,7 @@ test('the native skill catalog prefers this project, bounds automatic entries an
   const name = 'cobot-learned-release'
   approve('global', name, 'portable')
   approve(scope, name, 'project')
+  await m.update({ skillsEnabled: false })
   const [candidate] = await provider.list(here)
   assert.equal(candidate.content, undefined)
   assert.equal((await provider.get(candidate, here)).content, 'project')
@@ -2954,6 +2954,7 @@ test('the native skill catalog prefers this project, bounds automatic entries an
   m.skills.change(scope, { name, op: 'mode', mode: 'off', version: m.skills.list(scope)[0].version })
   assert.deepEqual(await provider.list(here), [])
   assert.equal(await provider.get(candidate, here), undefined)
+  await m.update({ skillsEnabled: true })
   for (let i = 0; i < 12; i++) approve(scope, name + '-' + i, 'steps')
   const entries = await provider.list(here)
   const automatic = entries.filter((s: any) => s.invocation.modelInvocable)
@@ -2961,6 +2962,37 @@ test('the native skill catalog prefers this project, bounds automatic entries an
   assert.ok(automatic.length && automatic.length < entries.length)
   assert.ok(entries.every((s: any) => s.invocation.userInvocable))
   assert.ok(automatic.reduce((sum: number, s: any) => sum + tokens(s.name + s.description) + 3, 0) <= 500)
+})
+
+test('cached native skill lookups follow the original folder and stop on unlink or replacement', async t => {
+  const { m, scope, chat } = setup(t)
+  let provider: any
+  registerLearnedSkills({
+    inject(_, mount) {
+      mount({ skills: { registerProvider(create: Function) { provider = create({ invalidate() {} }) } } })
+    },
+  } as Host, m)
+  const root = tempDirectory('skills-')
+  const file = join(root, 'SKILL.md')
+  const save = (body: string) => writeFileSync(file, '---\nname: shipping\ndescription: Deploy\n---\n' + body)
+  const link = () => m.skills.link(scope, { root, file }, { name: 'shipping', description: 'Deploy', body: 'First' })
+  save('First')
+  link()
+  const { agent } = chat('linked-reader')
+  const options = { cwd: agent.session.header.cwd, scope: agent }
+  const [candidate] = await provider.list(options)
+  assert.ok(!JSON.stringify(candidate).includes(root) && !candidate.resourceBase)
+  const get = () => provider.get(candidate, options)
+  assert.deepEqual((await get()).resourceBase, { kind: 'directory', path: root.replaceAll('\\', '/') })
+  save('Latest')
+  assert.equal((await get()).content, 'Latest')
+  unlinkSync(file)
+  assert.equal(await get(), undefined)
+  save('First')
+  assert.equal((await get()).content, 'First')
+  m.skills.change(scope, { op: 'remove', name: candidate.name, version: m.skills.list(scope)[0].version })
+  link()
+  assert.equal(await get(), undefined)
 })
 
 test('only an explicit human turn may draft a skill, and forgetting the earlier procedure removes it', async t => {
@@ -2979,13 +3011,57 @@ test('only an explicit human turn may draft a skill, and forgetting the earlier 
   assert.equal(item.draft?.sources[0].start, 0)
   assert.deepEqual((await c.tool('memory_skill', { action: 'list' })).records, [])
   m.skills.change(scope, { op: 'approve', name: item.name, version: item.version })
+  await m.update({ skillsEnabled: false })
+  await assert.rejects(save(), /unavailable/)
   const list = (await c.tool('memory_skill', { action: 'list' })).records
   assert.equal(list[0].name, item.name)
   assert.equal(list[0].body, undefined)
+  await assert.rejects(c.tool('memory_skill', { action: 'read', id: item.id }), /invalid_action/)
   c.finish()
   await m.pipeline.forget(scope, [{ sessionId: 's', start: 0, end: 3 }], [])
   assert.deepEqual(m.skills.list(scope), [])
   assert.equal(m.state.db.prepare('SELECT count(*) AS n FROM learned_skills').get()!.n, 0)
+})
+
+test('direct CoBot lists and reads only assigned skills, with packaged skills available without memory', async t => {
+  const { m, chat, services } = setup(t)
+  const owner = chat('cobot')
+  const other = chat('ordinary')
+  const picked = { id: 'bundled:cobot-avatar-creator', name: 'cobot-avatar-creator' }
+  const registries: Parameters<Host['tools']['include']>[0][] = []
+  m.ctx.tools = { include: registry => registries.push(registry), guard() {} }
+  registerMemoryTools(m)
+  const tools = (agent: Agent) => registries.flatMap(r => r.getAll(agent)).map(tool => (tool as { name: string }).name)
+  m.skills.change('global', { op: 'create', ...procedure })
+  m.cobot = {
+    isCoBot: (id: string) => id === owner.agent.id,
+    changed() {}, close() {},
+    mainSkill(agent: Agent, args: Record<string, unknown>) {
+      assert.equal(agent, owner.agent)
+      if (args.action === 'list') return { records: [picked] }
+      assert.equal(args.action, 'read')
+      assert.equal(args.id, picked.id)
+      return { ...picked, body: 'Selected instructions' }
+    },
+  } as unknown as ProjectMemory['cobot']
+  const list = () => owner.tool('memory_skill', { action: 'list' })
+  await assert.rejects(list(), /direct_user_required/)
+  owner.begin('What can you do?')
+  assert.deepEqual((await list()).records, [picked])
+  await m.update({ enabled: false })
+  assert.deepEqual(tools(owner.agent), ['memory_skill'])
+  assert.deepEqual(tools(other.agent), [])
+  assert.deepEqual((await list()).records, [picked])
+  assert.equal((await owner.tool('memory_skill', { action: 'read', id: picked.id })).body, 'Selected instructions')
+  await assert.rejects(owner.tool('memory_skill', { action: 'list', workspace: 'unavailable' }), /unavailable/)
+  await assert.rejects(owner.tool('memory_skill', { action: 'propose', ...procedure }), /unavailable/)
+  await assert.rejects(other.tool('memory_skill', { action: 'list' }), /unavailable/)
+  m.foreignTurn.add(owner.agent)
+  await assert.rejects(list(), /unavailable/)
+  m.foreignTurn.delete(owner.agent)
+  services.remoteAccess = { allows: ({ kind }: { kind: string }) => kind !== 'session' }
+  assert.deepEqual(tools(owner.agent), [])
+  await assert.rejects(list(), /unavailable/)
 })
 
 test('skill instructions do not become fresh evidence but execution outcomes do', async t => {
