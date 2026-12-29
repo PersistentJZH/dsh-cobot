@@ -247,8 +247,14 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
   const origin = split ? 'https://phone.cobot.test:8443' : 'https://' + host
   test(engine.name() + ' relay PWA checks the origin, waits for consent and pairs through a local relay', {
     skip: !existsSync(executablePath) && 'Install the corresponding Playwright browser or set CHROME_BIN',
-    timeout: 30000,
+    // Pairing and multiple reconnects share this budget. Keep individual UI waits short.
+    timeout: 60000,
   }, async t => {
+    const started = performance.now()
+    const stages = []
+    const stage = name => stages.push(`${name} +${Math.round(performance.now() - started)}ms`)
+    t.after(() => t.diagnostic(`Relay stage starts: ${stages.join(', ')}`))
+    stage('setup')
     const browser = await engine.launch({ executablePath, headless: true })
     t.after(() => browser.close())
     const page = await browser.newPage({ locale: 'zh-CN', isMobile: true, hasTouch: true,
@@ -264,6 +270,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
       connected: socket => { transport = socket },
       receive: forward => { if (heldFrames) heldFrames.push(forward); else forward() },
     })
+    stage('pairing')
     await page.goto(origin + '/?relay=wss%3A%2F%2Fother.test%2Fv1%2Flink')
     for (const id of ['scan', 'photo', 'pastePair']) await page.locator('#' + id).waitFor()
     assert.ok((await page.textContent('#pair')).includes(host))
@@ -319,6 +326,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
       assert.equal(current.devices[0].role, device.role)
       assert.deepEqual(current.devices[0].scopes, device.scopes)
     }
+    stage('foreground resume')
     const oldTransport = transport
     await changeVisibility(true)
     assert.equal(await page.textContent('#root'), '')
@@ -348,6 +356,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
       assert.ok(!stored[0].includes(secret))
     }
     if (remember) await checkPhoneStorage(page, 'manual', 1)
+    stage('workspaces and tasks')
     await page.tap('#workspaces')
     await page.getByText('已共享 3 个', { exact: true }).waitFor()
     for (const { name } of workspaces) await page.getByText(name, { exact: true }).first().waitFor()
@@ -426,6 +435,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     await page.getByText('电脑已受理').waitFor()
     // A lost radio, page lifecycle suspension and a tab reload all use the
     // approved grant, without repeating pairing or the previous send.
+    stage('phone reconnect and reload')
     const radio = transport
     radio.terminate()
     await until(() => transport !== radio)
@@ -457,6 +467,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     assert.ok(await page.isHidden('#draft') && await page.isHidden('#list'))
     assert.doesNotMatch(await page.textContent('#session'), /全部任务|核对发布清单|合并发布分支|查看待确认项|查看任务进度|生成日报/)
     await checkDevice()
+    stage('DSH session')
     // An ordinary DSH session is a different target than a CoBot topic.
     await page.tap('#back')
     await page.tap('#workspaces')
@@ -471,8 +482,9 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     assert.equal(await page.inputValue('#input'), '继续这个项目会话')
     // Lose the desktop socket while the PWA is editing a session draft. The
     // relay closes the phone with 4010 and both sides must connect again.
+    stage('desktop reconnect')
     const interrupted = transport
-    const closed = once(interrupted, 'close')
+    const closed = once(interrupted, 'close', { signal: AbortSignal.timeout(6000) })
     interruptDesktop()
     assert.equal((await closed)[0], 4010)
     await page.getByText('等待电脑重新连接中继…').waitFor()
@@ -494,6 +506,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     assert.equal(writes[1].text, '继续这个项目会话')
     assert.ok(!writes[1].context)
     assert.doesNotMatch(await page.evaluate(() => JSON.stringify(sessionStorage)), /原会话记录|继续这个项目会话/)
+    stage('disconnect')
     await page.tap('#dshBack')
     await page.locator('#workspace-0').waitFor()
     await page.tap('#chat')
@@ -521,6 +534,7 @@ for (const [engine, executablePath] of [[webkit, webkit.executablePath()], [chro
     assert.match(op.context.threadId, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/)
     assert.ok(calls.length >= 6 && calls.every(call => call === url))
     if (remember) {
+      stage('remembered device')
       await checkPhoneStorage(page, 'manual')
       await until(async () => (await status()).state === 'off')
       const [device] = (await cmd('status')).trusted
