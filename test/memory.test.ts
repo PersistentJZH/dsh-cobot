@@ -5,6 +5,7 @@ import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import type { Agent, Host, HostEvent } from '../src/host.ts'
 import { type Model, type Request } from '../src/model.ts'
 import { ProjectMemory } from '../src/service.ts'
+import { ref } from '../src/conversation-search.ts'
 import { contextSafety } from '../src/context-safety.ts'
 import { registerLearnedSkills } from '../src/learned-skills.ts'
 import { invoke } from '../src/memory-tools.ts'
@@ -80,6 +81,117 @@ function setup(t: TestContext) {
   }
   return { fixture, m, open, scope, chat, calls, services }
 }
+
+test('conversation search checks cold log metadata before replay and keeps other matches', async t => {
+  const { m, chat, scope, services } = setup(t)
+  const large = chat('large'), reader = chat('reader')
+  large.begin('needle in a cold session')
+  large.finish()
+  reader.begin('needle in a live session')
+  reader.finish()
+  const { session } = large.agent
+  ;(m.ctx.agents as Map<string, Agent>).delete(session.id)
+  const reads: string[] = []
+  services.sessionQuery = {
+    readSession: async (id: string) => {
+      reads.push(id)
+      return { session: { ...session.header, id }, events: session.snapshotEvents() }
+    },
+  }
+  const args = { scope: 'project', sessionRef: ref(scope, session.id), query: 'needle', offset: 0 }
+  for (const metadata of [{ sizeBytes: 1_640_000_000 }, { eventCount: 153_650 }]) {
+    services.sessionPersistence = { stat: async () => metadata }
+    await assert.rejects(reader.tool('conversation_search', args), /session_too_large/)
+    const page = await reader.tool('conversation_search', { query: 'needle' })
+    assert.equal(page.partial, true)
+    assert.equal(page.records.length, 1)
+    assert.match(JSON.stringify(page.records), /live session/)
+    assert.deepEqual(reads, [])
+  }
+  services.sessionPersistence = { stat: async () => { throw Error('storage unavailable') } }
+  assert.equal((await reader.tool('conversation_search', args)).partial, true)
+  assert.deepEqual(reads, [])
+  delete services.sessionPersistence
+  assert.equal((await reader.tool('conversation_search', args)).records.length, 1)
+  assert.deepEqual(reads, ['large'])
+
+  services.sessionPersistence = { stat: async () => {
+    ;(m.ctx.agents as Map<string, Agent>).set(session.id, large.agent)
+    return { eventCount: 153_650 }
+  } }
+  assert.equal((await reader.tool('conversation_search', args)).records.length, 1)
+  assert.deepEqual(reads, ['large'])
+})
+
+test('conversation search checks the last indexed event even when reading an early range of a compressed log', async t => {
+  const { m, chat, scope, services } = setup(t)
+  const large = chat('compressed'), reader = chat('reader')
+  large.begin('needle')
+  large.finish()
+  const first = m.history.list(scope)[0]
+  const source = { ...first.source, start: 153_646, end: 153_649 }
+  m.state.db.prepare('INSERT INTO segments(session, first, scope, at, metadata) VALUES (?,?,?,?,?)')
+    .run(source.sessionId, source.start, scope, source.time, JSON.stringify({ ...first, source }))
+  ;(m.ctx.agents as Map<string, Agent>).delete(source.sessionId)
+  services.sessionPersistence = { stat: async () => ({ sizeBytes: 1024 }) }
+  const sessionRef = [ref(scope, source.sessionId), first.source.start, first.source.end].join('.')
+  await assert.rejects(reader.tool('conversation_search', { sessionRef }), /session_too_large/)
+})
+
+test('conversation search counts the whole cold log across workspace changes', async t => {
+  const { m, chat, scope, services } = setup(t)
+  const other = tempDirectory('other-project-')
+  const large = chat('large'), reader = chat('reader'), otherReader = chat('other-reader', other)
+  large.begin('needle in the original project')
+  large.finish()
+  large.emit('workspace-root/change', { cwd: other })
+  for (let i = 0; i < 100_000; i++) large.emit('plugin:timeline/report', {})
+  large.begin('needle in the new project')
+  large.finish()
+
+  const { session } = large.agent
+  ;(m.ctx.agents as Map<string, Agent>).delete(session.id)
+  const readSession = t.mock.fn()
+  services.sessionPersistence = { stat: async () => ({ sizeBytes: 32 * 1024 * 1024 }) }
+  services.sessionQuery = { readSession }
+  const args = { scope: 'project', sessionRef: ref(scope, session.id), query: 'needle', offset: 0 }
+  const otherRef = ref(m.project(other)!.id, session.id)
+  assert.deepEqual((await reader.tool('conversation_search', { ...args, sessionRef: otherRef })).records, [])
+  await assert.rejects(otherReader.tool('conversation_search', { ...args, sessionRef: otherRef }), /session_too_large/)
+  await assert.rejects(reader.tool('conversation_search', args), /session_too_large/)
+  assert.equal(readSession.mock.callCount(), 0)
+})
+
+test('conversation search continues at the first cold session that did not fit the page', async t => {
+  const { m, chat, services } = setup(t)
+  const reader = chat('reader')
+  const logs = new Map<string, Agent['session']>()
+  for (const id of ['first', 'second']) {
+    const c = chat(id)
+    c.begin('needle ' + id)
+    c.finish()
+    logs.set(id, c.agent.session)
+    ;(m.ctx.agents as Map<string, Agent>).delete(id)
+  }
+  const reads: string[] = []
+  services.sessionPersistence = { stat: async () => ({ sizeBytes: 80 * 1024 * 1024 }) }
+  services.sessionQuery = {
+    readSession: async (id: string) => {
+      reads.push(id)
+      const session = logs.get(id)!
+      return { session: { ...session.header, id }, events: session.snapshotEvents() }
+    },
+  }
+  const page = await reader.tool('conversation_search', { query: 'needle' })
+  assert.equal(page.records.length, 1)
+  assert.equal(page.partial, false)
+  assert.ok(page.nextOffset > 0)
+  assert.equal(reads.length, 1)
+  const rest = await reader.tool('conversation_search', { query: 'needle', offset: page.nextOffset })
+  assert.equal(rest.records.length, 1)
+  assert.equal(rest.nextOffset, undefined)
+  assert.deepEqual(reads.sort(), ['first', 'second'])
+})
 
 test('a restarted extractor replays policy over the full cold log and learns only post-fork turns', async t => {
   const { m, open, chat, scope, services, calls } = setup(t)

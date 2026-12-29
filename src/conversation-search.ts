@@ -8,6 +8,11 @@ import { redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
 
 export const contextKind = 'cobot-memory-context'
+// readSession validates and copies the whole log before we can filter it.
+// JSONL reports bytes, SQLite reports events. Bound both across a search page.
+const coldSearchBytes = 128 * 1024 * 1024
+const coldSearchEvents = 100_000
+
 export type Segment = {
   scope: string
   source: Source
@@ -550,6 +555,17 @@ export class History {
     return { records: turns, partial, nextOffset }
   }
 
+  private async coldSearchSize(id: string) {
+    const metadata = await this.memory.ctx.get('sessionPersistence')?.stat?.(id)
+    // readSession loads the whole log, even across workspace changes. Use
+    // its last indexed turn as a lower bound regardless of search scope or range.
+    const last = metadata?.eventCount ?? this.memory.state.db.prepare(
+      `SELECT json_extract(metadata, '$.source.end') + 1 AS count
+       FROM segments WHERE session=? ORDER BY first DESC LIMIT 1`
+    ).get(id)?.count
+    return { bytes: Number(metadata?.sizeBytes ?? 0), events: Number(last ?? 0) }
+  }
+
   private async scan(
     scope: string,
     query: string,
@@ -609,6 +625,7 @@ export class History {
       partial = false,
       nextOffset: number | undefined
     const loaded = new Map<string, { session: Session; events: HostEvent[] } | undefined>()
+    let coldBytes = 0, coldEvents = 0
     const permitted = (s: Segment) => {
       // A follow-up in CoBot can mention a different project even when no tool
       // was called. Only CoBot itself can replay its raw turns in chat.
@@ -630,6 +647,29 @@ export class History {
         // Check access before opening a log. valid() checks each turn against
         // the loaded snapshot, including changes while awaiting cold storage.
         if (!this.authorized(segment, cleanup)) continue
+        const live = () => this.memory.ctx.agents.get(id)?.session?.id === id
+        const estimate = cleanup || live() ? undefined : await this.coldSearchSize(id).catch(() => undefined)
+        if (!cleanup && !live()) {
+          if (!this.authorized(segment)) continue
+          if (!estimate) {
+            partial = true
+            loaded.set(id, undefined)
+            continue
+          }
+          const { bytes, events } = estimate
+          if (bytes > coldSearchBytes || events > coldSearchEvents) {
+            if (sessionRef) throw Error('session_too_large')
+            partial = true
+            loaded.set(id, undefined)
+            continue
+          }
+          if (coldBytes + bytes > coldSearchBytes || coldEvents + events > coldSearchEvents) {
+            nextOffset = cursor
+            break
+          }
+          coldBytes += bytes
+          coldEvents += events
+        }
         const session = await this.session(id).catch(() => {
           partial = true
         })
