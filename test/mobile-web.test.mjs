@@ -114,6 +114,7 @@ function desktop(language) {
     if (header) {
       assert.equal(content, null)
       mobile.Status()
+      mobile.SidebarStatus()
     }
     return { content, ...controls }
   }
@@ -184,7 +185,7 @@ test('desktop device details reflect individual grants, including DSH sending an
   assert.deepEqual(writes, [{ op: 'revoke', kind: 'tunnel', id: device.id }])
 })
 
-test('desktop keeps shared sleep controls in assistant settings and links to them from active mobile access', () => {
+test('mobile access links from the connection status to shared sleep controls on a separate tab', () => {
   for (const language of ['zh', 'en']) {
     const { data, render, writes, rpc, label, visits } = desktop(language)
     const power = () => render('power')
@@ -195,7 +196,8 @@ test('desktop keeps shared sleep controls in assistant settings and links to the
     assert.equal(initial.awakeMode.value, 'always')
     assert.equal(initial.acOnly.checked, true)
     assert.equal(initial.acOnly.role, 'switch')
-    for (const key of ['awakeState.idle', 'awakeHelp', 'awakeAlways', 'awakeLimit']) assert.ok(initial.content.includes(label(key)))
+    for (const key of ['awakeStatus', 'awakeState.idle', 'awakeHelp', 'awakeAlways', 'awakeLimit'])
+      assert.ok(initial.content.includes(label(key)))
     assert.ok(!initial.content.includes(label('powerUnknown')))
     data.lan.state = 'starting'
     assert.ok(power().content.includes(label('awakeState.idle')))
@@ -553,6 +555,29 @@ test('self-hosted relay has no default address, requires fresh consent and clear
   assert.deepEqual(writes, [{ op: 'start', kind: 'relay', url, token, confirmed: true }])
   assert.equal(render().relayToken.value, '')
   assert.equal(render().relayConsent.checked, false)
+})
+
+test('relay deployment skill is linked only in saved and manual relay setup', () => {
+  for (const language of ['zh', 'en']) {
+    const { data, render, label, writes } = desktop(language)
+    data.relay = { state: 'off', devices: [] }
+    data.configuredRelayUrl = 'wss://relay.example.org/v1/link'
+    const saved = render()
+    assert.ok(!saved.content.includes(label('relayHelp')))
+    saved.relayEnterManually.onClick()
+    const manual = render()
+    assert.ok(manual.content.includes(label('relayHelp')))
+    for (const view of [saved, manual]) {
+      assert.equal(view.content.split('/cobot-relay-deploy').length, 2)
+      assert.ok(view.content.includes(label('relaySkill')))
+      assert.equal(view.relaySkill.href, 'https://github.com/PersistentJZH/dsh-cobot/blob/main/skills/cobot-relay-deploy/SKILL.md')
+      assert.equal(view.relaySkill.target, '_blank')
+      assert.equal(view.relaySkill.rel, 'noopener noreferrer')
+    }
+    manual['mode-lan'].onClick()
+    assert.equal(render().relaySkill, undefined)
+    assert.deepEqual(writes, [])
+  }
 })
 
 test('saved relay is selected on first open, and only the explicit connect action submits its displayed address', async () => {
@@ -1362,6 +1387,35 @@ test('chat header shows only active mobile access and prioritizes pending approv
   data.tunnel = { state: 'off', devices: [] }
   data.relay = { state: 'off', devices: [] }
   assert.equal(status(), undefined)
+})
+
+test('sidebar shows only live phones and opens their route independently of header alerts', () => {
+  for (const language of ['zh', 'en']) {
+    const { data, render, visits, label } = desktop(language)
+    const phone = () => render(true).connected
+    const devices = [{ id: 'private-device' }]
+    assert.equal(phone(), undefined)
+    data.lan = { state: 'ready', devices, polling: false }
+    data.tunnel = { state: 'ready', devices: [], pending: { id: 'pending' } }
+    data.relay = { state: 'ready', devices, phoneConnected: false }
+    assert.equal(phone(), undefined)
+    data.relay.phoneConnected = true
+    const { connected, status } = render(true)
+    assert.equal(status['data-state'], 'waiting')
+    assert.equal(connected.title, label('phoneOnline') + ' · ' + label('mode.relay'))
+    assert.equal(connected['aria-label'], connected.title)
+    connected.onClick()
+    assert.deepEqual(visits, [['assistant', { tab: 'mobile', mode: 'relay' }]])
+    data.relay.state = 'reconnecting'
+    assert.equal(phone(), undefined)
+    data.lan.polling = true
+    assert.ok(phone().title.includes(label('mode.lan')))
+    data.lan.polling = false
+    data.tunnel = { state: 'ready', devices, polling: true }
+    assert.ok(phone().title.includes(label('mode.tunnel')))
+    data.tunnel.state = 'paused'
+    assert.equal(phone(), undefined)
+  }
 })
 
 test('desktop device alert contains no device details and never requests notification permission', t => {

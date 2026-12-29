@@ -74,16 +74,16 @@
 .mb-switch-row > span { flex: 1 1 auto }
 .mb-switch-row > svg, .mb-workspace-row svg { color: var(--mb-muted) }
 .mb-switch-row:has(:enabled), .mb-workspace-switch:has(:enabled) { cursor: pointer }
-:is(.mb-settings, .mb-hub-dialog, .mb-journal, .mb-automations, .mb-room-access, .mb-crew-info) input[role=switch] {
+:is(.mb-settings, .mb-skills, .mb-hub-dialog, .mb-journal, .mb-automations, .mb-room-access, .mb-crew-info) input[role=switch] {
   position: relative; appearance: none; flex: none; width: 38px; height: 22px; padding: 0; border: 0;
   border-radius: 16px; background: color-mix(in srgb, var(--mb-text) 27%, transparent)
 }
-:is(.mb-settings, .mb-hub-dialog, .mb-journal, .mb-automations, .mb-room-access, .mb-crew-info) input[role=switch]:checked { background: var(--mb-primary, var(--mb-accent)) }
-:is(.mb-settings, .mb-hub-dialog, .mb-journal, .mb-automations, .mb-room-access, .mb-crew-info) input[role=switch]::after {
+:is(.mb-settings, .mb-skills, .mb-hub-dialog, .mb-journal, .mb-automations, .mb-room-access, .mb-crew-info) input[role=switch]:checked { background: var(--mb-primary, var(--mb-accent)) }
+:is(.mb-settings, .mb-skills, .mb-hub-dialog, .mb-journal, .mb-automations, .mb-room-access, .mb-crew-info) input[role=switch]::after {
   content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
   border-radius: 50%; background: white; box-shadow: 0 1px 3px #0002
 }
-:is(.mb-settings, .mb-hub-dialog, .mb-journal, .mb-automations, .mb-room-access, .mb-crew-info) input[role=switch]:checked::after { transform: translateX(16px); background: var(--mb-paper) }
+:is(.mb-settings, .mb-skills, .mb-hub-dialog, .mb-journal, .mb-automations, .mb-room-access, .mb-crew-info) input[role=switch]:checked::after { transform: translateX(16px); background: var(--mb-paper) }
 
 .mb .mb-settings [data-memory=open-chat] {
   color: var(--mb-primary); background: transparent; padding: 0; margin-bottom: 10px

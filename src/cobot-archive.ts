@@ -65,7 +65,7 @@ export function assigned(row: Dispatch, session: Session, tree?: Worktree): Chec
 // This is a sidebar visibility check only. DSH's archiveSession also gates
 // future turns, hides CoBot receipts and can trigger worktree reclamation.
 export function createCoBotArchive(memory: ProjectMemory, ledger: Ledger, permitted: (row: Dispatch) => boolean,
-  purpose: 'cleanup' | 'sessions' = 'cleanup') {
+  purpose: 'cleanup' | 'sessions' | 'removal' = 'cleanup') {
   const { ctx, state } = memory
   const checked = new Map<string, Checked & { live: boolean }>()
   const receipt = state.db.prepare('SELECT revision, reported, resultSeq FROM cobot_handoffs WHERE sessionId=?')
@@ -141,6 +141,13 @@ export function createCoBotArchive(memory: ProjectMemory, ledger: Ledger, permit
     return false
   }
 
+  // A destructive host call must also compare the last verified cursor
+  // when the session is cold and has no live Agent to recheck locally.
+  function identity(id: string) {
+    const sample = checked.get(id)
+    return sample && current(id) ? { created: sample.created, cursor: sample.count - 1 } : undefined
+  }
+
   // Ordinary forks can carry an inherited worktree without a parentSession
   // link. Check only directory and checkout metadata in this repository,
   // including sessions that have left memory. Never resume them.
@@ -178,14 +185,14 @@ export function createCoBotArchive(memory: ProjectMemory, ledger: Ledger, permit
       const signal = AbortSignal.any([AbortSignal.timeout(5000), ...(stop ? [stop] : [])])
       const records: { header: Header }[] = await ctx.get('sessionQuery').listSessions(signal)
       if (!records.some(r => r.header.id === id && r.header.createdAt === sample.created)) return false
-      if (records.some(({ header }) => header.parentSession === id && (purpose === 'cleanup' || !teamChild(header, id)))) {
+      if (records.some(({ header }) => header.parentSession === id && (purpose !== 'sessions' || !teamChild(header, id)))) {
         onChild?.()
         return false
       }
       if (!allowed(row) || !await unused(sample, records, signal)) return false
       // The host also accounts for owned jobs, schedules and subagents.
       const activity = await (ctx as Activity).waterfall?.('workspace/session-activity', { sessionId: id }, async () => [])
-      if (activity?.length || ((purpose === 'sessions' || tree && !tree.cleaned) && !Array.isArray(activity)) ||
+      if (activity?.length || ((purpose !== 'cleanup' || tree && !tree.cleaned) && !Array.isArray(activity)) ||
         !allowed(row)) return false
       const status = await ctx.get('sessionController').state({ sessionId: id }, signal)
       if (signal.aborted || ctx.agents.get(id) !== agent || status.active !== !!agent || status.running !== false ||
@@ -194,7 +201,10 @@ export function createCoBotArchive(memory: ProjectMemory, ledger: Ledger, permit
         memory.hidden(id, sample.result, row.path)) return false
       checked.set(id, { ...sample, live: !!agent })
       return true
-    } catch {
+    } catch (error) {
+      // A removal job must distinguish a failed host lookup from a real
+      // ownership conflict. Only the former should be retried unattended.
+      if (purpose === 'removal') throw error
       return false
     }
   }
@@ -226,5 +236,5 @@ export function createCoBotArchive(memory: ProjectMemory, ledger: Ledger, permit
         (status.active ? status.queue?.length === 0 : status.queue === null)
     } catch { return false }
   }
-  return { eligible, current, delivered, remember, hidden, reset: () => checked.clear() }
+  return { eligible, current, identity, delivered, remember, hidden, reset: () => checked.clear() }
 }

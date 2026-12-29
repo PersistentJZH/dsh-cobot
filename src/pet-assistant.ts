@@ -25,11 +25,11 @@ export class PetAssistant {
     })
     return {
       enabled: true, running: data.running, draft: compact(data.draft ?? '', 8000, true), tasks,
-      messages: data.messages.map(({ role, text, id, links }) => {
+      messages: data.messages.map(({ role, text, id, links, imageCount }) => {
         // The mini window has no separate details panel. Preserve the full
         // report and only move explicit sources within the authorized text.
         const body = compact(links ? inlineSources(text) : text)
-        return { role, text: body, id, ...(links && { links }) }
+        return { role, text: body, id, ...(imageCount && { imageCount }), ...(links && { links }) }
       }),
     }
   }
@@ -42,7 +42,7 @@ export class PetAssistant {
       case 'send': {
         const result = await this.cobot.call({
           op: 'send', language, zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-          requestId: event.requestId ?? randomUUID(), text: event.text, files: event.files,
+          requestId: event.requestId ?? randomUUID(), text: event.text, files: event.files, images: event.images,
         }, signal)
         check(result.accepted !== false, 'unavailable')
         break

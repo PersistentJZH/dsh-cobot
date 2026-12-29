@@ -1,3 +1,4 @@
+import { sep } from 'node:path'
 import { contextKind, human, ref, type Segment } from './conversation-search.ts'
 import { overlaps, type Entry, type Range } from './files.ts'
 import { workspaceRegistry, messageText, type Agent, type HostEvent, type Message, type Session } from './host.ts'
@@ -287,8 +288,15 @@ export async function receipts(memory: ProjectMemory, agent: Agent, sequences: n
           if (!skills.has(scopeId)) skills.set(scopeId, memory.skills.list(scopeId, true))
           const item = skills.get(scopeId)!.find(s => s.name === results[0].name)
           if (!item?.active) continue
-          if (item.mode !== 'off' && item.active.body === results[0].body)
-            items.set('skill:' + item.name, { ...target, kind: 'skill', entry: item.name, read: true })
+          if (item.mode === 'off' || item.active.body !== results[0].body) break
+          if (item.linked) {
+            try {
+              const base = memory.skills.resourceDirectory(scopeId, item.name, item.version)
+              const path = base?.split(sep).join('/').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+              if (!path || results[0].resourcePath !== path) break
+            } catch { break }
+          } else if (results[0].resourcePath) break
+          items.set('skill:' + item.name, { ...target, kind: 'skill', entry: item.name, read: true })
           break
         }
         continue

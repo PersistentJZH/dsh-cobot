@@ -1,3 +1,4 @@
+import { sep } from 'node:path'
 import { exposed, human } from './conversation-search.ts'
 import { digest, inside } from './domain.ts'
 import type { Agent, Host, Message } from './host.ts'
@@ -14,12 +15,17 @@ const prefix = 'cobot-learned-'
 // envelope. Never attribute a same-name project override to our provider.
 export function learnedSkillFrame(text: string) {
   const match = /^<skill_content name="(cobot-learned-[a-z0-9]+(?:-[a-z0-9]+)*)">\n<skill_resources>\n/.exec(text)
-  if (!match || !text.startsWith('Resources for this skill are managed by provider "' + learnedProvider + '".', match[0].length))
-    return
+  if (!match) return
+  // DSH replaces the provider hint with the directory. A receipt must also
+  // verify that directory against the currently authorised link.
+  const hint = text.slice(match[0].length, text.indexOf('\n', match[0].length))
+  const resourcePath = /^Base directory for this skill: (.+)$/.exec(hint)?.[1]
+  if (!resourcePath && hint !== 'Resources for this skill are managed by provider "' + learnedProvider + '".') return
   const start = '\n<skill_instructions>\n'
   const end = '\n</skill_instructions>\n</skill_content>'
   const offset = text.indexOf(start)
-  if (offset >= 0 && text.endsWith(end)) return { name: match[1], body: text.slice(offset + start.length, -end.length) }
+  if (offset >= 0 && text.endsWith(end))
+    return { name: match[1], body: text.slice(offset + start.length, -end.length), ...(resourcePath && { resourcePath }) }
 }
 
 export function skillText(input: Record<string, unknown>): SkillText {
@@ -34,18 +40,22 @@ export function skillText(input: Record<string, unknown>): SkillText {
 
 // A user asks the current model to draft the procedure it just followed.
 // Approval and promotion to a personal skill are owner UI operations only.
-export function skillRequest(memory: ProjectMemory, agent: Agent, project: string, args: Record<string, unknown>,
+export function skillRequest(memory: ProjectMemory, agent: Agent, project: string | undefined, args: Record<string, unknown>,
   track: () => void) {
-  if (!memory.settings().skillsEnabled || !memory.active(project) || memory.foreignTurn.has(agent)) throw Error('unavailable')
+  if ((project && !memory.active(project)) || memory.foreignTurn.has(agent) ||
+      (args.action === 'propose' && !memory.settings().skillsEnabled)) throw Error('unavailable')
   const events = agent.session.snapshotEvents()
   const start = events.findLastIndex(e => e.type === 'turn/start' || e.type === 'turn/end')
   const turn = events.slice(start)
   const user = turn.findLast(human)
   if (turn[0]?.type !== 'turn/start' || !user || turn.some(e => e.data.source?.principal !== undefined))
     throw Error('direct_user_required')
+  if ((args.action === 'list' || args.action === 'read') && memory.cobot?.isCoBot(agent.id))
+    return memory.cobot.mainSkill(agent, args)
+  if (!project) throw Error('unavailable')
   if (args.action === 'list') {
     return memory.readMemory(() => {
-      const catalog = visible(memory, project).filter(row => row.summary.invocation.modelInvocable)
+      const catalog = visible(memory, project, agent).filter(row => row.summary.invocation.modelInvocable)
       const records = catalog.map(({ scope, active, summary }) => {
         memory.trackSkills?.(agent.id, scope, active.sources)
         return { name: summary.name, description: summary.description }
@@ -80,26 +90,29 @@ type Lookup = { cwd?: string; host?: string; signal?: AbortSignal; scope?: Agent
 function catalog(memory: ProjectMemory, lookup: Lookup) {
   const { cwd, host, scope: reader } = lookup
   const { ctx } = memory
-  if (host || !cwd || !memory.settings().skillsEnabled || !memory.active('global') ||
+  if (host || !cwd || !memory.active('global') ||
       inside(memory.state.directory, cwd) || lookup.signal?.aborted) return []
   const live = reader?.session ? reader : undefined
   if (live && (memory.foreignTurn.has(live) || memory.cobot?.isCoBot(live.id) ||
     ctx.workingDirectory.get(live.session) !== cwd)) return []
   const workspace = workspaceRegistry(ctx)?.list()?.find((w: { path: string }) => w.path === cwd)
   if (workspace && ctx.get('remoteAccess')?.allows({ kind: 'workspace', id: workspace.id }) === false) return []
-  const project = live ? memory.scope(live) : memory.projects.boundId(cwd)
+  const project = live ? memory.scope(live) ?? memory.cobot?.crewSkillScope?.(live) : memory.projects.boundId(cwd)
   if (!project || !memory.active(project)) return []
   return visible(memory, project, live)
 }
 
 function visible(memory: ProjectMemory, project: string, reader?: Agent) {
+  const grants = reader && memory.cobot?.delegatedSkillIds?.(reader)
+  if (grants && !grants.length) return []
+  const selected = grants && new Set(grants)
   // Keep the directory stable as usage changes. Manual skills stay callable by
   // slash command even when the automatic catalog budget is exhausted.
   const seen = new Set<string>()
   let budget = 500
   return [...new Set([project, 'global'])].flatMap(scope => memory.skills.list(scope, true).flatMap(item => {
     const { name, active, mode } = item
-    if (!active || seen.has(name)) return []
+    if (!active || seen.has(name) || (selected && (mode !== 'auto' || !selected.has(item.id)))) return []
     seen.add(name)
     if (mode === 'off') return []
     const description = bounded(active.description.replace(/\s+/g, ' '), 48).trim()
@@ -108,7 +121,10 @@ function visible(memory: ProjectMemory, project: string, reader?: Agent) {
     if (modelInvocable) budget -= size
     const summary = { name, description, source: 'cobot', provider: learnedProvider,
       invocation: { modelInvocable, userInvocable: true } }
-    return [{ scope, active, summary, reader }]
+    // A link follows edits to the same directory. A replacement registration
+    // or a change of invocation policy must still invalidate cached lookups.
+    const locator = digest(scope + (item.linked ? item.id + mode : item.version))
+    return [{ scope, active, summary, reader, version: item.version, linked: item.linked, locator }]
   }))
 }
 
@@ -149,22 +165,29 @@ export function registerLearnedSkills(ctx: Host, memory: ProjectMemory) {
       return {
         name: learnedProvider,
         async list(options: Lookup) {
-          return catalog(memory, options).map(({ summary, scope, active }) => ({
-            ...summary, rank: 550, locator: digest(scope + JSON.stringify(active)),
+          return catalog(memory, options).map(({ summary, locator }) => ({
+            ...summary, rank: 550, locator,
           }))
         },
         async get(candidate: { name: string; locator: string }, options: Lookup) {
           // A cached candidate confers no authority and carries no body.
           return memory.state.write(() => {
             const entry = catalog(memory, options).find(row => row.summary.name === candidate.name)
-            if (!entry || candidate.locator !== digest(entry.scope + JSON.stringify(entry.active))) {
+            if (!entry || candidate.locator !== entry.locator) {
               invalidate()
               return
             }
-            const { scope, active, reader, summary } = entry
+            const { scope, active, reader, summary, version, linked } = entry
+            let base
+            if (linked) {
+              try { base = memory.skills.resourceDirectory(scope, summary.name, version) }
+              catch { invalidate(); return }
+              if (!base) return
+            }
             if (reader) memory.trackSkills?.(reader.id, scope, active.sources)
             if (memory.writable(reader?.session)) memory.skills.used(scope, summary.name)
-            return { ...summary, content: active.body }
+            return { ...summary, content: active.body,
+              ...(base && { resourceBase: { kind: 'directory', path: base.split(sep).join('/') } }) }
           })
         },
       }

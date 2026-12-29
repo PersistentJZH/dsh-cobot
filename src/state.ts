@@ -35,7 +35,7 @@ export function directory(root: string, ...parts: string[]) {
   return root
 }
 
-function checkFile(path: string) {
+export function checkFile(path: string) {
   const stat = lstatSync(path, { throwIfNoEntry: false })
   if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error('unsafe_file')
   return stat

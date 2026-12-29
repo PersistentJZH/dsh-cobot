@@ -203,8 +203,17 @@ export function taskWorkspace(message?: Message) {
     return block.text.slice(taskWorkspaceHeader.length)
 }
 
-export function taskReference(message?: Message) {
+// Attachments follow the text and its optional routing blocks. Do not
+// interpret interleaved user content as routing metadata.
+function routingParts(message?: Message) {
   const parts = message?.content
+  if (parts?.at(-1)?.type !== 'image') return parts
+  const first = parts.findIndex(part => part.type === 'image')
+  return parts.every((part, i) => i < first || part.type === 'image') ? parts.slice(0, first) : parts
+}
+
+export function taskReference(message?: Message) {
+  const parts = routingParts(message)
   if (message?.source?.kind !== 'user' || !parts || parts[0]?.type !== 'text' ||
     !(parts.length === 2 || (parts.length === 3 && parts[1].type === 'text' &&
       (parts[1].text?.startsWith(fileReferenceHeader) || taskWorkspace(message) || mobileReference(message) !== undefined)))) return
@@ -216,7 +225,7 @@ export function taskReference(message?: Message) {
 export function messageText(message: Message | undefined) {
   // CoBot adds separate routing blocks for the model. Keep them out of
   // conversation history, user quotations and memory extraction.
-  const parts = message?.content
+  const parts = routingParts(message)
   if (message?.source?.kind === 'user' && parts?.[0]?.type === 'text' &&
     (taskReference(message) || taskWorkspace(message) || mobileReference(message) !== undefined || parts.length === 2 && parts[1].type === 'text' &&
       parts[1].text?.startsWith(fileReferenceHeader))) return parts[0].text ?? ''

@@ -76,7 +76,8 @@ function managed(t: TestContext, finish: 'ended' | 'cancelled' | 'active' = 'end
   const agents = new Map<string, Agent>()
   const host: Record<string, unknown> = { ...services, workspaceRegistry: registry, sandboxPolicy: { resolve: () => policy } }
   const ctx = { agents: { get: id => agents.get(id), list: () => [...agents.values()] },
-    workingDirectory: { get: () => path }, get: (key: string) => host[key] } as unknown as Host
+    workingDirectory: { get: session => session.snapshotEvents().findLast(e => e.type === 'workspace-root/change')?.data.cwd ?? session.header.cwd },
+    get: (key: string) => host[key] } as unknown as Host
   const memory = new ProjectMemory(ctx, tempDirectory('managed-memory-'), async () => ({ summary: 'Verified' }))
   t.after(() => memory.close())
   const ledger = new Ledger(memory.state)
@@ -109,8 +110,8 @@ function managed(t: TestContext, finish: 'ended' | 'cancelled' | 'active' = 'end
   return { ...f, ledger, agent, agents, id, reclaim, events, action, api, registry, row }
 }
 
-test('merging rechecks the original checkout lock even after a successful review', async t => {
-  const { ledger, source, path, commit, action } = managed(t)
+test('merging waits for both tracked assignments and native sessions in the original checkout', async t => {
+  const { ledger, source, path, commit, action, agents, api } = managed(t)
   commit(path, 'file', 'ready')
   const review = await action('review')
   assert.ok('revision' in review && review.canMerge)
@@ -122,6 +123,15 @@ test('merging rechecks the original checkout lock even after a successful review
   ledger.stop(row, false)
   await assert.rejects(action('merge', review.revision), /review_unavailable/)
   ledger.stop(row, true)
+  const direct = { id: 'direct', status: 'running', session: { id: 'direct', header: { cwd: source, createdAt: 2 },
+    inheritedEventCount: 0, snapshotEvents: () => [] } }
+  agents.set(direct.id, direct)
+  assert.equal(ledger.sourceBusy(source), false)
+  assert.equal(api.sourceBusy(source, direct.id), false)
+  const active = await action('review')
+  assert.ok('reason' in active && active.reason === 'sourceBusy' && !active.canMerge)
+  await assert.rejects(action('merge', review.revision), /review_unavailable/)
+  direct.status = 'idle'
   const unlocked = await action('review')
   assert.ok('canMerge' in unlocked && unlocked.canMerge)
 })

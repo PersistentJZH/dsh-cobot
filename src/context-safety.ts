@@ -44,7 +44,7 @@ function unverified(memory: ProjectMemory, session: Session) {
     if (event.type === 'tool/call') {
       if (event.data.name === 'memory_skill') {
         try {
-          if (JSON.parse(event.data.arguments ?? '').action === 'list') return true
+          if (['list', 'read'].includes(JSON.parse(event.data.arguments ?? '').action)) return true
         } catch { return true }
       } else if (reads.has(event.data.name ?? '')) return true
       if (event.data.name === 'cobot_task') {
@@ -190,10 +190,10 @@ export function contextSafety(memory: ProjectMemory, sdk: Sdk) {
     const cobot = memory.cobot?.isCoBot(agent.id)
     const access = memory.cobot?.contextAccess?.()
     return proof.grants.every(({ scope, version, taskOnly, skill, sources, publication: hash, personalThrough }) => {
-      if (skill && !memory.settings().skillsEnabled) return false
       if (!version || !memory.files.readerVersion(scope, version)) return false
-      if (taskOnly ? !cobot || !memory.settings().cobotEnabled : !current || !memory.active(scope)) return false
-      if (scope !== 'global' && scope !== current &&
+      const permitted = current ?? (skill ? memory.cobot?.crewSkillScope?.(agent) : undefined)
+      if (taskOnly ? !cobot || !memory.settings().cobotEnabled : !permitted || !memory.active(scope)) return false
+      if (scope !== 'global' && scope !== permitted &&
         !(cobot && memory.cobot!.roots().some(root => !connectorOrigin(root) && memory.projects.boundId(root) === scope))) return false
       // Already cleaned entries may legitimately cover an earlier mask.
       // Recheck only masks added since this reader's first authorized read.

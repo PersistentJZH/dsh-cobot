@@ -168,12 +168,10 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
     const id = project?.sessionId
     const resume = task.status === 'active' && project?.canResume
     const title = project?.title || project?.workspaceTitle || project?.workspace
-    const message = reason === 'report_failed' ? t('crew.retryReportHint') : item.reviewHint || outcome(item)
+    const message = reason === 'report_failed' ? t('crew.reportFailedHint') : item.reviewHint || outcome(item)
     return h('div', { className: 'mb-overview-attention' },
       h('p', { dir: 'auto' }, [title, message].filter(Boolean).join(' · ')),
       h('div', null,
-        task.canRetryReport && actions.retryReport && h('button', { type: 'button', 'data-memory': 'crew-overview-retry',
-          disabled: actions.disabled, onClick: () => actions.retryReport(task.id) }, t('crew.retryReport')),
         resume && h('button', { type: 'button', 'data-memory': 'crew-overview-resume', disabled: actions.disabled,
           onClick: () => actions.perform('resumeProject', { sessionId: id }) }, label('resume')),
         project && h('button', { type: 'button', 'data-memory': 'crew-overview-open', disabled: actions.busy,
@@ -517,8 +515,6 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
     }
     const extra = inMenu && handlers.detail
     if (inMenu && !extra) add('details', label('details'), () => handlers.open(item), true)
-    if (!extra && !archived && task.canRetryReport && actions.retryReport)
-      add('retry-report', t('crew.retryReport'), () => actions.retryReport(taskId))
     const canReference = !extra && !archived && task.canReference && actions.reference
     const reply = canReference && task.phase === 'awaiting_user' && !item.reviewHint && task.question
     if (canReference)
@@ -759,7 +755,7 @@ export function createTaskCenter({ React, h, t, icon, crewIcon = icon, Mark, dat
               h('span', { className: 'mb-center-budget' }, metadata), when(item)),
             item.summary && h('p', { className: 'mb-center-summary', dir: 'auto' }, item.summary),
             item.reviewHint && h('small', null, item.reviewHint),
-            task.canRetryReport && h('small', null, t('crew.retryReportHint')),
+            !archived && task.phase === 'report_failed' && h('small', null, t('crew.reportFailedHint')),
             !!evidence.length && h(Evidence, { evidence }),
             item.decide && assignmentButtons(item, actions, handlers.assign),
             task.status === 'cancelled' && !!projects.length && h('small', null, label('cancelledHint')),

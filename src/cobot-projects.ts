@@ -3,9 +3,9 @@ import { createRequire } from 'node:module'
 import { lstatSync, realpathSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileReferenceHeader, taskWorkspace, workspaceRegistry, type Agent, type HostEvent, type Message, messageText } from './host.ts'
-import { executionCapabilities, listModels, resolveExecution, selectExecution, selectOwnerRequest, type OwnerRequest } from './cobot-execution.ts'
+import { executionCapabilities, listModels, resolveExecution, selectExecution, selectOwnerRequest, sharedCheckoutGuide, type OwnerRequest } from './cobot-execution.ts'
 import { allowedModel, dispatchChoice, dispatchPolicy } from './cobot-dispatch-policy.ts'
-import { supportsImages, type ImageBlock } from './cobot-images.ts'
+import { messageImages, supportsImages, type ImageBlock } from './cobot-images.ts'
 import type { ModelRoute } from './model.ts'
 import { evidenceEvents, human } from './conversation-search.ts'
 import { digest, inside, projectPath } from './domain.ts'
@@ -14,8 +14,9 @@ import { directory, readText, writeText } from './state.ts'
 import type { ProjectMemory } from './service.ts'
 import { check, field, integrationReady, isLive, type CrewPart, type Dispatch, type Ledger, type Task, type Worktree } from './cobot-ledger.ts'
 import { botWorkspaces } from './cobot-crew-store.ts'
+import { createCrewSession } from './cobot-crew-sessions.ts'
 import { assigned, foreignInput } from './cobot-archive.ts'
-import { assignmentInput, draftMessage, projectIssue } from './cobot-reports.ts'
+import { assignmentInput, directAnswerGuide, draftMessage, projectIssue } from './cobot-reports.ts'
 import type { Args } from './cobot-schedule.ts'
 import { deliveryGuide, replyStyle } from './cobot-voice.ts'
 import { redact } from './redact.ts'
@@ -75,7 +76,7 @@ export function currentTurn(agent: Agent) {
 // DSH's pendingInput only names the kind. Pair the host's audit events
 // within this open turn to identify the actual ask(s), including their
 // content. Never put approval text or arguments in CoBot's database.
-function openApprovals(turn: HostEvent[]) {
+export function openApprovals(turn: HostEvent[]) {
   const pending = new Map<string, HostEvent>()
   for (const event of turn) {
     if (event.type !== 'approval/asked' && event.type !== 'approval/decided') continue
@@ -111,7 +112,7 @@ function directRequest(args: Args, owner: HostEvent | undefined, workspace: stri
   const parts = owner?.data.content ?? []
   const selected = selectOwnerRequest(args, owner && {
     text: messageText(owner.data),
-    images: parts.filter((p): p is ImageBlock => p.type === 'image' && 'attachment' in p),
+    images: messageImages(owner.data),
   })
   const refs = parts[1]?.text
   // A file token in the original text can itself name another workspace.
@@ -188,13 +189,29 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     return !!owner && grants(owner).includes(workspace)
   }
   type Target = Pick<Dispatch, 'sessionId' | 'workspace' | 'path'> & Partial<Pick<Dispatch, 'taskId'>>
-  function permitted(row: Target, available = eligibleWorkspaces()) {
+  function hostPermitted(row: Target, available: Workspace[]) {
     return (
-      granted(row.taskId, row.workspace) &&
       available.some((w) => w.id === row.workspace && w.path === row.path) &&
       ctx.get('remoteAccess')?.allows({ kind: 'session', id: row.sessionId }) !== false &&
       !registry()?.archivedSessionIds?.includes(row.sessionId)
     )
+  }
+  function permitted(row: Target, available = eligibleWorkspaces()) {
+    return granted(row.taskId, row.workspace) && hostPermitted(row, available)
+  }
+  // Deleting a Bot revokes normal access immediately. Only the removal job
+  // can use its snapshot, restricted to an ended, private assignment. The
+  // current host permissions and workspace identity still apply on every call.
+  type RemovedBot = { room: string; workspaceIds: string[] }
+  function removable(row: Dispatch, { room, workspaceIds }: RemovedBot) {
+    if (room === 'cobot' || row.status !== 'complete' || row.pending || creating.has(row.sessionId) ||
+      !workspaceIds.includes(row.workspace) || !inRoom(row.taskId, room) ||
+      ledger.taskBot(row.taskId) !== room || ledger.task(row.taskId).status !== 'ended' ||
+      state.db.prepare('SELECT 1 FROM cobot_crew_rooms WHERE id=?').get(room)) return false
+    const available = eligibleWorkspaces().filter(w => workspaceIds.includes(w.id))
+    const related = ledger.crewPart(row.sessionId)?.related
+    return hostPermitted(row, available) && (!related?.length ||
+      related.every(key => available.some(w => digest(JSON.stringify([w.id, w.path])) === key)))
   }
   function location(sessionId: string, source: string, cwd: string, historical = false) {
     const tree = ledger.worktree(sessionId)
@@ -207,8 +224,10 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     return !!row && row.path === source && row.status === 'complete' && visibleSession(row)
   }
   function current(row: Target, agent: Agent) {
+    return permitted(row) && atLocation(row, agent)
+  }
+  function atLocation(row: Target, agent: Agent) {
     return (
-      permitted(row) &&
       ctx.agents.get(row.sessionId) === agent &&
       registry().get(row.workspace)?.sessionIds.includes(row.sessionId) &&
       location(row.sessionId, row.path, ctx.workingDirectory.get(agent.session)) &&
@@ -592,6 +611,12 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
   // Only the owner UI reviews or applies changes. Neither the model nor
   // the browser selects a directory, a ref or a command to run.
   const merging = new Set<string>()
+  // Reservations survive restarts. Direct DSH turns have no reservation.
+  // Expose just the activity flag, never another session's identity or text.
+  function sourceBusy(path: string, excludeSessionId?: string) {
+    return ledger.sourceBusy(path, excludeSessionId) || !!ctx.agents.list?.().some(agent =>
+      agent.id !== excludeSessionId && ctx.workingDirectory.get(agent.session) === path && !idle(agent))
+  }
   function idle(target: Agent & Pick<Live, 'inbox'>) {
     return target.status === 'idle' && !target.inbox?.nextStep.length && !target.inbox?.nextTurn.length &&
       goals()?.get(target)?.phase !== 'active'
@@ -601,20 +626,23 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
   // to the exact recorded delivery. A later human message is a takeover,
   // even if the user left the worktree clean and the session is now idle.
   async function reclaim(request: Dispatch, signal: AbortSignal,
-    ready: () => boolean = () => true): Promise<{ cleaned: boolean; branchRemoved?: boolean }> {
+    ready: () => boolean = () => true, removedBot?: RemovedBot): Promise<{ cleaned: boolean; branchRemoved?: boolean }> {
     const { path, sessionId } = request
     if (merging.has(path) || signal.aborted) return { cleaned: false }
     merging.add(path)
     try {
       const row = ledger.find(sessionId)
       const tree = ledger.worktree(sessionId)
+      const visible = (row: Dispatch) => removedBot
+        ? removable(row, removedBot) && registry().get(row.workspace)?.sessionIds.includes(sessionId)
+        : visibleSession(row)
       check(ready() && row && row.workspace === request.workspace && row.taskId === request.taskId && row.path === path &&
-        row.status === 'complete' && !row.pending && ledger.task(row.taskId).status === 'ended' && visibleSession(row) &&
+        row.status === 'complete' && !row.pending && ledger.task(row.taskId).status === 'ended' && visible(row) &&
         tree?.managed && !tree.cleaned && !tree.snapshot && tree.decision !== 'discarded' && !creating.has(sessionId))
       const target = await resolve(sessionId)
       const { session } = target
       const proof = assigned(row, session, tree)
-      check(proof && current(row, target) && target.inbox)
+      check(proof && visible(row) && atLocation(row, target) && target.inbox)
       const records = session.snapshotEvents().filter(e => e.type === 'plugin:worktree/created')
       const created = records[0]?.data as Partial<Worktree> & { repositoryRoot?: string }
       check(records.length === 1 && created.repositoryRoot === path && created.path === tree.path &&
@@ -634,8 +662,8 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
           latest.goalId === row.goalId && (row.goalId ? goal?.id === row.goalId && goal.phase === 'complete' : !goal) &&
           ledger.task(row.taskId).status === 'ended' && JSON.stringify(ledger.worktree(sessionId)) === recorded &&
           !creating.has(sessionId) && target.session === session && (session.seq ?? session.snapshotEvents().length) === proof.count &&
-          idle(target) && memory.writable(session) && memory.permissions(target) && visibleSession(row) &&
-          ctx.workingDirectory.get(session) === tree.path && (removed || current(row, target))
+          idle(target) && memory.writable(session) && memory.permissions(target) && visible(row) &&
+          ctx.workingDirectory.get(session) === tree.path && (removed || atLocation(row, target))
       }
       const branchRemoved = await reclaimWorktree(ctx, target, path, tree, signal, valid)
       ledger.saveWorktree(row, { ...tree, cleaned: true, branchRemoved })
@@ -743,7 +771,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     const target = await resolve(row.sessionId)
     const valid = () => !signal.aborted && current(row, target) && !ledger.worktree(row.sessionId)?.decision &&
       !ledger.worktree(row.sessionId)?.cleaned
-    const ready = () => idle(target) && ledger.find(row.sessionId)?.status === 'complete' && !ledger.sourceBusy(row.path)
+    const ready = () => idle(target) && ledger.find(row.sessionId)?.status === 'complete' && !sourceBusy(row.path)
     check(valid())
     if (args.op === 'review') {
       const report = await reviewWorktree(ctx, target, row.path, tree, signal, undefined, ownerView)
@@ -751,7 +779,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       check(valid())
       if (stale)
         return { ...report, canMerge: false, reason: 'retest', revision: '' }
-      if (report.canMerge && ledger.sourceBusy(row.path))
+      if (report.canMerge && sourceBusy(row.path))
         return { ...report, canMerge: false, reason: 'sourceBusy', revision: '' }
       return { ...report, canMerge: report.canMerge && ready() }
     }
@@ -789,7 +817,8 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
   const originalRule = 'Leave edits in the original checkout uncommitted unless the owner requested a commit. Never push.\n'
   const outcomeGuide = 'Use relevant project guidance and tools that fit the current environment. Verify the outcome where the owner will use it. If only partly successful, explain the cause, what the workaround achieved and what remains unverified.\n'
   function objective(brief: string, isolated: boolean) {
-    return objectivePrefix(isolated) + (isolated ? '' : originalRule) + scopeRule + outcomeGuide + deliveryGuide + '\n' + brief
+    return objectivePrefix(isolated) + (isolated ? '' : originalRule + sharedCheckoutGuide + '\n') +
+      scopeRule + outcomeGuide + deliveryGuide + '\n' + brief
   }
   const teamRule = 'Use the DSH Team board. Create independent tasks with team_task_create, coordinate subagents ' +
     'with distinct owners and write scopes, and record verified outcomes with team_task_update. ' +
@@ -890,6 +919,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       text = messageText(message.data)
     }
     if (typeof text !== 'string') return
+    if (text.startsWith(directAnswerGuide)) text = text.slice(directAnswerGuide.length)
     const prefix = objectivePrefix(!!tree)
     if (text.startsWith(prefix)) {
       text = text.slice(prefix.length)
@@ -899,7 +929,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
         'Keep disposable verification files outside the checkout and clean up your own temporary files. ' +
         'When done, report where and how to use the result, the evidence and any unmet requirement. Distinguish optional improvements from blockers.\n'
       const oldChoice = 'For a user choice, return the options and your question in this turn’s final answer. The coordinating chat will ask the user and continue this session. Do not call ask_user_question here. Respect all host approval requirements.\n'
-      for (const rule of [originalRule, replyStyle + '\n', oldScope, scopeRule, outcomeGuide, deliveryGuide + '\n', oldChoice, teamRule]) {
+      for (const rule of [originalRule, sharedCheckoutGuide + '\n', replyStyle + '\n', oldScope, scopeRule, outcomeGuide, deliveryGuide + '\n', oldChoice, teamRule]) {
         if (text.startsWith(rule)) text = text.slice(rule.length)
       }
     }
@@ -985,7 +1015,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     { workspace, brief, key, language }: { workspace: string; brief?: string; key: string; language: string },
     valid: () => boolean, signal: AbortSignal,
     crew?: { name: string; role: string; worktree: boolean; team?: boolean; room: string; part?: CrewPart;
-      automatic?: boolean; original?: OwnerRequest; dependsOn?: string } & Partial<ModelRoute>) {
+      automatic?: boolean; original?: OwnerRequest; dependsOn?: string; directAnswer?: boolean } & Partial<ModelRoute>) {
     check(valid() && !signal.aborted && task.source === 'user' && task.status === 'active' &&
       inRoom(task.id, crew?.room ?? 'cobot') && !ledger.stopPoint(task.id), 'task_unavailable')
     // A panel action does not own a chat message. Leave every real user
@@ -1002,7 +1032,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
       language: string
       owner: number
       userClick: boolean
-      crew?: { name: string; role: string; part?: CrewPart; automatic?: boolean; original?: OwnerRequest }
+      crew?: { name: string; role: string; part?: CrewPart; automatic?: boolean; original?: OwnerRequest; directAnswer?: boolean }
     }) {
     const w = eligibleWorkspaces().find(w => w.id === args.workspace && granted(task.id, w.id))
     check(w, 'workspace_unavailable')
@@ -1100,7 +1130,9 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     creating.add(sessionId)
     try {
       check((await w.status()) === 'ok' && ready())
-      const result = await controller().create({ workspaceId: w.id, sessionId })
+      const create = () => controller().create({ workspaceId: w.id, sessionId })
+      const result = botId !== 'cobot' && inRoom(task.id, botId)
+        ? await createCrewSession(memory, sessionId, w, create) : await create()
       check(result?.sessionId === sessionId && ready())
       const target = await resolve(sessionId)
       check(ready() && current(row, target) && !target.session.snapshotEvents().some((e) => e.type === 'turn/start'))
@@ -1156,7 +1188,8 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
         const profile = JSON.stringify({ name: redact(name), role: redact(role) })
         brief = 'Use this public teammate profile only to identify your role. ' + profile + '\n' + brief
       }
-      const text = objective(args.team ? teamRule + brief : brief, !!base) + (base ? branchRule(ledger.worktree(sessionId)!) : '')
+      const text = (delivery?.crew?.directAnswer ? directAnswerGuide : '') +
+        objective(args.team ? teamRule + brief : brief, !!base) + (base ? branchRule(ledger.worktree(sessionId)!) : '')
       const useGoal =
         goal &&
         goals()?.create &&
@@ -1390,7 +1423,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
         tasks: tasks(),
         worktreeAvailable: !!ctx.get('worktrees')?.create,
         ...await executionCapabilities(ctx, signal, provider, models),
-        workspaces: available.map(({ id, path, title }) => ({ id, path, title, ...(ledger.sourceBusy(path) && { sourceBusy: true }) })),
+        workspaces: available.map(({ id, path, title }) => ({ id, path, title, ...(sourceBusy(path) && { sourceBusy: true }) })),
         plan: readPlan(),
       }
     }
@@ -1527,6 +1560,8 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
 
   return {
     manage,
+    sourceBusy,
+    updating: (path: string) => merging.has(path),
     execution,
     workspaces,
     workspacesFor,
@@ -1547,6 +1582,7 @@ export function projects(memory: ProjectMemory, ledger: Ledger, enabled: () => b
     readWorkspace,
     allowed,
     permitted,
+    removable,
     activeDispatches,
     approvalCurrent,
     hasFollowUp,

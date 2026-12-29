@@ -56,6 +56,7 @@ export class Device {
   private until: number | null
   lastActive: number
   viewing = false
+  pollUntil = 0
   writing = false
 
   constructor(grant: Required<Pending>['grant'], version: string, now: number, deadline: number | null,
@@ -245,10 +246,13 @@ export class Devices {
 
   status() {
     const p = this.pending
+    const devices = [...this.sessions.values()]
+    const now = this.now()
     return {
       inviteUntil: this.invitation?.expiresAt,
       pending: p && { id: p.id, createdAt: p.createdAt, expiresAt: p.expiresAt, approved: !!p.grant },
-      devices: [...this.sessions.values()].map(device => device.info()),
+      ...(this.kind !== 'relay' && { polling: devices.some(device => device.viewing || device.pollUntil > now) }),
+      devices: devices.map(device => device.info()),
     }
   }
 }

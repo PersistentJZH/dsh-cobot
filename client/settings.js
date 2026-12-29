@@ -353,26 +353,26 @@ export function createHub(ui) {
         }))))
   }
 
-  const assistantTabs = { general: 'prefs.permissions', limits: 'budget', appearance: 'appearance',
-    ...(ui.mobile?.PowerSettings && { power: 'mobile.awake' }) }
-  const memoryTabs = { models: 'journal.memory', workspaces: 'prefs.workspaces', learning: 'prefs.learning' }
-  const standalone = {
-    apps: ['prefs.apps', 'connectors.summary'],
-    mcp: ['prefs.mcp', 'mcp.summary'],
-    ...(ui.mobile && { mobile: ['mobile.title', 'mobile.summary'] }),
+  const pages = {
+    general: { title: 'prefs.assistant', description: 'prefs.assistantHint',
+      tabs: { general: 'prefs.permissions', limits: 'budget', appearance: 'appearance' } },
+    models: { title: 'modelsAndLimits', description: 'prefs.memoryHint',
+      tabs: { models: 'journal.memory', workspaces: 'prefs.workspaces' } },
+    apps: { title: 'prefs.apps', description: 'connectors.summary' },
+    mcp: { title: 'prefs.mcp', description: 'mcp.summary' },
+    ...(ui.mobile && { mobile: { title: 'mobile.title', description: 'mobile.summary',
+      tabs: ui.mobile.PowerSettings && { mobile: 'mobile.connections', power: 'mobile.awake' } } }),
   }
+  const pageByTab = new Map()
+  for (const [id, page] of Object.entries(pages))
+    for (const name of page.tabs ? Object.keys(page.tabs) : [id]) pageByTab.set(name, page)
+
   function Preferences({ settings, sessionId, assistant, active = true, request, onSettings, onPermissions, onSkills }) {
     const { enabled, cobotEnabled, dailyBudget, taskBudget } = settings
     const { busy, error, run } = useAction()
     const [startedOff] = useState(!cobotEnabled)
-    const requested = request?.tab
-    const tab = Object.hasOwn(standalone, requested) || Object.hasOwn(memoryTabs, requested) ||
-      Object.hasOwn(assistantTabs, requested) ? requested : 'general'
-    const memory = Object.hasOwn(memoryTabs, tab)
-    const tabs = Object.hasOwn(standalone, tab) ? null : memory ? memoryTabs : assistantTabs
-    const [title, description] = !tabs ? standalone[tab] :
-      memory ? ['modelsAndLimits', 'prefs.memoryHint'] :
-        ['prefs.assistant', assistantTabs.power ? 'mobile.awakeAssistantHint' : 'prefs.assistantHint']
+    const tab = pageByTab.has(request?.tab) ? request.tab : 'general'
+    const { title, description, tabs } = pageByTab.get(tab)
     // The shelf owns navigation. Keep visited editors mounted so switching
     // sections doesn't discard unsaved model, budget or desktop pet changes.
     const [visited, visit] = useState({})
@@ -406,7 +406,6 @@ export function createHub(ui) {
         (visible('appearance') || visited.appearance) && h('div', { hidden: !visible('appearance') },
           cobotEnabled ? h(avatars.Settings, { Toggle, locked: disabled, active: visible('appearance') }) :
             h(Notice, { navigate: onSettings }, t('enableForAppearance'))),
-        visible('power') && h(ui.mobile.PowerSettings, { disabled }),
         (visible('models') || visited.models) && h('div', { hidden: !visible('models'), className: 'mb-pref-box mb-model-settings' },
           h(Toggle, { name: 'enabled', hint: t('enabledHint'), checked: enabled, disabled,
             onChange: value => save({ setting: 'enabled', value }) }),
@@ -414,16 +413,13 @@ export function createHub(ui) {
           enabled ? h(MemoryModel, { ...controls, key: route(settings.memory) + settings.allowCrossProvider }) :
             h('small', null, t('enableForModels'))),
         visible('workspaces') && h(Workspaces, { ...controls, run, sessionId, navigate: onSettings }),
-        visible('learning') && h('div', { className: 'mb-pref-box' },
-          h(Toggle, { name: 'skillsEnabled', checked: settings.skillsEnabled, disabled: disabled || !enabled,
-            hint: t(enabled ? 'skills.enabledHint' : 'skills.memoryOff'),
-            onChange: value => save({ setting: 'skillsEnabled', value }) })),
         visible('apps') && (cobotEnabled ? !settings.readOnly && h(Connectors, { disabled }) :
           h(Notice, { navigate: onSettings }, t('prefs.enableApps'))),
         visible('mcp') && h(Mcp, { ...controls, navigate: onSettings }),
-        visible('mobile') && h(ui.mobile.Settings, { mode: request.mode, onSettings })))
+        visible('mobile') && h(ui.mobile.Settings, { mode: request.mode, onSettings }),
+        visible('power') && h(ui.mobile.PowerSettings, { disabled })))
   }
 
-  const Library = ui.createLibrary({ ...ui, Status, Preferences, ActivitySetting, memoryIssue })
+  const Library = ui.createLibrary({ ...ui, Status, Preferences, ActivitySetting, memoryIssue, Toggle })
   return Library
 }

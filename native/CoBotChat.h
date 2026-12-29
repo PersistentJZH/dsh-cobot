@@ -1,6 +1,7 @@
 // Local AppKit client of CoBot's permission-filtered view. No conversation
 // database, file access or remote content loading in this helper.
 #import <Cocoa/Cocoa.h>
+#import <ImageIO/ImageIO.h>
 
 @interface CoBotChat : NSObject <NSTextViewDelegate, NSSpeechSynthesizerDelegate>
 @property(nonatomic, copy) void (^openCoBot)(void);
@@ -9,6 +10,7 @@
 - (void)showAt:(NSRect)petFrame tab:(NSString *)tab;
 - (void)moveTo:(NSRect)petFrame;
 - (void)drop:(NSArray<NSString *> *)paths;
+- (BOOL)pasteImages:(NSPasteboard *)pasteboard;
 - (void)receive:(NSDictionary *)message;
 - (void)suspend;
 - (void)close;
@@ -54,6 +56,9 @@ static NSArray<NSString *> *chatPaths(id<NSDraggingInfo> info) {
 @property(nonatomic, weak) CoBotChat *chat;
 @end
 @implementation CoBotEditor
+- (void)paste:(id)sender {
+    if (self.editable && ![self.chat pasteImages:NSPasteboard.generalPasteboard]) [super paste:sender];
+}
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info {
     return chatPaths(info).count ? NSDragOperationCopy : NSDragOperationNone;
 }
@@ -67,7 +72,7 @@ static NSArray<NSString *> *chatPaths(id<NSDraggingInfo> info) {
 
 @interface CoBotPaper : NSView
 @property(nonatomic, weak) CoBotChat *chat;
-@property(nonatomic) BOOL composing;
+@property(nonatomic) CGFloat composerHeight;
 @end
 @implementation CoBotPaper
 - (void)drawRect:(NSRect)dirtyRect {
@@ -77,8 +82,8 @@ static NSArray<NSString *> *chatPaths(id<NSDraggingInfo> info) {
     [paper fill];
     [NSColor.separatorColor setStroke];
     [paper stroke];
-    if (self.composing) {
-        NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(12, 12, self.bounds.size.width - 24, 94)
+    if (self.composerHeight) {
+        NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(12, 12, self.bounds.size.width - 24, self.composerHeight)
             xRadius:12 yRadius:12];
         [NSColor.textBackgroundColor setFill];
         [box fill];
@@ -96,6 +101,39 @@ static NSArray<NSString *> *chatPaths(id<NSDraggingInfo> info) {
     return YES;
 }
 @end
+
+// Only accept bitmap data copied explicitly, never resolve a file URL or
+// fetch an image from HTML. macOS often supplies a screenshot as TIFF.
+static NSDictionary *chatImage(CGImageSourceRef source, NSData *bytes, NSUInteger remaining, BOOL *limit) {
+    NSString *type = (__bridge NSString *)CGImageSourceGetType(source);
+    NSDictionary *types = @{@"public.png":@"png", @"public.jpeg":@"jpeg", @"org.webmproject.webp":@"webp",
+                            @"com.compuserve.gif":@"gif", @"public.tiff":@"png"};
+    NSString *format = type ? types[type] : nil;
+    if (!format || !CGImageSourceGetCount(source)) return nil;
+    NSDictionary *info = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
+    NSUInteger w = [info[(__bridge NSString *)kCGImagePropertyPixelWidth] unsignedIntegerValue];
+    NSUInteger h = [info[(__bridge NSString *)kCGImagePropertyPixelHeight] unsignedIntegerValue];
+    if (!w || !h) return nil;
+    if (w > 64000000 / h) { *limit = YES; return nil; }
+    if ([type isEqual:NSPasteboardTypeTIFF]) {
+        CGImageRef bitmap = CGImageSourceCreateImageAtIndex(source, 0, NULL);
+        if (!bitmap) return nil;
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:bitmap];
+        CGImageRelease(bitmap);
+        bytes = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    }
+    if (!bytes.length) return nil;
+    if (bytes.length > remaining) { *limit = YES; return nil; }
+    NSDictionary *options = @{(__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
+        (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform:@YES,
+        (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize:@144};
+    CGImageRef thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)options);
+    if (!thumb) return nil;
+    NSImage *preview = [[NSImage alloc] initWithCGImage:thumb size:NSZeroSize];
+    CGImageRelease(thumb);
+    return @{@"preview":preview, @"bytes":@(bytes.length),
+        @"url":[NSString stringWithFormat:@"data:image/%@;base64,%@", format, [bytes base64EncodedStringWithOptions:0]]};
+}
 
 static NSTextField *chatLabel(NSString *title, CGFloat size, NSFontWeight weight, NSColor *color, NSRect frame) {
     NSTextField *label = [NSTextField labelWithString:title];
@@ -256,12 +294,14 @@ static void chatReply(NSMutableAttributedString *text, NSString *source, BOOL li
     NSTextField *_name, *_placeholder, *_note, *_activity;
     NSSegmentedControl *_tabs;
     NSScrollView *_feed, *_input;
+    NSView *_previews;
     NSTextView *_history;
     CoBotEditor *_editor;
     NSButton *_send, *_stop, *_speak, *_mic;
     NSSpeechSynthesizer *_voice;
     NSDictionary *_view;
     NSArray *_files;
+    NSArray *_images, *_pausedImages;
     NSString *_pausedText;
     NSArray *_pausedFiles;
     NSString *_pending, *_confirm, *_nickname, *_speakingID;
@@ -344,7 +384,8 @@ static void chatReply(NSMutableAttributedString *text, NSString *source, BOOL li
     _editor.delegate = self;
     _editor.chat = self;
     [_editor registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
-    _placeholder = chatLabel(_zh ? @"发消息，或拖入工作区文件" : @"Message or drop a workspace file",
+    _previews = [[NSView alloc] initWithFrame:NSMakeRect(24, 100, w-48, 56)];
+    _placeholder = chatLabel(_zh ? @"发消息、粘贴图片或拖入工作区文件" : @"Message, paste an image or drop a workspace file",
         14, NSFontWeightRegular, NSColor.placeholderTextColor, NSMakeRect(23, 74, w-46, 23));
     _editor.accessibilityLabel = _placeholder.stringValue;
     _mic = chatButton(_zh ? @"使用 macOS 听写" : @"Use macOS Dictation", @"mic",
@@ -360,7 +401,7 @@ static void chatReply(NSMutableAttributedString *text, NSString *source, BOOL li
     _send.contentTintColor = NSColor.controlAccentColor;
     _activity = chatLabel(@"", 12, NSFontWeightRegular, NSColor.secondaryLabelColor, NSMakeRect(17, 10, w-34, 18));
     for (NSView *view in @[_portrait, _name, _speak, expand, dismiss, _tabs, _feed, _placeholder,
-                           _input, _mic, _note, _send, _stop, _activity]) [_paper addSubview:view];
+                           _input, _previews, _mic, _note, _send, _stop, _activity]) [_paper addSubview:view];
 }
 
 - (void)expand {
@@ -374,15 +415,18 @@ static void chatReply(NSMutableAttributedString *text, NSString *source, BOOL li
     if (!_panel) return;
     NSString *text = [_pending isEqual:@"send"] ? nil : [_editor.string copy];
     NSArray *files = text.length ? [_files copy] : nil;
+    NSArray *images = text ? _images : nil;
     [self close];
     _pausedText = text;
     _pausedFiles = files;
+    _pausedImages = images;
 }
 
 - (void)close {
     _draftStart = 0;
     _pausedText = nil;
     _pausedFiles = nil;
+    _pausedImages = nil;
     if (!_panel) return;
     [_panel orderOut:nil];
     [_voice stopSpeaking];
@@ -393,6 +437,9 @@ static void chatReply(NSMutableAttributedString *text, NSString *source, BOOL li
     _editor.string = @"";
     _feed.documentView = nil;
     _files = nil;
+    _images = nil;
+    _previews.subviews = @[];
+    _previews = nil;
     _view = nil;
     _confirm = nil;
     _pending = nil;
@@ -424,8 +471,10 @@ static void chatReply(NSMutableAttributedString *text, NSString *source, BOOL li
             _editor.selectedRange = NSMakeRange(_pausedText.length, 0);
             _files = _pausedFiles;
         }
+        if (_pausedImages.count) [self setImages:_pausedImages];
         _pausedText = nil;
         _pausedFiles = nil;
+        _pausedImages = nil;
     }
     [self moveTo:petFrame];
     [_panel orderFrontRegardless];
@@ -434,17 +483,23 @@ static void chatReply(NSMutableAttributedString *text, NSString *source, BOOL li
     [self switchTab];
 }
 
+- (void)layoutFeed {
+    BOOL composing = _tabs.selectedSegment == 0;
+    _previews.hidden = !composing || !_images.count;
+    _paper.composerHeight = composing ? 94 + (_previews.hidden ? 0 : 56) : 0;
+    _paper.needsDisplay = YES;
+    NSSize s = _paper.frame.size;
+    CGFloat bottom = composing ? 24 + _paper.composerHeight : 32;
+    _feed.frame = NSMakeRect(12, bottom, s.width - 24, s.height - 87 - bottom);
+}
+
 - (void)switchTab {
     BOOL composing = _tabs.selectedSegment == 0;
     _draftStart = 0;
-    _paper.composing = composing;
-    _paper.needsDisplay = YES;
+    [self layoutFeed];
     _activity.hidden = composing;
     for (NSView *v in @[_input, _send, _note, _mic]) v.hidden = !composing;
     _confirm = nil;
-    NSSize s = _paper.frame.size;
-    CGFloat bottom = composing ? 118 : 32;
-    _feed.frame = NSMakeRect(12, bottom, s.width - 24, s.height - 87 - bottom);
     if (!composing) _history.string = @"";
     _feed.documentView = composing ? _history : [CoBotFlippedView new];
     _pinned = YES;
@@ -483,8 +538,11 @@ static void chatReply(NSMutableAttributedString *text, NSString *source, BOOL li
         if (!keep) for (NSDictionary *m in _view[@"messages"]) {
             BOOL user = [m[@"role"] isEqual:@"user"];
             append(user ? (_zh ? @"我" : @"You") : _nickname, user, YES);
-            if (user) append(m[@"text"], YES, NO);
-            else chatReply(text, m[@"text"], [m[@"links"] boolValue] &&
+            if (user) {
+                if ([m[@"text"] length]) append(m[@"text"], YES, NO);
+                if ([m[@"imageCount"] integerValue] > 0)
+                    append([NSString stringWithFormat:_zh ? @"[图片 × %@]" : @"[Images × %@]", m[@"imageCount"]], YES, NO);
+            } else chatReply(text, m[@"text"], [m[@"links"] boolValue] &&
                 ([m[@"role"] isEqual:@"assistant"] || [m[@"role"] isEqual:@"notification"]));
         }
         if (self.running) {
@@ -590,7 +648,8 @@ static void chatReply(NSMutableAttributedString *text, NSString *source, BOOL li
     BOOL canSend = !_pending && self.enabled;
     NSUInteger length = [_editor.string stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length;
     _stop.hidden = !chat || !self.running;
-    _send.enabled = chat && canSend && length && _editor.string.length <= 24000;
+    _send.enabled = chat && canSend && (length || _images.count) && _editor.string.length <= 24000;
+    for (NSView *v in _previews.subviews) if ([v isKindOfClass:NSButton.class]) [(NSButton *)v setEnabled:canSend];
     _mic.enabled = _stop.enabled = canSend;
     _editor.editable = self.enabled && ![_pending isEqual:@"send"];
     _placeholder.hidden = !chat || _editor.string.length;
@@ -628,6 +687,63 @@ static void chatReply(NSMutableAttributedString *text, NSString *source, BOOL li
     return NO;
 }
 
+- (void)setImages:(NSArray *)images {
+    _images = images;
+    _placeholder.stringValue = images.count ? (_zh ? @"添加说明（可选）" : @"Add a message (optional)") : _editor.accessibilityLabel;
+    _previews.subviews = @[];
+    for (NSUInteger i = 0; i < images.count; i++) {
+        CGFloat x = i * 86;
+        NSImageView *preview = [[NSImageView alloc] initWithFrame:NSMakeRect(x, 4, 54, 48)];
+        preview.image = images[i][@"preview"];
+        preview.imageScaling = NSImageScaleProportionallyUpOrDown;
+        [_previews addSubview:preview];
+        NSString *title = [NSString stringWithFormat:_zh ? @"移除图片 %lu" : @"Remove image %lu", i + 1];
+        NSButton *remove = chatButton(title, @"xmark.circle.fill", self, @selector(removeImage:),
+            NSMakeRect(x+52, 33, 20, 20));
+        remove.tag = i;
+        [_previews addSubview:remove];
+    }
+    [self layoutFeed];
+    [self updateControls];
+}
+
+- (void)removeImage:(NSButton *)button {
+    if (_pending || button.superview != _previews) return;
+    NSMutableArray *images = _images.mutableCopy;
+    [images removeObjectAtIndex:button.tag];
+    [self setImages:images];
+    [_panel makeFirstResponder:_editor];
+}
+
+- (BOOL)pasteImages:(NSPasteboard *)pasteboard {
+    if (!self.enabled || !_editor.editable || _tabs.selectedSegment != 0) return NO;
+    NSArray *types = @[NSPasteboardTypePNG, @"public.jpeg", @"org.webmproject.webp", @"com.compuserve.gif", NSPasteboardTypeTIFF];
+    NSMutableArray *images = _images.mutableCopy ?: [NSMutableArray array];
+    NSUInteger remaining = 8 * 1024 * 1024;
+    for (NSDictionary *image in images) remaining -= [image[@"bytes"] unsignedIntegerValue];
+    for (NSPasteboardItem *item in pasteboard.pasteboardItems) @autoreleasepool {
+        if ([item.types containsObject:NSPasteboardTypeFileURL]) continue;
+        NSString *type = [item availableTypeFromArray:types];
+        if (!type) continue;
+        BOOL limit = images.count >= 4;
+        NSData *bytes = limit ? nil : [item dataForType:type];
+        if (![type isEqual:NSPasteboardTypeTIFF] && bytes.length > remaining) limit = YES;
+        CGImageSourceRef source = !limit && bytes ? CGImageSourceCreateWithData((__bridge CFDataRef)bytes, NULL) : NULL;
+        NSDictionary *image = source ? chatImage(source, bytes, remaining, &limit) : nil;
+        if (source) CFRelease(source);
+        if (!image) {
+            [self note:limit ? (_zh ? @"最多 4 张，共 8 MiB，每张 6400 万像素" : @"Up to 4 images, 8 MiB total, 64 MP each")
+                             : (_zh ? @"无法读取图片" : @"Cannot read this image")];
+            return YES;
+        }
+        [images addObject:image];
+        remaining -= [image[@"bytes"] unsignedIntegerValue];
+    }
+    if (images.count == _images.count) return NO;
+    [self setImages:images];
+    return YES;
+}
+
 // Never interpret a dropped file as a new request. The user reviews the
 // validated @tokens in the composer and chooses when to send.
 - (void)perform:(NSDictionary *)request {
@@ -638,7 +754,13 @@ static void chatReply(NSMutableAttributedString *text, NSString *source, BOOL li
     }
     _pending = request[@"type"];
     [self updateControls];
-    emit(request);
+    // Keep the 256 KiB cap on text and references separate from the
+    // already-bounded image data. Only send it on explicit submission.
+    if ([_pending isEqual:@"send"] && _images.count) {
+        NSMutableDictionary *payload = request.mutableCopy;
+        payload[@"images"] = [_images valueForKey:@"url"];
+        emit(payload);
+    } else emit(request);
 }
 
 - (void)drop:(NSArray<NSString *> *)paths {
@@ -735,6 +857,7 @@ static void chatReply(NSMutableAttributedString *text, NSString *source, BOOL li
             _files = nil;
             _editor.string = @"";
             _pending = nil;
+            [self setImages:nil];
             [_voice stopSpeaking];
         }
         if (sameList) [self updateControls];
@@ -753,6 +876,7 @@ static void chatReply(NSMutableAttributedString *text, NSString *source, BOOL li
         if ([op isEqual:@"send"]) {
             _editor.string = @"";
             _files = nil;
+            [self setImages:nil];
             _pinned = YES;
         } else if ([op isEqual:@"drop"]) {
             NSMutableArray *files = [NSMutableArray array];
@@ -782,6 +906,10 @@ static void chatReply(NSMutableAttributedString *text, NSString *source, BOOL li
         if ([error isEqual:@"file_unavailable"]) [self note:_zh ? @"请使用已授权工作区内的有效文件" : @"Check workspace file access"];
         else if ([error isEqual:@"assistant_disabled"]) [self note:_zh ? @"请先启用 CoBot" : @"Enable CoBot first"];
         else if ([error isEqual:@"model_unavailable"]) [self note:_zh ? @"请检查模型设置" : @"Check the model settings"];
+        else if ([error isEqual:@"model_image_unsupported"]) [self note:_zh ? @"当前模型不支持图片" : @"This model cannot read images"];
+        else if ([error isEqual:@"image_limit"]) [self note:_zh ? @"请减少图片数量或缩小图片" : @"Use fewer or smaller images"];
+        else if ([error isEqual:@"image_invalid"]) [self note:_zh ? @"无法读取图片" : @"Cannot read this image"];
+        else if ([error isEqual:@"image_unavailable"]) [self note:_zh ? @"图片服务暂不可用" : @"Image service unavailable"];
         else [self note:_zh ? @"操作失败，请重试" : @"Could not complete. Try again."];
     }
     if (_tabs.selectedSegment == 0 && ![_editor hasMarkedText]) [_panel makeFirstResponder:_editor];

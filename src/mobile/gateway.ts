@@ -81,6 +81,8 @@ export async function dispatch(
       try {
         const data = await service.view(op, guard, active, device)
         guard()
+        // Bridge gaps between foreground polls without extending the device's idle grant.
+        device.pollUntil = now() + 5000
         return reply({ ...data, role: device.role, expiresAt: device.expiresAt })
       } catch (error) {
         // A revoked long poll can also wake with an AbortError from DSH.

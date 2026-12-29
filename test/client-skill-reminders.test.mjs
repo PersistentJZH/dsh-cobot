@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { createChat, createReplyText } from '../client/chat.js'
 import { createTaskCenter } from '../client/task-center.js'
-import { createHub } from '../client/settings.js'
 import { createTimeline } from '../client/timeline.js'
 
 function panel(language, data) {
@@ -29,7 +28,7 @@ function panel(language, data) {
       return children.flat(Infinity).filter(Boolean).join(' ')
     },
     Problem: () => '', date: () => '', Markdown: () => assert.fail('Suggestions must be plain text'),
-    createTaskCenter, createTimeline, createComposer: () => () => '', createLibrary: ({ Preferences }) => Preferences,
+    createTaskCenter, createTimeline, createComposer: () => () => '',
     useSidebar: () => ({ visible: false }), crewIcon: () => '',
     avatars: { useAvatar: () => ({}), useMood: () => ({}), Avatar: () => '' },
     useView: () => ({ data }),
@@ -41,11 +40,11 @@ function panel(language, data) {
     },
     openHub: (...args) => { ui.opened = args },
   }
-  const Page = data.messages ? createChat(props) : createHub(props)
+  const Page = createChat(props)
   ui.render = () => {
     index = 0
     ui.controls = {}
-    return Page({ settings: data, request: { tab: 'learning' } })
+    return Page({ settings: data })
   }
   return ui
 }
@@ -91,25 +90,4 @@ test('English chat speaks to the user while activity keeps compact labels', () =
   data.messages = []
   ui.controls['chat-activity'].onClick()
   assert.match(ui.render(), /A skill update for Web.*Check access\./)
-})
-
-test('One skill learning switch controls drafts, reminders and use', () => {
-  const settings = { enabled: true, skillsEnabled: true, cobotEnabled: true, readOnly: false }
-  const ui = panel('en', settings)
-  assert.match(ui.render(), /Enable skill learning.*remind you to review it.*Only approved skills/)
-  assert.ok(!Object.values(ui.controls).some(control => control.type === 'time'))
-  assert.deepEqual(Object.keys(ui.controls).filter(key => key.startsWith('skill')), ['skillsEnabled'])
-  assert.ok(ui.controls.skillsEnabled.checked && !ui.controls.skillsEnabled.disabled)
-  ui.controls.skillsEnabled.onChange({ target: { checked: false } })
-  assert.deepEqual(ui.calls, [['configure', { setting: 'skillsEnabled', value: false }]])
-  settings.skillsEnabled = false
-  settings.cobotEnabled = false
-  ui.render()
-  assert.ok(!ui.controls.skillsEnabled.disabled)
-  for (const key of ['enabled', 'readOnly']) {
-    settings[key] = !settings[key]
-    ui.render()
-    assert.ok(ui.controls.skillsEnabled.disabled && !ui.controls.skillsEnabled.checked)
-    settings[key] = !settings[key]
-  }
 })

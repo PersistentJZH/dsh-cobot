@@ -57,8 +57,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # main requires install (latest). Also test the declared minimum as the npm tag advances.
-        host: ['latest', '0.3.0-rc.4']
+        # main requires install (latest). Keep a pinned host for each supported DSH series.
+        host: ['latest', '0.3.0-rc.4', '0.4.0-rc.2']
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

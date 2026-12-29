@@ -11,7 +11,7 @@ from unittest.mock import patch
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 
 from PySide6.QtCore import QMimeData, QPoint, Qt, QUrl
-from PySide6.QtGui import QContextMenuEvent, QDragEnterEvent, QDropEvent, QFont
+from PySide6.QtGui import QContextMenuEvent, QDragEnterEvent, QDropEvent, QFont, QImage, QKeySequence
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMenu, QPushButton
 
@@ -40,6 +40,7 @@ result = subprocess.run([sys.executable, '-I', '-B', '-X', 'utf8', str(helper)],
 assert result.returncode == 0 and result.stdout.strip() == '{"type":"ready"}', result.stderr
 
 events = []
+emit = module.emit
 module.emit = lambda kind, **fields: events.append(dict(type=kind, **fields)) or True
 app = QApplication([])
 app.setQuitOnLastWindowClosed(False)
@@ -251,6 +252,73 @@ assert chat.send.isEnabled() and chat.note.text()
 chat.send.click()
 pet.receive(dict(type='result', op='send', ok=True))
 assert not chat.entry.toPlainText() and not chat.files
+
+# The offscreen platform owns a private clipboard. Exercise Qt's actual paste shortcut.
+clipboard = app.clipboard()
+paste = QKeySequence(QKeySequence.Paste)
+clipboard.setText('检查')
+QTest.keySequence(chat.entry, paste)
+assert chat.entry.toPlainText() == '检查' and not chat.images
+image = QImage(16, 12, QImage.Format_RGB32)
+image.fill(Qt.red)
+clipboard.setImage(image)
+QTest.keySequence(chat.entry, paste)
+assert chat.entry.toPlainText() == '检查' and len(chat.images) == chat.previews.count() == 1
+thumbnail = chat.previews.itemAt(0).widget()
+assert not thumbnail.icon().isNull() and thumbnail.toolTip() == '移除图片'
+thumbnail.click()
+assert not chat.images and not chat.previews.count() and chat.send.isEnabled()
+chat.entry.clear()
+assert not chat.send.isEnabled()
+QTest.keySequence(chat.entry, paste)
+assert chat.send.isEnabled()
+QTest.keyClick(chat.entry, Qt.Key_Return)
+sent = events[-1]
+assert sent == dict(type='send', files=[], text='', images=sent['images']) and len(sent['images']) == 1
+png, fmt = module.art(sent['images'][0])
+assert fmt == b'png' and QImage.fromData(png).pixelColor(0, 0) == Qt.red
+assert chat.entry.isReadOnly() and not chat.previews.itemAt(0).widget().isEnabled()
+QTest.keySequence(chat.entry, paste)
+assert len(chat.images) == 1
+pet.receive(dict(type='result', op='send', ok=False, error='model_image_unsupported'))
+assert chat.images and chat.send.isEnabled() and '不支持图片' in chat.note.text()
+chat.entry.insertPlainText('是什么颜色？')
+chat.send.click()
+assert events[-1] == dict(sent, text='是什么颜色？')
+pet.receive(dict(type='result', op='send', ok=True))
+assert not chat.images and not chat.entry.toPlainText() and not chat.send.isEnabled()
+pet.receive(dict(view, messages=[dict(role='user', id='pasted', text='', imageCount=1)]))
+assert '[图片 × 1]' in history.toPlainText()
+
+# Raw image MIME without application/x-qt-image, including failed and oversized pastes.
+def paste_png(data):
+    mime = QMimeData()
+    mime.setData('image/png', data)
+    mime.setText('fallback')
+    clipboard.setMimeData(mime)
+    QTest.keySequence(chat.entry, paste)
+
+
+paste_png(b'invalid')
+assert '无法读取' in chat.note.text() and not chat.send.isEnabled()
+paste_png(png)
+paste_png(bytes(8 * 1024 * 1024))
+assert '8 MiB' in chat.note.text() and len(chat.images) == 1
+for _ in range(4):
+    paste_png(png)
+assert len(chat.images) == chat.previews.count() == 4 and '最多 4 张' in chat.note.text()
+assert not chat.entry.toPlainText()
+clipboard.clear()
+pet.toggle()
+assert not chat.images and not chat.previews.count()
+pet.show_chat()
+pet.receive(view)
+assert not chat.send.isEnabled()
+with patch('builtins.print') as output:
+    assert not emit('send', text='a' * (256 * 1024))
+    assert emit('send', text='', images=['data:image/png;base64,' + 'a' * (300 * 1024)])
+    output.assert_called_once()
+
 chat.stop.click()
 assert events[-1] == dict(type='cancel')
 pet.receive(dict(type='result', op='cancel', ok=True))

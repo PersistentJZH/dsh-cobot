@@ -44,7 +44,7 @@ export type CrewMessage = {
 const reserved = ['all', 'everyone', '全员', '所有人', 'cobot', 'user', 'owner', 'former member']
 const key = (name: string) => name.normalize('NFKC').toLowerCase().trim().replace(/\s+/gu, ' ')
 const badName = /[@＠\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u
-const roomId = /^[a-f0-9-]{36}$/
+export const roomId = /^[a-f0-9-]{36}$/
 export const noteLimit = 8000
 
 // The same owner message may drive several speakers, retries and a later receipt.
@@ -63,6 +63,20 @@ export function botWorkspaces(state: State, botId: string): string[] {
   if (!row) return []
   const bot: CrewBot = JSON.parse(String(row.data))
   return bot.access === 'work' && Array.isArray(bot.workspaceIds) ? bot.workspaceIds : []
+}
+
+function saveSkillIds(state: State, key: string, ids: string[]) {
+  state.set(key, ids.length || key === 'crewSkills:cobot' ? ids : undefined)
+}
+
+// The skill ledger calls this inside its write transaction. Read saved grants
+// directly so a temporarily unavailable workspace cannot hide a Bot's choice.
+export function revokeCrewSkill(state: State, id: string) {
+  const rows = state.db.prepare("SELECT key, value FROM settings WHERE key GLOB 'crewSkills:*' AND json_valid(value)").all()
+  for (const row of rows) {
+    const ids = JSON.parse(String(row.value))
+    if (Array.isArray(ids) && ids.includes(id)) saveSkillIds(state, String(row.key), ids.filter(value => value !== id))
+  }
 }
 
 export function crewModel(value: unknown) {
@@ -304,12 +318,20 @@ export class CrewStore {
   }
 
   // Keep skill choices out of the shared bot directory and profile updates.
+  migrateMainSkills(legacy: () => string[]) {
+    this.state.write(() => {
+      // Snapshot the previous implicit grant exactly once. An empty selection
+      // is explicit too, including on profiles created after this migration.
+      if (this.state.get('crewSkills:cobot', null) === null) this.setSkills('cobot', legacy())
+    })
+  }
+
   skillIds(id: string) {
     return this.state.get<string[]>('crewSkills:' + id, [])
   }
 
   setSkills(id: string, ids: string[]) {
-    this.state.set('crewSkills:' + id, ids.length ? ids : undefined)
+    saveSkillIds(this.state, 'crewSkills:' + id, ids)
   }
 
   saveBot(input: unknown, availableIds: string[] = []): CrewBot {
@@ -337,23 +359,47 @@ export class CrewStore {
     })
   }
 
-  remove(id: string) {
+  // Capture the file identity before committing a deletion. A retry after a
+  // crash must never unlink a replacement supplied by the owner.
+  noteIdentity(id: string) {
+    check(roomId.test(id), 'invalid_input')
+    return fileOperation(() => {
+      const folder = join(directory(this.state.directory), 'crew')
+      const parent = lstatSync(folder, { throwIfNoEntry: false })
+      if (!parent) return
+      check(parent.isDirectory())
+      const stat = lstatSync(join(folder, id + '.md'), { bigint: true, throwIfNoEntry: false })
+      if (!stat) return
+      check(stat.isFile() && stat.nlink === 1n)
+      return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('/')
+    })
+  }
+
+  removeNote(id: string, identity: string) {
+    const current = this.noteIdentity(id)
+    if (!current) return true
+    if (current !== identity) return false
+    fileOperation(() => unlinkSync(this.notePath(id)))
+    return true
+  }
+
+  remove(id: string, deferNote = false) {
     this.state.write(() => {
       this.room(id)
       check(!this.groups().some(group => group.members.includes(id)), 'conflict')
-      const path = this.notePath(id)
+      const note = deferNote ? undefined : this.noteIdentity(id)
       this.db.prepare('DELETE FROM cobot_crew_rooms WHERE id=?').run(id)
-      this.state.set('crewManaged:' + id, undefined)
-      this.state.set('crewPaused:' + id, undefined)
-      this.state.set('crewSkills:' + id, undefined)
-      setDispatchPolicy(this.state, id, null)
-      fileOperation(() => {
-        const stat = lstatSync(path, { throwIfNoEntry: false })
-        if (!stat) return
-        check(stat.isFile() && stat.nlink === 1)
-        unlinkSync(path)
-      })
+      this.clearSettings(id)
+      if (note) check(this.removeNote(id, note))
     })
+  }
+
+  clearSettings(id: string) {
+    check(roomId.test(id), 'invalid_input')
+    this.state.set('crewManaged:' + id, undefined)
+    this.state.set('crewPaused:' + id, undefined)
+    this.state.set('crewSkills:' + id, undefined)
+    setDispatchPolicy(this.state, id, null)
   }
 
   private taskRoom(task: string) {

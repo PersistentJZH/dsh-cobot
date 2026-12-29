@@ -237,11 +237,11 @@
 .mb-crew-images { flex-wrap: wrap; --edge: min(28cqi, 110px) }
 .mb-composer .mb-crew-images { --edge: min(14cqi, 56px); margin: 1px 5px 11px; gap: 10px }
 .mb-crew-images > div { position: relative }
-.mb-crew-images [data-memory=crew-image] {
+.mb-crew-images :is([data-memory=crew-image],[data-memory=chat-image]) {
   display: flex; padding: 0; overflow: hidden; cursor: zoom-in;
   border: 1px solid var(--mb-line); width: var(--edge); height: var(--edge)
 }
-.mb-crew-images [data-memory=crew-image] img { height: 100%; width: 100%; object-fit: cover }
+.mb-crew-images :is([data-memory=crew-image],[data-memory=chat-image]) img { height: 100%; width: 100%; object-fit: cover }
 .mb-crew-images .mb-crew-tool {
   position: absolute; top: -6px; right: -6px; width: 20px; min-height: 20px; padding: 2px; border-radius: 50%;
   color: var(--mb-text); background: var(--mb-paper); border: 1px solid var(--mb-line)
@@ -440,6 +440,17 @@
 .mb-crew-form .mb-crew-check input[type=checkbox] {
   flex: none; width: 16px; height: 16px; padding: 0; cursor: pointer; accent-color: var(--mb-accent)
 }
+.mb-crew-resources {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 6px 22px; margin: 0; padding: 11px 14px; background: var(--mb-tint); border-radius: 10px; font-size: 13px
+}
+.mb-crew-resources > div, .mb-crew-cleanup {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px
+}
+.mb-crew-resources dt { color: var(--mb-muted) }
+.mb-crew-resources dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600 }
+.mb-crew-cleanup { border-top: 1px solid var(--mb-line); padding-top: 12px }
+.mb-crew-cleanup strong { font-size: 13.5px; font-weight: 600 }
 .mb-crew-picker { display: flex; align-items: center; container-type: inline-size }
 .mb-crew-picker > .mb-crew-face { margin-inline: auto }
 @container (width < 392px) {

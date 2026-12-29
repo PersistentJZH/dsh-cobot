@@ -228,7 +228,7 @@ export class ProjectMemory {
 
   // CoBot access follows the DSH workspace ID, independent of the portable project ID.
   scope(agent: Agent, workspaceId?: string) {
-    if (!this.permissions(agent)) return
+    if (!this.permissions(agent) || this.cobot?.crewUsage?.(agent.id)) return
     const settings = this.settings()
     if (!settings.enabled) return
     if (this.cobot?.isCoBot(agent.id)) {
@@ -269,7 +269,7 @@ export class ProjectMemory {
   }
 
   capture(session: Session, event: HostEvent) {
-    if (event.type !== 'turn/end' || session.header.origin === 'subagent') return
+    if (event.type !== 'turn/end' || session.header.origin === 'subagent' || this.cobot?.crewUsage?.(session.id)) return
     try {
       const key = 'privacy:' + session.id
       const open = this.state.get<string[]>(key, [])

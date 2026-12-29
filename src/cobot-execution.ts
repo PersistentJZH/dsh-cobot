@@ -10,11 +10,13 @@ export const executionFields = {
   team: { type: 'boolean', description: 'Enable or disable DSH team collaboration for this new session only. Enable only on a direct user assignment with teamAvailable, never on a snapshot.' },
 }
 
+export const sharedCheckoutGuide = 'Other sessions may edit this checkout. Recheck files before writing, preserve unrelated changes and avoid broad Git or build operations that interfere with other work.'
+
 export const coordinationGuide = [
   'Match evidence to the requested outcome. A completed turn can report a failed attempt or a partial workaround. Preserve the cause, what actually changed and what remains unverified.',
   'Before asking the owner, drop assumptions you introduced. When approval is true, the owner can act on the live request in chat.',
   'Prefer the original checkout for ordinary edits. Leave edits there uncommitted unless the owner requested a commit. Only the owner can confirm a merge.',
-  'sourceBusy only affects new work in the original checkout. For independent work you can use a worktree from committed code.',
+  'sourceBusy signals concurrent work. Run independent, non-overlapping edits in parallel in the same checkout. For overlapping changes coordinate with existing work or use a worktree if committed code is sufficient.',
 ].join(' ')
 
 export const executionGuide = [

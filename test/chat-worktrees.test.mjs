@@ -177,7 +177,7 @@ async function panel(t, reports, language = 'zh') {
       privateRoom: ui.privateRoom, visible: ui.privateRoom && !ui.target, readOnly: ui.readOnly,
       reference: (task, options) => {
         ui.reference = task.id; ui.locate = options?.locate; ui.project = options?.project
-      }, running: ui.running,
+      },
       locateTask: ui.selected && { id: ui.selected }, selectTask: id => { ui.selected = id },
       back: () => { ui.target = false; ui.returned = true },
       showTasks: target => { ui.target = target },
@@ -1146,7 +1146,7 @@ test('mark complete is confirmed only for an eligible private task and never mer
   assert.deepEqual(ui.actions, [{ op: 'crew', action: 'finishTask', taskId: task.id, room: 'qa' }])
 })
 
-test('task center and private overview share explicit reply and report retry capabilities', async t => {
+test('task center and private overview direct failed reports back to chat and preserve task references', async t => {
   const ui = await panel(t, { check: { state: 'clean' } })
   const task = ui.data.tasks[0]
   Object.assign(task, { room: 'qa', title: 'Check forms', phase: 'awaiting_user', canReference: true })
@@ -1178,21 +1178,19 @@ test('task center and private overview share explicit reply and report retry cap
   ui.control('task-reference').onClick()
   assert.equal(ui.reference, task.id)
   assert.equal(ui.locate, true)
-  Object.assign(task, { phase: 'report_failed', canRetryReport: true })
+  task.phase = 'report_failed'
   const failure = await ui.render()
-  assert.match(failure, /汇总失败.*不会重跑已完成的会话.*仅重试汇总/)
+  assert.match(failure, /汇总失败.*再汇总一下，不用重跑项目/)
   assert.doesNotMatch(failure, /保留哪个表单？/)
-  await ui.control('task-retry-report').onClick()
-  assert.deepEqual(ui.actions, [{ op: 'crew', action: 'retryReport', room: 'qa', taskId: 'task' }])
-  await ui.overview('qa')
-  await ui.overviewButton('retry').onClick()
-  assert.deepEqual(ui.actions.at(-1), ui.actions[0])
-  assert.equal(ui.actions.length, 2)
-  ui.running = true
-  await ui.render()
+  assert.equal(ui.control('task-retry-report'), undefined)
+  ui.reference = undefined
+  ui.control('task-reference').onClick()
+  assert.equal(ui.reference, task.id)
+  assert.equal(ui.locate, undefined)
+  assert.match(await ui.overview('qa'), /汇总失败.*再汇总一下，不用重跑项目/)
   assert.equal(ui.overviewButton('retry'), undefined)
-  ui.running = false
-  Object.assign(task, { status: 'ended', phase: 'delivered', canRetryReport: false })
+  assert.deepEqual(ui.actions, [])
+  Object.assign(task, { status: 'ended', phase: 'delivered' })
   await ui.enterRoom('qa', task.id, true)
   ui.control('task-reference').onClick()
   assert.equal(ui.reference, task.id)

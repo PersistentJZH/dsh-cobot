@@ -93,6 +93,7 @@ function fixture(t: TestContext) {
     ctx: { agents, workingDirectory: { get: s => s.header.cwd }, get: name => services[name] },
     stop: new AbortController(),
     state, settings: () => config,
+    warn: t.mock.fn(),
     route: () => ({ provider: 'offline', model: 'test' }),
     permissions: a => agents.get(a.id) === a && a.id !== access.denied,
     writable: () => access.writable,
@@ -429,7 +430,76 @@ test('a private handoff can use its sole available workspace and current model w
   assert.ok(messageText(message).endsWith(turn.request.text))
   assert.deepEqual(message.content!.slice(1), [screenshot])
   assert.equal(f.ledger.worktree(id), undefined)
-  assert.deepEqual(await ownerTurn(f, 'Other work').run({ action: 'delegate' }), { error: 'workspace_unavailable' })
+  const next = ownerTurn(f, 'Update README')
+  assert.deepEqual(await next.run({ action: 'delegate' }), { dispatched: true })
+  const [, second] = f.workspace.sessionIds
+  assert.notEqual(f.ledger.find(second)!.taskId, f.ledger.find(id)!.taskId)
+  assert.equal(f.ledger.worktree(second), undefined)
+  assert.equal(f.ledger.find(id)!.status, 'queued')
+  const update = f.agents.get(second)!.inbox!.nextTurn[0]
+  assert.ok(messageText(update).endsWith(next.request.text))
+  assert.deepEqual(update.content!.slice(1), [])
+})
+
+test('a self-contained screenshot task delivers its full answer once without another model call or wakeup', async t => {
+  const f = deliveryFixture(t)
+  const turn = ownerTurn(f, '手机连接时显示图标', [screenshot])
+  await turn.run({ action: 'delegate', title: '手机图标' })
+  const [task] = f.ledger.activeTasks()
+  const [id] = f.workspace.sessionIds
+  const target = f.agents.get(id)!
+  assert.match(messageText(target.inbox!.nextTurn[0]), /COBOT_FINAL/)
+  const answer = '已添加图标。\n\n' + '截图验证。'.repeat(500) + '\npassword=private-value'
+  finish(f, id, 'COBOT_FINAL\r\n' + answer)
+  const model = t.mock.fn()
+  const spend = t.mock.fn(() => false)
+  f.memory.model = model
+  await f.crew.followUp(f.store, f.room, task.id)!.run(f.controller.signal, spend)
+  const reply = f.store.messages(f.room, 1)[0]
+  assert.equal(reply.text, answer.replace('private-value', '[REDACTED]'))
+  assert.equal(reply.replyTo, turn.request.id)
+  assert.deepEqual(f.store.origins(reply.id), [f.workspace.path])
+  assert.equal(f.crew.tasks(f.room)[0].phase, 'delivered')
+  assert.deepEqual(f.delivered, [task.id])
+  assert.equal(model.mock.callCount(), 0)
+  assert.equal(spend.mock.callCount(), 0)
+  assert.equal(f.crew.followUp(f.store, f.room, task.id), undefined)
+  assert.equal((await f.crew.readResult(f.store, f.bot, f.ledger.projects(task.id)[0])).text, reply.text)
+})
+
+test('a supplement keeps the coordinator in charge of a project marked ready for delivery', async t => {
+  const f = planner(t, 'Fix the icon')
+  await f.run({ action: 'delegate' })
+  const [task] = f.ledger.activeTasks()
+  const [id] = f.workspace.sessionIds
+  await ownerTurn(f, 'Also check the tooltip').add()
+  finish(f, id, 'COBOT_FINAL\nFixed the icon.')
+  let input
+  f.memory.model = async request => {
+    input = request.input
+    await request.tools!.cobot_task.run({ action: 'continue', ref: 'p1', brief: 'Check the tooltip' })
+    return { text: '' }
+  }
+  await f.crew.followUp(f.store, f.room, task.id)!.run(f.controller.signal, () => true)
+  assert.deepEqual(input.supplements, ['Also check the tooltip'])
+  assert.equal(input.results[0].answer, 'Fixed the icon.')
+  assert.equal(f.ledger.find(id)?.status, 'queued')
+  assert.equal(f.agents.get(id)!.inbox!.nextTurn.length, 1)
+})
+
+test('a scoped project cannot opt itself into delivering the whole task', async t => {
+  const f = deliveryFixture(t)
+  await f.delegate('pricing', { worktree: false })
+  const [task] = f.ledger.activeTasks()
+  const [id] = f.workspace.sessionIds
+  assert.doesNotMatch(messageText(f.agents.get(id)!.inbox!.nextTurn[0]), /COBOT_FINAL/)
+  finish(f, id, 'COBOT_FINAL\nOne part only.')
+  f.memory.model = async ({ tools }) => ({
+    text: (await tools!.cobot_task.run({ action: 'await_user', reply: 'Which branch?' }))[chatReply],
+  })
+  await f.report(task.id)
+  assert.equal(f.crew.tasks(f.room)[0].phase, 'awaiting_user')
+  assert.equal(f.store.messages(f.room, 1)[0].text, 'Which branch?')
 })
 
 test('a sidebar request can go straight to the project and continue after one approach fails', async t => {
@@ -580,7 +650,7 @@ test('a scoped brief does not copy owner images, and a continuation can add cont
 
 test('another workspace’s selected file requires a scoped brief, including on a keyless delegate', async t => {
   const f = planner(t)
-  const turn = ownerTurn(f, 'Check @Other/private.md', [screenshot], [{ workspace: 'other', path: 'private.md' }])
+  const turn = ownerTurn(f, 'Check @PrivateWorkspace/private.md', [screenshot], [{ workspace: 'other', path: 'private.md' }])
   const args = { action: 'delegate', workspace: 'demo' }
   for (const includeRequest of [undefined, true, false]) {
     assert.deepEqual(await turn.run({ ...args, includeRequest }), { error: 'scoped_brief_required' })
@@ -589,7 +659,7 @@ test('another workspace’s selected file requires a scoped brief, including on 
   const scoped = await turn.run({ ...args, key: 'demo', brief: 'Review the demo' })
   assert.equal(scoped.dispatched, true)
   const inbox = f.agents.get(f.workspace.sessionIds[0])!.inbox!
-  assert.doesNotMatch(JSON.stringify(inbox.nextTurn), /Other|private.md|admitted/)
+  assert.doesNotMatch(JSON.stringify(inbox.nextTurn), /PrivateWorkspace|private\.md|admitted/)
 })
 
 test('image-only requests can retry with a vision model without creating a text-only session', async t => {
@@ -614,9 +684,12 @@ test('image-only requests can retry with a vision model without creating a text-
 
 test('the chat model sees separate in-flight goals and can answer, start independent work or adjust just one', async t => {
   const f = planner(t, 'Pricing changes')
-  await f.delegate('pricing')
+  await f.delegate('pricing', { worktree: false })
   const second = ownerTurn(f, 'Add receipt numbers')
   assert.equal(second.capabilities.activeTasks.length, 1)
+  assert.deepEqual(await second.run({ action: 'list', scope: 'workspaces' }), {
+    workspaces: [{ id: 'demo', title: 'Demo', sourceBusy: true }],
+  })
   assert.deepEqual(await second.run({ action: 'delegate', key: 'ticket', title: 'Ticket', brief: 'Print ticket numbers',
     workspace: 'demo', worktree: true }), { dispatched: true, key: 'ticket', status: 'queued' })
   assert.deepEqual(await second.add(), { error: 'task_unavailable' })
@@ -632,7 +705,7 @@ test('the chat model sees separate in-flight goals and can answer, start indepen
       assert.match(system, /ambiguous/)
       assert.deepEqual(input.activeTasks, [
         { ref: 't1', goal: second.request.text, phase: 'dispatching',
-          projects: [{ workspaceTitle: 'Demo', title: 'Ticket', status: 'queued' }] },
+          projects: [{ workspaceTitle: 'Demo', title: 'Ticket', status: 'queued', checkout: 'worktree' }] },
         { ref: 't2', goal: f.request.text, phase: 'dispatching',
           projects: [{ workspaceTitle: 'Demo', title: 'pricing', status: 'queued' }] },
       ])
@@ -1014,7 +1087,7 @@ test('a later private recheck replaces the verdict without repeating either answ
   assert.equal(results[0].answer, undefined)
 })
 
-test('a project never reports its own checkout as busy while other projects still see the lock', async t => {
+test('source activity excludes the current session and allows parallel assignments alongside a worktree', async t => {
   const f = planner(t)
   await f.delegate('owner', { worktree: false })
   await f.delegate('sibling')
@@ -1027,8 +1100,12 @@ test('a project never reports its own checkout as busy while other projects stil
     assert.equal(results[0].sourceBusy, undefined)
     assert.equal(results[1].sourceBusy, true)
     assert.equal(f.ledger.sourceBusy(f.workspace.path), true)
-    assert.throws(() => f.ledger.reserve(task.id, owner.workspace, owner.path, 'competing', 1), /already_delegated/)
   }
+  assert.equal((await f.delegate('docs', { worktree: false })).dispatched, true)
+  const { results } = await f.run({ action: 'results' }) as any
+  assert.deepEqual(results.map(r => r.checkout), ['original', 'worktree', 'original'])
+  assert.deepEqual(results.map(r => r.sourceBusy), [true, true, true])
+  assert.equal(f.ledger.task(task.id).remaining, 0)
 })
 
 for (const group of [false, true]) test('confirmed approvals update the live card without a model turn, group=' + group, async t => {
@@ -1223,7 +1300,8 @@ for (const cause of ['erased', 'deleted', 'revoked', 'cancelled', 'aborted', 'bu
     assert.equal(calls, ['revoked', 'cancelled', 'aborted'].includes(cause) ? 1 : 0)
     const replies = f.store.messages(f.bot.id, 10).filter(m => m.sender === f.bot.id)
     assert.equal(replies.length, cause === 'budget' ? 1 : 0)
-    assert.doesNotMatch(JSON.stringify(replies), /Private result/)
+    if (cause === 'budget') assert.match(replies[0].text, /wakeup limit[\s\S]*Private result/)
+    else assert.doesNotMatch(JSON.stringify(replies), /Private result/)
     assert.equal(next(), undefined)
   })
 }
@@ -2357,7 +2435,95 @@ test('an owner reply can requeue a paused summary without rewriting or duplicati
   assert.equal(f.agents.get(id)!.inbox!.nextTurn.length, 0)
 })
 
-for (const reason of ['budget', 'error', 'aborted']) test('manual summary retry cannot issue work after ' + reason, async t => {
+test('a transient report failure retries automatically with the same tools and only one wakeup', async t => {
+  const f = deliveryFixture(t)
+  await f.delegate('pricing', { worktree: false })
+  const [task] = f.ledger.activeTasks()
+  finish(f, f.workspace.sessionIds[0], 'Pricing ready.')
+  const calls = []
+  const spend = t.mock.fn(() => true)
+  f.memory.model = async ({ tools, input }) => {
+    const tool = tools!.cobot_task
+    calls.push([input.results[0].answer, ...tool.properties!.action.enum])
+    if (calls.length === 1) throw Error('model_timeout')
+    return { text: (await tool.run({ action: 'finish', reply: 'Verified.' }))[chatReply] }
+  }
+  await f.crew.followUp(f.store, f.room, task.id)!.run(f.controller.signal, spend)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0][0], 'Pricing ready.')
+  assert.ok(calls[1].includes('continue') && calls[1].includes('await_user'))
+  assert.deepEqual(calls[0], calls[1])
+  assert.equal(spend.mock.callCount(), 1)
+  assert.deepEqual(f.delivered, [task.id])
+  assert.deepEqual(f.store.messages(f.room, 10).map(m => m.text), [f.request.text, 'Verified.'])
+  assert.equal(f.memory.warn.mock.calls[0].arguments[0].code, 'model_timeout')
+})
+
+test('retry exhaustion shows only authorized project answers and logs safe error codes', async t => {
+  const f = planner(t, '整理合同和定价')
+  for (const key of ['pricing', 'contract']) await f.delegate(key, { worktree: false })
+  const [task] = f.ledger.activeTasks()
+  for (const [i, id] of f.workspace.sessionIds.entries()) {
+    finish(f, id, '结果' + i + ' password=secret-value')
+    f.agents.get(id)!.session.snapshotEvents().push(
+      { type: 'assistant/message', seq: 4, data: { message: { content: [{ type: 'text', text: 'later private turn' }] } } })
+  }
+  const error = Object.assign(Error('provider-private'), { status: 503 })
+  let calls = 0
+  f.memory.model = async () => { calls++; throw error }
+  await f.crew.followUp(f.store, f.room, task.id)!.run(f.controller.signal, () => true)
+  const [card] = f.crew.tasks(f.room)
+  assert.equal(calls, 2)
+  assert.equal(card.phase, 'report_failed')
+  const reply = f.store.messages(f.room, 1)[0]
+  assert.equal(card.replyId, reply.id)
+  assert.match(reply.text, /汇总失败.*模型服务暂时不可用/)
+  for (const expected of ['pricing', 'contract', '结果0', '结果1', '[REDACTED]']) assert.ok(reply.text.includes(expected))
+  const warnings = f.memory.warn.mock.calls.map(call => call.arguments)
+  assert.deepEqual(warnings.map(([error]) => error.code), ['model_server', 'model_server'])
+  assert.doesNotMatch(JSON.stringify({ reply, warnings }), /private|secret-value/)
+  assert.equal(f.crew.followUp(f.store, f.room, task.id), undefined)
+})
+
+test('a successfully queued continuation is never repeated on a later stream failure', async t => {
+  const f = planner(t)
+  await f.delegate('pricing', { worktree: false })
+  const [task] = f.ledger.activeTasks()
+  const [id] = f.workspace.sessionIds
+  finish(f, id, 'Partial result')
+  let calls = 0
+  f.memory.model = async ({ tools }) => {
+    calls++
+    await tools!.cobot_task.run({ action: 'continue', ref: 'p1', brief: 'Run tests' })
+    throw Error('model_network')
+  }
+  await f.crew.followUp(f.store, f.room, task.id)!.run(f.controller.signal, () => true)
+  assert.equal(calls, 1)
+  assert.equal(f.agents.get(id)!.inbox!.nextTurn.length, 1)
+  assert.equal(f.crew.tasks(f.room)[0].phase, 'dispatching')
+  assert.deepEqual(f.store.messages(f.room, 10).map(m => m.text), [f.request.text])
+})
+
+for (const reason of ['group', 'revoked', 'queued', 'cancelled']) test('a report failure protects project content on ' + reason, async t => {
+  const f = planner(t, 'Check pricing', reason === 'group')
+  await f.delegate('pricing', { worktree: false })
+  const [task] = f.ledger.activeTasks()
+  const [id] = f.workspace.sessionIds
+  finish(f, id, 'Personal project details')
+  let calls = 0
+  f.memory.model = async () => {
+    calls++
+    if (reason === 'revoked') f.access.denied = id
+    if (reason === 'cancelled') f.controller.abort()
+    throw Error('model_network')
+  }
+  await f.crew.followUp(f.store, f.room, task.id, () => reason === 'queued' && calls > 0)!.run(f.controller.signal, () => true)
+  assert.equal(calls, reason === 'group' ? 2 : 1)
+  assert.doesNotMatch(JSON.stringify(f.store.messages(f.room, 10)), /Personal project details/)
+  if (reason === 'queued') assert.ok(f.ledger.find(id)?.pending)
+})
+
+for (const reason of ['budget', 'error', 'aborted']) test('a chat request can resume a failed report from existing results after ' + reason, async t => {
   const f = planner(t)
   await f.delegate('pricing', { worktree: false })
   const [task] = f.ledger.activeTasks()
@@ -2370,21 +2536,33 @@ for (const reason of ['budget', 'error', 'aborted']) test('manual summary retry 
   await f.crew.followUp(f.store, f.room, task.id)!.run(f.controller.signal, () => reason !== 'budget')
   const card = f.crew.tasks(f.room, [], f.bot, true)[0]
   assert.equal(card.phase, 'report_failed')
-  assert.equal(card.canRetryReport, true)
+  const code = reason === 'budget' ? 'daily_budget' : reason === 'aborted' ? 'model_cancelled' : 'model_error'
+  assert.deepEqual(f.memory.warn.mock.calls[0].arguments, [{ code }, 'crew:' + f.room + ':' + task.id, 'followup'])
+  const reply = f.store.messages(f.room, 1)[0]
+  if (reason === 'aborted') assert.equal(reply.sender, 'user')
+  else {
+    assert.match(reply.text, /Receipt/)
+    assert.doesNotMatch(reply.text, /private model failure/)
+  }
   assert.deepEqual(f.crew.petTasks(f.store).tasks.map(t => t.kind), reason === 'aborted' ? [] : ['failed'])
   assert.equal(f.crew.petTasks(f.store).revision, reason === 'aborted' ? 0 : 1)
   assert.equal(f.crew.followUp(f.store, f.room, task.id), undefined)
+  f.controller = new AbortController()
+  const again = ownerTurn(f, 'Summarize the existing results again')
+  assert.equal(again.capabilities.activeTasks[0].phase, 'report_failed')
+  assert.deepEqual(await again.add(), { supplemented: true })
+  let evidence
   f.memory.model = async ({ tools, input }) => {
     const tool = tools!.cobot_task
-    const denied = await tool.run({ action: 'continue', ref: input.results[0].ref, brief: 'Do more' })
-    assert.equal(denied.error, 'task_unavailable')
+    evidence = [input.results[0].answer, ...input.supplements]
     return { text: (await tool.run({ action: 'finish', reply: 'Reported' }))[chatReply] }
   }
-  const retry = f.crew.followUp(f.store, f.room, task.id, true)!
-  await retry.run(new AbortController().signal, () => assert.fail('manual retry spent an automatic wakeup'))
+  const retry = f.crew.followUp(f.store, f.room, task.id)!
+  await retry.run(f.controller.signal, () => true)
+  assert.deepEqual(evidence, ['Receipt', again.request.text])
   assert.equal(f.ledger.task(task.id).status, 'ended')
   assert.equal(f.agents.get(id)!.inbox!.nextTurn.length, 0)
-  assert.equal(f.crew.followUp(f.store, f.room, task.id, true), undefined)
+  assert.equal(f.crew.followUp(f.store, f.room, task.id), undefined)
 })
 
 test('a change supersedes planned integration before the next native dispatch', async t => {
@@ -2503,7 +2681,7 @@ test('an owner message arriving during integration preflight pauses it until tha
     await tools!.cobot_task.run({ action: 'integrate', refs: ['p1', 'p2'], brief: 'Run combined test' })
     return { text: 'Obsolete update.' }
   }
-  await f.crew.followUp(f.store, f.room, task.id, false, () => busy)!.run(f.controller.signal, () => true)
+  await f.crew.followUp(f.store, f.room, task.id, () => busy)!.run(f.controller.signal, () => true)
   assert.equal(step.mock.callCount(), 1)
   assert.equal(f.store.messages(f.room, 10).length, 1)
   assert.deepEqual(await ownerTurn(f, 'No integration').add(), { supplemented: true })
@@ -2820,25 +2998,24 @@ test('a named second workspace survives the first receipt without a second owner
   assert.equal(f.store.messages(f.room, 1)[0].text, 'Both verified.')
 })
 
-test('repeated failures in one follow-up leave a reporting decision instead of another dispatch', async t => {
+test('a failed approach and a plain reply reminder still allow a different authorized approach', async t => {
   const f = conditionalTask(t)
   const { task, report } = await f.start()
-  let repeated, actions, denied
-  f.memory.model = async ({ tools }) => {
+  let repeated, reminder, continued
+  f.memory.model = async ({ tools, onPlainReply }) => {
     const tool = tools!.cobot_task
     await tool.run(f.action)
     repeated = await tool.run(f.action)
-    actions = tool.properties!.action.enum
-    denied = await tool.run({ action: 'continue', ref: 'p1', brief: 'Check the same report again' })
-    return { text: (await tool.run({ action: 'await_user', reply: 'Can you select Billing?' }))[chatReply] }
+    reminder = onPlainReply?.()
+    continued = await tool.run({ action: 'continue', ref: 'p1', brief: 'Check the local contract instead' })
+    return { text: '' }
   }
   await report()!.run(f.controller.signal, () => true)
   assert.equal(repeated.error, 'workspace_unavailable')
-  assert.ok(repeated.hint)
-  assert.deepEqual(actions, ['finish', 'await_user'])
-  assert.equal(denied.error, 'task_unavailable')
-  assert.equal(f.ledger.task(task.id).remaining, task.remaining)
-  assert.equal(f.crew.tasks(f.room)[0].phase, 'awaiting_user')
+  assert.match(reminder, /finish/)
+  assert.equal(continued.dispatched, true)
+  assert.equal(f.ledger.task(task.id).remaining, task.remaining - 1)
+  assert.equal(f.crew.tasks(f.room)[0].phase, 'dispatching')
 })
 
 test('starting a related assignment silently preserves a simultaneous input request without guessing its kind', async t => {
@@ -2929,10 +3106,10 @@ test('a private chat can reopen a delivered task without redirecting the adjustm
   assert.deepEqual(f.workspace.sessionIds, [login, billing])
 })
 
-test('one completed project can be resumed by its owner while another project in the task keeps running', async t => {
+test('an idle project can resume while a sibling still runs in the original directory', async t => {
   const f = planner(t)
   await f.delegate('one', { worktree: false })
-  await f.delegate('two')
+  await f.delegate('two', { worktree: false })
   const [first, second] = f.workspace.sessionIds
   const [task] = f.ledger.activeTasks()
   finish(f, first, 'Initial result')
@@ -2940,6 +3117,7 @@ test('one completed project can be resumed by its owner while another project in
   const turn = ownerTurn(f, 'Adjust the earlier result.')
   const { results } = await turn.run({ action: 'results', ref: turn.capabilities.activeTasks[0].ref })
   const target = results.find(p => p.title === 'one')
+  assert.equal(target.sourceBusy, true)
   assert.equal(target.canContinue, true)
   assert.equal(results.find(p => p.title === 'two').canContinue, false)
   const original = f.ledger.find(second)
@@ -3249,26 +3427,19 @@ test('a direct assignment can expand to a conditional workspace only after the f
   assert.equal(f.store.taskRequest(f.room, task.id)!.id, f.request.id)
 })
 
-for (const reason of ['not named', 'scope changed', 'bot revoked', 'manual retry', 'budget', 'plain reply recovery']) {
+for (const reason of ['not named', 'scope changed', 'bot revoked', 'budget']) {
   test('conditional work is blocked on ' + reason, async t => {
     const f = conditionalTask(t)
     const { task, report } = await f.start(reason === 'not named' ? undefined : ['billing'])
     if (reason === 'scope changed') f.billing.path = tempDirectory('remapped-')
     if (reason === 'budget') f.config.dailyBudget = 0
-    const retry = reason === 'manual retry'
-    if (retry) {
-      f.memory.model = async () => { throw Error('offline') }
-      await report()!.run(f.controller.signal, () => true)
-    }
-    let attempt, reminder
-    f.memory.model = async ({ tools, onPlainReply }) => {
+    let attempt
+    f.memory.model = async ({ tools }) => {
       if (reason === 'bot revoked') f.store.setWorkspaces(f.room, ['demo'], f.config.workspaces)
-      if (reason === 'plain reply recovery') reminder = onPlainReply?.()
       attempt = await tools!.cobot_task.run(f.action)
       return { text: 'No additional work started.' }
     }
-    await f.crew.followUp(f.store, f.room, task.id, retry)!.run(f.controller.signal, () => true)
-    if (reason === 'plain reply recovery') assert.match(reminder, /finish/)
+    await report()!.run(f.controller.signal, () => true)
     assert.ok(attempt?.error)
     assert.equal(f.billing.sessionIds.length, 0)
     assert.equal(f.ledger.task(task.id).remaining, task.remaining)
@@ -3276,6 +3447,6 @@ for (const reason of ['not named', 'scope changed', 'bot revoked', 'manual retry
     const [card] = f.crew.tasks(f.room, [task.id], f.bot)
     assert.equal(card.phase, 'report_failed')
     assert.equal(card.question, undefined)
-    assert.equal(card.canRetryReport, true)
+    assert.equal(card.canReference, true)
   })
 }

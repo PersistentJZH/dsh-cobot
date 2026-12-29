@@ -126,9 +126,23 @@ async function note(
   return { status: 'saved' }
 }
 
+// Main CoBot can still offer its assigned packaged skills without memory.
+// mainSkill rechecks the trusted preset and the live selection on every call.
+function bundledOnly(memory: ProjectMemory, agent: Agent) {
+  const settings = memory.settings()
+  return !settings.enabled && settings.cobotEnabled && memory.cobot?.isCoBot(agent.id) &&
+    memory.permissions(agent) && !memory.foreignTurn.has(agent)
+}
+
 export async function invoke(memory: ProjectMemory, agent: Agent, name: string, args: Args) {
+  if (name === 'memory_skill' && args.action !== 'read' && (args.path !== undefined || args.offset !== undefined))
+    throw Error('invalid_input')
   const workspaceId = args.workspace === undefined ? undefined : input(args.workspace)
   const current = memory.scope(agent, workspaceId)
+  if (!current && name === 'memory_skill' && (args.action === 'list' || args.action === 'read') &&
+    args.scope === undefined && bundledOnly(memory, agent) &&
+    (!workspaceId || memory.settings().workspaces.includes(workspaceId)))
+    return skillRequest(memory, agent, undefined, args, () => {})
   if (!current) throw Error('unavailable')
   const target = args.scope === 'global' ? 'global' : current
   if (
@@ -253,7 +267,7 @@ export function registerMemoryTools(memory: ProjectMemory) {
       },
       (agent) => {
         try {
-          if (name === 'memory_skill' && !memory.settings().skillsEnabled) return false
+          if (name === 'memory_skill' && agent && bundledOnly(memory, agent)) return true
           return !!agent && !!memory.scope(agent) && (name !== 'memory_note' || memory.writable(agent.session))
         } catch {
           return false
@@ -290,10 +304,10 @@ export function registerMemoryTools(memory: ProjectMemory) {
   )
   tool(
     'memory_skill',
-    'List workflows or, on user request, draft one for review. Supply kebab-case name, short trigger description, Markdown steps/checks and relevant previousTurns count. No secrets or new authority.',
+    'List workflows. In main CoBot, read steps and resource paths by id. Add a relative path to read text. Continue with nextOffset. When learning is on, propose a draft only on user request with kebab-case name, trigger description, Markdown steps/checks and previousTurns count. No secrets or new authority.',
     {
-      action: { type: 'string', enum: ['list', 'propose'] },
-      name: string, description: string, body: string, previousTurns: number,
+      action: { type: 'string', enum: ['list', 'read', 'propose'] },
+      id: string, name: string, path: string, offset: number, description: string, body: string, previousTurns: number,
     },
     ['action']
   )

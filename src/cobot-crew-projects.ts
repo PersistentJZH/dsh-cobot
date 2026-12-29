@@ -3,18 +3,20 @@ import { assignmentFields, assignmentPart, executionOptions } from './cobot-crew
 import { coordinationGuide, executionFields, type OwnerRequest } from './cobot-execution.ts'
 import { dispatchGuide, dispatchPolicy } from './cobot-dispatch-policy.ts'
 import { deliveryGuide } from './cobot-voice.ts'
-import { botAllows, crewUsageRun, type CrewBot, type CrewStore } from './cobot-crew-store.ts'
+import { botAllows, content, crewUsageRun, type CrewBot, type CrewStore } from './cobot-crew-store.ts'
 import { foreignInput } from './cobot-archive.ts'
+import { crewProjectCleanup } from './cobot-crew-cleanup.ts'
 import { check, field, integrationReady, isLive, type Ledger } from './cobot-ledger.ts'
 import { toolKind } from './cobot-progress.ts'
 import type { Live, projects } from './cobot-projects.ts'
-import { assignmentInput, compactResults, projectAnswer, projectAnswerPage, projectIssue, quotaNotice } from './cobot-reports.ts'
+import { assignedAnswer, assignmentInput, compactResults, projectAnswer, projectAnswerPage, projectIssue, quotaNotice, reportFailure } from './cobot-reports.ts'
 import { reviewSummary } from './cobot-review.ts'
 import type { Args } from './cobot-schedule.ts'
 import { integrationReport } from './cobot-worktrees.ts'
 import type { Range } from './files.ts'
 import type { Agent, HostEvent } from './host.ts'
 import { chatReply, type ModelRoute, type Request, type Tool } from './model.ts'
+import { modelErrorCode, modelErrorCodes } from './model-errors.ts'
 import { digest } from './domain.ts'
 import { bounded, redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
@@ -99,6 +101,12 @@ function activityOf(row: ProjectRow, agent: Agent, hidden: (seq: number) => bool
 
 const needsOwner = (row: ProjectRow) => ['waiting', 'blocked', 'paused', 'resume_required', 'uncertain'].includes(row.status)
 
+function reportError(error: unknown) {
+  if (error instanceof Error && (modelErrorCodes.has(error.message) ||
+    ['daily_budget', 'review_changed', 'invalid_input', 'revoked', 'unavailable'].includes(error.message))) return error.message
+  return modelErrorCode(error)
+}
+
 function attentionHint(status: string, name: string, zh: boolean) {
   if (status === 'waiting') return zh
     ? `「${name}」正在等待你的输入，请查看任务进度。` : `“${name}” needs your input. Check the task for details.`
@@ -141,6 +149,7 @@ type Assignment = {
   requestId: string
   messageId?: number
   original?: OwnerRequest
+  wholeRequest?: boolean
   part?: { key: string; brief?: string; title?: string; requireTests?: boolean; relatedWorkspaces?: string[] }
   // Only the receipt handler supplies this id. An automatic call must never start another task.
   follow?: { taskId: string; receipts: ProjectRow[]; dependsOn?: string }
@@ -278,6 +287,7 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
     try {
       const result = await api.dispatch(owner, task, { workspace, brief, key, language }, current, signal,
         { name, role, worktree, team, room, provider, model, reasoningEffort, part, original,
+          directAnswer: room === bot.id && !worktree && !related?.length && (!part || input.wholeRequest),
           dependsOn: input.follow?.dependsOn, automatic: !!input.follow })
       check(current() && result.status && result.status !== 'creating', 'task_unavailable')
       return { taskId: task.id, sessionId: result.sessionId, status: result.status, existing: !('mode' in result) }
@@ -467,7 +477,7 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
       return [{ id, projects, phase, ...(replyId && { replyId }),
         ...(reviewReason && { reviewReason }), ...(resuming && { resuming: true }),
         ...(typeof question === 'string' && { question: questionExcerpt(question) }),
-        ...(canReference && { canReference: true }), ...(control && phase === 'report_failed' && { canRetryReport: true }),
+        ...(canReference && { canReference: true }),
         ...(canFinish && { canFinish }), ...(canCancel && { canCancel }), ...(typeof requestId === 'number' && { requestId }) }]
     })
   }
@@ -524,8 +534,8 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
     const issue = projectIssue(memory, row, target)
     return { workspace: workspaceTitle, workspaceId: row.workspace, title: ledger.crewPart(row.sessionId)?.title,
       status: stale ? 'ended' : status, ...(approval && { approval }),
-      // A live original checkout owns its own slot. Only a different assignment can block this one.
-      checkout: tree ? 'worktree' : 'original', ...(ledger.sourceBusy(row.path, row.sessionId) && { sourceBusy: true }),
+      // A session should only see other work using the same source directory.
+      checkout: tree ? 'worktree' : 'original', ...(api.sourceBusy(row.path, row.sessionId) && { sourceBusy: true }),
       ...(tree && { baseBranch: tree.baseBranch, mergedHead: tree.mergedHead,
         ...(git && 'state' in git && { treeState: git.state, sourceDirty: git.sourceDirty, retest: git.retest }) }),
       branch: tree?.branch ?? checkout?.baseBranch, head, decision: tree?.decision, integration: integration && { requireTests: integration.requireTests,
@@ -579,8 +589,7 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
     return { tasks: selected }
   }
 
-  // Each receipt belongs to one execution. A live sibling only matters if
-  // it occupies the same checkout, which the ledger checks on dispatch.
+  // Resume only the exact delivery that produced this receipt.
   function resumable(id: string, row: ProjectRow) {
     const task = ledger.task(id)
     const rows = ledger.projects(id)
@@ -590,7 +599,7 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
       current?.messageId === row.messageId && (current.status === 'complete' || current.status === 'failed') &&
       current.resultSeq === row.resultSeq && !current.pending &&
       (current.status !== 'complete' || current.resultSeq !== null) &&
-      (tree ? !tree.decision && !tree.cleaned && !tree.snapshot : !ledger.sourceBusy(row.path))
+      (!tree || !tree.decision && !tree.cleaned && !tree.snapshot)
   }
 
   // A completed, single-project card already identifies the exact delivery.
@@ -723,7 +732,8 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
         ...(reviewReason && { reviewReason }),
         origins: [...store.taskOrigins(bot.id, request.id), ...rows.map(row => row.path),
           ...(question && replyId ? store.origins(replyId) : [])],
-        projects: projects.map(({ workspaceTitle, title, status, approval }) => ({ workspaceTitle, title, status, ...(approval && { approval }) })) }]
+        projects: projects.map(({ workspaceTitle, title, status, approval, worktree }) => ({ workspaceTitle, title, status,
+          ...(approval && { approval }), ...(worktree && { checkout: 'worktree' }) })) }]
     })
   }
 
@@ -750,7 +760,7 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
 
   // Native receipts are the only work queue. The same model turn chooses the
   // next action from the evidence, including any owner changes since dispatch.
-  function followUp(store: CrewStore, room: string, taskId: string, reportOnly = false, ownerQueued = () => false) {
+  function followUp(store: CrewStore, room: string, taskId: string, ownerQueued = () => false) {
     if (!open() || room === 'cobot' || ledger.taskRoom(taskId) !== room) return
     const owner = ctx.agents.get(state.get('cobotSession', ''))
     if (!owner) return
@@ -763,7 +773,7 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
     // resumed also needs no chat turn. Keep the host's report revision and
     // the pet's attention state independent of this model wakeup.
     const waits = rows.filter(row => row.pending && (row.status === 'waiting' || row.status === 'running'))
-    if (!reportOnly && waits.length) state.write(() => {
+    if (waits.length) state.write(() => {
       for (const row of waits) {
         if (row.status === 'waiting' && !ledger.hasApproval(row.sessionId)) continue
         if (!samePending(row)) continue
@@ -775,7 +785,7 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
     // answer. Never acknowledge another project's still-arriving receipt.
     const ready = (row: ProjectRow) => row.status === 'failed' || (row.status === 'complete' && row.resultSeq !== null)
     const changes = rows.filter(row => row.pending && (ready(row) || needsOwner(row)))
-    if (reportOnly ? rows.some(row => row.pending) : !changes.length) return
+    if (!changes.length) return
     const acknowledge = (receipts = changes) => {
       for (const row of receipts) {
         // A follow-up may itself have finished during this model call.
@@ -792,7 +802,6 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
     if (!valid()) return acknowledge()
     if (rows.some(row => row.status === 'creating')) return
     if (!card || card.projects.length !== rows.length) return acknowledge()
-    if (reportOnly && !card.canRetryReport) return
     const blockers = changes.filter(needsOwner)
     const intervention = blockers.length > 0
     const sameBlockers = () => blockers.every(row => samePending(row) &&
@@ -812,7 +821,7 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
       let failed = false
       const canAsk = room === bot.id && !pending
       let canFinish = false
-      const canContinue = !reportOnly && !!task.remaining && changes.some(ready) && rows.some(row => ledger.crewPart(row.sessionId))
+      const canContinue = !!task.remaining && changes.some(ready) && rows.some(row => ledger.crewPart(row.sessionId))
       const policy = canContinue ? dispatchPolicy(state, bot.id) : null
       // Scope is set by the original assignment, not by the contents of
       // receipts. It covers the assigned directories and conditional grants.
@@ -828,7 +837,6 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
       }
       const actions: string[] = []
       const truncated = new Set<string>()
-      const failures = new Set<string>()
       const tool: Tool = {
         get description() { return (canFinish ? 'If the goal is met, finish now with the final report in reply. This leaves files and branches unchanged. ' : '') +
           (canAsk ? 'Use await_user only for a decision or missing input that requires the owner. Put the question in reply. ' : '') +
@@ -912,25 +920,33 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
             return { dispatched: true, remaining: ledger.task(taskId).remaining, [chatReply]: update ?? '' }
           } catch (error) {
             const reason = error instanceof Error ? error.message : ''
-            const code = /^[a-z_]+$/.test(reason) ? reason : 'unavailable'
-            const key = JSON.stringify([code, action, ref, refs, args.workspace, args.key, args.dependsOn, offset])
-            if (failures.has(key)) {
-              // No new receipt can arrive in this snapshot. Retain reporting
-              // and waiting, but don't spend more work on the same failure.
-              const choices = actions.filter(a => a === 'finish' || a === 'await_user' || a === 'wait')
-              if (choices.length) actions.splice(0, actions.length, ...choices)
-              return { error: code, hint: 'This attempt already failed. Report the specific gap or wait for pending work.' }
-            }
-            failures.add(key)
-            return { error: code }
+            return { error: /^[a-z_]+$/.test(reason) ? reason : 'unavailable' }
           }
         },
       }
       const paths = [...new Set([...store.taskOrigins(room, request.id), ...rows.map(row => row.path)])]
-      let text: string
+      const warn = (code: string) => memory.warn({ code }, 'crew:' + room + ':' + taskId, 'followup')
+      let originals = ''
       let fallback: string | undefined
-      try {
-        const route = bot.model ?? memory.route(botId === 'cobot' ? 'cobot' : 'default')
+      const respond = async () => {
+        const supplements = room === bot.id ? store.supplements(room, request.id,
+          new Map([...entries].map(([ref, row]) => [row.sessionId, ref]))) : []
+        // A completed turn can also be a question or a failed approach. Let
+        // the project opt into delivery, and never infer this from its prose.
+        const [row] = rows
+        if (canAsk && rows.length === 1 && row.status === 'complete' && !ledger.worktree(row.sessionId)) {
+          const target = await api.resolve(row.sessionId)
+          validate()
+          check(api.current(row, target), 'revoked')
+          const answer = assignedAnswer(memory, row, target)
+          if (answer && answer.seq === row.resultSeq && answer.text.length <= 24000) {
+            originals = content(answer.text, 24000)
+            if (answer.direct && !supplements.length && settled()) {
+              decision = 'finish'
+              return originals
+            }
+          }
+        }
         // A later continuation replaces a receipt. Do not attribute the old
         // ordering to a new answer, or expose any native identifiers.
         const refs = new Map([...entries].map(([ref, row]) => [receiptKey(row), ref]))
@@ -946,6 +962,8 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
             ...(after?.length && { dispatchedAfterReceipts: after }) }
         })))
         validate()
+        if (canAsk && !originals) originals = results.flatMap(r => r.status === 'complete' && r.answer && !r.integration
+          ? [(results.length > 1 ? (r.title || r.workspace) + '\n' : '') + r.answer] : []).join('\n\n')
         // A failed attempt can be superseded. Require actual delivery evidence
         // and never waive an unverified integration or an outstanding receipt.
         canFinish = canAsk && results.some(r => r.status === 'complete') &&
@@ -961,6 +979,7 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
             actions.push('integrate')
           if (next.length) actions.push('delegate')
         }
+        const route = bot.model ?? memory.route(botId === 'cobot' ? 'cobot' : 'default')
         const quota = results.filter(r => r.issue === 'model_quota')
         if (quota.length) {
           const providers = [...new Set(quota.map(r => r.provider).filter(Boolean))]
@@ -968,20 +987,17 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
           // Don't ask the same exhausted provider to explain its own failure.
           if (quota.length === results.length) check(!providers.includes(route?.provider), 'model_quota')
         }
-        check(route && sameBlockers() && (reportOnly || spend()))
+        check(route, 'model_unavailable')
+        check(sameBlockers())
+        check(spend(), 'daily_budget')
         const { name, role, instructions } = bot
-        const supplements = room === bot.id ? store.supplements(room, request.id,
-          new Map([...entries].map(([ref, row]) => [row.sessionId, ref]))) : []
         const previousReply = supplements.length && card.replyId && taskReply(room, card.replyId, request.id, paths)
-        const reply = await memory.model({
+        const summarize = async () => memory.model({
           kind: 'chat', route, signal, check: validate, draft, progress,
           stopAfterTools: () => dispatched,
           usageOrigin: { bot: bot.id, room, run: crewUsageRun(room, request.id), purpose: 'followup', task: taskId },
           onPlainReply() {
             if (!canFinish || decision || !settled()) return
-            // A plain sentence could be a report or a question. Ask the same
-            // speaker to commit its choice once, without permitting new work.
-            actions.splice(0, actions.length, 'finish', 'await_user')
             return 'Commit your reply with cobot_task. Use await_user for a needed owner decision, or finish for a report. Include the full text in reply.'
           },
           // A tool preamble is provisional. Only its successful reply or the
@@ -991,7 +1007,6 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
             'Use task titles or workspace names in replies. Keep project refs internal. ' +
             (results.some(r => r.approval) ? 'The owner sees approvals on live task cards. Skip approval reminders and focus on other results. ' : '') +
             (intervention ? 'Explain the updated blocker and the next action. A waiting session needs input. Do not infer an approval, failure or conflict from that status. ' : '') +
-            (reportOnly ? 'The owner requested only a new summary. Do not start or repeat work. ' : '') +
             coordinationGuide + ' ' +
             (canContinue ? 'Continue only for a concrete unmet requirement or a viable alternative to a failed approach. ' +
               'Do not dispatch extra checks just to reconfirm a clear result. ' : '') +
@@ -1018,12 +1033,21 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
             ...(previousReply && { previousReply: bounded(previousReply, 800) }),
             ...(supplements.length && { supplements }), results, remaining: task.remaining,
             ...(conditional.length && { relatedWorkspaces: conditional.map(({ id, title }) => ({ id, title })) }) },
-          // A panel click authorizes a report but never another assignment.
           tools: actions.length && quota.length < results.length
             ? { cobot_task: tool } : {},
         })
+        // Reuse the same wakeup and tools. A successful dispatch invalidates
+        // this snapshot and will supply a new receipt of its own.
+        const reply = await summarize().catch(error => {
+          const code = reportError(error)
+          if (decision || !current() || !settled() ||
+            !['model_network', 'model_server', 'model_timeout', 'model_rate_limit', 'incomplete_response'].includes(code)) throw error
+          warn(code)
+          draft?.('')
+          return summarize()
+        })
         // Only a successful follow-up tool can close a turn with an empty reply.
-        text = reply.text === '' ? '' : redact(field(reply.text, 24000))
+        const text = reply.text === '' ? '' : redact(field(reply.text, 24000))
         if (decision === 'finish') {
           // Recheck Git inputs after the model turn. A passing verdict may
           // have gone stale while the owner was editing another checkout.
@@ -1032,11 +1056,22 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
             check(latest.status === 'complete' && latest.answer, 'review_changed')
           }
         }
-      } catch {
+        return text
+      }
+      let text: string
+      try {
+        text = await respond()
+      } catch (error) {
         decision = undefined
-        failed = !fallback
-        text = fallback ?? (dispatched || pending ? '' : language === 'zh' ? '项目状态已更新，暂时无法自动跟进和汇总结果。'
-          : 'The project status changed, but I couldn’t follow up or summarize the results.')
+        const code = signal.aborted ? 'model_cancelled' : reportError(error)
+        warn(code)
+        failed = !fallback || !!originals
+        text = fallback ?? (dispatched || pending ? '' : reportFailure(language === 'zh', code))
+        if (originals && !dispatched && code !== 'review_changed') {
+          const intro = language === 'zh' ? '以下是项目原答复。' : 'Original project response' + (rows.length > 1 ? 's' : '')
+          text += '\n' + intro + '\n\n' + originals
+          if (text.length > 24000) text = text.slice(0, 23999).replace(/\p{Cs}$/u, '') + '…'
+        }
       }
       if (intervention && !text) {
         const { status, sessionId } = blockers[0]
@@ -1066,9 +1101,10 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
           // The model can explicitly ask, or just reply without claiming
           // delivery. Neither has delivered the requested result.
           if (failed || signal.aborted || !text || (room === bot.id && !decision &&
-            (canFinish || card.projects.every(p => p.status === 'complete'))))
+            (canFinish || card.projects.every(p => p.status === 'complete')))) {
+            if (!failed) warn(signal.aborted ? 'model_cancelled' : text ? 'summary_no_decision' : 'incomplete_response')
             saveOutcome.run(taskId, 'report_failed')
-          else if (decision === 'await_user') saveOutcome.run(taskId, 'awaiting_user')
+          } else if (decision === 'await_user') saveOutcome.run(taskId, 'awaiting_user')
           else clearOutcome.run(taskId)
           state.set('cobotTaskUpdated:' + taskId, Date.now())
         }
@@ -1150,7 +1186,7 @@ export function crewProjects(memory: ProjectMemory, ledger: Ledger, api: ReturnT
     return progress
   }
 
-  return { checkRemoval, roomProgress, petTasks, rememberReview, workspaces, sourceBusy: (path: string) => ledger.sourceBusy(path),
+  return { checkRemoval, cleanup: crewProjectCleanup(memory, ledger, api), roomProgress, petTasks, rememberReview, workspaces, sourceBusy: api.sourceBusy, updating: api.updating,
     dispatch, tasks, finishTask, read, activeAssignments, supplement, followUp, latestResults, reviewProject, linkReview, projectDetail,
     canArchiveSessions, continuation, continueDelivery, taskPage, reference, readResult, receiptVersion, replyWorktrees: api.replyWorktrees }
 }

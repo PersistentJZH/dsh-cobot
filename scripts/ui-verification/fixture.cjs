@@ -82,6 +82,11 @@ exports.apply = (ctx, config) => {
     }
     async *simulate(req) {
       const first = req.messages[0]?.source?.kind
+      if (req.messages.some(m => m.source?.kind === 'cobot-crew-agent' &&
+        m.content?.some(block => block.text === 'Use the dedicated cleanup test session'))) {
+        writeFileSync(spec.release.project + '.native', req.sessionId)
+        return yield* reply('Dedicated session ready.')
+      }
       if (first === 'cobot-chat') {
         if (req.system?.includes('Write one concise task handoff')) {
           const { messages } = JSON.parse(req.messages[0].content[0].text)
@@ -91,6 +96,7 @@ exports.apply = (ctx, config) => {
             summary: 'Goal: verify the release.\nTried: checked the documentation.\nNext: run the tests.' }))
         }
         const { group, self, note, owner, scheduledAt, files, results, supplements, activeTasks = [] } = JSON.parse(req.messages[0].content[0].text)
+        if (owner === 'Use the dedicated cleanup test session') return yield* call('cobot_execute', {})
         if (owner === 'Review installed plugins') {
           if (results) {
             if (results[0]?.status === 'waiting') return yield* reply('Pending plugin review.')

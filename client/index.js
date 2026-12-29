@@ -37,7 +37,7 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       if (error?.code === 'task_unavailable') return t('center.unavailable')
       if (error?.code === 'workspace_unavailable') return t('error.project_unavailable')
       const specific = ['invalid_input', 'model_unavailable', 'read_only', 'project_unavailable', 'file_unavailable', 'draft_unavailable',
-        'task_in_progress', 'already_delegated', 'handoff_empty', 'handoff_workspace', 'handoff_unavailable', 'assignment_too_long',
+        'task_in_progress', 'workspace_updating', 'handoff_empty', 'handoff_workspace', 'handoff_unavailable', 'assignment_too_long',
         'image_limit', 'image_invalid', 'image_unavailable', 'unsupported_reasoning_effort',
         'team_unavailable', 'worktree_requires_git_root', 'worktree_not_sent', 'worktree_unavailable', 'worktree_branch_managed',
         'review_changed', 'review_unavailable', 'clean_unavailable', 'worktree_branch_changed',
@@ -110,7 +110,8 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
           }
         }
         const update = event => {
-          if (!event?.detail || event.detail === method || (event.detail === 'activity' && method === 'usage')) void load()
+          if (!event?.detail || event.detail === method || (event.detail === 'activity' && method === 'usage') ||
+            (event.detail === 'skills' && method === 'cobot' && input.action === 'skills')) void load()
         }
         changes.addEventListener('refresh', update)
         const off = generation?.subscribe(() => { previous = earlier = undefined; set({}); update() })
@@ -336,7 +337,7 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       return h('div', { className: 'mb mb-launch-tags', role: 'group', 'aria-label': t('crew.tags'), ref: strip },
         [['', t('crew.tagAll')], ...items].map(([key, label]) =>
           h('button', { type: 'button', key, 'data-memory': 'crew-tag', 'data-tag': key ? label : '',
-            title: label, 'aria-pressed': selected === key, onClick: () => choose(selected === key ? '' : key) }, label)))
+            title: label, 'aria-pressed': selected === key, disabled: !choose, onClick: () => choose(selected === key ? '' : key) }, label)))
     }
 
     function BotTags({ tags, filter }) {
@@ -375,25 +376,32 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
           '+' + (shown > 0 && shown < total ? total - shown : total)))
     }
 
-    function recentRoom(entry, selected, pin, busy, filter, readOnly, choose) {
+    const selectableBot = entry => !entry.group && entry.room !== 'cobot'
+    function recentRoom(entry, { current, filter, readOnly, choose, pick }, pin, busy) {
       const { room, group, bots, at, text, imageCount, author, running, pinned = false, tags, attentionCount, inGroup } = entry
       const title = group?.name || bots[0].name
       const labels = !group && tags?.join(' · ')
-      const summary = crew.taskPreview(entry) || (running && selected !== room ? t('crew.replying') :
+      const summary = crew.taskPreview(entry) || (running && current !== room ? t('crew.replying') :
         (author ? author + ' · ' : '') + (sidebarSummary(text) || (imageCount ? '[' + t('crew.image') + ']' : '')))
+      const hint = labels ? title + ' · ' + labels : title
+      const description = labels ? [labels, summary].filter(Boolean).join(' · ') : summary
+      const face = h(crew.Face, { group, bots, bot: group ? null : bots[0], size: sidebarAvatarSize })
+      const preview = h('span', { className: 'mb-chat-preview' },
+        h('span', { className: 'mb-bot-title' },
+          h('span', { className: 'mb-chat-name', dir: 'auto' }, title), labels && h(BotTags, { tags, filter })),
+        h('time', { title: date(at) }, elapsed(at)),
+        h('span', { className: 'mb-chat-snippet', 'data-attention': !!attentionCount || undefined, dir: 'auto' },
+          summary || t(group ? 'crew.groups' : 'crew.botHello')))
+      if (pick) {
+        const selectable = selectableBot(entry)
+        return h(selectable ? 'label' : 'div', { key: room, className: 'mb-launch-room', title: hint },
+          selectable && pick(room, title, description), face, preview)
+      }
       const action = t(pinned ? 'crew.unpin' : 'crew.pin')
       return h('div', { className: 'mb-launch-room', key: room, 'data-pinned': pinned, 'data-bot-actions': !group || undefined },
         h('button', { type: 'button', 'data-memory': 'crew-launch', 'data-room': room,
-          'aria-current': selected === room ? 'page' : undefined, 'aria-label': title,
-          'aria-description': labels ? [labels, summary].filter(Boolean).join(' · ') : summary,
-          'data-recent': true, onClick: () => openCrew('chat', room), title: labels ? title + ' · ' + labels : title },
-          h(crew.Face, { group, bots, bot: group ? null : bots[0], size: sidebarAvatarSize }),
-          h('span', { className: 'mb-chat-preview' },
-            h('span', { className: 'mb-bot-title' },
-              h('span', { className: 'mb-chat-name', dir: 'auto' }, title), labels && h(BotTags, { tags, filter })),
-            h('time', { title: date(at) }, elapsed(at)),
-            h('span', { className: 'mb-chat-snippet', 'data-attention': !!attentionCount || undefined, dir: 'auto' },
-              summary || t(group ? 'crew.groups' : 'crew.botHello')))),
+          'aria-current': current === room ? 'page' : undefined, 'aria-label': title, 'aria-description': description,
+          'data-recent': true, onClick: () => openCrew('chat', room), title: hint }, face, preview),
         pin ? h('button', { type: 'button', className: 'mb-launch-pin', 'data-memory': 'crew-pin', 'data-room': room,
           title: action, 'aria-label': action + ' ' + title, 'aria-pressed': pinned, 'aria-disabled': busy,
           onClick: () => pin('cobot', { op: 'crew', action: 'pin', room, pinned: !pinned }) }, crew.icon('pin', 14)) :
@@ -403,9 +411,9 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
           choose: (kind, id) => choose({ kind, id, name: title }) }))
     }
 
-    function RoomList({ recent, current, readOnly, filter, choose }) {
+    function RoomList(props) {
+      const { recent, current, readOnly, list, savedOffset } = props
       const { run, busy, error } = useAction('cobot')
-      const list = React.useRef(null)
       const index = recent.findIndex(entry => entry.room === current)
       const firstUnpinned = recent.findIndex(entry => !entry.pinned)
       function edges(node) {
@@ -415,9 +423,14 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       // A status refresh alone must not pull someone back to the selected room.
       React.useLayoutEffect(() => {
         const node = list.current
+        // The picker remounts this list. Restore only on an explicit mode switch,
+        // not when navigating to another chat or opening a newly created group.
+        const offset = savedOffset.current
+        savedOffset.current = undefined
+        if (offset != null) node.scrollTop = offset
         function reveal() {
           const focused = node.querySelector('.mb-launch-room:focus-within')
-          const target = focused || node.children[index]
+          const target = focused || (offset == null ? node.children[index] : null)
           target?.scrollIntoView({ block: 'nearest', container: 'nearest' })
           edges(node)
         }
@@ -437,7 +450,42 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
       }, [current, index, recent.length, firstUnpinned])
       return h('section', { className: 'mb mb-launch-rooms', ref: list, 'aria-label': t('crew.list'),
         onScroll: event => edges(event.currentTarget) },
-        recent.map(entry => recentRoom(entry, current, !readOnly && run, busy, filter, readOnly, choose)), h(Problem, { error }))
+        recent.map(entry => recentRoom(entry, props, !readOnly && run, busy)), h(Problem, { error }))
+    }
+
+    function RoomSearch({ title, primary, recent, query, search, close, ...listProps }) {
+      // The sidebar has every room in display order. Only the directory has roles and group goals.
+      const { data, error } = useView('cobot', { op: 'crew', action: 'list' }, 5000)
+      const directory = new Map(data && [...data.bots, ...data.groups].map(room => [room.id, room]))
+      const matches = crew.roomFilter(query)
+      const main = matches({ name: title })
+      const results = recent.filter(row => matches(directory.get(row.room) ||
+        { name: row.group?.name || row.bots[0].name, tags: row.tags }))
+      function keyDown(event) {
+        if (event.nativeEvent.isComposing || event.target.closest('[role=menu]')) return
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          close()
+          return
+        }
+        if (event.key !== 'Enter' || event.target.type !== 'search' || !query.trim()) return
+        event.preventDefault()
+        event.stopPropagation()
+        if (main && !results.length) openCoBot()
+        else if (!main && results.length === 1) openCrew('chat', results[0].room)
+      }
+      return h('section', { className: 'mb mb-launch-search', 'aria-label': t('crew.list'), onKeyDown: keyDown },
+        h('div', { className: 'mb-launch-query' }, crew.icon('search', 15),
+          h('input', { type: 'search', autoFocus: true, autoComplete: 'off', dir: 'auto', value: query,
+            'aria-label': t('crew.search'), placeholder: t('crew.searchChats'), title: t('crew.search'),
+            onChange: e => search(e.target.value) }),
+          h('button', { type: 'button', 'data-memory': 'crew-search-close', title: t('hub.close'),
+            'aria-label': t('hub.close'), onClick: close }, crew.icon('close', 14))),
+        main && primary,
+        results.length > 0 && h(RoomList, { ...listProps, recent: results }),
+        error ? h(Problem, { error }) : !main && !results.length &&
+          h('small', { role: 'status' }, t(data ? 'crew.empty' : 'loading')))
     }
 
     function PanelToggle({ wide }) {
@@ -535,29 +583,71 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
         h('span', { className: 'mb-chat-name', dir: 'auto' }, title),
         h('span', { className: 'mb-main-badge' }, primary))
       const rooms = wide && data?.enabled && data.crew
+      const [query, search] = useState()
+      const searching = query !== undefined
       const [filter, setFilter] = useState('')
+      const [batchMode, setBatchMode] = useState()
+      const editable = !!rooms && !data.readOnly
+      const batch = editable && (batchMode === 'select' || batchMode === 'removing')
       const tags = new Map()
       if (rooms) for (const entry of rooms.recent) for (const tag of entry.tags || []) {
         const key = crew.tagKey(tag)
         if (key && !tags.has(key)) tags.set(key, tag)
       }
-      const selectedTag = tags.has(filter) ? filter : ''
+      // Losing the last matching tag on refresh must not widen Select all.
+      const filterKey = rooms && filter ? crew.tagKey(filter) : ''
+      if (batch && filter && !tags.has(filterKey)) tags.set(filterKey, filter)
+      const selectedTag = tags.has(filterKey) ? filterKey : ''
       useEffect(() => {
+        if (!rooms) search()
         if (rooms && filter && !selectedTag) setFilter('')
       }, [!!rooms, filter, selectedTag])
       const visible = selectedTag ? rooms.recent.filter(entry => entry.tags?.some(tag => crew.tagKey(tag) === selectedTag)) : rooms?.recent
+      const bots = editable ? visible.filter(selectableBot) : []
+      useEffect(() => {
+        // On reconnect discard the selection and names, but don't lose the warning
+        // that a confirmed deletion may have stopped partway through.
+        if (!editable && batchMode === 'select') setBatchMode()
+        if (!editable && batchMode === 'removing') setBatchMode('interrupted')
+      }, [editable, batchMode])
       const fullRow = !!(recent || (rooms && rooms.recent.length))
-      const show = !rooms || !collapsed
+      const show = !rooms || !collapsed || batch
       const [creating, create] = useState()
       const [target, choose] = useState()
       const listSearch = React.useRef(null)
+      const selectButton = React.useRef(null)
+      const list = React.useRef(null)
+      const savedOffset = React.useRef()
+      function closeSearch() {
+        search()
+        listSearch.current?.focus({ preventScroll: true })
+      }
+      function startSelection() {
+        savedOffset.current = list.current?.scrollTop
+        setBatchMode('select')
+      }
+      function finishSelection() {
+        if (batch) savedOffset.current = list.current?.scrollTop
+        setBatchMode()
+        requestAnimationFrame(() => (selectButton.current || listSearch.current)?.focus({ preventScroll: true }))
+      }
+      function created(id) {
+        setBatchMode()
+        search()
+        fold(false)
+        setFilter('')
+        openCrew('chat', id)
+      }
+      function leaveRemovedRoom(id) {
+        if (route.page === 'chat' && route.room === id) setRoute({ page: 'list' })
+      }
       function removed(id) {
         choose()
-        if (route.page === 'chat' && route.room === id) setRoute({ page: 'list' })
+        leaveRemovedRoom(id)
         requestAnimationFrame(() => listSearch.current?.focus({ preventScroll: true }))
       }
       const primaryRow = show && h('button', { type: 'button', 'data-memory': 'cobot-launch', onClick: openCoBot, title,
-        'aria-current': active ? 'page' : undefined, 'aria-label': title,
+        disabled: batch, 'aria-current': !batch && active ? 'page' : undefined, 'aria-label': title,
         'aria-description': [primary, summary].filter(Boolean).join(' · '), 'data-recent': fullRow },
         h(avatars.Sidebar, { size: fullRow ? sidebarAvatarSize : 25 }),
         recent ? h('span', { className: 'mb-chat-preview' }, label,
@@ -565,25 +655,40 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
           h('span', { className: 'mb-chat-snippet', dir: 'auto' }, summary)) : label,
         !active && data?.enabled && data.latest > seen &&
           h('span', { role: 'status', 'aria-label': t('unread', { name: data.nickname || 'CoBot' }) }))
+      // Keep the same rows and filter in view while choosing bots. Don't expose
+      // navigation, pinning or row menus inside the selection surface.
+      function renderRooms(pick) {
+        const primary = h('div', { className: 'mb mb-launch-room', 'data-bot-actions': !pick || undefined }, primaryRow,
+          !pick && h(crew.BotMenu, { bot: { id: 'cobot', name: title }, blocked: t('crew.mainRemoveBlocked'), cleanup: editable,
+            choose: key => key === 'row-cleanup' ? create('cleanup') : openHub('assistant', { room: 'cobot' }) }))
+        if (searching) return h(RoomSearch, { title, primary, recent: rooms.recent, current, list, savedOffset, query, search,
+          readOnly: data.readOnly, choose, close: closeSearch })
+        return h(React.Fragment, null,
+          tags.size > 0 && h(RoomTags, { tags, selected: selectedTag, choose: pick ? undefined : key => setFilter(tags.get(key) || '') }),
+          primary,
+          visible.length > 0 && h(RoomList, { key: selectedTag, filter: selectedTag, recent: visible, current,
+            list, savedOffset, readOnly: data.readOnly, choose, pick }))
+      }
       return h('div', { className: 'mb-launch', 'data-wide': wide },
         hide, h('div', null, children),
+        batch ? h(crew.BotSelection, { bots, renderRooms, tag: tags.get(selectedTag), close: finishSelection, created, removed: leaveRemovedRoom,
+          removing: active => setBatchMode(active ? 'removing' : 'select') }) :
         wide && h('div', { className: 'mb mb-launch-label' }, rooms ?
-          h('button', { type: 'button', 'aria-expanded': show, onClick: () => fold(!collapsed) },
+          h('button', { type: 'button', 'aria-expanded': show, onClick: () => { search(); fold(!collapsed) } },
             h('span', null, t('assistantGroup')), h('span', null, '· ' + rooms.count), crew.icon('right', 13)) : t('assistantGroup'),
-           rooms && h('button', { type: 'button', ref: listSearch, 'data-memory': 'crew-list', title: t('crew.search'),
-            'aria-label': t('crew.list'), 'aria-current': selected === panel && page === 'list' ? 'page' : undefined,
-            onClick: () => navigate({ page: 'list', focusSearch: true }) }, crew.icon('search', 16)),
-          rooms && !data.readOnly && h(crew.CreateMenu, { choose: create })),
-        rooms && creating && h(crew.CreateDialog, { kind: creating, close: () => create(), created: id => {
-          fold(false)
-          setFilter('')
-          openCrew('chat', id)
-        } }),
-        show && tags.size > 0 && h(RoomTags, { tags, selected: selectedTag, choose: setFilter }),
-        show && (rooms ? h('div', { className: 'mb mb-launch-room', 'data-bot-actions': true }, primaryRow,
-          h(crew.BotMenu, { bot: { id: 'cobot', name: title }, blocked: t('crew.mainRemoveBlocked'),
-            choose: () => openHub('assistant', { room: 'cobot' }) })) : primaryRow),
-        show && visible?.length > 0 && h(RoomList, { key: selectedTag, filter: selectedTag, recent: visible, current, readOnly: data.readOnly, choose }),
+          mobile && h(mobile.SidebarStatus),
+          rooms && h('button', { type: 'button', ref: listSearch, 'data-memory': 'crew-list', title: t('crew.search'),
+            'aria-label': t('crew.searchChats'), 'aria-expanded': searching,
+            onClick: () => { fold(false); search(searching ? undefined : '') } }, crew.icon('search', 16)),
+          bots.length > 0 && h('button', { type: 'button', ref: selectButton, 'data-memory': 'crew-select', disabled: searching,
+            title: t('crew.selectBots'), 'aria-label': t('crew.selectBots'), onClick: startSelection }, crew.icon('list', 17)),
+          editable && h(crew.CreateMenu, { choose: create })),
+        wide && batchMode === 'interrupted' && h('div', { className: 'mb mb-batch-warning', role: 'alert' },
+          h('span', null, t('crew.removeInterrupted')),
+          h('button', { type: 'button', 'aria-label': t('crew.close'), onClick: finishSelection }, crew.icon('close', 14))),
+        rooms && creating && (creating === 'cleanup' ? h(crew.CleanupDialog, { close: () => create(), readOnly: data.readOnly }) :
+          h(crew.CreateDialog, { kind: creating, close: () => create(), created })),
+        !batch && show && (rooms ? renderRooms() : primaryRow),
         h(PanelToggle, { wide }),
         wide && target && h(crew.RoomAction, { key: target.id, target, close: () => choose(), removed }))
     }

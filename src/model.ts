@@ -20,7 +20,7 @@ export type Tool = {
   page?: boolean
   run: (input: Record<string, string>) => unknown
 }
-export type ModelProgress = { preparing?: true; name?: string; action?: string; result?: 'done' | 'failed' | 'ended' }
+export type ModelProgress = { preparing?: true; name?: string; action?: string; callId?: string; result?: 'done' | 'failed' | 'ended' }
 export type UsageOrigin = { bot: string; room: string; run: string; purpose?: 'coord' | 'followup'; task?: string }
 export const cobotUsageRun = (sessionId: string, seq: number) => 'cobot:' + sessionId + ':' + seq
 export type Request = {

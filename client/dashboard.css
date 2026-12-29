@@ -47,7 +47,13 @@
 .mb-hub-dialog.mb-command { width: min(430px, 94cqw); margin: auto }
 .mb-hub-dialog .mb-command-field { color: var(--mb-text); justify-content: space-between; padding-block: 10px }
 .mb-dialog-body { display: flex; align-items: center; gap: 12px; padding: 20px }
-.mb-dialog-body > small { margin: 0 0 0 auto }
+.mb-dialog-body > small { flex: none; margin: 0 0 0 auto }
+.mb-about-info { display: grid; justify-items: start }
+.mb-about-info a {
+  display: inline-flex; align-items: center; gap: 2px; min-height: 24px;
+  color: var(--dsw-alias-link, var(--dsw-alias-brand-primary, var(--mb-accent))); font-weight: 500; text-decoration: none
+}
+.mb-about-info a:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: .18em }
 @container manager (max-width: 760px) {
   .mb-hub-title { display: none; position: absolute; inset: 0 auto 0 0; width: min(260px, 92%); z-index: 5 }
   .mb-hub-title[data-open=true] { display: flex }

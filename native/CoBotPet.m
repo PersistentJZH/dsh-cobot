@@ -6,7 +6,7 @@
 static const CGFloat PetSize = 112;
 
 static void emit(NSDictionary *event) {
-    NSData *data = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:event options:NSJSONWritingWithoutEscapingSlashes error:nil];
     fwrite(data.bytes, 1, data.length, stdout);
     fputc('\n', stdout);
     fflush(stdout);
