@@ -424,10 +424,15 @@ async function answerTail(text) {
   return page.locator('[data-turn-tail="' + turn + '"]')
 }
 
+// Give the host a chance to start its sidebar transition after a viewport resize.
+async function waitForViewportLayout() {
+  await page.evaluate(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    await Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished))
+  })
+}
 async function narrow(selector, name, minWidth = 360) {
-  // The host animates its sidebar into a drawer at narrow viewport widths.
-  await page.evaluate(() => Promise.allSettled(document.getAnimations()
-    .filter(animation => animation instanceof CSSTransition).map(animation => animation.finished)))
+  await waitForViewportLayout()
   await page.waitForFunction(({ selector, minWidth }) => {
     const node = document.querySelector(selector)
     const box = node?.getBoundingClientRect()
@@ -477,10 +482,7 @@ async function sizeTaskBoard(chat) {
   let width = 1280
   for (let i = 0; i < 4; i++) {
     await page.setViewportSize({ width, height: 820 })
-    await page.evaluate(async () => {
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-      await Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished))
-    })
+    await waitForViewportLayout()
     const delta = 938 - (await chat.boundingBox()).width
     if (Math.abs(delta) <= 1) return
     width = Math.round(width + delta)
@@ -1479,9 +1481,16 @@ async function verifySkills(moduleRoot, profile, project, source) {
     for (const compact of [false, true]) {
       await page.setViewportSize(compact ? { width: 470, height: 740 } : desktop)
       await hubControl(compact ? 'menu' : 'collapse-nav').waitFor()
-      const learning = await hubControl('skillsEnabled').boundingBox()
-      assert.ok(learning.y + learning.height <= (await hubControl('skill-search').boundingBox()).y,
-        'Skill learning appears above the search field')
+      await waitForViewportLayout()
+      // Read both visible controls in one frame so a reflow cannot skew the comparison.
+      const layout = await hubControl('skillsEnabled').or(hubControl('skill-search')).evaluateAll(nodes => {
+        const boxes = Object.fromEntries(nodes.map(node => [node.dataset.memory, node.getBoundingClientRect()]))
+        return { width: innerWidth, count: nodes.length,
+          learningBottom: boxes.skillsEnabled?.bottom, searchTop: boxes['skill-search']?.top }
+      })
+      assert.equal(layout.count, 2, 'Expected one skill learning switch and one search field ' + JSON.stringify(layout))
+      assert.ok(layout.learningBottom <= layout.searchTop,
+        'Skill learning appears above the search field ' + JSON.stringify(layout))
       await click('skill-install')
       await hubControl('skill-file').waitFor()
       await openManualSkill()
