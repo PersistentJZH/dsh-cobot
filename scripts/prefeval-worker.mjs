@@ -248,7 +248,7 @@ async function run() {
       if (
         req.tools?.some(
           (tool) =>
-            !/^(?:memory_(?:read|search|note)|conversation_search|read_message|read_request|read_session|search_files|search_turns)$/.test(
+            !/^(?:memory_(?:read|search|note|skill)|conversation_search|read_message|read_request|read_session|search_files|search_turns)$/.test(
               tool.name
             )
         )

@@ -21,7 +21,7 @@ npm test
 
 ## Verify with DSH
 
-Use DSH `^0.3.0-rc.4`. CI tests CoBot's connectors and Git worktrees with both the minimum supported CLI version and npm's `latest` release. The [standalone CLI for rc.4](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/apps/cli/package.json) requires Node.js `^24.22.3 || >=26.13.1`. DSH Desktop includes its own runtime.
+CoBot supports DSH `^0.3.0-rc.4` and the 0.4 prereleases listed under `engines.dsh` in [package.json](../../package.json). CI tests plugin installation, sessions, connectors and Git worktrees on `0.3.0-rc.4`, `0.4.0-rc.2` and npm's `latest`. The [standalone CLI for DSH 0.4.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.2/apps/cli/package.json) requires Node.js `^24.22.3 || >=26.13.1`. DSH Desktop includes its own runtime.
 
 These checks run in disposable profiles with a scripted model. They test integration and permissions. Evaluating the quality of model decisions requires separate [benchmarks](../benchmark.zh-CN.md).
 

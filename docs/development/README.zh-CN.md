@@ -21,7 +21,7 @@ npm test
 
 ## 用 DSH 验证
 
-使用 DSH `^0.3.0-rc.4`。CI 分别用最低支持版本和 npm 的 `latest` 版本验证 CoBot 连接器和 Git worktree。[rc.4 独立 CLI](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/apps/cli/package.json) 要求 Node.js `^24.22.3 || >=26.13.1`。DSH 桌面版自带运行时。
+CoBot 支持 DSH `^0.3.0-rc.4` 和 [package.json](../../package.json) 中 `engines.dsh` 列出的 0.4 预发布版本。CI 用 `0.3.0-rc.4`、`0.4.0-rc.2` 和 npm 的 `latest` 验证插件安装、会话、连接器和 Git worktree。[DSH 0.4.0-rc.2 独立 CLI](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.2/apps/cli/package.json) 要求 Node.js `^24.22.3 || >=26.13.1`。DSH 桌面版自带运行时。
 
 以下检查使用临时配置和本地脚本模型，验证宿主集成与权限边界。判断模型实际效果需要另做[评测](../benchmark.zh-CN.md)。
 
