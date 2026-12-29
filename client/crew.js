@@ -257,17 +257,21 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     if (taskState === 'blocked' && reviewReason) return label('task.blocked') + ' · ' + reviewHint(reviewReason)
     return taskState === 'running' ? t('running') : label('task.' + taskState)
   }
-  function Directory({ data, focusSearch }) {
+  function roomFilter(query) {
+    const keyword = normalize(query)
+    const tag = tagKey(query)
+    return row => !keyword || row.tags?.some(value => tagKey(value).includes(tag)) ||
+      (!keyword.startsWith('#') && normalize(row.name + ' ' + (row.role || row.goal || '')).includes(keyword))
+  }
+  function Directory({ data }) {
     const [creating, create] = useState()
     const [query, search] = useState('')
     const { bots, groups, readOnly } = data
     const recent = new Map(data.recent?.map(m => [m.room, m]))
-    const keyword = normalize(query)
-    const tag = tagKey(query)
+    const matches = roomFilter(query)
     function section(group, rooms, title, page) {
-      const list = rooms.filter(row => !keyword || row.tags?.some(value => tagKey(value).includes(tag)) ||
-        (!keyword.startsWith('#') && normalize(row.name + ' ' + (row.role || row.goal || '')).includes(keyword)))
-      if (!list.length && keyword) return null
+      const list = rooms.filter(matches)
+      if (!list.length && query.trim()) return null
       return h('section', null,
         h('div', { className: 'mb-crew-line' }, h('h3', null, label(title)),
           !readOnly && tool(page, 'plus', label(page), () => create(page), { 'aria-haspopup': 'dialog' })),
@@ -294,7 +298,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
         !readOnly && tool('cleanup', 'clock', label('cleanup'), () => create('cleanup'), { 'aria-haspopup': 'dialog' }),
         tool('library', 'memory', label('library'), () => openHub('manage'))),
       h('div', { className: 'mb-crew-body' },
-        h('input', { type: 'search', autoFocus: focusSearch, 'aria-label': label('search'), placeholder: label('search'),
+        h('input', { type: 'search', 'aria-label': label('search'), placeholder: label('search'),
           value: query, onChange: e => search(e.target.value) }),
         rooms[0], rooms[1], !rooms.some(Boolean) && h('small', null, label('empty')),
         readOnly && h('small', null, t('error.read_only'))),
@@ -1455,7 +1459,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     return { ...page, messages, draft: page.draft && animate(page.draft, true) }
   }
 
-  function Panel({ page = 'list', room, focusSearch, renderFactorySlot, Automations, useRoomTasks, takeTask, renderApprovals }) {
+  function Panel({ page = 'list', room, renderFactorySlot, Automations, useRoomTasks, takeTask, renderApprovals }) {
     const chat = page === 'chat'
     const { data, error } = useView('cobot', { op: 'crew', action: chat ? 'chat' : 'list',
       ...(chat && { room, limit: 40 }) }, chat ? 2200 : 5000, chat ? merge : undefined)
@@ -1470,9 +1474,9 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
         const item = find(data.groups, room) || find(data.bots, room)
         return item ? h(Chat, { key: room, room: item, data, Automations, useRoomTasks, takeTask, renderApprovals, render: renderFactorySlot }) : fallback(t('error.conflict'))
       }
-      return h(Directory, { data, focusSearch })
+      return h(Directory, { data })
     }
     return h('section', { className: 'mb mb-crew', lang: t('language'), 'aria-label': label('list') }, content())
   }
-  return { Panel, Overview, useSidebar, Face, icon, Connectors, AssistantPermissions, CreateMenu, CreateDialog, BotMenu, BotSelection, RoomAction, CleanupDialog, tagKey, taskPreview }
+  return { Panel, Overview, useSidebar, Face, icon, Connectors, AssistantPermissions, CreateMenu, CreateDialog, BotMenu, BotSelection, RoomAction, CleanupDialog, tagKey, roomFilter, taskPreview }
 }

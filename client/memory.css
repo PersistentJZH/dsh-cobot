@@ -74,6 +74,23 @@
 .mb-launch-label > button[data-memory] { width: 28px; color: var(--mb-muted) }
 .mb-launch-label > button[data-memory=mobile-connected] { width: 24px; color: var(--dsw-alias-state-success-primary, var(--mb-accent)) }
 .mb-launch-label > button[data-memory=crew-list] { margin-inline-start: auto }
+.mb-launch-label > button[data-memory=crew-list][aria-expanded=true] { color: var(--mb-text); background: var(--mb-hover) }
+.mb-launch-search { display: flex; flex-direction: column; min-height: 0 }
+.mb-launch-query {
+  display: flex; align-items: center; gap: 4px; flex: none; height: 32px;
+  margin: 2px 0 6px; padding: 0 4px 0 7px; background: transparent;
+  color: var(--dsw-alias-label-tertiary, var(--mb-muted));
+  border: .5px solid var(--dsw-alias-border-l4, color-mix(in srgb, var(--mb-text) 16%, transparent));
+  border-radius: var(--dsw-radius-md, 12px)
+}
+.mb-launch-search .mb-launch-query input[type=search] {
+  flex: 1; border: none; padding: 1px 2px; font-size: 13px; line-height: 18px; color: var(--mb-text);
+  background: transparent; outline: none
+}
+.mb-launch-query input::placeholder { color: var(--dsw-alias-label-tertiary, var(--mb-muted)) }
+.mb-launch-query input::-webkit-search-cancel-button { display: none }
+.mb-launch-query button { min-height: 24px; width: 24px; padding: 4px; background: transparent; color: var(--mb-muted) }
+.mb-launch-search > small[role=status] { padding: 6px 10px 12px; text-align: center }
 .mb-launch-label > button:has(+ :popover-open) { color: var(--mb-text); background: var(--mb-hover) }
 .mb-bot-selection { display: flex; flex-direction: column; min-height: 0 }
 .mb-bot-selection .mb-launch-label > label {

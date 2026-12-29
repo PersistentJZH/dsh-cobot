@@ -471,6 +471,36 @@ test('sidebar shows the current private task before chat previews and restores t
   assert.match(summary(), /最近的消息$/)
 })
 
+test('Bot search filters chats in the sidebar and restores the previous tag when closed', () => {
+  const { all, render, calls, data } = sidebar('zh')
+  const rooms = () => all('crew-launch').map(entry => entry['data-room'])
+  const section = () => render().children.find(node => node?.className === 'mb mb-launch-search')
+  const field = () => section()?.children[0].children.find(node => node?.type === 'search')
+  const hasPrimary = () => section().children.some(node => node?.className === 'mb mb-launch-room')
+  render()
+  all('crew-tag').find(tag => tag['data-tag'] === 'QA').onClick()
+  render()
+  assert.deepEqual(rooms(), ['team', 'qa'])
+  all('crew-list')[0].onClick()
+  assert.equal(field().autoFocus, true)
+  assert.equal(hasPrimary(), true)
+  assert.deepEqual(rooms(), ['team', 'qa', 'writer'])
+  for (const [value, expected] of [['＃ｑａ', ['team', 'qa']], ['Team', ['team']], ['WRITER', ['writer']], ['none', []]]) {
+    field().onChange({ target: { value } })
+    assert.equal(hasPrimary(), false)
+    assert.deepEqual(rooms(), expected)
+  }
+  data.readOnly = true
+  field().onChange({ target: { value: 'writer' } })
+  render()
+  assert.deepEqual(rooms(), ['writer'])
+  assert.equal(all('crew-pin').length, 0)
+  all('crew-search-close')[0].onClick()
+  assert.equal(field(), undefined)
+  assert.deepEqual(rooms(), ['team', 'qa'])
+  assert.deepEqual(calls, [])
+})
+
 test('sidebar filters bots and groups by tag and pins rooms without switching chats', async () => {
   const { all, render, data, recent, calls, buttons } = sidebar()
   const rooms = () => all('crew-launch').map(b => b['data-room'])

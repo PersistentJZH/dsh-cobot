@@ -7,6 +7,7 @@
   "ui": {
     "language": "en",
     "crew.list": "All conversations",
+    "crew.searchChats": "Search chats",
     "error.team_unavailable": "Enable agent teams in DSH or clear this option and retry.",
     "error.worktree_unavailable": "Enable worktrees in DSH or clear this option and retry.",
     "error.worktree_requires_git_root": "Select the root of a Git repository with an existing commit to use a worktree.",

@@ -7,6 +7,7 @@
   "ui": {
     "language": "zh",
     "crew.list": "全部会话",
+    "crew.searchChats": "搜索会话",
     "crew.start": "新建",
     "crew.newbot": "创建 Bot",
     "crew.newgroup": "发起群聊",
