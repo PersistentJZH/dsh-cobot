@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { lstatSync, readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { digest } from './domain.ts'
-import { originalOffset, unmarkedSummary } from './material.ts'
+import { searchExcerpt, unmarkedSummary } from './material.ts'
 import { bounded, redact } from './redact.ts'
 import { directory, readText, writeText, type State } from './state.ts'
 
@@ -873,10 +873,6 @@ export class Files {
       const ledger = ledgerAt(dir)
       if (ledger.pending) throw Error('cleanup_pending')
       const needle = query.toLowerCase()
-      const excerpt = (text: string, lower: string, index: number) => {
-        index = originalOffset(text, lower, index)
-        return text.slice(Math.max(0, index - 160), index + Math.max(400, needle.length))
-      }
       const inherited = this.inherited(scope, ledger)
       let cached = this.cache.get(scope)
       if (cached && (performance.now() - cached.scanned > 1000 ||
@@ -900,7 +896,7 @@ export class Files {
           }
           if (skip-- > 0) continue
           matches.push({ path, kind: entry.kind, source: entry.source, time: entry.source.time,
-            excerpt: excerpt(redact(entry.body), lower, index) })
+            excerpt: searchExcerpt(redact(entry.body), lower, index, needle.length) })
           if (matches.length > 12) break
         }
         if (!cached) continue
@@ -914,7 +910,7 @@ export class Files {
           const index = lower.indexOf(needle)
           if (index >= 0) matches.push({
             path: summaryFile, kind: 'summary', time: lstatSync(file).mtimeMs,
-            excerpt: excerpt(text, lower, index), sources: Object.values(cached.sources),
+            excerpt: searchExcerpt(text, lower, index, needle.length), sources: Object.values(cached.sources),
           })
         }
         return matches

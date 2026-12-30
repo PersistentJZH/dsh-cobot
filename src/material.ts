@@ -22,6 +22,15 @@ export function originalOffset(text: string, lower: string, index: number) {
   return original
 }
 
+export function searchExcerpt(text: string, lower: string, index: number, length: number) {
+  const at = originalOffset(text, lower, index)
+  return text.slice(Math.max(0, at - 160), at + Math.max(400, length))
+}
+
+export function memoryPage(text: string, offset: number) {
+  return { content: text.slice(offset, offset + 24000), nextOffset: text.length > offset + 24000 ? offset + 24000 : undefined }
+}
+
 // Reserve space for the end of a long request or log. It often contains
 // the actual question, a privacy instruction or the final error.
 const truncation = '\n[… truncated …]\n'

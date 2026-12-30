@@ -94,6 +94,8 @@
     "crew.goal": "群目标",
     "crew.groupNote": "群记忆",
     "crew.botNote": "Bot 记忆",
+    "crew.personalMemory": "读取个人记忆",
+    "crew.personalMemoryHint": "开启后，私聊时会将你的个人摘要和近期便签发送给这个 Bot 的模型。仅供读取，群聊不共享。",
     "crew.petAlerts": "桌宠任务提醒",
     "crew.petAlertsHint": "包括这个 Bot 在私聊和群聊中接到的任务。",
     "crew.manage": "管理记忆",

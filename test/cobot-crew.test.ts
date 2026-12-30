@@ -67,7 +67,7 @@ test('model setup reuses members atomically and cannot grant work access or list
   }, () => true, async () => {})
   const existing = await add('Writer')
   const input = { action: 'create', group: 'Launch', goal: 'private goal',
-    bots: [{ name: 'Editor', role: 'Review', instructions: 'private instruction', access: 'work', workspaceIds: ['sample'], tags: ['ignored'] },
+    bots: [{ name: 'Editor', role: 'Review', instructions: 'private instruction', access: 'work', workspaceIds: ['sample'], tags: ['ignored'], personalMemory: true },
       { name: 'Reader' }] }
   assert.throws(() => setup({ ...input, members: ['Editor', 'Missing'] }), /invalid_input/)
   assert.deepEqual((await crew('list')).bots.map(b => b.name), ['CoBot', 'Writer'])
@@ -76,6 +76,7 @@ test('model setup reuses members atomically and cannot grant work access or list
   const { groups, bots } = await crew('list')
   const editor = bots.find(b => b.name === 'Editor')
   assert.equal(editor.access, 'chat')
+  assert.equal(editor.personalMemory, undefined)
   assert.deepEqual(editor.workspaceIds, [])
   assert.equal(bots.find(b => b.name === 'Reader').access, 'chat')
   assert.equal(editor.instructions, 'private instruction')
@@ -109,7 +110,7 @@ test('crew RPC honors workspace grants, read-only mode, global access and the Co
   for (const action of reads) assert.equal((await crew(action, { room })).readOnly, true)
   assert.equal((await sidebar()).crew.count, 2)
   for (const action of ['send', 'cancel', 'saveBot', 'saveGroup', 'saveNote', 'remove', 'removeMessage', 'dispatch', 'finishTask',
-    'setConnector', 'setSkills', 'tags', 'pin', 'petAlerts', 'workspaces'])
+    'setConnector', 'setSkills', 'tags', 'pin', 'petAlerts', 'workspaces', 'personalMemory'])
     await assert.rejects(crew(action, { room }), { code: 'read_only' })
   access.owner = false
   for (const action of reads) await assert.rejects(crew(action, { room }), { code: 'unavailable' })
@@ -1110,6 +1111,28 @@ test('private messages run in order, with no future prompts in the model context
   assert.equal(final.queued, undefined)
   assert.equal(final.running, false)
   assert.deepEqual(final.messages.map(m => m.text), ['First', 'First reply', 'Second', 'Second reply', 'Third', 'Third reply'])
+})
+
+test('granting personal memory preserves running and queued replies without expanding their access', async t => {
+  const first = deferred()
+  const later: Request[] = []
+  const { crew, add, memory } = fixture(t, async req => {
+    if (!first.pending.length) return first.model(req)
+    later.push(req)
+    return { text: 'done' }
+  })
+  const room = await add('Editor')
+  memory.files.append('global', 'note', { sessionId: 'owner', time: 1, start: 1, end: 2, origin: 'user' }, 'PROFILE')
+  await crew('send', { room, text: 'First' })
+  await crew('send', { room, text: 'Queued before' })
+  await crew('personalMemory', { room, enabled: true })
+  await crew('send', { room, text: 'Queued after' })
+  first.result.resolve({ text: 'First reply' })
+  await setImmediate()
+  assert.equal(later.length, 2)
+  assert.match(JSON.stringify(later[0].input), /First reply/)
+  assert.doesNotMatch(JSON.stringify(later[0].input), /PROFILE/)
+  assert.match(JSON.stringify(later[1].input), /PROFILE/)
 })
 
 test('post-only announcements preserve group order, skip models and memory, and never grant access', async t => {
@@ -2152,6 +2175,109 @@ test('file mentions recheck grants on send and only shared, selected files can b
   }
 })
 
+test('only a granted private chat sees the current personal profile and pending corrections', async t => {
+  const turns: Request[] = []
+  const { add, crew, memory } = fixture(t, async req => {
+    turns.push(req)
+    return { text: (req.input as any).personalMemory ? 'Hello River' : 'Hello' }
+  })
+  const room = await add('Editor')
+  const other = await add('Reviewer')
+  const { id: group } = await crew('saveGroup', { group: { name: 'Team', members: [room, other] } })
+  const share = (id: string, enabled: unknown) => crew('personalMemory', { room: id, enabled })
+  const send = async (id = room, text = 'My name?', options = {}) => {
+    await crew('send', { room: id, text, ...options })
+    await setImmediate()
+    return turns.at(-1)!.input as any
+  }
+  const store = new CrewStore(memory.state)
+  store.saveNote(room, 'Owner: Sky. In this chat use Captain.', store.note(room).version)
+  const note = store.note(room)
+  const source = { sessionId: 'a', time: 100, start: 0, end: 2, origin: 'user' as const }
+  memory.files.append('global', 'note', source, 'Owner: Sky')
+  memory.files.publish(memory.files.view('global'), 'Owner: Sky')
+  memory.files.append('global', 'note', { ...source, sessionId: 'b', time: 200 }, 'Correction: River')
+  assert.equal((await send()).personalMemory, undefined)
+  await assert.rejects(share(group, true), /invalid_input/)
+  await assert.rejects(share(room, 'true'), /invalid_input/)
+  await assert.rejects(crew('saveBot', { bot: { id: other, personalMemory: true } }), /invalid_input/)
+  await share(room, true)
+  await crew('saveBot', { bot: { id: room, role: 'Editing' } })
+  const pending = await send()
+  assert.deepEqual(pending.personalMemory, { summary: 'Owner: Sky', latestSummarySourceTime: 100,
+    pendingNotes: [{ time: 200, text: 'Correction: River' }] })
+  assert.match(pending.note, /Captain/)
+  assert.match(pending.history[0].at(-1), /^time=\d+$/)
+  assert.equal(turns.at(-1)!.tools?.memory_read, undefined)
+  memory.files.publish(memory.files.view('global'), 'Owner: River')
+  assert.deepEqual((await send()).personalMemory, { summary: 'Owner: River', latestSummarySourceTime: 200, pendingNotes: [] })
+  assert.equal((await send(other)).personalMemory, undefined)
+  assert.equal((await send(group, '@Editor My name?')).personalMemory, undefined)
+  assert.doesNotMatch(JSON.stringify(await send(room, 'Forwarded', { forwarded: true })), /River/)
+  const team = cobotCrew(memory, { workspaces: () => [], tasks: () => [], read: assert.fail, dispatch: assert.fail },
+    () => true, async () => {})
+  await team.ask({ name: 'Editor', question: 'Review' }, new AbortController().signal, assert.fail)
+  assert.doesNotMatch(JSON.stringify(turns.at(-1)!.input), /River|Captain/)
+  assert.ok(team.mobileTeam(new Map(), () => false, () => false).room(room).messages.some(m => m.text === 'Hello River'))
+  await share(room, false)
+  assert.doesNotMatch(JSON.stringify(await send()), /River/)
+  assert.deepEqual(turns.at(-1)!.tools!.conversation_search.run({ query: 'River' }), [])
+  assert.equal(store.note(room).version, note.version)
+})
+
+test('shared lookups page only the visible summary and recent notes, never session files or candidates', async t => {
+  const { add, crew, memory } = fixture(t, async req => {
+    const { memory_read: read, memory_search: search } = req.tools!
+    assert.doesNotMatch(JSON.stringify(req.input), /MiddleDetail|PrivateDraft|SessionDetail|Restricted/)
+    const result = await search.run({ query: 'middledetail' }) as any
+    assert.equal(result.records.length, 1)
+    assert.match(result.records[0].excerpt, /MiddleDetail/)
+    assert.deepEqual(await read.run({ path: session.path }), { status: 'not_found' })
+    assert.deepEqual(await read.run({ path: candidate.path }), { status: 'not_found' })
+    assert.deepEqual(await read.run({ path: '../SUMMARY.md' }), { status: 'not_found' })
+    assert.equal((await read.run({ path: 'SUMMARY.md' }) as any).content, summary)
+    assert.deepEqual(await search.run({ query: 'Restricted' }), { records: [] })
+    return { text: 'done' }
+  })
+  const room = await add('Editor')
+  const source = { sessionId: 'test', time: 1, start: 1, end: 2, origin: 'user' as const }
+  const summary = '语'.repeat(600) + 'MiddleDetail' + '文'.repeat(600)
+  memory.files.edit('global', memory.files.view('global').version, 'SUMMARY.md', summary)
+  const session = memory.files.append('global', 'session', source, 'SessionDetail')
+  const candidate = memory.files.append('global', 'candidate', { ...source, project: 'private' }, 'PrivateDraft', true)
+  memory.files.append('global', 'note', { ...source, taskId: 'no-authorization' }, 'Restricted')
+  await crew('personalMemory', { room, enabled: true })
+  await crew('send', { room, text: 'Find the detail' })
+  await setImmediate()
+  assert.equal((await crew('chat', { room })).messages.at(-1).text, 'done')
+})
+
+test('revocation, disabled memory and erasure stop private replies and prevent reuse of earlier answers', async t => {
+  for (const change of ['revoke', 'disable', 'forget']) {
+    const turn = deferred()
+    const { crew, memory, add } = fixture(t, turn.model)
+    const room = await add('Editor')
+    const source = { sessionId: 'private', time: 1, start: 1, end: 2, origin: 'user' as const }
+    memory.files.append('global', 'note', source, 'SECRET-OWNER')
+    await crew('personalMemory', { room, enabled: true })
+    await crew('send', { room, text: 'What is my name?' })
+    const req = turn.pending[0]
+    assert.match(JSON.stringify(req.input), /SECRET-OWNER/)
+    req.update?.('Earlier reply with SECRET-OWNER')
+    if (change === 'revoke') await crew('personalMemory', { room, enabled: false })
+    if (change === 'disable') await memory.update({ enabled: false })
+    if (change === 'forget') memory.files.forget('global', [source])
+    turn.result.resolve({ text: 'Late reply with SECRET-OWNER' })
+    await setImmediate()
+    const page = await crew('chat', { room })
+    assert.equal(page.messages.at(-1).text, 'Earlier reply with SECRET-OWNER')
+    await crew('send', { room, text: 'Try again' })
+    assert.equal(turn.pending.length, 2)
+    assert.doesNotMatch(JSON.stringify(turn.pending.at(-1)!.input), /SECRET-OWNER/)
+    await setImmediate()
+  }
+})
+
 function memoryRoom(t: TestContext, summarize: Model = async () => ({ summary: 'Automatic' })) {
   const calls: Request[] = []
   const f = fixture(t, async request => {
@@ -2171,6 +2297,19 @@ function memoryRoom(t: TestContext, summarize: Model = async () => ({ summary: '
   const edit = async (room: string, text: string) => crew('saveNote', { room, text, version: (await note(room)).version })
   return { ...f, send, calls, idle, scan, note, edit }
 }
+
+test('automatic room learning never sends the shared profile or Bot replies to the organizer', async t => {
+  const { add, crew, memory, calls, send, idle, scan } = memoryRoom(t)
+  const room = await add('Reviewer')
+  memory.files.append('global', 'note', { sessionId: 'a', start: 0, end: 1, time: 1, origin: 'user' }, 'private profile')
+  await crew('personalMemory', { room, enabled: true })
+  await send(room, 'Use this nickname here only')
+  idle()
+  await scan()
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].system, /specific to this chat/)
+  assert.doesNotMatch(JSON.stringify(calls[0].input), /private profile|Private model reply/)
+})
 
 test('automatic room memory batches new owner messages, preserves manual edits and isolates groups and providers', async t => {
   const { add, crew, memory, services, calls, send, idle, scan, note, edit } = memoryRoom(t, async req => ({

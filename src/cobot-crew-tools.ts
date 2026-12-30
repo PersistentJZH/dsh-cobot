@@ -12,16 +12,17 @@ import { allowedModel, dispatchChoice, dispatchGuide, dispatchPolicy } from './c
 import type { Args } from './cobot-schedule.ts'
 import type { crewAutomations } from './crew-automations.ts'
 import type { Source } from './files.ts'
-import { tokens } from './material.ts'
+import { memoryPage, searchExcerpt, tokens } from './material.ts'
 import { chatReply, type Tool } from './model.ts'
 import { bounded } from './redact.ts'
-import type { ProjectMemory } from './service.ts'
+import type { PersonalContext, ProjectMemory } from './service.ts'
 
 type Turn = {
   room: string
   bot: CrewBot
   request: OwnerRequest & { id?: number; taskId?: string; referenceSessionId?: string }
   direct: boolean
+  personal?: PersonalContext
   groupDelegate?: boolean
   forwarded?: boolean
   files?: { workspace: string; path: string }[]
@@ -191,6 +192,11 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
   const origins = new Set<string>()
   const allowed = access.origins()
   const privateChat = room === bot.id
+  const personal = turn.personal
+  if (personal) {
+    allowed.push(personal.origin)
+    origins.add(personal.origin)
+  }
   function tool(name: string, description: string, fields: string[], properties: Record<string, object>,
     run: (args: Args) => unknown) {
     tools[name] = { description, fields, properties, async run(args) {
@@ -532,6 +538,26 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
   }
 
   if (direct && privateChat) {
+    // Only offer lookups when something was clipped. These are the same
+    // authorized pages as the prompt, never a path into the owner's files.
+    const pages = personal?.pages
+    if (pages) {
+      tool('memory_read', 'Read the full personal SUMMARY.md or a recent note by path. Continue with nextOffset.',
+        ['path'], {}, ({ path, offset = 0 }) => {
+          check(typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0, 'invalid_input')
+          const page = pages.find(p => p.path === path)
+          return page ? { path, ...memoryPage(page.text, offset) } : { status: 'not_found' }
+        })
+      tools.memory_read.page = true
+      tool('memory_search', 'Find a literal phrase in the personal summary and recent notes.', ['query'], {}, args => {
+        const needle = field(args.query, 256).toLowerCase()
+        return { records: pages.flatMap(({ path, text, time }) => {
+          const lower = text.toLowerCase()
+          const at = lower.indexOf(needle)
+          return at < 0 ? [] : [{ path, time, excerpt: searchExcerpt(text, lower, at, needle.length) }]
+        }) }
+      })
+    }
     let note = store.note(room)
     tool('memory_note', 'Save the owner’s exact words to this chat only on explicit request. For an explicit correction, ' +
       'quote the entire superseded note line in replace and the new owner wording in text. Leave temporary exceptions out.',
@@ -579,7 +605,7 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
         })
     }
   }
-  return { tools, allowed, origins, skills, assigned, skillScopes, activeTasks, taskRefs, currentModel, continueRef, linkReply(id: number) {
+  return { tools, allowed, origins, personalMemory: personal?.input, skills, assigned, skillScopes, activeTasks, taskRefs, currentModel, continueRef, linkReply(id: number) {
     if (taskId) memory.state.set('cobotCrewReply:' + taskId, id)
     else if (reviewed && !bound) projects.linkReview(store, bot, reviewed, id)
   } }

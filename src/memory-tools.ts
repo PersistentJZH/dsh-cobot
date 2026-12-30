@@ -3,7 +3,7 @@ import { exposed, human, sourceRef } from './conversation-search.ts'
 import { overlaps } from './files.ts'
 import { workspaceRegistry, messageText, registerConditionalTool, type Agent, type Execution } from './host.ts'
 import { skillRequest } from './learned-skills.ts'
-import { unmarkedSummary } from './material.ts'
+import { memoryPage, unmarkedSummary } from './material.ts'
 import { redact } from './redact.ts'
 import type { ProjectMemory } from './service.ts'
 
@@ -206,8 +206,8 @@ export async function invoke(memory: ProjectMemory, agent: Agent, name: string, 
         ...(sourceOffset + 8 < locators.length && { nextSourceOffset: sourceOffset + 8 }),
         ...(entry?.kind === 'session' && (!entry.source.cobot || entry.source.sessionId === agent.id)
           && { sourceRef: sourceRef(target, entry.source) }),
-        content: sourceOffset ? '' : text.slice(offset, offset + 24000),
-        nextOffset: text.length > offset + 24000 ? offset + 24000 : undefined,
+        ...memoryPage(text, offset),
+        ...(sourceOffset && { content: '' }),
       }
     }
     if (name !== 'memory_search') throw Error('invalid_tool')

@@ -160,6 +160,8 @@ The assistant chooses the reasoning effort for each task. In group chats, the as
 
 Click **＋** next to **CoBot assistant** to create a bot or group chat. Give each bot its own role, model, reasoning effort, skills and permissions. Private and group chats keep separate memories. Group members can’t see each other’s private chats.
 
+To share your current profile with one bot, open **Bot settings → Bot memory → Read personal memory** on desktop. This is off by default. In private chats, the bot’s model can read your personal summary and recent notes awaiting consolidation. Access is read-only and excludes group chats. You can still give the bot a local preference such as “Call me Alex only in this chat.”
+
 Messages without an @mention, such as “Hi everyone,” go to every member whose model can process them. Each member decides whether to reply based on their personality, role, interests and the group conversation. Even members who stay quiet use tokens.
 
 To share a group update without calling any models, select **Post only** in the desktop or phone composer. The message stays in the group history, even if it contains @mentions. The next message returns to normal after a successful send.

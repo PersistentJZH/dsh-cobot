@@ -99,6 +99,8 @@
     "crew.goal": "Group goal",
     "crew.groupNote": "Group memory",
     "crew.botNote": "Bot memory",
+    "crew.personalMemory": "Read personal memory",
+    "crew.personalMemoryHint": "In private chats, share your personal summary and recent notes with this bot’s model. Access is read-only and excludes group chats.",
     "crew.petAlerts": "Desktop pet task alerts",
     "crew.petAlertsHint": "Covers tasks assigned to this bot in private and group chats.",
     "crew.manage": "Manage memory",

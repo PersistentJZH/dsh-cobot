@@ -342,16 +342,18 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
         expanded ? label('showLess') : label('moreItems', { count: items.length - 3 }), icon('right', 13)))
   }
 
-  function PetAlerts({ bot, readOnly }) {
+  function BotSwitch({ room, action, checked, readOnly }) {
     const { run, busy, error } = useAction('cobot')
-    const title = label('petAlerts')
+    const title = label(action)
+    const hint = React.useId()
+    const disabled = busy || readOnly
     return h('section', null,
       h('label', { className: 'mb-switch-row' },
         h('span', null, title),
-        h('input', { type: 'checkbox', role: 'switch', 'aria-label': title, 'data-memory': 'crew-petAlerts',
-          name: 'petAlerts', checked: !bot.petMuted, disabled: busy || readOnly,
-          onChange: e => run('cobot', { op: 'crew', action: 'petAlerts', room: bot.id, enabled: e.target.checked }) })),
-      h('small', null, label('petAlertsHint')),
+        h('input', { type: 'checkbox', role: 'switch', 'aria-label': title, 'aria-describedby': hint,
+          'data-memory': 'crew-' + action, name: action, checked, disabled,
+          onChange: e => !disabled && run('cobot', { op: 'crew', action, room, enabled: e.target.checked }) })),
+      h('small', { id: hint }, label(action + 'Hint')),
       error && h('small', { role: 'alert' }, explain(error)))
   }
 
@@ -501,7 +503,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
             () => edit({ kind: 'note' }), { 'aria-haspopup': 'dialog' })),
           note?.text ? h(ProfileText, { text: note.text, kind: 'note' }) : h('small', null, label('noNote')),
           data.autoMemory && h(RoomMemory, { room: room.id, value: data.autoMemory, readOnly })),
-        !group && h(PetAlerts, { bot: room, readOnly }),
+        !group && h(BotSwitch, { room: room.id, action: 'petAlerts', checked: !room.petMuted, readOnly }),
         !group && (!readOnly || !!related.length) && h('section', null,
           heading(label('groups'), related.length, !readOnly &&
             tool('newgroup', 'plus', label('newgroup'), () => edit({ kind: 'newgroup', include: ['cobot', room.id] }),
@@ -518,6 +520,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
           inProgress && h('small', null, t('error.task_in_progress')),
           !!related.length && h('small', null, label('inGroup')))),
       tabs && h('div', { className: 'mb-profile-body mb-bot-memory', ...pane('note', !memory) },
+        room.id !== 'cobot' && h(BotSwitch, { room: room.id, action: 'personalMemory', checked: room.personalMemory === true, readOnly }),
         h(BotNote, { data, room, draft: noteDraft, setDraft: setNoteDraft })))
   }
 

@@ -101,7 +101,10 @@ export function crewMemory(memory: ProjectMemory, store: CrewStore, open: () => 
         }
         // A batch has a single model bill. Never charge the full amount to each message.
         const run = crewUsageRun(room, rows.length === 1 ? rows[0].id : 'batch:' + rows[0].id + ':' + rows.at(-1)!.id)
-        const result = await memory.model({ kind: 'organize', route, system: prompt, signal: memory.stop.signal,
+        // The organizer never needs a copy of the personal profile.
+        const shared = store.bots().some(b => b.id === room && b.personalMemory)
+        const system = shared ? prompt + ' This bot already reads a shared personal profile. Keep agreements specific to this chat, including local exceptions. Do not add duplicate general profile facts.' : prompt
+        const result = await memory.model({ kind: 'organize', route, system, signal: memory.stop.signal,
           usageOrigin: { bot: 'system', room, run },
           check: valid, input: { previous, messages: rows.map(row => row.text), maxCharacters } })
         const summary = content(result.summary, maxCharacters).trim()
