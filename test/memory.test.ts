@@ -319,6 +319,24 @@ test('temporary aliases, project roles and quoted examples stay out of personal 
   assert.equal(m.context(other.agent), '')
 })
 
+test('standing corrections reach fresh sessions before publication in just their requested scopes', async t => {
+  const { m, chat, calls } = setup(t)
+  m.files.publish(m.files.view('global'), '所有项目提交说明以【松塔】开头。')
+  const writer = chat('writer')
+  const global = '从今天起所有项目提交说明以【轻舟】开头。'
+  const local = '本仓库回归命令改为 pnpm verify。'
+  writer.begin(global + local + '这一次临时跳过测试。')
+  await writer.tool('memory_note', { action: 'correct', scope: 'global', text: global })
+  await writer.tool('memory_note', { action: 'correct', scope: 'project', text: local })
+  writer.finish()
+  const other = m.contextSections(chat('elsewhere', tempDirectory('other-project-')).agent)
+  assert.deepEqual(other.map(s => s.pendingNotes), [['Correction: ' + global]])
+  assert.match(other[0].summary, /松塔/)
+  const same = m.contextSections(chat('reader').agent)
+  assert.deepEqual(same.map(s => s.pendingNotes), [['Correction: ' + global], ['Correction: ' + local]])
+  assert.equal(calls.length, 0)
+})
+
 test('explicit notes are immediate and project organizers can only inspect project files', async (t) => {
   const { fixture, m, scope, chat } = setup(t)
   const writer = chat('a'),

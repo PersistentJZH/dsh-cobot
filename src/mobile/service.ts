@@ -153,7 +153,7 @@ export class MobileService {
         const projection = this.sessionProjection(device, true)
         const room = projection.room(input.roomId)
         const taskId = input.taskId && projection.reference(input.taskId, room)
-        const { accepted } = await this.api.sendRoom(room, input.text, taskId, commit, signal, access.fullAccess)
+        const { accepted } = await this.api.sendRoom(room, input.text, taskId, commit, signal, access.fullAccess, input.announceOnly)
         return { status: accepted === true ? 'accepted' : accepted === false ? 'rejected' : 'uncertain' }
       }
       case 'sendSession': {

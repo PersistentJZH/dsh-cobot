@@ -10,6 +10,7 @@ import { Ledger } from '../src/cobot-ledger.ts'
 import { contextSafety } from '../src/context-safety.ts'
 import { registerLearnedSkills } from '../src/learned-skills.ts'
 import type { Agent, Host, HostEvent } from '../src/host.ts'
+import { tokens } from '../src/material.ts'
 import type { Model, Request } from '../src/model.ts'
 import { ProjectMemory } from '../src/service.ts'
 import { uiDispatcher } from '../src/ui.ts'
@@ -1111,6 +1112,41 @@ test('private messages run in order, with no future prompts in the model context
   assert.deepEqual(final.messages.map(m => m.text), ['First', 'First reply', 'Second', 'Second reply', 'Third', 'Third reply'])
 })
 
+test('post-only announcements preserve group order, skip models and memory, and never grant access', async t => {
+  const first = deferred()
+  const { crew, add, memory, project, services } = fixture(t, first.model)
+  const editor = await add('Editor')
+  const { id: room } = await crew('saveGroup', { group: { name: 'Team', members: [editor, await add('Reader')] } })
+  const announce = (text: string, extra = {}) => crew('send', { room, text, announceOnly: true, ...extra })
+  await assert.rejects(announce('hello', { room: editor }), /invalid_input/)
+  await assert.rejects(announce('hello', { announceOnly: 'yes' }), /invalid_input/)
+  const token = '@Sample/private.md'
+  await assert.rejects(announce(token, { files: [{ token, workspace: project.id, path: 'private.md' }] }), /file_unavailable/)
+  await crew('autoMemory', { room, enabled: true })
+  const original = services.agentDefaultModel
+  Object.assign(services, { agentDefaultModel: undefined })
+  const announcement = '谢谢，先不用回复。'
+  await announce(announcement)
+  await setImmediate()
+  assert.equal(first.pending.length, 0)
+  assert.equal(memory.state.db.prepare('SELECT count(*) AS n FROM cobot_crew_pending').get()!.n, 0)
+  Object.assign(services, { agentDefaultModel: original })
+  const question = '@Editor 请把“先不用回复”翻译成英语。'
+  await crew('send', { room, text: question })
+  assert.deepEqual(first.pending[0].input.history, [['owner', announcement]])
+  const note = '@all 明天十点开会'
+  assert.equal((await announce(note)).queued, true)
+  await crew('send', { room, text: '@Editor 会议时间？' })
+  first.result.resolve({ text: 'Done' })
+  await setImmediate()
+  assert.deepEqual(first.pending.map(call => call.input.owner), [question, '@Editor 会议时间？'])
+  assert.deepEqual(first.pending[1].input.history.at(-1), ['owner', note])
+  const done = await crew('chat', { room })
+  assert.equal(done.queued, undefined)
+  assert.deepEqual(done.messages.map(m => m.text), [announcement, question, 'Done', note, '@Editor 会议时间？', 'Done'])
+  assert.equal(memory.state.db.prepare('SELECT count(*) AS n FROM cobot_crew_pending').get()!.n, 2)
+})
+
 test('a busy group accepts forwarded posts, respects withdrawal and waits for every named speaker', async t => {
   const first = deferred(), second = deferred()
   const calls: Request[] = []
@@ -1146,6 +1182,7 @@ test('a busy group accepts forwarded posts, respects withdrawal and waits for ev
     assert.deepEqual(req.input.history, [['owner', '@Editor start'], ['Editor', 'First reply']])
     assert.equal(req.tools?.ask_member, undefined)
     assert.equal(req.tools?.cobot_task, undefined)
+    assert.match(req.system, /Discuss only.*cannot edit files or delegate.*@mention just one/)
   }
   second.result.resolve({ text: 'Reader reply' })
   await setImmediate()
@@ -1985,6 +2022,30 @@ test('a failed reply after a successful memory write cannot be retried', async t
   assert.equal(calls, 1)
 })
 
+test('an image announcement validates uploads without querying a vision model', async t => {
+  const calls: Request[] = []
+  const { crew, add, services } = fixture(t, async request => {
+    calls.push(request)
+    return { text: 'Unexpected reply' }
+  })
+  const { id: room } = await crew('saveGroup', { group: { name: 'Team', members: [await add('Editor'), 'cobot'] } })
+  let checks = 0
+  const block = { type: 'image', attachment: { attachmentId: 'internal', mediaType: 'image/png', bytes: 3, width: 1, height: 1 } }
+  Object.assign(services, {
+    llm: { resolveModelInfo() { checks++; return { inputModalities: ['text'] } } },
+    attachments: { admitPromptContent: () => [block] },
+  })
+  const announce = (image: string) => crew('send', { room, announceOnly: true, images: [image] })
+  await assert.rejects(announce('invalid'), /image_invalid/)
+  await announce('data:image/png;base64,YWJj')
+  await setImmediate()
+  assert.equal(checks, 0)
+  assert.equal(calls.length, 0)
+  const page = await crew('chat', { room })
+  assert.equal(page.messages.length, 1)
+  assert.equal(page.messages[0].imageCount, 1)
+})
+
 test('group chat refuses image input on a text-only model before storing an upload or message', async t => {
   const { crew, add, services } = fixture(t)
   const bot = await add('Editor')
@@ -2083,7 +2144,10 @@ test('file mentions recheck grants on send and only shared, selected files can b
   await setImmediate()
   assert.equal(requests.length, 3)
   for (const request of requests.slice(1)) {
+    assert.match(request.system, /Discuss only.*cannot edit files or delegate.*@mention just one/)
+    assert.doesNotMatch(request.system, /Delegate clear requests/)
     assert.equal(request.tools?.cobot_task, undefined)
+    assert.equal(request.tools?.cobot_execute, undefined)
     assert.equal(request.tools?.cobot_workspace, undefined)
   }
 })
@@ -2310,6 +2374,35 @@ test('room organizer retains its queue on failure and observes the existing job 
   assert.equal((await crew('chat', { room })).autoMemory.error, undefined)
 })
 
+test('conversation search keeps actual hits within budget and hides inaccessible sources', async t => {
+  let hits: string[][] = []
+  let history: string[][] = []
+  const { crew, add, memory, project } = fixture(t, async req => {
+    history = req.input.history
+    hits = await req.tools!.conversation_search.run({ query: '  回滚批次rx  ' }) as string[][]
+    return { text: 'Got it' }
+  })
+  const room = await add('Release')
+  const store = new CrewStore(memory.state)
+  const lead = 'İ📦'.repeat(500)
+  for (let i = 0; i < 6; i++) store.append(room, 'user', lead + '回滚批次RX-' + i + lead)
+  store.append(room, room, lead + '回滚批次RX-7259。')
+  store.append(room, 'user', lead + '回滚批次RX-private', undefined, [project.path])
+  await crew('send', { room, text: '回滚批次RX 是多少？' })
+  await setImmediate()
+  assert.doesNotMatch(JSON.stringify(history), /回滚批次/)
+  assert.match(hits.at(-1)![1], /^….*回滚批次RX-7259。$/)
+  assert.equal(hits.at(-1)![0], 'Release')
+  assert.ok(hits.length > 1)
+  for (const [, text] of hits) {
+    assert.match(text, /回滚批次RX-\d+/)
+    assert.ok(text.isWellFormed())
+    assert.ok(tokens(text) <= 900)
+  }
+  assert.ok(hits.reduce((sum, [, text]) => sum + tokens(text) + 8, 0) <= 2400)
+  assert.doesNotMatch(JSON.stringify(hits), /private|是多少/)
+})
+
 test('only a single explicit mention gives the chosen group speaker a project tool', async t => {
   const calls: Request[] = []
   const { crew, add, project } = fixture(t, async request => {
@@ -2331,6 +2424,8 @@ test('only a single explicit mention gives the chosen group speaker a project to
   assert.equal(calls.length, 3)
   assert.ok(calls[2].tools?.ask_member)
   assert.ok(calls[2].tools?.cobot_task)
+  assert.match(calls[2].system, /Delegate clear requests/)
+  assert.doesNotMatch(calls[2].system, /Discuss only/)
   assert.deepEqual((await crew('chat', { room })).messages.map(m => m.sender), ['user', reviewer, 'user', reviewer])
 })
 

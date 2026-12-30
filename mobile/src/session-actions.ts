@@ -59,8 +59,8 @@ export function sessionActions(connection: () => Request, randomId: () => string
     async room(roomId: string) {
       return await connection()('room', { roomId }) as Conversation
     },
-    async sendRoom(roomId: string, text: string, taskId?: string) {
-      return (await write('sendRoom', { roomId, text: text.trim(), taskId })).status
+    async sendRoom(roomId: string, text: string, taskId?: string, announceOnly?: boolean) {
+      return (await write('sendRoom', { roomId, text: text.trim(), taskId, ...(announceOnly && { announceOnly }) })).status
     },
     createBot: (bot: NewBot) => write('createBot', bot),
     createGroup: (group: NewGroup) => write('createGroup', group),

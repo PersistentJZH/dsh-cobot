@@ -976,8 +976,10 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     const linked = data.reportingTaskId || data.messages.at(-1)?.taskId ||
       data.messages.some(m => m.taskId && m.id === data.progress?.requestId)
     const { text, files } = serialize(draft)
+    const announceOnly = group && !!draft.announceOnly
     const targets = group && crewTargets(text, room, data.bots, files)
-    const audience = !group ? '' : targets.length === 1 ? label('recipient', { name: find(members, targets[0])?.name })
+    const audience = !group ? '' : announceOnly ? label('announcement')
+      : targets.length === 1 ? label('recipient', { name: find(members, targets[0])?.name })
       : targets.length ? label('recipients', { count: targets.length }) : label('groupVisible')
     const picker = usePicker(field, draft, write, locked, members.map(m => m.workspaceIds), {
       room: room.id, members: group ? [...members, { id: 'all', name: label('all') }] : undefined,
@@ -993,9 +995,10 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
       picker.close()
       const images = draft.images.map(img => img.src)
       if (await run(() => request('send', { room: room.id, text, ...(target && { taskId: target.id }),
+        ...(announceOnly && { announceOnly }),
         ...(target?.sessionId && { referenceSessionId: target.sessionId }),
         ...(files.length && { files }), ...(images.length && { images }) }))) {
-        if (drafts.get(room.id) === draft) write('', [], [], null)
+        if (drafts.get(room.id) === draft) write('', [], [], null, false)
         media.clearError()
         sent()
         field.current?.focus()
@@ -1046,7 +1049,10 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
           media.input, h(AddMenu, { disabled, group, onFiles: picker.toggle, onImage: media.choose }),
           !group && h('span', { className: 'mb-compose-hint', 'aria-hidden': true }, t('composerNewline')),
           !group && h(BotModel, { room, data, disabled, field, run }),
-          group && h('small', { title: audience, 'aria-live': 'polite', 'data-multiple': targets.length > 1 || undefined }, audience),
+          group && h('label', { className: 'mb-crew-check', title: label('announcement') },
+            h('input', { type: 'checkbox', name: 'announceOnly', disabled, checked: announceOnly,
+              onChange: e => write(draft.text, draft.files, draft.images, null, e.target.checked) }), label('announceOnly')),
+          group && h('small', { title: audience, 'aria-live': 'polite', 'data-multiple': announceOnly || targets.length > 1 || undefined }, audience),
           h('div', { className: 'mb-compose-actions' }, data.running &&
             tool('stop', 'stop', linked ? label('stopReply') : t('stop'),
               () => run(() => request('cancel', { room: room.id })), { disabled: busy }),
@@ -1233,9 +1239,9 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
   function Chat({ room, data, render, Automations, useRoomTasks, takeTask, renderApprovals }) {
     const field = useRef(null)
     const [draft, setDraft] = useState(drafts.get(room.id) || { text: '', files: [], images: [] })
-    function write(text, files = draft.files, images = draft.images, reference = draft.reference) {
-      const next = { text, files, images, reference }
-      if (text || files.length || images.length || reference) drafts.set(room.id, next)
+    function write(text, files = draft.files, images = draft.images, reference = draft.reference, announceOnly = draft.announceOnly) {
+      const next = { text, files, images, reference, announceOnly }
+      if (text || files.length || images.length || reference || announceOnly) drafts.set(room.id, next)
       else drafts.delete(room.id)
       setDraft(next)
     }

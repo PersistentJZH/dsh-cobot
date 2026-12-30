@@ -72,6 +72,31 @@ test('forwarded requests and groups never infer additional destinations', async 
   }
 })
 
+test('a tentative [] cannot silently close off a named conditional destination', async () => {
+  const f = turn('先查报名服务，只有字段变化才更新报名页。', ['报名服务', '报名页', '日志'])
+  await f.list()
+  const check = { brief: '只读检查接口', relatedWorkspaces: [] }
+  const result = await f.delegate(check)
+  assert.equal(result.error, 'confirm_scope')
+  assert.deepEqual(result.named, ['w1'])
+  assert.match(result.hint, /later/)
+  assert.equal(f.parts.length, 0)
+  assert.deepEqual(await f.delegate({ brief: check.brief }), { dispatched: true })
+  assert.deepEqual(f.parts[0].relatedWorkspaces, ['w1'])
+})
+
+test('a deliberate exclusion is respected and a scope retry rechecks the destination', async () => {
+  for (const exclude of [true, false]) {
+    const f = turn('Check Demo. Do not touch Billing.', ['Demo', 'Billing'])
+    await f.list()
+    const restricted = { relatedWorkspaces: [] }
+    assert.equal((await f.delegate(restricted)).error, 'confirm_scope')
+    if (!exclude) f.rows.pop()
+    assert.deepEqual(await f.delegate(exclude ? restricted : {}), { dispatched: true })
+    assert.deepEqual(f.parts[0].relatedWorkspaces, exclude ? [] : undefined)
+  }
+})
+
 test('an explicit scope takes precedence and IDs are rechecked against live access', async () => {
   const f = turn('Check Demo and Billing. Consult Ops if needed.', ['Demo', 'Billing', 'Ops'])
   await f.list()

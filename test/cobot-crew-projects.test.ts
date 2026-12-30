@@ -1181,6 +1181,36 @@ test('a deployment follow-up keeps the latest request and partial result through
   assert.equal(f.store.messages(f.room, 1)[0].text, 'Use the alternate package source?')
 })
 
+test('a sibling finishing during wait gets one fresh report as soon as the room is free', async t => {
+  const f = planner(t)
+  for (const key of ['first', 'second']) await f.delegate(key, { worktree: false })
+  const [task] = f.ledger.activeTasks()
+  const [first, second] = f.workspace.sessionIds
+  finish(f, first, 'One')
+  Object.assign(f.memory, { active: () => false, pipeline: { jobs: new Jobs(f.state) } })
+  const spend = t.mock.fn(() => true)
+  const service = cobotCrew(f.memory, f.crew, () => true, async () => {}, undefined, spend)
+  const wake = () => service.followUp(f.room, task.id)
+  const updates = []
+  f.memory.model = async ({ input, tools }) => {
+    updates.push(input.results.filter(row => row.updated).map(row => row.answer))
+    if (updates.length === 1) {
+      finish(f, second, 'Two')
+      wake()
+      wake()
+      return { text: (await tools!.cobot_task.run({ action: 'wait' }))[chatReply] }
+    }
+    return { text: (await tools!.cobot_task.run({ action: 'finish', reply: 'Both checked.' }))[chatReply] }
+  }
+  wake()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(updates, [['One'], ['Two']])
+  assert.equal(spend.mock.callCount(), 2)
+  assert.equal(f.ledger.task(task.id).status, 'ended')
+  assert.deepEqual(f.store.messages(f.room, 10).map(m => m.text), [f.request.text, 'Both checked.'])
+  assert.equal(wake(), undefined)
+})
+
 test('an approval card leaves a sibling result actionable and a replacement request intact', async t => {
   const f = planner(t)
   await f.delegate('first')

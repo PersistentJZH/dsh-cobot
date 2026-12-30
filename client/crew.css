@@ -216,6 +216,7 @@
   .mb-crew-row:not(:hover,:focus-within,:last-child) .mb-crew-controls { opacity: 0 }
 }
 .mb-crew-main .mb-compose-bar > small { margin: 0 0 0 auto; font-size: 12px }
+.mb-crew-main .mb-compose-bar > .mb-crew-check { flex: none; gap: 4px; font-size: 12px }
 .mb-crew-main .mb-compose-bar > small[data-multiple] { white-space: normal; line-height: 1.35; text-align: end }
 .mb-crew-reference {
   margin-bottom: 8px; border-radius: 8px; padding: 2px 5px 2px 10px;

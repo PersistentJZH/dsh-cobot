@@ -240,6 +240,7 @@ export class CoBotSchedules {
   private connected: () => boolean
   private interval = defaultInterval
   private nextEvent = 0
+  private collectUntil = 0
   private sending = false
   private pending?: ReturnType<typeof setTimeout>
   private working = Promise.resolve()
@@ -746,9 +747,23 @@ export class CoBotSchedules {
   // only clear the captured revision, never a subsequent completion.
   async submit(rows: Dispatch[]) {
     const pending = rows.filter((row) => row.pending && this.allowed(row.path) && this.ledger.active(row))
+    if (!pending.length) this.collectUntil = 0
     if (!pending.length || this.sending || !this.api || !this.open() || this.nextEvent > Date.now()) return
     const id = this.heartbeatId()
     if (!id) return
+    // Project cards are already visible. Don't spend the host's one event
+    // per minute on a partial success if a sibling is about to finish.
+    // A blocker or settled task wakes immediately. The normal poll releases
+    // partial results after the short window even if a sibling stays busy.
+    if (pending.every(row => row.status === 'complete')) {
+      const busy = new Set(this.ledger.activeDispatches()
+        .filter(row => ['creating', 'queued', 'running'].includes(row.status)).map(row => row.taskId))
+      if (pending.every(row => busy.has(row.taskId))) {
+        this.collectUntil ||= Date.now() + 10000
+        if (Date.now() < this.collectUntil) return
+      }
+    }
+    this.collectUntil = 0
     this.sending = true
     try {
       const row = await this.get(id)

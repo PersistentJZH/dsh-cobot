@@ -1404,6 +1404,28 @@ test('Editing just the tags leaves chat drafts and bot or group settings alone',
   }
 })
 
+test('Post only overrides mentions for one group message, then resets', async () => {
+  const ui = panel()
+  assert.match(ui.fill('composer', '@全员 谢谢，先不用回复。'), /crew.recipients/)
+  assert.equal(ui.fields.announceOnly.checked, false)
+  ui.fields.announceOnly.onChange({ target: { checked: true } })
+  const view = ui.render()
+  assert.match(view, /crew.announcement/)
+  assert.doesNotMatch(view, /crew.recipients/)
+  await ui.submit({ preventDefault() {} })
+  assert.deepEqual(ui.calls.pop(), {
+    op: 'crew', action: 'send', room: 'team', text: '@全员 谢谢，先不用回复。', announceOnly: true,
+  })
+  ui.render()
+  assert.equal(ui.fields.announceOnly.checked, false)
+  ui.fill('composer', '如何表达“先不用回复”？')
+  await ui.submit({ preventDefault() {} })
+  assert.equal(ui.calls.pop().announceOnly, undefined)
+  const dm = panel('chat', 'qa')
+  dm.render()
+  assert.equal(dm.fields.announceOnly, undefined)
+})
+
 test('Group messages need no mention and the picker respects IME composition', async () => {
   const ui = panel()
   assert.match(ui.fill('composer', '检查改动'), /crew.groupVisible/)

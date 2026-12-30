@@ -165,7 +165,7 @@ export function useThreads({ view, zh, clearDraft, actions }: Routes) {
   }
 }
 
-type RoomDraft = { text: string; taskId?: string; status?: Outcome | 'sending' }
+type RoomDraft = { text: string; taskId?: string; announceOnly?: boolean; status?: Outcome | 'sending' }
 
 // Keep one draft per approved room, never a transcript. A foreground transition
 // removes the entire conversation from the UI until a fresh read succeeds.
@@ -182,7 +182,7 @@ export function useRooms({ view, actions, suspended, zh }: LiveProps) {
     setDrafts((prior) => {
       const next = new Map(prior)
       const draft = change(next.get(id) ?? { text: '' })
-      if (!draft.text && !draft.taskId && !draft.status) next.delete(id)
+      if (!draft.text && !draft.taskId && !draft.announceOnly && !draft.status) next.delete(id)
       else next.set(id, draft)
       return next
     })
@@ -198,7 +198,7 @@ export function useRooms({ view, actions, suspended, zh }: LiveProps) {
       const prefix = direct || draft.text.includes(title) ? '' : title
       const text = [prefix, draft.text, prompt].filter(Boolean).join('\n')
       if (text.length > 4000) return draft
-      return { ...draft, taskId: direct ? task.id : undefined, text }
+      return { ...draft, taskId: direct ? task.id : undefined, text, announceOnly: false }
     })
   }
   async function send(id: string, text: string, taskId?: string, assignment = false) {
@@ -214,10 +214,11 @@ export function useRooms({ view, actions, suspended, zh }: LiveProps) {
     )
       return
     sending.current.add(id)
-    update(id, (d) => ({ ...(assignment ? d : { text, taskId }), status: 'sending' }))
+    const announceOnly = !assignment && room.type === 'group' && drafts.get(id)?.announceOnly
+    update(id, (d) => ({ ...(assignment ? d : { text, taskId, announceOnly }), status: 'sending' }))
     let status: Outcome
     try {
-      status = await actions.sendRoom!(id, text.trim(), room.type === 'direct' ? taskId : undefined)
+      status = await actions.sendRoom!(id, text.trim(), room.type === 'direct' ? taskId : undefined, announceOnly)
     } catch {
       status = 'uncertain'
     }

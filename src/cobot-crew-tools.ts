@@ -289,6 +289,7 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
   }
   if (initial.length) {
     const seen = new Map<string, Workspace>()
+    let scopeWarning: string | undefined
     allowed.push(...readable.map(w => w.path))
     function target(id: unknown, sole?: typeof initial[number]) {
       const live = workspaces()
@@ -413,8 +414,8 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
         ...(direct && { ...requestFields, ...assignmentFields, ...executionFields, requireTests: flag,
           reply: { type: 'string', description: 'Short update in the owner’s language, sent on success.' } }),
         ...(direct && privateChat && { relatedWorkspaces: { type: 'array', items: string, maxItems: 12,
-          description: 'On delegate, specify other owner-authorized workspace IDs for later steps. ' +
-            'Overrides named destinations from this request. Use [] to restrict work to assigned projects.' } }),
+          description: 'Optional IDs for later steps, including conditional work. This starts nothing there. ' +
+            'Omit to keep workspaces named by the owner. [] excludes them even after the condition is met.' } }),
       }, async args => {
         const offset = args.offset ?? 0
         check(typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0, 'invalid_input')
@@ -499,8 +500,16 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
         check(related === undefined || (privateChat && Array.isArray(related) && related.length <= 12), 'invalid_input')
         // A single assignment is idempotent by workspace, even with a scoped
         // brief or required tests. Separate parts can still choose distinct keys.
-        const relatedWorkspaces = related?.map(id => target(id).id) ?? (privateChat && !turn.forwarded && seen.size
-          ? relatedTargets(request.text, workspaces(), seen, workspace.id) : undefined)
+        const named = !related?.length && privateChat && !turn.forwarded && seen.size
+          ? relatedTargets(request.text, workspaces(), seen, workspace.id) : undefined
+        // An empty list also closes off later steps. Let the planner resolve a
+        // conflict with named destinations before the first irreversible handoff.
+        if (!taskId && named && related && scopeWarning !== workspace.id) {
+          scopeWarning = workspace.id
+          return { error: 'confirm_scope', named,
+            hint: 'Nothing dispatched. Omit relatedWorkspaces to keep these IDs for later without starting them. Repeat [] only to exclude them from follow-up.' }
+        }
+        const relatedWorkspaces = related?.map(id => target(id).id) ?? named
         const part = { ...assignmentPart(args, workspace.id), relatedWorkspaces }
         const valid = () => { validate(); return true }
         try {
@@ -523,15 +532,29 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
   }
 
   if (direct && privateChat) {
-    const initial = store.note(room)
-    tool('memory_note', 'When the owner explicitly asks to remember something, append their exact words to this chat’s durable note.',
-      ['text'], {}, args => {
+    let note = store.note(room)
+    tool('memory_note', 'Save the owner’s exact words to this chat only on explicit request. For an explicit correction, ' +
+      'quote the entire superseded note line in replace and the new owner wording in text. Leave temporary exceptions out.',
+      ['text'], { replace: string }, args => {
         const text = field(args.text, 4000)
         check(request.text.includes(text), 'owner_quote_required')
-        if (!initial.text.includes(text)) {
-          store.saveNote(room, [initial.text, text].filter(Boolean).join('\n'), initial.version)
-          turn.onMutation?.()
+        const lines = note.text ? note.text.split('\n') : []
+        let index = lines.length
+        if (args.replace !== undefined) {
+          const previous = args.replace
+          check(typeof previous === 'string' && previous.trim(), 'invalid_input')
+          index = lines.indexOf(previous)
+          check(index >= 0 && lines.lastIndexOf(previous) === index, 'conflict')
+          lines.splice(index, 1)
         }
+        // Compare whole lines, including both boundaries of a multi-line quote.
+        if (!('\n' + lines.join('\n') + '\n').includes('\n' + text + '\n')) lines.splice(index, 0, text)
+        const next = lines.join('\n')
+        if (next !== note.text) {
+          store.saveNote(room, next, note.version)
+          turn.onMutation?.()
+          note = store.note(room)
+        } else check(store.note(room).version === note.version, 'conflict')
         return { saved: true }
       })
     const root = memory.state.get('cobotSession', '')

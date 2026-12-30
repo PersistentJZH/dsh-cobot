@@ -92,8 +92,11 @@ export function parse(action: Route, body: unknown) {
       const text = content(input.text, 4000)
       check(text)
       if (action === 'sendRoom') {
-        only('requestId', 'text', 'roomId', 'taskId')
+        only('requestId', 'text', 'roomId', 'taskId', 'announceOnly')
+        check(input.announceOnly === undefined || typeof input.announceOnly === 'boolean')
+        check(!input.announceOnly || input.taskId === undefined)
         return { action, requestId: id(input.requestId), text, roomId: id(input.roomId),
+          ...(input.announceOnly && { announceOnly: true }),
           ...(input.taskId !== undefined && { taskId: id(input.taskId) }) } as const
       }
       if (action === 'sendSession') {

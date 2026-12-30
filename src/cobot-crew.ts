@@ -50,10 +50,12 @@ type Run = {
   progress?: ModelProgress & { sender: string; requestId?: number }
   trace?: Trace
   reportingTaskId?: string
+  recheck?: Set<string>
 }
 type Files = ReturnType<typeof validateFiles>
 type ReplyOptions = {
   assignedWorkspace?: string
+  announceOnly?: boolean
   forwarded?: boolean
   id?: number
   usageRun?: string
@@ -228,7 +230,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     }
   }
 
-  function finish(room: string, run: Run) {
+  function finish(room: string, run: Run, supplemented?: string) {
     running.delete(room)
     const trace = run.trace
     if (trace?.steps.length && memory.writable()) {
@@ -245,6 +247,12 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     }
     run.updates.notify()
     drain(room)
+    if ((!supplemented && !run.recheck) || stopping || run.controller.signal.aborted || !open() || !memory.writable()) return
+    // An owner supplement has priority and doesn't spend an automatic wakeup.
+    if (supplemented) followUp(room, supplemented, () => true)
+    // Re-read the ledger after releasing the room. The previous turn may
+    // already have acknowledged some or all of these receipts.
+    for (const task of run.recheck ?? []) if (task !== supplemented) followUp(room, task)
   }
 
   // Only text can bypass a room refresh. A new task link or tool status
@@ -322,7 +330,12 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
   // Use the same room lock and cancellation as an interactive reply. The
   // receipt poll stays free to process other rooms while the model is busy.
   function followUp(room: string, taskId: string, spend = spendWakeup) {
-    if (running.has(room) || pending.get(room)) return
+    const active = running.get(room)
+    if (active) {
+      (active.recheck ??= new Set()).add(taskId)
+      return
+    }
+    if (pending.get(room)) return
     const next = projects.followUp(store, room, taskId, () => !!pending.get(room))
     if (!next) return
     const run = begin(room, [next.botId], next.valid)
@@ -348,6 +361,10 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     const files = options.files ?? []
     const team = participants(room)
     const { group } = team
+    if (options.announceOnly) {
+      check(group, 'invalid_input')
+      return { ...team, targets: [], routes: [], identity: identityOf(team), workspace: undefined }
+    }
     const members = team.members.map(bot => ({
       ...bot, model: bot.model ?? memory.route(bot.id === 'cobot' ? 'cobot' : 'default'),
     }))
@@ -371,6 +388,8 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
   // Keep future turns out of the running model's history. Only move a message
   // into the transcript once it owns the room and its references still resolve.
   function recipient({ group, identity, targets, routes, members, workspace }: ReturnType<typeof speakers>) {
+    // A queued announcement must never be replayed as a request for replies.
+    if (!routes.length) return digest('announcement:' + identity)
     // Never reroute a queued chat into a newly granted workspace.
     const chat = group ? [identity, targets, members.map(bot => bot.model)] : [identity, routes]
     return digest(JSON.stringify(workspace ? [chat, workspace.id, workspace.path] : chat))
@@ -405,7 +424,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
         const current = recipient(speakers(room, text, { ...payload, files }))
         check(payload.recipient === current || payload.chatOnly === current, 'conflict')
         void respond(room, text, { queued: Number(row.id), files, images: payload.images, imageMembers: payload.imageMembers,
-          taskId: payload.taskId, forwarded: payload.forwarded,
+          taskId: payload.taskId, forwarded: payload.forwarded, announceOnly: payload.announceOnly,
           referenceSessionId: payload.referenceSessionId, assignedWorkspace: payload.assignedWorkspace })
         return
       } catch {
@@ -450,7 +469,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     let supplemented: string | undefined
     const checks: (() => boolean)[] = []
     const run = begin(room, members.map(b => b.id), () => checks.every(test => test()),
-      !parent && !images?.length && !files.length && notes.accepts(room))
+      !parent && !options.announceOnly && !images?.length && !files.length && notes.accepts(room))
     if (!group && !parent && request.id) run.trace = { requestId: request.id, steps: [], retry: !!id }
     const signal = parent ? AbortSignal.any([parent, run.controller.signal]) : run.controller.signal
     if (scheduledAt) {
@@ -546,14 +565,15 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     }
     if (!coordinator) errors.delete(room)
     let missing: string[] | undefined
-    const result = crewReply(store, {
+    const response = options.announceOnly ? Promise.resolve({ text: '', origins: [] }) : crewReply(store, {
       retryTargets, imageMembers: options.imageMembers, failedMembers: ids => { missing = ids },
       room: destination, usageRun: options.usageRun, members, group, targets, model: memory.model, signal, check: validate, capabilities,
       taskStatus: (id, bot) => projects.tasks(room, [id], bot)[0]?.projects.map(p => p.status).join(', '),
       posted: () => refresh(run),
       draft: (sender, text) => { if (!parent) draft(run, sender, text) },
       progress: (sender, step, value) => { if (!parent) progress(run, sender, step, request.id, value) },
-    }, { ...request, files, images }).then(reply => {
+    }, { ...request, files, images })
+    const result = response.then(reply => {
       validate()
       if (coordinator) reply.origins.forEach(coordinator)
       // One owner message is one input, even when several members answered.
@@ -569,15 +589,11 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
       // An accepted routing request can still fail before DSH receives the turn.
       const entry = !issued && run.trace?.steps.findLast(step => step.name === 'cobot_execute')
       if (entry && entry.state === 'done') entry.state = 'failed'
-      const retry = !issued && !changed && request.id && (missing?.length || store.messages(room, 1)[0]?.id === request.id)
+      const retry = !options.announceOnly && !issued && !changed && request.id &&
+        (missing?.length || store.messages(room, 1)[0]?.id === request.id)
       errors.set(room, { code, ...(retry && { retryId: request.id, files, taskId, retryTargets: missing,
         assignedWorkspace: options.assignedWorkspace, forwarded: options.forwarded }) })
-    }).finally(() => {
-      finish(room, run)
-      // A direct owner request is not an automatic wakeup. Project actions
-      // still use the original task and delegation budgets.
-      if (supplemented && !stopping && !signal.aborted) followUp(room, supplemented, () => true)
-    })
+    }).finally(() => finish(room, run, signal.aborted ? undefined : supplemented))
     return result
   }
 
@@ -1037,6 +1053,8 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
         if (action === 'retry') check(failed && failed.retryId === args.id && previous?.id === args.id &&
           previous?.sender === 'user' && !previous.taskId, 'conflict')
         const raw = previous ? previous.text : args.text ?? ''
+        check(args.announceOnly === undefined || (action === 'send' && typeof args.announceOnly === 'boolean'), 'invalid_input')
+        const announceOnly = args.announceOnly === true
         const assignedWorkspace = failed ? failed.assignedWorkspace : undefined
         const forwarded = failed ? failed.forwarded : args.forwarded === true
         const text = typeof raw === 'string' && !raw.trim() ? '' : field(raw, 24000)
@@ -1054,12 +1072,12 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
         let imageMembers: string[] | undefined
         if (previous?.imageCount) images = store.images(room, previous.id)
         if ((!previous && args.images !== undefined) || images.length) {
-          const options = { files, taskId, forwarded, assignedWorkspace }
+          const options = { files, taskId, forwarded, assignedWorkspace, announceOnly }
           const snapshot = speakers(room, text, options)
           const { members, targets, routes } = snapshot
           // An open image post only needs a capable speaker. An explicit
           // mention still requires every named member to support images.
-          if (!targets.length && (images.length || Array.isArray(args.images) && args.images.length)) {
+          if (!announceOnly && !targets.length && (images.length || Array.isArray(args.images) && args.images.length)) {
             imageMembers = []
             for (const bot of members) {
               if (bot.model && await supportsImages(memory.ctx, bot.model, signal)) imageMembers.push(bot.id)
@@ -1075,12 +1093,12 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
         check(text || images.length, 'invalid_input')
         if (running.has(room) || pending.get(room)) {
           check(!previous, 'conflict')
-          const id = enqueue(room, text, { files, images, imageMembers, taskId, referenceSessionId, forwarded })
+          const id = enqueue(room, text, { files, images, imageMembers, taskId, referenceSessionId, forwarded, announceOnly })
           deliver(room)
           return { accepted: true, queued: true, id }
         }
-        void respond(room, text, { id: previous?.id, files, images, imageMembers, taskId, referenceSessionId, assignedWorkspace, forwarded,
-          retryTargets: failed ? failed.retryTargets : undefined })
+        void respond(room, text, { id: previous?.id, files, images, imageMembers, taskId, referenceSessionId, assignedWorkspace,
+          forwarded, announceOnly, retryTargets: failed ? failed.retryTargets : undefined })
         return { accepted: true }
       }
       case 'saveNote': {
