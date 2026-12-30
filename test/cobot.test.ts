@@ -1933,6 +1933,83 @@ test('main chat and pet submit uploads through the controller, including image-o
   }
 })
 
+test('main chat shows pending owner updates during streaming and withdraws just the selected native input', async t => {
+  const { root, cobot, memory, controls, view, log, listeners, frame, delta } = streamingChat(t)
+  const signal = new AbortController().signal
+  memory.writable = () => true
+  log.push({ ...start, seq: 0 }, { ...user, seq: 1 })
+  frame('start', 'one')
+  delta('Working')
+  const inbox = root.inbox!
+  const changed = () => {
+    const event = { type: 'agent/inbox/spliced', seq: log.length, data: {} }
+    log.push(event)
+    listeners.get('session/event')(root.session, event)
+  }
+  const removed: string[] = []
+  Object.assign(controls, {
+    prompt({ mode, requestId, content }) {
+      assert.equal(mode, 'steer')
+      inbox.nextStep.push({ id: 'native-' + requestId, source: { kind: 'user', rpcId: requestId }, content })
+      changed()
+      return { accepted: true }
+    },
+    updateQueue({ sessionId, itemId, action }) {
+      assert.equal(sessionId, root.id)
+      assert.deepEqual(action, { kind: 'remove' })
+      removed.push(itemId)
+      const index = inbox.nextStep.findIndex(m => m.id === itemId)
+      assert.ok(index >= 0)
+      inbox.nextStep.splice(index, 1)
+      changed()
+      return { accepted: true }
+    },
+  })
+  const withdraw = (id: string, sessionId = root.id) => cobot.call({ op: 'withdraw', room: 'cobot', sessionId, id }, signal)
+  const before = await view()
+  const watching = view({ cursor: before.cursor, watch: true })
+  for (const text of ['Keep', 'Drop']) await cobot.call({ op: 'send', requestId: text, text }, signal)
+  const first = await watching
+  assert.equal(first.queued[0].text, 'Keep')
+  assert.equal(first.draft.text, 'Working')
+  assert.deepEqual((await view()).queued.map(m => m.text), ['Keep', 'Drop'])
+  await assert.rejects(withdraw('native-Drop', 'wrong-session'), /conflict/)
+  await withdraw('native-Drop')
+  assert.deepEqual(removed, ['native-Drop'])
+  assert.deepEqual(inbox.nextStep.map(m => m.id), ['native-Keep'])
+  await assert.rejects(withdraw('native-Drop'), /conflict/)
+  log.push({ type: 'user/message', seq: log.length, data: inbox.nextStep.shift()! })
+  const delivered = await view({ cursor: before.cursor })
+  assert.equal(delivered.queued, undefined)
+  assert.deepEqual(delivered.messages.map(m => m.text), ['Keep'])
+  await assert.rejects(withdraw('native-Keep'), /conflict/)
+})
+
+test('main chat excludes internal inputs and attachment data and never retracts a claimed item', async t => {
+  const { root, cobot, controls, view, memory } = streamingChat(t)
+  const source = { kind: 'user', rpcId: 'private-request-id' }
+  root.inbox!.nextTurn.push(
+    { id: 'scheduled', source: { kind: 'schedule' } },
+    { id: 'remote', source: { ...source, principal: 'other' } },
+    { id: 'internal', source: { kind: 'user' } },
+    { id: 'owner', source, content: [{ type: 'text', text: 'Caption' },
+      { type: 'text', text: taskReferenceHeader + 'private-task' },
+      { type: 'image', attachment: { attachmentId: 'private-image' } }] })
+  const withdraw = (id: string) => cobot.call({ op: 'withdraw', sessionId: root.id, id }, new AbortController().signal)
+  memory.writable = () => true
+  const { queued } = await view()
+  assert.deepEqual(queued.map(m => [m.text, m.imageCount, m.steering, m.canWithdraw]), [['Caption', 1, false, false]])
+  assert.doesNotMatch(JSON.stringify(queued), /private-/)
+  await assert.rejects(withdraw('owner'), /conflict/)
+  let attempts = 0
+  Object.assign(controls, { updateQueue() {
+    attempts++
+    throw Object.assign(Error('claimed'), { code: 'session/queue-item-not-found' })
+  } })
+  for (const id of ['remote', 'internal', 'scheduled', 'owner']) await assert.rejects(withdraw(id), /conflict/)
+  assert.equal(attempts, 1)
+})
+
 test('main chat images are fetched only for visible owner rows in the current session', async t => {
   const { cobot, view, log, root, memory } = streamingChat(t)
   const signal = new AbortController().signal

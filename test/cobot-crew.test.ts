@@ -631,7 +631,7 @@ test('private Bots can enter a shared checkout during an assignment while each r
   const reviewing = await chat(reviewer)
   const queued = await crew('send', { room: writer, text: 'Check links' })
   finish.resolve()
-  await setImmediate()
+  await t.waitFor(() => assert.equal(inputs.length, 3), { interval: 1 })
   assert.equal(writing.error, undefined)
   assert.equal(reviewing.error, undefined)
   assert.ok(writing.nativeSession && reviewing.nativeSession)
@@ -1007,6 +1007,28 @@ test('an accepted message survives disconnect and accepts a withdrawable turn al
   assert.deepEqual((await crew('chat', { room: other })).messages.map(m => m.text), ['other', 'Ready'])
 })
 
+test('a withdrawal already waiting when a reply ends wins before the next model request', async t => {
+  const first = deferred()
+  const requests: Request[] = []
+  const { crew, add } = fixture(t, async req => {
+    requests.push(req)
+    return requests.length === 1 ? first.model(req) : { text: 'Done' }
+  })
+  const room = await add('Editor')
+  await crew('send', { room, text: 'Start' })
+  const drop = await crew('send', { room, text: 'Discard this one' })
+  const keep = await crew('send', { room, text: 'Keep this one' })
+  // Completing the model promise runs microtasks before pending UI callbacks.
+  const withdrawal = setImmediate().then(() => crew('withdraw', { room, id: drop.id }))
+  first.result.resolve({ text: 'Ready' })
+  await withdrawal
+  await setImmediate()
+  assert.deepEqual(requests.map(r => r.input.owner), ['Start', 'Keep this one'])
+  assert.doesNotMatch(JSON.stringify(requests.map(r => r.input)), /Discard this one/)
+  assert.deepEqual((await crew('chat', { room })).messages.map(m => m.text), ['Start', 'Ready', 'Keep this one', 'Done'])
+  await assert.rejects(crew('withdraw', { room, id: keep.id }), /conflict/)
+})
+
 test('a quoted task stays visible through the queue and pagination without turning questions into instructions', async t => {
   const turn = deferred()
   let attempts = 0
@@ -1049,7 +1071,7 @@ test('a quoted task stays visible through the queue and pagination without turni
   assert.ok(!JSON.stringify(await latest()).includes(task.id))
   visible = true
   turn.result.resolve({ text: 'Still running.' })
-  await setImmediate()
+  await t.waitFor(async () => assert.equal((await latest()).running, false), { interval: 1 })
   const reply = (await latest()).messages[0]
   const earlier = () => call('chat', { before: reply.id, limit: 1 })
   const sent = await earlier()
@@ -1095,16 +1117,14 @@ test('private messages run in order, with no future prompts in the model context
   assert.deepEqual(live.queued.map(row => row.text), ['Second', 'Third'])
   assert.equal((await crew('chat', { room, before: live.messages[0].id })).queued, undefined)
   turns[0].result.resolve({ text: 'First reply' })
-  await setImmediate()
-  assert.equal(next, 2)
+  await t.waitFor(() => assert.equal(next, 2), { interval: 1 })
   const input = turns[1].pending[0].input
   assert.equal(input.owner, 'Second')
   assert.deepEqual(input.history, [['owner', 'First'], ['Editor', 'First reply']])
   assert.equal((await crew('chat', { room })).queued.length, 1)
   await assert.rejects(crew('withdraw', { room, id: second.id }), /conflict/)
   turns[1].result.resolve({ text: 'Second reply' })
-  await setImmediate()
-  assert.equal(next, 3)
+  await t.waitFor(() => assert.equal(next, 3), { interval: 1 })
   turns[2].result.resolve({ text: 'Third reply' })
   await setImmediate()
   const final = await crew('chat', { room })
@@ -1128,8 +1148,7 @@ test('granting personal memory preserves running and queued replies without expa
   await crew('personalMemory', { room, enabled: true })
   await crew('send', { room, text: 'Queued after' })
   first.result.resolve({ text: 'First reply' })
-  await setImmediate()
-  assert.equal(later.length, 2)
+  await t.waitFor(() => assert.equal(later.length, 2), { interval: 1 })
   assert.match(JSON.stringify(later[0].input), /First reply/)
   assert.doesNotMatch(JSON.stringify(later[0].input), /PROFILE/)
   assert.match(JSON.stringify(later[1].input), /PROFILE/)
@@ -1161,7 +1180,7 @@ test('post-only announcements preserve group order, skip models and memory, and 
   assert.equal((await announce(note)).queued, true)
   await crew('send', { room, text: '@Editor 会议时间？' })
   first.result.resolve({ text: 'Done' })
-  await setImmediate()
+  await t.waitFor(() => assert.equal(first.pending.length, 2), { interval: 1 })
   assert.deepEqual(first.pending.map(call => call.input.owner), [question, '@Editor 会议时间？'])
   assert.deepEqual(first.pending[1].input.history.at(-1), ['owner', note])
   const done = await crew('chat', { room })
@@ -1198,7 +1217,7 @@ test('a busy group accepts forwarded posts, respects withdrawal and waits for ev
   assert.deepEqual(live.queued.map(row => row.text), [named, forwarded])
   assert.equal((await crew('chat', { room, before: live.messages[0].id })).queued, undefined)
   first.result.resolve({ text: 'First reply' })
-  await setImmediate()
+  await t.waitFor(() => assert.equal(calls.length, 3), { interval: 1 })
   assert.deepEqual(calls.map(req => req.input.self.name), ['Editor', 'Reader', 'Editor'])
   for (const req of calls.slice(1)) {
     assert.equal(req.input.owner, named)
@@ -1208,7 +1227,7 @@ test('a busy group accepts forwarded posts, respects withdrawal and waits for ev
     assert.match(req.system, /Discuss only.*cannot edit files or delegate.*@mention just one/)
   }
   second.result.resolve({ text: 'Reader reply' })
-  await setImmediate()
+  await t.waitFor(() => assert.equal(calls.length, 5), { interval: 1 })
   assert.deepEqual(calls.slice(3).map(req => [req.input.self.name, req.input.owner]), [
     ['Editor', forwarded], ['Reader', forwarded],
   ])
@@ -1248,7 +1267,7 @@ test('granting a workspace cannot reroute an already queued private message', as
   const queued = await crew('send', { room, text: 'Keep this in chat' })
   await crew('workspaces', { room, workspaceIds: [project.id] })
   first.result.resolve({ text: 'First answer' })
-  await setImmediate()
+  await t.waitFor(async () => assert.equal((await crew('chat', { room })).running, false), { interval: 1 })
   const chat = await crew('chat', { room })
   assert.equal(chat.queued[0].id, queued.id)
   assert.equal(chat.queued[0].failed, 1)
@@ -1272,7 +1291,7 @@ for (const kind of ['private', 'group']) test('a revoked file cannot block later
   await crew('send', { room, text: '@Reviewer Independent question' })
   await crew('workspaces', { room: peer ?? reviewer, workspaceIds: [] })
   if (peer) first.result.resolve({ text: 'Ready' })
-  await setImmediate()
+  await t.waitFor(() => assert.equal(second.pending.length, 1), { interval: 1 })
   assert.equal(second.pending[0].input.owner, '@Reviewer Independent question')
   assert.doesNotMatch(JSON.stringify(second.pending[0].input), /guide.md/)
   const live = await crew('chat', { room })

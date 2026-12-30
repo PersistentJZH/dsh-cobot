@@ -57,8 +57,9 @@ function panel(t) {
     createTaskCenter, createTimeline, t: key => key === 'language' ? 'en' : key, date: String,
     avatars: { Avatar: () => '', useAvatar: () => ({}), useMood: () => ({}) },
     useSidebar: () => ({}), crewIcon: () => '', Problem: () => '', Markdown: ({ text }) => text,
-    useView(method, args = {}) {
+    useView(method, args = {}, interval, merge) {
       if (!method) return {}
+      if (args.op === 'view') ui.merge = merge
       if (args.op === 'images') { ui.read = args; return { data: { images: [png.url] } } }
       return args.op === 'view' ? { data: ui.data } : {}
     },
@@ -79,6 +80,51 @@ function panel(t) {
   ui.render()
   return ui
 }
+
+test('Main CoBot shows additional messages through stream updates and withdraws only the selected input', async t => {
+  const ui = panel(t)
+  Object.assign(ui.data, { running: true, cursor: { key: 1 }, draft: { key: 1, text: 'Reviewing' } })
+  ui.write('Also run tests')
+  ui.render()
+  assert.ok(ui.controls['chat-stop'])
+  assert.equal(ui.send.disabled, false)
+  ui.field.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true } })
+  ui.field.onKeyDown({ key: 'Enter', nativeEvent: {}, shiftKey: true })
+  assert.equal(ui.calls.length, 0)
+  ui.field.onKeyDown({ key: 'Enter', nativeEvent: {}, preventDefault() {} })
+  await new Promise(resolve => setImmediate(resolve))
+  const [{ requestId, ...request }] = ui.calls
+  assert.ok(requestId)
+  assert.deepEqual(request, { op: 'send', room: 'cobot', text: 'Also run tests', files: [] })
+  ui.data.queued = [
+    { id: 'first', text: request.text, reference: 'Task A', steering: true, canWithdraw: true },
+    { id: 'second', text: 'Use screenshot', imageCount: 1, steering: false, canWithdraw: false },
+  ]
+  assert.match(ui.render(), /Reviewing.*Task A.*Also run tests.*steerPending.*crew.withdraw.*crew.queuedImages.*Use screenshot.*crew.queued/)
+  assert.equal(ui.field.value, '')
+  ui.write('Next draft')
+  ui.data = ui.merge(ui.data, { cursor: { key: 1 }, patch: { offset: 9, text: ' files' } })
+  assert.match(ui.render(), /Reviewing files.*Also run tests.*Use screenshot/)
+  assert.equal(ui.controls['chat-withdraw'].type, 'button')
+  await ui.controls['chat-withdraw'].onClick()
+  assert.deepEqual(ui.calls.slice(1), [{ op: 'withdraw', room: 'cobot', id: 'first', sessionId: 'primary' }])
+  ui.data.queued.shift()
+  assert.doesNotMatch(ui.render(), /Also run tests|crew.withdraw/)
+  assert.equal(ui.field.value, 'Next draft')
+  delete ui.data.queued
+  ui.data.messages = [{ role: 'user', id: '5', text: 'Use screenshot', at: Date.now() }]
+  const delivered = ui.render()
+  assert.equal(delivered.match(/Use screenshot/g).length, 1)
+  assert.doesNotMatch(delivered, /crew.queued/)
+})
+
+test('Main CoBot shows pending input before the first turn but never offers withdrawal in read-only mode', t => {
+  const ui = panel(t)
+  ui.data.queued = [{ id: 'only', text: 'First message', canWithdraw: true }]
+  ui.data.readOnly = true
+  assert.match(ui.render(), /First message.*crew.queued/)
+  assert.equal(ui.controls['chat-withdraw'], undefined)
+})
 
 test('Main CoBot preserves pasted images on failure and clears them only after an image-only send succeeds', async t => {
   const ui = panel(t)

@@ -214,12 +214,27 @@ export function createComposerMenus({ React, h, t, icon, useView, crew = false }
     return { input, preview, paste, choose: () => upload.current.click(), reading, error, clearError: () => warn() }
   }
 
-  return { AddMenu, ModelMenu, useImages, MessageImages }
+  function QueuedMessage({ entry, quote, disabled, onWithdraw }) {
+    const status = entry.failed ? 'crew.queueFailed' : entry.steering ? 'steerPending' : 'crew.queued'
+    return h('article', { className: 'mb-crew-row', 'data-who': 'user', 'data-queued': true,
+      'data-message-id': 'queued-' + entry.id },
+      h('div', { className: 'mb-message', 'data-author': 'user' },
+        h('div', { className: 'mb-message-content' },
+          quote,
+          !!entry.imageCount && h('small', null, t('crew.queuedImages', { count: entry.imageCount })),
+          entry.text && h('div', { className: 'mb-plain', dir: 'auto' }, entry.text))),
+      h('div', { className: 'mb-crew-queue-status' },
+        h('span', { role: 'status' }, t(status)),
+        onWithdraw && h('button', { type: 'button', className: 'mb-crew-link', disabled,
+          'data-memory': prefix + 'withdraw', onClick: onWithdraw }, t('crew.withdraw'))))
+  }
+
+  return { AddMenu, ModelMenu, useImages, MessageImages, QueuedMessage }
 }
 
 export function createComposer({ React, h, t, icon, call, useView, createMentions, hasFileMention, createComposerMenus }) {
   const { usePicker, serialize } = createMentions({ React, h, t, icon, call, useView, hasFileMention })
-  const { AddMenu, ModelMenu, useImages, MessageImages } = createComposerMenus({ React, h, t, icon, useView })
+  const { AddMenu, ModelMenu, useImages, MessageImages, QueuedMessage } = createComposerMenus({ React, h, t, icon, useView })
 
   function Composer({ name, field, draft, write, disabled: locked, readOnly, grants, running, model, onModel, onSend, onStop, task, missing, removeTask }) {
     const picker = usePicker(field, draft, write, readOnly, grants)
@@ -279,5 +294,6 @@ export function createComposer({ React, h, t, icon, call, useView, createMention
             title: t('send'), 'aria-label': t('send') }, icon('up', 20)))))
   }
   Composer.MessageImages = MessageImages
+  Composer.QueuedMessage = QueuedMessage
   return Composer
 }

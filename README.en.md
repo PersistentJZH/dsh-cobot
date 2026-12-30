@@ -168,7 +168,7 @@ To share a group update without calling any models, select **Post only** in the 
 
 For individual replies, try “@all Please introduce yourselves” or mention a few members by name. To have one member lead and consult others, try “@QA Ask our analyst to check the error rate, then tell me if we can launch.” To assign project work, mention exactly one member.
 
-While a bot or group is replying, new messages and forwards wait in a queue. You can withdraw them before delivery.
+On desktop, you can send updates while the main assistant is working. It reads them at the next step. In bot and group chats, new messages and forwards wait for the current reply to finish. Pending messages appear at the bottom of the chat. Select **Withdraw** to cancel an individual message before processing starts.
 
 Before deleting a bot, remove it from all groups and settle outstanding tasks. The confirmation shows counts for messages, automations, tasks, DSH sessions and temporary worktrees. Deletion clears the bot’s private memory, grants and finished task records. CoBot also reclaims dedicated execution sessions, worktrees and branches when it can verify ownership and safety. **Project sessions stay in DSH by default.** Select the checkbox to delete eligible project sessions too. Group history, shared files and unmerged changes are preserved.
 

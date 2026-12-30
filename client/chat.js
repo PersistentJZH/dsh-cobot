@@ -793,6 +793,10 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
       expanded && more.length > 0 && h('div', { className: 'mb-linked-list' }, more.map(item => link(item, true))))
   }
 
+  function taskQuote({ reference }) {
+    return reference && h('div', { className: 'mb-task-quote' }, icon('activity', 14), reference)
+  }
+
   const Message = React.memo(function Message({ message, name, render, sessionId, continued, title, workspace, status, idle,
     actions, follow, taskId, openTask, linked, inspect }) {
     const { role, text, at } = message
@@ -814,7 +818,7 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
       title: stamp, 'aria-label': user ? stamp : name + ' · ' + stamp },
       !user && !continued && h(Avatar, { avatar: { idle }, still: true, size: 31 }),
       h('div', { className: 'mb-message-content' },
-        message.reference && h('div', { className: 'mb-task-quote' }, icon('activity', 14), message.reference),
+        taskQuote(message),
         message.progress && h(Progress, { progress: message.progress }),
         message.project?.worktree && message.summary && title && !message.summary.includes(title) &&
           h('small', { className: 'mb-result-name', dir: 'auto' }, title),
@@ -892,7 +896,7 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
     const name = data?.nickname || 'CoBot'
     const avatar = useAvatar()
     const { mood, play } = useMood(data)
-    const { busy, error: failed, run } = useAction()
+    const { busy, error: failed, run, clearError } = useAction()
     const generation = ctx.connection?.generation?.getSnapshot()
     const [pendingDraft, setDraft] = useState(savedDraft)
     const draft = pendingDraft.generation === generation ? pendingDraft : emptyDraft
@@ -943,6 +947,7 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
     // A foreground turn spans multiple model attempts. Between attempts a
     // tool may be running without a draft. Keep the row, never the old text.
     const replying = data?.running
+    const hasConversation = !!(rows.length || replying || data?.queued?.length)
     const replyText = data?.draft?.text ?? ''
     React.useLayoutEffect(() => {
       const node = thread.current
@@ -990,8 +995,8 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
       node.scrollTop = node.scrollHeight
     }
     React.useLayoutEffect(() => {
-      if (sticky.current && (rows.length || replying)) latest()
-    }, [rows.length, last?.id, last?.text, replying, replyText, liveTaskId, prompt?.id])
+      if (sticky.current && hasConversation) latest()
+    }, [rows.length, last?.id, last?.text, replying, replyText, data?.queued?.length, liveTaskId, prompt?.id])
     const focusPanel = useRef(false)
     function setDetails(value) {
       focusPanel.current = true
@@ -1116,13 +1121,16 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
         setAway(!sticky.current)
       } },
         data?.enabled && data.before && h('div', { ref: top, 'aria-hidden': true }),
-        !data || (data.before && !rows.length && !replying) ? h('div', { className: 'mb-welcome' },
+        !data || (data.before && !hasConversation) ? h('div', { className: 'mb-welcome' },
           error ? h(Problem, { error }) : t('loading')) :
-        !data.enabled || (!rows.length && !replying) ? h(Welcome, { name, enabled: data.enabled, readOnly: data.readOnly, fill, avatar, mood }) :
+        !data.enabled || !hasConversation ? h(Welcome, { name, enabled: data.enabled, readOnly: data.readOnly, fill, avatar, mood }) :
         h('div', { className: 'mb-log', role: 'log', onLoadCapture: follow }, rows.map(row),
           replying && h(StreamingReply, { key: 'foreground-reply', name, text: replyText, render: renderFactorySlot, avatar,
             timing: data.draft?.reveal, progress: data.progress, preparing: data.draft?.preparing, follow,
             taskId: liveTaskId, openTask: show }),
+          data.queued?.map(entry => h(Composer.QueuedMessage, { key: entry.id, entry, quote: taskQuote(entry), disabled,
+            onWithdraw: !data.readOnly && entry.canWithdraw && data.sessionId &&
+              (() => perform('withdraw', { id: entry.id, sessionId: data.sessionId })) })),
           !data.readOnly && requested && (!prompt.sessionId || target) &&
             h('div', { className: 'mb-chat-approval', role: 'group', 'data-memory': 'chat-approval' },
               h('span', { dir: 'auto' }, target?.title || requested.title),
@@ -1141,7 +1149,7 @@ export function createChat({ ctx, React, h, t, date, mobile, avatars, Mark, Mark
         jump && h('div', { className: 'mb-center-jump', role: 'status' },
           t(jump.failed ? 'center.unavailable' : 'center.locating'),
           h('button', { type: 'button', onClick: () => locate(undefined) }, t(jump.failed ? 'log.close' : 'cancel'))),
-        !activity && h(Problem, { error: failed }),
+        !activity && h(Problem, { error: failed, dismiss: failed?.code === 'withdraw_unavailable' && clearError }),
         data.readOnly && h('small', null, t('error.read_only')),
         !data.readOnly && renderApprovals?.('cobot', model),
         h(Composer, { name, field, draft, write, disabled, readOnly: data.readOnly, grants: data.cursor?.grants,

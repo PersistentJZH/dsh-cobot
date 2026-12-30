@@ -111,6 +111,7 @@ function panel(page = 'chat', room = 'team') {
       assert.equal(method, 'cobot')
       assert.equal(args.op, 'crew')
       ui.calls.push(args)
+      if (args.action === 'withdraw' && ui.withdrawError) throw ui.withdrawError
       if (ui.failed || (ui.failRoom && ui.failRoom === args.room)) throw Error('delivery_uncertain')
       if (args.action === 'remove' || args.action === 'cleanupRetry')
         return ui.result || { status: 'done', cleaned: 1, retained: 0, failed: 0 }
@@ -2449,6 +2450,23 @@ test('a private bot can receive a normal message and withdraw it while the reply
   ui.data.readOnly = true
   ui.render()
   assert.equal(ui.controls.send, undefined)
+})
+
+test('a late withdrawal remains visible after the private message leaves the queue', async () => {
+  const ui = privateRun()
+  ui.data.queued = [{ id: 2, text: 'Already delivered' }]
+  ui.fill('composer', 'Next draft')
+  const button = ui.controls.withdraw
+  assert.equal(button.type, 'button')
+  ui.withdrawError = { code: 'withdraw_unavailable' }
+  delete ui.data.queued
+  ui.render()
+  await button.onClick()
+  assert.match(ui.render(), /error.withdraw_unavailable/)
+  assert.deepEqual(ui.calls, [{ op: 'crew', action: 'withdraw', room: 'qa', id: 2 }])
+  assert.equal(ui.fields.composer.value, 'Next draft')
+  ui.click('dismiss-withdrawal')
+  assert.doesNotMatch(ui.render(), /error.withdraw_unavailable/)
 })
 
 test('the newest page keeps a single active execution when the original request is offscreen', () => {

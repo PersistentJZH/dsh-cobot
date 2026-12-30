@@ -830,21 +830,13 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
 
   // Older pages are fetched only on request. useView discards these as well
   // as the live page when the connection changes or the room is removed.
-  function Queued({ entry, room, readOnly, quote }) {
-    const { busy, error, run } = useAction('cobot')
-    return h('article', { className: 'mb-crew-row', 'data-who': 'user', 'data-queued': true,
-      'data-message-id': 'queued-' + entry.id },
-      h('div', { className: 'mb-message', 'data-author': 'user' },
-        h('div', { className: 'mb-message-content' },
-          quote(entry),
-          !!entry.imageCount && h('small', null, label('queuedImages', { count: entry.imageCount })),
-          entry.text && h('div', { className: 'mb-plain', dir: 'auto' }, entry.text))),
-      h('div', { className: 'mb-crew-queue-status' },
-        h('span', { role: 'status' }, label(entry.failed ? 'queueFailed' : 'queued')),
-        !readOnly && h('button', { type: 'button', className: 'mb-crew-link', disabled: busy,
-          'data-memory': 'crew-withdraw', onClick: () => run(() => request('withdraw', { room, id: entry.id })) },
-        label('withdraw'))),
-      error && h(Problem, { error }))
+  function Queued({ entry, room, readOnly, quote, report }) {
+    const { busy, run } = useAction('cobot')
+    function withdraw() {
+      report()
+      return run(() => request('withdraw', { room, id: entry.id }).catch(report))
+    }
+    return h(QueuedMessage, { entry, quote: quote(entry), disabled: busy, onWithdraw: !readOnly && withdraw })
   }
 
   // A question is a particular bot reply to a particular user request.
@@ -959,7 +951,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
       live && !pending && (!active(reporting) || live.text) && row(live, last))
   }
 
-  const { AddMenu, ModelMenu, useImages, MessageImages } = createComposerMenus({ React, h, t, icon, useView, crew: true })
+  const { AddMenu, ModelMenu, useImages, MessageImages, QueuedMessage } = createComposerMenus({ React, h, t, icon, useView, crew: true })
   function BotModel({ room, data, disabled, field, run }) {
     return h(ModelMenu, { field, model: room.model, inherited: data.defaultModel, bot: true, disabled: disabled || data.running,
       onModel: choice => run(() => request('saveBot', { bot: { id: room.id, model: choice || null } })) })
@@ -1241,6 +1233,9 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
 
   function Chat({ room, data, render, Automations, useRoomTasks, takeTask, renderApprovals }) {
     const field = useRef(null)
+    // A message may be delivered before the withdrawal reaches the host.
+    // Its queue row will disappear, so keep the error with the conversation.
+    const [withdrawError, reportWithdrawal] = useState()
     const [draft, setDraft] = useState(drafts.get(room.id) || { text: '', files: [], images: [] })
     function write(text, files = draft.files, images = draft.images, reference = draft.reference, announceOnly = draft.announceOnly) {
       const next = { text, files, images, reference, announceOnly }
@@ -1423,13 +1418,16 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
           data.messages.length || data.running || data.queued?.length || jump && !jump.failed ? h('div', { className: 'mb-log', role: 'log', onLoadCapture: follow },
             h(History, { room: room.id, page: data, data, edit, render, showTasks: showTask, jump, locate, follow, reference, quote, question, reviewLinks,
               live: data.running && (data.draft || data.progress || { sender: room.id }) }),
-            data.queued?.map(entry => h(Queued, { key: entry.id, entry, room: room.id, readOnly: data.readOnly, quote }))) :
+            data.queued?.map(entry => h(Queued, { key: entry.id, entry, room: room.id, readOnly: data.readOnly, quote,
+              report: reportWithdrawal }))) :
           h('div', { className: 'mb-welcome' },
             h(Face, { bot: group ? null : room, group: group && room, bots: data.bots, size: 64 }),
             h('h2', { dir: 'auto' }, room.name),
             (!group || room.goal) && h('p', { dir: 'auto' }, group ? room.goal : room.instructions || room.role || label('botHello')),
             group && h('small', null, label('groupReplies')))),
         h('footer', null, away && h('button', { type: 'button', className: 'mb-crew-latest', onClick: latest }, t('chatLatest')),
+          withdrawError && h('p', { role: 'alert' }, explain(withdrawError),
+            tool('dismiss-withdrawal', 'close', label('close'), () => reportWithdrawal())),
           jump && h('div', { className: 'mb-center-jump', role: 'status' },
             t(jump.failed ? 'center.unavailable' : 'center.locating'),
             h('button', { type: 'button', onClick: () => seek() }, t(jump.failed ? 'log.close' : 'cancel'))),

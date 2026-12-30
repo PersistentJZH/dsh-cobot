@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises'
 import { connectors } from './cobot-connectors.ts'
 import { grantKey, toolDetail, toolIdentifier, toolOutput,
   type ToolDetail, type Workspace } from './cobot-crew-details.ts'
@@ -232,7 +233,10 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     }
   }
 
-  function finish(room: string, run: Run, supplemented?: string) {
+  async function finish(room: string, run: Run, supplemented?: string) {
+    // Give pending withdrawal requests a chance to run before claiming the
+    // next message. Keep the room locked and re-read the queue in drain().
+    if (!stopping && pending.get(room)) await setImmediate()
     running.delete(room)
     const trace = run.trace
     if (trace?.steps.length && memory.writable()) {
@@ -345,8 +349,8 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     if (next.botId === room) run.trace = { requestId: next.requestId, steps: [] }
     const update = (step: ModelProgress, value?: unknown) => progress(run, next.botId, step, run.trace?.requestId, value)
     update({})
-    run.done = next.run(run.controller.signal, spend, text => draft(run, next.botId, text), update).finally(() => {
-      finish(room, run)
+    run.done = next.run(run.controller.signal, spend, text => draft(run, next.botId, text), update).finally(async () => {
+      await finish(room, run)
       if (open()) return report()
     }).catch(error => memory.warn(error, 'crew:' + room, 'chat'))
     return true

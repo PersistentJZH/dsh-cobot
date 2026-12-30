@@ -1614,7 +1614,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     dsh.onEvent(session, event)
     if (event.type === 'user/message' && event.data.source?.kind === 'user') acceptDraft(session, event)
     if (event.type === 'turn/end') drafts.delete(session)
-    if ((event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'step/start' ||
+    if ((event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'step/start' || event.type === 'agent/inbox/spliced' ||
       human(event)) && isCoBot(session.id)) stream.notify()
     if (badConnectorCalls && (event.type === 'turn/start' || event.type === 'turn/end' || human(event)) &&
       isCoBot(session.id)) badConnectorCalls = 0
@@ -1947,6 +1947,22 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
     const draft = running && agent ? stream.read(agent, grantKey(agent.session, sources()))?.text : undefined
     const tasks = compactTasks().map(task => ({ ...task, active: task.canCancel }))
     return { messages, tasks, running, draft }
+  }
+
+  // DSH owns these messages until it admits them into the conversation.
+  // Only show prompts from the owner, never scheduled or internal inputs.
+  function queuedMessages(agent: Live, references?: Map<string, string>) {
+    const inbox = agent.inbox
+    if (!inbox) return []
+    const canWithdraw = typeof controller()?.updateQueue === 'function'
+    const entries = (items: Message[], steering: boolean) => items.flatMap(message => {
+      const { id, source } = message
+      if (!id || source?.kind !== 'user' || source.principal !== undefined || !source.rpcId) return []
+      const task = taskReference(message)
+      return [{ id, text: messageText(message), imageCount: messageImages(message).length,
+        reference: task ? references?.get(task) : undefined, steering, canWithdraw }]
+    })
+    return [...entries(inbox.nextStep, true), ...entries(inbox.nextTurn, false)]
   }
 
   async function submit(agent: Live, requestId: string, content: ({ type: string; text: string } | ImageUpload)[],
@@ -3113,8 +3129,10 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
         attachReplyFiles(message, workspaces, state.directory, projectsApi.replyWorktrees('cobot', sources))
       }
       const scope = agent && open() && proposalScope(agent.session, roots, denied, chat?.erased)
+      const queued = agent && queuedMessages(agent, references)
       return {
         sessionId, ...visible,
+        ...(queued?.length && { queued }),
         ...(scope && agent && { connectorChanges: apps.changes(scope), taskPrompt: taskPrompt(tasks, scope) }),
         ...(agent && state.db.prepare('SELECT 1 FROM cobot_retention WHERE archived IS NOT NULL LIMIT 1').get() &&
           hasArchive() && { hasArchive: true }),
@@ -3128,6 +3146,21 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       return {}
     }
     check(open(), 'assistant_disabled')
+    if (args.op === 'withdraw') {
+      const agent = sessionId && ctx.agents.get(sessionId)
+      const itemId = field(args.id)
+      check(agent && trusted(agent) && args.sessionId === agent.id && memory.writable(agent.session) &&
+        queuedMessages(agent).some(entry => entry.id === itemId && entry.canWithdraw), 'conflict')
+      // Use the controller so it also releases any pending attachments.
+      try {
+        const result = await controller().updateQueue({ sessionId, itemId, action: { kind: 'remove' } }, signal)
+        check(result.accepted, 'conflict')
+      } catch (error: any) {
+        if (error?.code === 'session/queue-item-not-found') throw Error('conflict')
+        throw error
+      }
+      return {}
+    }
     if (args.op === 'handoff') {
       if (args.language === 'zh' || args.language === 'en') state.set('cobotLanguage', args.language)
       return handoffTask(field(args.sessionId), signal)
