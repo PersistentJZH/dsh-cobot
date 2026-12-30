@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises'
 import { connectors } from './cobot-connectors.ts'
 import { grantKey, toolDetail, toolIdentifier, toolOutput,
   type ToolDetail, type Workspace } from './cobot-crew-details.ts'
@@ -60,6 +61,7 @@ type ReplyOptions = {
   id?: number
   usageRun?: string
   queued?: number
+  queuedWithPersonalMemory?: boolean
   taskId?: string
   referenceSessionId?: string
   retryTargets?: string[]
@@ -230,7 +232,10 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     }
   }
 
-  function finish(room: string, run: Run, supplemented?: string) {
+  async function finish(room: string, run: Run, supplemented?: string) {
+    // Give pending withdrawal requests a chance to run before claiming the
+    // next message. Keep the room locked and re-read the queue in drain().
+    if (!stopping && pending.get(room)) await setImmediate()
     running.delete(room)
     const trace = run.trace
     if (trace?.steps.length && memory.writable()) {
@@ -343,8 +348,8 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     if (next.botId === room) run.trace = { requestId: next.requestId, steps: [] }
     const update = (step: ModelProgress, value?: unknown) => progress(run, next.botId, step, run.trace?.requestId, value)
     update({})
-    run.done = next.run(run.controller.signal, spend, text => draft(run, next.botId, text), update).finally(() => {
-      finish(room, run)
+    run.done = next.run(run.controller.signal, spend, text => draft(run, next.botId, text), update).finally(async () => {
+      await finish(room, run)
       if (open()) return report()
     }).catch(error => memory.warn(error, 'crew:' + room, 'chat'))
     return true
@@ -400,6 +405,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     const snapshot = speakers(room, text, options)
     // Losing access may leave just the chat. Never switch to a different workspace.
     const payload = JSON.stringify({ ...options, recipient: recipient(snapshot),
+      personalMemory: !snapshot.group && memory.active('global'),
       chatOnly: snapshot.workspace && recipient({ ...snapshot, workspace: undefined }) })
     const result = db.prepare('INSERT INTO cobot_crew_outbox(room,text,payload) VALUES (?,?,?)')
       .run(room, content(text, 24000), payload)
@@ -424,6 +430,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
         const current = recipient(speakers(room, text, { ...payload, files }))
         check(payload.recipient === current || payload.chatOnly === current, 'conflict')
         void respond(room, text, { queued: Number(row.id), files, images: payload.images, imageMembers: payload.imageMembers,
+          queuedWithPersonalMemory: payload.personalMemory === true,
           taskId: payload.taskId, forwarded: payload.forwarded, announceOnly: payload.announceOnly,
           referenceSessionId: payload.referenceSessionId, assignedWorkspace: payload.assignedWorkspace })
         return
@@ -500,15 +507,20 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     function capabilities(bot: CrewBot, direct: boolean) {
       const access = apps.scoped(bot.id, destination)
       const version = access.accessVersion()
-      const available = crewTools(memory, store, { room: destination, bot, request: { ...request, images }, direct, access,
+      // A single @mention in a group also counts as direct.
+      const privateChat = direct && destination === bot.id && !parent && !options.forwarded && !options.assignedWorkspace
+      const personal = privateChat && (!options.queued || options.queuedWithPersonalMemory)
+        ? memory.personalContext() : undefined
+      const available = crewTools(memory, store, { room: destination, bot, request: { ...request, images }, direct, access, personal,
         groupDelegate: !!group && direct, forwarded: options.forwarded || !!options.assignedWorkspace,
         files, onMutation: () => { changed = true }, onSupplement: id => { supplemented = id },
         projects, signal, report: () => { refresh(run); return report() }, validate, automations })
+      if (personal) checks.push(personal.valid)
       for (const path of paths) available.origins.add(path)
       checks.push(() => {
         if (version !== access.accessVersion()) return false
         for (const scope of available.skillScopes) if (!memory.active(scope)) return false
-        const paths = [...available.origins].filter(path => !connectorOrigin(path))
+        const paths = [...available.origins].filter(path => path !== personal?.origin && !connectorOrigin(path))
         if (!paths.length) return true
         const allowed = new Set(projects.workspaces(bot, !!coordinator).map(w => w.path))
         return paths.every(path => allowed.has(path))
@@ -642,8 +654,10 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
       (bot.workspaceIds ?? []).every(id => shared.has(id)) && sharedApps(bot.id, bot.id)).map(bot => [bot.id, bot]))
     const groups = new Map(store.groups().filter(group =>
       group.members.every(id => bots.has(id) && sharedApps(id, group.id))).map(group => [group.id, group]))
+    // A paired phone with team access can read committed replies just like
+    // the owner. It never receives the underlying personal memory.
     const visible = (m: CrewMessage) => (!m.taskId || taskAllowed(m.taskId)) &&
-      (!m.id || store.origins(m.id).every(allowed))
+      (!m.id || store.origins(m.id).every(origin => origin.startsWith('personal:') ? bots.has(m.room) : allowed(origin)))
     const busy = (id: string) => running.has(id) || !!pending.get(id)
     const has = (id: string) => id !== 'cobot' && (bots.has(id) || groups.has(id))
     return {

@@ -6,6 +6,7 @@ import { tokens } from './material.ts'
 import { crewUsageRun, type CrewBot, type CrewGroup, type CrewMessage, type CrewStore } from './cobot-crew-store.ts'
 import type { Model, ModelProgress, Tool } from './model.ts'
 import { bounded, redact } from './redact.ts'
+import type { PersonalContext } from './service.ts'
 
 // Bundled verbatim for the composer. Only explicit mentions constrain who replies.
 export function crewTargets(text: string, group: CrewGroup, bots: CrewBot[], files: { token: string }[] = []) {
@@ -41,6 +42,7 @@ export type ActiveTask = {
 }
 type Capabilities = {
   tools: Record<string, Tool>
+  personal?: PersonalContext
   respond?: Model
   allowed: string[]
   origins: Set<string>
@@ -84,6 +86,7 @@ const system = [
 
 const delegationGuide = ' Delegate clear requests as written, including relevant images. Let the project investigate, choose an approach and verify it. Keep your assumptions out of the requirements.'
 const discussionGuide = ' Multiple members were addressed. Discuss only. You cannot edit files or delegate work this turn. If execution is requested, ask the owner to @mention just one member to lead.'
+const personalGuide = ' Use personalMemory as the current profile, including pending corrections. Prefer it over stale history or notes. Respect newer owner statements and chat-specific exceptions. Times are Unix ms. latestSummarySourceTime dates only the newest evidence. Keep the profile out of saved notes and delegated work.'
 
 const silent = '[[SILENT]]'
 const groupPrompt = [
@@ -120,8 +123,9 @@ function snippet(text: string, limit: number, query?: string) {
 
 // Bound old turns as a whole, never truncate the current owner request.
 function recent(messages: CrewMessage[], author: (id: string) => string, status: (id: string) => string | undefined,
-  visible: (id: number) => boolean, refs?: Map<number, string>, query?: string) {
+  visible: (id: number) => boolean, timed: boolean, refs?: Map<number, string>, query?: string) {
   let budget = 2400
+  const overhead = timed ? 14 : 8
   const history = []
   // Follow replies through a quoted turn, without sending persistent IDs to the model.
   const links = new Map(refs)
@@ -131,7 +135,7 @@ function recent(messages: CrewMessage[], author: (id: string) => string, status:
   }
   for (const m of messages.toReversed()) {
     if (!visible(m.id)) continue
-    const text = snippet(m.text, Math.min(900, budget - 8), query)
+    const text = snippet(m.text, Math.min(900, budget - overhead), query)
     if (text === undefined) break
     const entry = [author(m.sender), text]
     // A dispatch is not an unanswered chat request. Share only the current
@@ -139,9 +143,10 @@ function recent(messages: CrewMessage[], author: (id: string) => string, status:
     const ref = links.get(m.id)
     if (ref) entry.push('taskRef=' + ref)
     else if (m.taskId) entry.push('DSH task: ' + (status(m.taskId) ?? 'status unavailable'))
+    if (timed) entry.push('time=' + m.at)
     history.push(entry)
-    budget -= tokens(text) + 8
-    if (budget <= 8) break
+    budget -= tokens(text) + overhead
+    if (budget <= overhead) break
   }
   return history.reverse()
 }
@@ -179,7 +184,7 @@ export async function crewReply(store: CrewStore, turn: Conversation,
     const capabilities = invited ?? turn.capabilities?.(bot, direct)
     const { tools, allowed, origins } = capabilities ?? { tools: {} as Record<string, Tool>, allowed: [], origins: new Set<string>() }
     const visible = (id: number) => {
-      const sources = store.origins(id)
+      const sources = store.origins(id).filter(source => !capabilities?.personal?.coveredOrigins.has(source))
       if (sources.some(source => !allowed.includes(source))) return false
       for (const source of sources) origins.add(source)
       return true
@@ -189,13 +194,14 @@ export async function crewReply(store: CrewStore, turn: Conversation,
       const ref = value === 'complete' && capabilities?.continueRef?.(id)
       return ref ? value + ', continueRef=' + ref : value
     }
-    const prior = recent(messages, author, status, visible, capabilities?.taskRefs)
+    const personalMemory = capabilities?.personal?.input
+    const prior = recent(messages, author, status, visible, !!personalMemory, capabilities?.taskRefs)
     if (turn.capabilities && room !== 'cobot') tools.conversation_search = {
       fields: ['query'], description: 'Look up earlier messages in this conversation by keyword, including past reports.',
       run({ query }) {
         validate()
         const term = field(query, 256)
-        return recent(store.search(room, term, request.id), author, status, visible, undefined, term)
+        return recent(store.search(room, term, request.id), author, status, visible, !!personalMemory, undefined, term)
       },
     }
     if (excerpt.length < notes.text.length) tools.read_note = {
@@ -235,6 +241,7 @@ export async function crewReply(store: CrewStore, turn: Conversation,
       usageOrigin: { bot: bot.id, room, run: usageRun, ...(request.scheduledAt && { purpose: 'followup' }),
         ...(request.taskId && { task: request.taskId }) },
       system: system + (open ? ' ' + groupPrompt : '') +
+        (personalMemory ? personalGuide : '') +
         (turn.targets.length > 1 ? discussionGuide : direct && tools.cobot_task ? delegationGuide : '') +
         (skills?.length ? skillGuide : '') + (tools.cobot_task && room === bot.id && request.id ? taskGuide : '') +
         (tools.ask_member ? ' Lead this reply. When the owner wants collaboration, call ask_member for each relevant peer before summarizing their answers. Writing an @mention does not contact anyone. Respect requests to answer alone.' : '') +
@@ -257,6 +264,7 @@ export async function crewReply(store: CrewStore, turn: Conversation,
         ...(activeTasks?.length && { activeTasks }),
         ...(executionModel && { executionModel }),
         history: prior.length ? prior : undefined,
+        ...(personalMemory && { personalMemory }),
         now: new Date().toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         scheduledAt: request.scheduledAt, owner: request.text,
         ...(request.files?.length && { files: request.files.map(({ token, workspace, path }) => ({ token, workspace, path })) }),

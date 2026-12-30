@@ -93,6 +93,7 @@ function fixture(t: TestContext) {
     ctx: { agents, workingDirectory: { get: s => s.header.cwd }, get: name => services[name] },
     stop: new AbortController(),
     state, settings: () => config,
+    personalContext: () => undefined,
     warn: t.mock.fn(),
     route: () => ({ provider: 'offline', model: 'test' }),
     permissions: a => agents.get(a.id) === a && a.id !== access.denied,

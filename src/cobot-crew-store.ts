@@ -197,7 +197,11 @@ export class CrewStore {
 
   private list(kind: 'bot' | 'group') {
     return this.db.prepare('SELECT data FROM cobot_crew_rooms WHERE kind=? ORDER BY rowid').all(kind)
-      .map(row => JSON.parse(String(row.data)))
+      .map(row => {
+        const data = JSON.parse(String(row.data))
+        delete data.personalMemory // Obsolete per-bot setting from preview builds.
+        return data
+      })
   }
 
   private mainName() {

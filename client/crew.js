@@ -345,13 +345,15 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
   function PetAlerts({ bot, readOnly }) {
     const { run, busy, error } = useAction('cobot')
     const title = label('petAlerts')
+    const hint = React.useId()
+    const disabled = busy || readOnly
     return h('section', null,
       h('label', { className: 'mb-switch-row' },
         h('span', null, title),
-        h('input', { type: 'checkbox', role: 'switch', 'aria-label': title, 'data-memory': 'crew-petAlerts',
-          name: 'petAlerts', checked: !bot.petMuted, disabled: busy || readOnly,
-          onChange: e => run('cobot', { op: 'crew', action: 'petAlerts', room: bot.id, enabled: e.target.checked }) })),
-      h('small', null, label('petAlertsHint')),
+        h('input', { type: 'checkbox', role: 'switch', 'aria-label': title, 'aria-describedby': hint,
+          'data-memory': 'crew-petAlerts', name: 'petAlerts', checked: !bot.petMuted, disabled,
+          onChange: e => !disabled && run('cobot', { op: 'crew', action: 'petAlerts', room: bot.id, enabled: e.target.checked }) })),
+      h('small', { id: hint }, label('petAlertsHint')),
       error && h('small', { role: 'alert' }, explain(error)))
   }
 
@@ -827,21 +829,13 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
 
   // Older pages are fetched only on request. useView discards these as well
   // as the live page when the connection changes or the room is removed.
-  function Queued({ entry, room, readOnly, quote }) {
-    const { busy, error, run } = useAction('cobot')
-    return h('article', { className: 'mb-crew-row', 'data-who': 'user', 'data-queued': true,
-      'data-message-id': 'queued-' + entry.id },
-      h('div', { className: 'mb-message', 'data-author': 'user' },
-        h('div', { className: 'mb-message-content' },
-          quote(entry),
-          !!entry.imageCount && h('small', null, label('queuedImages', { count: entry.imageCount })),
-          entry.text && h('div', { className: 'mb-plain', dir: 'auto' }, entry.text))),
-      h('div', { className: 'mb-crew-queue-status' },
-        h('span', { role: 'status' }, label(entry.failed ? 'queueFailed' : 'queued')),
-        !readOnly && h('button', { type: 'button', className: 'mb-crew-link', disabled: busy,
-          'data-memory': 'crew-withdraw', onClick: () => run(() => request('withdraw', { room, id: entry.id })) },
-        label('withdraw'))),
-      error && h(Problem, { error }))
+  function Queued({ entry, room, readOnly, quote, report }) {
+    const { busy, run } = useAction('cobot')
+    function withdraw() {
+      report()
+      return run(() => request('withdraw', { room, id: entry.id }).catch(report))
+    }
+    return h(QueuedMessage, { entry, quote: quote(entry), disabled: busy, onWithdraw: !readOnly && withdraw })
   }
 
   // A question is a particular bot reply to a particular user request.
@@ -956,7 +950,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
       live && !pending && (!active(reporting) || live.text) && row(live, last))
   }
 
-  const { AddMenu, ModelMenu, useImages, MessageImages } = createComposerMenus({ React, h, t, icon, useView, crew: true })
+  const { AddMenu, ModelMenu, useImages, MessageImages, QueuedMessage } = createComposerMenus({ React, h, t, icon, useView, crew: true })
   function BotModel({ room, data, disabled, field, run }) {
     return h(ModelMenu, { field, model: room.model, inherited: data.defaultModel, bot: true, disabled: disabled || data.running,
       onModel: choice => run(() => request('saveBot', { bot: { id: room.id, model: choice || null } })) })
@@ -1238,6 +1232,9 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
 
   function Chat({ room, data, render, Automations, useRoomTasks, takeTask, renderApprovals }) {
     const field = useRef(null)
+    // A message may be delivered before the withdrawal reaches the host.
+    // Its queue row will disappear, so keep the error with the conversation.
+    const [withdrawError, reportWithdrawal] = useState()
     const [draft, setDraft] = useState(drafts.get(room.id) || { text: '', files: [], images: [] })
     function write(text, files = draft.files, images = draft.images, reference = draft.reference, announceOnly = draft.announceOnly) {
       const next = { text, files, images, reference, announceOnly }
@@ -1256,7 +1253,10 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     const selectTask = id => jumpToTask(id && { id })
     const [away, setAway] = useState(false)
     const thread = useRef(null)
-    const sticky = useRef(true)
+    const log = useRef(null)
+    const hasLog = !!(data.messages.length || data.running || data.queued?.length || jump && !jump.failed)
+    // null while reading history, otherwise the last position we followed.
+    const pinned = useRef(0)
     const group = !!room.members
     const members = group ? room.members.map(id => find(data.bots, id)).filter(Boolean) : [room]
     const { shell, wide, visible, setVisible, open, setOpen, toggleRow } = useSidebar(room.id, group, thread, follow)
@@ -1304,7 +1304,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
         // The panel may have gone back to its list since a prior alert for this task.
         visit(value => value + 1)
         showTasks(target)
-      }
+      } else latest()
     }, [takeTask])
     function currentQuestion(target) {
       if (!target?.replyId || data.readOnly) return
@@ -1370,11 +1370,11 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
       if (jump.replyId) {
         const task = currentQuestion(jump)
         if (!task) return seek({ failed: true })
-        sticky.current = false
+        pinned.current = null
         node.scrollIntoView({ block: 'center' })
         return applyReference(task, true)
       }
-      sticky.current = false
+      pinned.current = null
       node.tabIndex = -1
       node.addEventListener('blur', () => node.removeAttribute('tabindex'), { once: true })
       node.scrollIntoView({ block: 'center' })
@@ -1382,14 +1382,22 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
       seek()
     }
     function latest() {
-      sticky.current = true
+      const node = thread.current
+      if (!node) return
+      node.scrollTop = node.scrollHeight
+      pinned.current = node.scrollTop
       setAway(false)
-      if (thread.current) thread.current.scrollTop = thread.current.scrollHeight
     }
     function follow() {
-      if (sticky.current) latest()
+      if (pinned.current !== null) latest()
     }
-    useLayoutEffect(follow, [data.messages.at(-1)?.id, data.tasks, data.queued?.length, data.running, data.draft?.text, data.progress?.name])
+    // Host Markdown can finish rendering after the messages and viewport settle.
+    useLayoutEffect(() => {
+      if (!log.current) return
+      const observer = new ResizeObserver(follow)
+      observer.observe(log.current)
+      return () => observer.disconnect()
+    }, [hasLog])
     return h('div', { className: 'mb-crew-chat', ref: shell, 'data-narrow-detail': !wide && details || undefined,
       onKeyDown: e => {
         if (e.key === 'Escape' && details && !modal && !panel && !e.defaultPrevented && !e.nativeEvent.isComposing &&
@@ -1414,19 +1422,25 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
         h('div', { className: 'mb-thread', tabIndex: 0, ref: thread, 'data-away': away || undefined,
           onScroll: e => {
             const node = e.currentTarget
-            sticky.current = node.scrollHeight - node.clientHeight - node.scrollTop < 70
-            setAway(!sticky.current)
+            // A scroll event from latest() may arrive after the log grew again.
+            if (node.scrollTop === pinned.current) return
+            const nearEnd = node.scrollHeight - node.clientHeight - node.scrollTop < 70
+            pinned.current = nearEnd ? node.scrollTop : null
+            setAway(!nearEnd)
           } },
-          data.messages.length || data.running || data.queued?.length || jump && !jump.failed ? h('div', { className: 'mb-log', role: 'log', onLoadCapture: follow },
+          hasLog ? h('div', { className: 'mb-log', role: 'log', ref: log },
             h(History, { room: room.id, page: data, data, edit, render, showTasks: showTask, jump, locate, follow, reference, quote, question, reviewLinks,
               live: data.running && (data.draft || data.progress || { sender: room.id }) }),
-            data.queued?.map(entry => h(Queued, { key: entry.id, entry, room: room.id, readOnly: data.readOnly, quote }))) :
+            data.queued?.map(entry => h(Queued, { key: entry.id, entry, room: room.id, readOnly: data.readOnly, quote,
+              report: reportWithdrawal }))) :
           h('div', { className: 'mb-welcome' },
             h(Face, { bot: group ? null : room, group: group && room, bots: data.bots, size: 64 }),
             h('h2', { dir: 'auto' }, room.name),
             (!group || room.goal) && h('p', { dir: 'auto' }, group ? room.goal : room.instructions || room.role || label('botHello')),
             group && h('small', null, label('groupReplies')))),
         h('footer', null, away && h('button', { type: 'button', className: 'mb-crew-latest', onClick: latest }, t('chatLatest')),
+          withdrawError && h('p', { role: 'alert' }, explain(withdrawError),
+            tool('dismiss-withdrawal', 'close', label('close'), () => reportWithdrawal())),
           jump && h('div', { className: 'mb-center-jump', role: 'status' },
             t(jump.failed ? 'center.unavailable' : 'center.locating'),
             h('button', { type: 'button', onClick: () => seek() }, t(jump.failed ? 'log.close' : 'cancel'))),

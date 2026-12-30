@@ -279,6 +279,7 @@ export function createCrewForms({ React, h, t, label, Face, Problem, useView, us
           setDraft(value === note.text ? undefined : { text: value, version: changed ? draft.version : note.version })
         } }),
       changed && h('small', { className: 'mb-access-count', role: invalid ? 'alert' : undefined }, text.length + ' / 8000'),
+      h('small', null, label('botPrivacy')),
       readOnly && h('small', null, t('error.read_only')),
       changed && data.running && h('small', { role: 'status' }, label('accessBusy')),
       changed && h(SaveChanges, { id: 'note', action, cancel: () => setDraft(undefined), conflict,

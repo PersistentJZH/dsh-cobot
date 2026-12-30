@@ -331,6 +331,7 @@ test('standing corrections reach fresh sessions before publication in just their
   writer.finish()
   const other = m.contextSections(chat('elsewhere', tempDirectory('other-project-')).agent)
   assert.deepEqual(other.map(s => s.pendingNotes), [['Correction: ' + global]])
+  assert.deepEqual(m.personalContext()?.input.pendingNotes.map(note => note.text), ['Correction: ' + global])
   assert.match(other[0].summary, /松塔/)
   const same = m.contextSections(chat('reader').agent)
   assert.deepEqual(same.map(s => s.pendingNotes), [['Correction: ' + global], ['Correction: ' + local]])

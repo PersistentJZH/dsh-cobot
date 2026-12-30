@@ -2,12 +2,12 @@ import type { CoBot } from './cobot.ts'
 import type { MobileRuntime } from './mobile/runtime.ts'
 import { ActivityLog } from './activity.ts'
 import { History, ref } from './conversation-search.ts'
-import { Projects } from './domain.ts'
+import { digest, Projects } from './domain.ts'
 import { Files, overlaps, type Entry, type Range, type Source } from './files.ts'
 import type { Agent, Host, HostEvent, Session } from './host.ts'
 import { workspaceRegistry } from './host.ts'
 import { errorCode } from './jobs.ts'
-import { byTime, contextPrefix, contextSummary, excerpt, tokens } from './material.ts'
+import { byTime, contextPrefix, contextSummary, excerpt, tokens, unmarkedSummary } from './material.ts'
 import { MemoryMcp } from './mcp-server.ts'
 import type { Model, ModelRoute } from './model.ts'
 import { Pipeline } from './pipeline.ts'
@@ -29,6 +29,7 @@ export type Settings = {
 }
 type Preferences = Partial<Settings> & { excludedWorkspaces?: string[]; skillSuggestions?: boolean }
 export type SettingsUpdate = Partial<Settings> & { workspace?: { id: string; granted: boolean } }
+export type PersonalContext = NonNullable<ReturnType<ProjectMemory['personalContext']>>
 
 const defaults: Omit<Settings, 'workspaces'> = {
   enabled: true,
@@ -41,16 +42,16 @@ const defaults: Omit<Settings, 'workspaces'> = {
 }
 const preferenceKeys = new Set([...Object.keys(defaults), 'cobot', 'memory', 'workspaces', 'excludedWorkspaces', 'skillSuggestions'])
 
-function noteExcerpts(notes: Entry[]) {
+function noteExcerpts(notes: Entry[], budget = 2000) {
   const items = notes.slice(-10).map(({ body, path }) => {
     const text = redact(body)
-    return { text, path, size: Math.min(500, tokens(text)) }
+    return { text, path, size: Math.min(budget / 4, tokens(text)) }
   })
   // Protect the latest update and correction. Let short notes return unused
   // space to longer ones without changing the order seen by the model.
   const latest = items.at(-1)
   const correction = items.findLast((item) => item.text.startsWith('Correction: '))
-  let remaining = 2000 - (latest?.size ?? 0)
+  let remaining = budget - (latest?.size ?? 0)
   if (correction && correction !== latest) remaining -= correction.size
   const shared = items.filter((item) => item !== latest && item !== correction).sort((a, b) => a.size - b.size)
   for (const [i, item] of shared.entries()) {
@@ -292,21 +293,67 @@ export class ProjectMemory {
     })
   }
 
+  // Every foreground reader uses the same published summary, pending notes
+  // and source checks. Only native sessions get links to earlier sessions.
+  private contextView(scope: string, allowed: (source: Source) => boolean, track: boolean) {
+    try {
+      const view = this.files.context(scope, allowed, track)
+      const pending = view.entries.filter(e => allowed(e.source))
+      const notes = pending.filter(e => e.kind === 'note').sort(byTime)
+      return { summary: view.summary, sources: view.sources, pending, notes }
+    } catch (error) {
+      if (!(error instanceof Error && error.message === 'cleanup_pending')) this.warn(error, scope)
+    }
+  }
+
+  personalContext() {
+    if (!this.active('global')) return
+    return this.readMemory(allowed => {
+      const view = this.contextView('global', allowed, true)
+      if (!view || (!view.summary && !view.notes.length)) return
+      const version = this.files.readerVersion('global')
+      if (!version) return
+      const notes = view.notes.slice(-10)
+      const fullSummary = redact(unmarkedSummary(view.summary))
+      const summary = excerpt(fullSummary, 800)
+      const excerpts = noteExcerpts(notes, 1000)
+      const published = view.summary ? Object.values(view.sources ?? {}) : []
+      const latestSummarySourceTime = published.reduce((t, s) => Math.max(t, s.time), 0)
+      const input = {
+        summary: summary.text,
+        ...(latestSummarySourceTime && { latestSummarySourceTime }),
+        pendingNotes: notes.map((n, i) => ({ time: n.source.time, text: excerpts[i] })),
+      }
+      const recent = notes.map(n => ({ path: n.path, text: redact(n.body), time: n.source.time }))
+      const truncated = summary.nextOffset !== undefined || recent.some((n, i) => excerpts[i] !== n.text)
+      const pages = [{ path: 'SUMMARY.md', text: fullSummary, time: undefined }, ...recent]
+      // Track all visible sources, even when older notes leave the prompt.
+      // Appending or publishing keeps prior replies usable. Revoking a source
+      // breaks the prefix and erasure invalidates the entire chain.
+      const sources = [...published, ...view.notes.map(n => n.source)]
+      let origin = 'personal:' + version
+      const coveredOrigins = new Set([origin])
+      for (const source of sources.sort((a, b) => a.time - b.time)) {
+        origin = 'personal:' + digest(JSON.stringify([origin, source]))
+        coveredOrigins.add(origin)
+      }
+      return {
+        input, pages: truncated ? pages : undefined, origin, coveredOrigins,
+        valid: () => this.active('global') && !!this.files.readerVersion('global', version) &&
+          this.readMemory(check => sources.every(check)),
+      }
+    })
+  }
+
   contextSections(agent: Agent, track?: ProjectMemory['trackSources']) {
     const current = this.scope(agent)
     if (!current) return []
     return this.readMemory(allowed => {
       const sections = []
       for (const scope of new Set(['global', current])) {
-        let view
-        try {
-          view = this.files.context(scope, allowed, !!track)
-        } catch (error) {
-          if (!(error instanceof Error && error.message === 'cleanup_pending')) this.warn(error, scope)
-          continue
-        }
-        const pending = view.entries.filter((e) => allowed(e.source))
-        const notes = pending.filter((e) => e.kind === 'note').sort(byTime)
+        const view = this.contextView(scope, allowed, !!track)
+        if (!view) continue
+        const { pending, notes } = view
         const pendingNotes = noteExcerpts(notes)
         const sources = track ? notes.slice(-10).map(e => e.source) : []
         const recent: { source: Source; time: number; path?: string; title?: string; sessionRef?: string }[] = []

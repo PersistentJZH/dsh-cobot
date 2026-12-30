@@ -41,14 +41,18 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
         'image_limit', 'image_invalid', 'image_unavailable', 'unsupported_reasoning_effort',
         'team_unavailable', 'worktree_requires_git_root', 'worktree_not_sent', 'worktree_unavailable', 'worktree_branch_managed',
         'review_changed', 'review_unavailable', 'clean_unavailable', 'worktree_branch_changed',
-        'conflict', 'summary_too_long', 'snapshot_unavailable', 'cleanup_pending', 'not_sent', 'delivery_uncertain',
+        'conflict', 'withdraw_unavailable', 'summary_too_long', 'snapshot_unavailable', 'cleanup_pending', 'not_sent', 'delivery_uncertain',
         'connector_unavailable', 'connector_write_failed', 'avatar_invalid', 'avatar_conflict', 'avatar_unavailable']
       return t('error.' + (specific.includes(error?.code) ? error.code : 'unavailable'))
     }
     async function call(method, args = {}, signal) {
       if (method === 'cobot') args = { ...args, language: t('language'), zone: Intl.DateTimeFormat().resolvedOptions().timeZone }
       const result = await ctx.connection.rpc.call('/api', 'cobot/' + method, args, signal)
-      if (!result.ok) throw Object.assign(new Error(result.error.message), { code: result.error.code })
+      if (!result.ok) {
+        const withdraw = method === 'cobot' && (args.op === 'withdraw' || args.op === 'crew' && args.action === 'withdraw')
+        const code = withdraw && result.error.code === 'conflict' ? 'withdraw_unavailable' : result.error.code
+        throw Object.assign(new Error(result.error.message), { code })
+      }
       if (method === 'cobot' && args.op === 'send' && result.value.accepted === false)
         throw Object.assign(new Error('not_sent'), { code: 'not_sent' })
       return result.value
@@ -148,11 +152,11 @@ export function loadMemoryClient(dictionaries, styles, createHub, createChat, cr
           else refresh()
         }
       }
-      return { busy, error, run }
+      return { busy, error, run, clearError: () => setError(null) }
     }
-    function Problem({ error }) {
+    function Problem({ error, dismiss }) {
       return error && h('p', { role: 'alert' }, explain(error), ' ',
-        h('button', { type: 'button', onClick: refresh }, t('refresh')))
+        h('button', { type: 'button', onClick: dismiss || refresh }, t(dismiss ? 'crew.close' : 'refresh')))
     }
     function Mark({ size = 20 }) {
       return h('img', { className: 'mb-cobot-mark', src: logo, width: size, height: size, alt: '', draggable: false })

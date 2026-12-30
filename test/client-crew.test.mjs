@@ -48,6 +48,7 @@ function panel(page = 'chat', room = 'team') {
       memo: fn => fn, useId: () => 'mentions', useEffect() {},
       useLayoutEffect(effect, deps) {
         if (component === 'History:') ui.history.push(effect)
+        if (component === 'Chat:' && ui.layouts) return ui.layouts.push(effect)
         if (component === 'Chat:' && ui.takeTask && deps?.[0] === ui.takeTask) effect()
       },
     },
@@ -111,6 +112,7 @@ function panel(page = 'chat', room = 'team') {
       assert.equal(method, 'cobot')
       assert.equal(args.op, 'crew')
       ui.calls.push(args)
+      if (args.action === 'withdraw' && ui.withdrawError) throw ui.withdrawError
       if (ui.failed || (ui.failRoom && ui.failRoom === args.room)) throw Error('delivery_uncertain')
       if (args.action === 'remove' || args.action === 'cleanupRetry')
         return ui.result || { status: 'done', cleaned: 1, retained: 0, failed: 0 }
@@ -145,7 +147,11 @@ function panel(page = 'chat', room = 'team') {
       if (type === 'input' || type === 'textarea') ui.fields[props.name || 'composer'] = props
       if (type === 'input' && props.name === 'workspaceIds') ui.spaces[props.value] = props
       if (type === 'input' && props.name === 'skillIds') ui.skills[props.value] = props
-      if (props?.className === 'mb-thread' && ui.thread) props.ref.current = ui.thread
+      if (props?.className === 'mb-thread' && ui.thread) {
+        props.ref.current = ui.thread
+        ui.scroll = () => props.onScroll({ currentTarget: ui.thread })
+      }
+      if (props?.className === 'mb-log' && ui.log) props.ref.current = ui.log
       if (type === 'textarea' && !props.name && ui.field) props.ref.current = ui.field
       if (props?.className === 'mb-crew-row') ui.rowIds.push(props['data-message-id'])
       if (type === 'article' && props['data-question']) ui.highlighted.push(props['data-message-id'])
@@ -594,6 +600,19 @@ test('room memory switches only change their own room and show a global pause', 
     ui.render()
     assert.equal(ui.controls.autoMemory.disabled, true)
     assert.equal(ui.controls.autoMemory.checked, false)
+  }
+})
+
+test('both Bot settings views explain personal memory and keep only room controls in the memory tab', () => {
+  for (const [page, room] of [['chat', 'qa'], ['row-settings', 'edit']]) {
+    const ui = panel(page, room)
+    ui.data.autoMemory = { enabled: false }
+    if (page === 'chat') ui.settings()
+    assert.match(ui.click('note'), /crew\.botPrivacy/)
+    assert.equal(ui.controls.personalMemory, undefined)
+    assert.equal(ui.controls.autoMemory.checked, false)
+    assert.equal(ui.fields.note.value, ui.data.note.text)
+    assert.deepEqual(ui.calls, [])
   }
 })
 
@@ -1602,6 +1621,49 @@ test('A recoverable model error can retry exactly the failed message without sub
   assert.equal(ui.fields.composer.value, 'future question')
 })
 
+test('opening a bot follows late Markdown layout until the reader scrolls up, and reopening returns to latest', t => {
+  const ui = panel('chat', 'qa')
+  const original = globalThis.ResizeObserver
+  t.after(() => { globalThis.ResizeObserver = original })
+  const observers = new Map()
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback }
+    observe(node) { observers.set(node, this.callback) }
+    disconnect() { for (const [node, fn] of observers) if (fn === this.callback) observers.delete(node) }
+  }
+  let top = 120
+  ui.thread = {
+    clientHeight: 400, scrollHeight: 2000,
+    get scrollTop() { return top },
+    set scrollTop(value) { top = Math.min(value, this.scrollHeight - this.clientHeight) },
+  }
+  ui.log = {}
+  ui.layouts = []
+  ui.render()
+  const cleanups = ui.layouts.map(effect => effect()).filter(Boolean)
+  ui.layouts = undefined
+  assert.equal(top, 1600)
+
+  ui.thread.scrollHeight += 240
+  ui.scroll() // The browser delivers the opening scroll after Markdown grew.
+  observers.get(ui.log)()
+  assert.equal(top, 1840)
+  assert.doesNotMatch(ui.render(), /chatLatest/)
+
+  ui.thread.scrollTop = 440
+  ui.scroll()
+  ui.thread.scrollHeight += 240
+  observers.get(ui.log)()
+  assert.equal(top, 440)
+  assert.match(ui.render(), /chatLatest/)
+
+  ui.takeTask = () => undefined
+  ui.render()
+  assert.equal(top, 2080)
+  for (const cleanup of cleanups) cleanup()
+  assert.equal(observers.size, 0)
+})
+
 test('room updates reveal only new reply text and replace a draft without duplicating chat history', t => {
   const original = globalThis.matchMedia
   t.after(() => { globalThis.matchMedia = original })
@@ -2417,6 +2479,23 @@ test('a private bot can receive a normal message and withdraw it while the reply
   ui.data.readOnly = true
   ui.render()
   assert.equal(ui.controls.send, undefined)
+})
+
+test('a late withdrawal remains visible after the private message leaves the queue', async () => {
+  const ui = privateRun()
+  ui.data.queued = [{ id: 2, text: 'Already delivered' }]
+  ui.fill('composer', 'Next draft')
+  const button = ui.controls.withdraw
+  assert.equal(button.type, 'button')
+  ui.withdrawError = { code: 'withdraw_unavailable' }
+  delete ui.data.queued
+  ui.render()
+  await button.onClick()
+  assert.match(ui.render(), /error.withdraw_unavailable/)
+  assert.deepEqual(ui.calls, [{ op: 'crew', action: 'withdraw', room: 'qa', id: 2 }])
+  assert.equal(ui.fields.composer.value, 'Next draft')
+  ui.click('dismiss-withdrawal')
+  assert.doesNotMatch(ui.render(), /error.withdraw_unavailable/)
 })
 
 test('the newest page keeps a single active execution when the original request is offscreen', () => {

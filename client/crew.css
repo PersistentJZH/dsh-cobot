@@ -10,7 +10,7 @@
   background: var(--mb-tint); overflow: hidden
 }
 .mb-crew-cluster .mb-crew-face { background: none }
-.mb-crew, .mb-crew-modal {
+.mb-crew, .mb-crew-modal, .mb-crew-queue-status {
   --crew-blue: color-mix(in srgb, var(--mb-accent) 80%, var(--mb-text));
 }
 .mb-crew {
@@ -28,11 +28,11 @@
 .mb-crew-head h2, .mb-crew-item .mb-crew-grow > *, .mb-crew-info .mb-crew-item > :is(small,span):not(.mb-crew-cluster),
 .mb-crew .mb-compose-bar > small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .mb-crew .mb-crew-head h2 { font-size: 17px }
-:is(.mb-crew,.mb-chat) .mb-crew-tool, :is(.mb-crew,.mb-crew-overview) button.mb-crew-link, .mb-crew .mb-crew-faces {
+:is(.mb-crew,.mb-chat) .mb-crew-tool, :is(.mb-crew,.mb-crew-overview,.mb-crew-queue-status) button.mb-crew-link, .mb-crew .mb-crew-faces {
   gap: 6px; padding: 5px; background: transparent; color: var(--mb-muted)
 }
 :is(.mb-crew,.mb-chat) .mb-crew-tool { width: 32px }
-:is(.mb-crew,.mb-crew-overview) button.mb-crew-link { color: var(--crew-blue); width: fit-content }
+:is(.mb-crew,.mb-crew-overview,.mb-crew-queue-status) button.mb-crew-link { color: var(--crew-blue); width: fit-content }
 .mb-chat-reviews { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 6px 0 2px }
 .mb-crew .mb-chat-reviews button.mb-crew-link {
   min-width: 0; max-width: 100%; padding: 3px 0; font-size: 13px; text-align: start;
