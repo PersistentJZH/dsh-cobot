@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.4.1](https://github.com/PersistentJZH/dsh-cobot/compare/v3.4.0...v3.4.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* preserve conditional handoffs, correct memory and speed up CoBot updates ([#78](https://github.com/PersistentJZH/dsh-cobot/issues/78)) ([6acaf73](https://github.com/PersistentJZH/dsh-cobot/commit/6acaf73df48d89bd72515e37b3984479eb72fa71))
+* share personal memory in private chats and improve message queues and scrolling ([#80](https://github.com/PersistentJZH/dsh-cobot/issues/80)) ([bc42812](https://github.com/PersistentJZH/dsh-cobot/commit/bc42812943fd625a85665e0d12065860ae31717e))
+
 ## [3.4.0](https://github.com/PersistentJZH/dsh-cobot/compare/v3.3.0...v3.4.0) (2026-12-29)
 
 
