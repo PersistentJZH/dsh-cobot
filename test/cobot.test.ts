@@ -4109,6 +4109,76 @@ test('desktop alerts are content-free, ignore heartbeat and recheck grants', asy
   assert.equal((await pet.view(signal)).messages.length, 2)
 })
 
+test('a project finishing while its dispatch card flushes is reported before waking the assistant', async t => {
+  const { ledger, scheduler, memory, state, root, workspaces, agents, controls, log, listeners, api } = fixture(t)
+  const get = installSessionStore(state, memory)
+  await scheduler().reconcile()
+  const task = ledger.start('user', 0, 'fast', 1, { session: root.session })
+  const { row } = ledger.reserve(task.id, 'A', workspaces[0].path, 'check', 1)
+  await controls.create({ workspaceId: 'A', sessionId: row.sessionId })
+  ledger.delivered(row, 'message', 'dispatch', { owner: 0, language: 'en' })
+  const { session } = agents.get(row.sessionId)!
+  const end = { type: 'turn/end', seq: 4, data: { reason: { kind: 'completed' } } }
+  get('sessions').flush = async () => {
+    if (log.length === 1) {
+      session.snapshotEvents().push(start,
+        { type: 'user/message', seq: 2, data: { id: 'dispatch', source: { kind: 'cobot' } } },
+        { type: 'assistant/message', seq: 3, data: { message: { content: [{ type: 'text', text: 'Checked' }] } } }, end)
+      listeners.get('session/event')(session, end)
+    }
+    return true
+  }
+  const wakeups = []
+  api.submit = async () => { wakeups.push(ledger.projects(task.id)[0].resultSeq) }
+  const cobot = registerCoBot(memory.ctx, memory)
+  t.after(() => cobot.close())
+  await cobot.changed()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(wakeups, [3])
+  assert.equal(ledger.reports().length, 0)
+})
+
+for (const outcome of ['complete', 'blocked', 'slow']) {
+  test('a partial success preserves the host event slot until the sibling is ' + outcome, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+    const { ledger, scheduler, sent, workspaces } = fixture(t)
+    const service = scheduler()
+    await service.reconcile()
+    const task = ledger.start('user', 1, 'check', 3)
+    const [first, second, third] = workspaces.map(({ id, path }) => {
+      const { row } = ledger.reserve(task.id, id, path, 'check', 1)
+      ledger.delivered(row, 'message', id)
+      return row
+    })
+    const poll = () => service.submit(ledger.watching().filter(row => row.pending))
+    ledger.update(first, 'complete', true)
+    await poll()
+    assert.equal(ledger.find(first.sessionId)?.pending, 1)
+    t.mock.timers.tick(9000)
+    ledger.update(second, outcome === 'blocked' ? 'blocked' : 'complete', true)
+    await poll()
+    if (outcome !== 'blocked') {
+      assert.deepEqual(sent, [])
+      if (outcome === 'slow') t.mock.timers.tick(1000)
+      else ledger.update(third, 'complete', true)
+      await poll()
+    }
+    assert.deepEqual(sent, ['[CoBot event] ' + task.id])
+    assert.equal(ledger.find(first.sessionId)?.pending, 0)
+    assert.equal(ledger.find(second.sessionId)?.pending, 0)
+    if (outcome === 'slow') {
+      ledger.update(third, 'complete', true)
+      await poll()
+      assert.equal(ledger.find(third.sessionId)?.pending, 1)
+      assert.equal(sent.length, 1)
+      t.mock.timers.tick(60000)
+      await poll()
+      assert.equal(sent.length, 2)
+    }
+    assert.equal(ledger.find(third.sessionId)?.pending, 0)
+  })
+}
+
 test('a project event can summarize its settled task once using only visible assignment receipts', async t => {
   const { state, memory, root, ledger, controls, agents, workspaces, log, tools, scheduler, config } = fixture(t)
   installSessionStore(state, memory)

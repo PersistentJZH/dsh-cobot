@@ -28,6 +28,7 @@ type ChatProps = Pick<LiveProps, 'zh' | 'busy' | 'activity'> & {
   directory?: LiveView
   onTask?: (t: LiveTask) => void
   mention?: () => void
+  announcement?: React.ReactNode
   referenceId?: string
   removeRef?: () => void
   replyTo?: (task: LiveTask) => void
@@ -253,6 +254,7 @@ function Composer({
   showMore,
   room,
   mention,
+  announcement,
   referenceId,
   directory,
   removeRef,
@@ -284,8 +286,8 @@ function Composer({
       : 'Reply to task…'
     : mention
       ? zh
-        ? '发消息，输入 @ 点名成员…'
-        : 'Type @ to mention a member…'
+        ? '交办请 @ 一人，多人仅讨论…'
+        : '@ one member to assign, several to discuss…'
       : dsh
         ? zh
           ? '回复这条 DSH 会话'
@@ -400,9 +402,11 @@ function Composer({
               <Text style={{ fontSize: 20, color: t.ink }}>@</Text>
             </Tap>
           )}
-          <Text style={[s.sub, { flex: 1, color: t.quiet, marginHorizontal: 8 }]} numberOfLines={1}>
-            {dsh ? 'DSH' : topics.workspace?.name || (zh ? '使用电脑端模型' : 'Desktop model')}
-          </Text>
+          {announcement ?? (
+            <Text style={[s.sub, { flex: 1, color: t.quiet, marginHorizontal: 8 }]} numberOfLines={1}>
+              {dsh ? 'DSH' : topics.workspace?.name || (zh ? '使用电脑端模型' : 'Desktop model')}
+            </Text>
+          )}
           <Tap
             nativeID={stop ? 'stop' : 'send'}
             label={stop ? (zh ? '停止回复' : 'Stop reply') : zh ? '发送' : 'Send'}
@@ -508,6 +512,19 @@ export function RoomChat({
       busy={props.busy || running || status === 'sending' || status === 'uncertain' || invalid}
       replyTo={rooms.writable ? (task) => rooms.reply(task) : undefined}
       removeRef={() => rooms.update(room.id, (d) => ({ ...d, taskId: undefined }))}
+      announcement={room.type === 'group' ? (
+        <Tap
+          nativeID="announceOnly"
+          label={draft?.announceOnly ? (zh ? '取消仅公告' : 'Cancel post only') : zh ? '仅公告' : 'Post only'}
+          onPress={() => rooms.update(room.id, (d) => ({ ...d, announceOnly: !d.announceOnly }))}
+          disabled={status === 'sending' || status === 'uncertain'}
+          style={[s.row, { flex: 1, minHeight: 44, paddingHorizontal: 8 }]}
+        >
+          <Text style={[s.sub, { color: draft?.announceOnly ? t.accent : t.sub }]}>
+            {draft?.announceOnly ? (zh ? '✓ 仅公告 · 不调用模型' : '✓ Post only · No AI') : zh ? '仅公告' : 'Post only'}
+          </Text>
+        </Tap>
+      ) : undefined}
       topics={{
         workspace: undefined,
         thread: { title: room.name },

@@ -1520,8 +1520,12 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
   }, { prepend: true })
 
   let checking: Promise<void> | undefined
-  function poll() {
+  let checkAgain = false
+  function poll(turnEnded = false) {
     if (closed || !writable()) return
+    // A project can finish after the in-flight poll took its snapshot.
+    // Coalesce those signals into one fresh pass, even for a fast worker.
+    if (checking && turnEnded) checkAgain = true
     return (checking ??= (async () => {
       try { crew.removal.poll() }
       catch { ctx.logger.warn('CoBot will retry pending room cleanup.') }
@@ -1531,6 +1535,9 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       await Promise.all([projectsApi.reconcile(), schedules.fallback(), crew.automations.deliver()])
       await confirmStops()
       await reportChanges()
+      // A newly completed row may still lack its durable answer. Let the
+      // fresh pass bind it before consuming a wakeup.
+      if (checkAgain) return
       if (!closed) {
         const rooms = new Map<string, string>()
         const pending = ledger.watching().filter(row => {
@@ -1553,7 +1560,13 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       }
     })()
       .catch(() => ctx.logger.warn('CoBot will retry pending work.'))
-      .finally(() => (checking = undefined)))
+      .finally(() => {
+        checking = undefined
+        if (checkAgain) {
+          checkAgain = false
+          void poll()
+        }
+      }))
   }
   // A draft belongs to one fresh local session. Keep no text or task
   // reservation while the owner is still editing in the DSH composer.
@@ -1717,7 +1730,7 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       if (open()) maintenance.onEvent(row, event)
       projectsApi.onEvent(agent, event)
     }
-    if (event.type === 'turn/end') queueMicrotask(() => void poll())
+    if (event.type === 'turn/end') queueMicrotask(() => void poll(true))
   })
 
   function status(): Status {
@@ -2167,9 +2180,10 @@ Use taskId to finish verified work or cancel a task at the user's request. On di
       mobileCheck(team.has(room), 409, 'conflict')
       return team.room(room)
     },
-    async sendRoom(room: string, text: string, taskId: string | undefined, guard: () => void, signal: AbortSignal, fullAccess: boolean) {
+    async sendRoom(room: string, text: string, taskId: string | undefined, guard: () => void, signal: AbortSignal,
+      fullAccess: boolean, announceOnly?: boolean) {
       mobileCheck(mobileTeam().canSend(room), 409, 'conflict')
-      const result = await mobileCrewWrite({ action: 'send', room, text, taskId }, guard, signal, fullAccess)
+      const result = await mobileCrewWrite({ action: 'send', room, text, taskId, announceOnly }, guard, signal, fullAccess)
       return { accepted: result.accepted === true }
     },
     async createBot(input: { name: string; avatar: number; role: string; instructions: string; workspaceIds: string[] },

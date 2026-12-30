@@ -10,7 +10,7 @@
 
 ## 「蓝色大肥鱼」聊天头像和桌面宠物
 
-本说明适用于[「蓝色大肥鱼」角色包](./avatars/whale-girl/)，以及[中文架构图](./docs/media/readme/zh-CN/architecture.drawio.svg)和[英文架构图](./docs/media/readme/en/architecture.drawio.svg)中使用的同款头像。
+本说明适用于[「蓝色大肥鱼」角色包](./avatars/whale-girl/)，以及[中文架构图](./docs/media/readme/zh-CN/architecture.drawio.svg)和[英文架构图](./docs/media/readme/en/architecture.drawio.svg)中使用的同款头像。[中文界面预览](./docs/media/readme/zh-CN/cobot-overview.png)和[英文界面预览](./docs/media/readme/en/cobot-overview.png)中的头像和桌宠也来自该角色包。
 
 [上善无形](https://www.bilibili.com/opus/1231977657712771073)创作了原角色「鲸鱼娘」，[ZipZipPipe](https://www.bilibili.com/video/BV1tE9XBbErS/) 在此基础上设计了女仆版形象。Memory Bond 贡献者使用 ImageGen 参照女仆版截图绘制了六个全身姿势和六个头像表情，再在本地加入动作和手绘特效，合成聊天头像及桌宠动画。
 

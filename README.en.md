@@ -23,6 +23,13 @@
 
 DSH CoBot is a **personal assistant plugin** for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH). It supports long-term memory, multi-bot collaboration, task orchestration and scheduling, proactive task follow-up, and remote control from your phone.
 
+<p align="center">
+  <a href="./docs/media/readme/en/cobot-overview.png">
+    <img src="./docs/media/readme/en/cobot-overview.png" width="960" alt="In this example, CoBot builds CSV export for orders across two workspaces. The desktop pet signals completion. The user checks the test results on their phone and asks for a sample row.">
+  </a><br>
+  <sub>Start a task on your computer. When your <a href="#chat-avatars-and-desktop-pet">desktop pet</a> alerts you, follow up <a href="#mobile-access">on your phone</a>.</sub>
+</p>
+
 DSH supports Git worktrees, parallel development across workspaces, agent teams, and connectors. The hard part is deciding how to combine these capabilities for a given task. An expensive model can drive up costs on routine work, while a less capable one can lead to rework on complex tasks. When dependencies are unclear, it’s easy to run tasks one after another even when they could run in parallel.
 
 **Large language models are good at breaking down work, identifying dependencies, and matching each task to a suitable model.** That’s why CoBot adds an [AI scheduling layer](#dispatch-architecture) to DSH. Tell CoBot your goal and acceptance criteria. It chooses models based on task complexity and your [dispatch preferences](#dispatch-preferences), runs independent tasks in parallel, and uses the results to decide what to do next. The aim is to save time and tokens while maintaining quality.
@@ -119,7 +126,7 @@ CoBot saves task progress in SQLite and checks the original sessions after a res
 
 ### Memory architecture
 
-**New sessions start with key decisions and look up details as needed.** CoBot organizes new conversations into local Markdown files. There’s no vector database to deploy. Each new session automatically loads a personal summary and a project summary, each capped at about 2,500 tokens. Even before the summaries update, the assistant can use fresh notes and references to recent sessions.
+**New sessions start with key decisions and look up details as needed.** CoBot organizes new conversations into local Markdown files. There’s no vector database to deploy. Each new session automatically loads a personal summary and a project summary, each capped at about 2,500 tokens. Even before the summaries update, the assistant can use fresh notes and references to recent sessions. When you explicitly change an existing default, the assistant can save the correction immediately. One-time exceptions leave the default in place.
 
 <p align="center">
   <a href="./docs/media/readme/en/memory-flow.drawio.svg">
@@ -153,7 +160,9 @@ The assistant chooses the reasoning effort for each task. In group chats, the as
 
 Click **＋** next to **CoBot assistant** to create a bot or group chat. Give each bot its own role, model, reasoning effort, skills and permissions. Private and group chats keep separate memories. Group members can’t see each other’s private chats.
 
-Messages without an @mention, such as “Hi everyone,” go to every member whose model can process them. Each member decides whether to reply based on their personality, role, interests and the group conversation. Even members who stay quiet use tokens, so larger groups typically cost more.
+Messages without an @mention, such as “Hi everyone,” go to every member whose model can process them. Each member decides whether to reply based on their personality, role, interests and the group conversation. Even members who stay quiet use tokens.
+
+To share a group update without calling any models, select **Post only** in the desktop or phone composer. The message stays in the group history, even if it contains @mentions. The next message returns to normal after a successful send.
 
 For individual replies, try “@all Please introduce yourselves” or mention a few members by name. To have one member lead and consult others, try “@QA Ask our analyst to check the error rate, then tell me if we can launch.” To assign project work, mention exactly one member.
 

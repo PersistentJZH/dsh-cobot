@@ -288,7 +288,7 @@ export function registerMemoryTools(memory: ProjectMemory) {
   )
   tool(
     'memory_note',
-    'Save only explicit requests or directly stated lasting identity facts. Use global for personal facts. private (chat only) and forget (erase) cover personal and current project. Require explicit privacy intent, not code/log changes. previousTurns includes prior turns. Avoid sensitive values in description.',
+    'Save explicit requests and directly stated lasting identity facts. Use correct immediately when the user replaces a known standing default. Exclude temporary exceptions. Use global for personal facts and cross-project defaults, project for local rules. private (chat only) and forget (erase) cover personal and current project. Require explicit privacy intent, not code/log changes. Omit previousTurns unless the user includes earlier turns. Avoid sensitive values in description.',
     {
       action: { type: 'string', enum: ['remember', 'correct', 'private', 'forget'] },
       text: string,
