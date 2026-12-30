@@ -48,6 +48,7 @@ function panel(page = 'chat', room = 'team') {
       memo: fn => fn, useId: () => 'mentions', useEffect() {},
       useLayoutEffect(effect, deps) {
         if (component === 'History:') ui.history.push(effect)
+        if (component === 'Chat:' && ui.layouts) return ui.layouts.push(effect)
         if (component === 'Chat:' && ui.takeTask && deps?.[0] === ui.takeTask) effect()
       },
     },
@@ -146,7 +147,11 @@ function panel(page = 'chat', room = 'team') {
       if (type === 'input' || type === 'textarea') ui.fields[props.name || 'composer'] = props
       if (type === 'input' && props.name === 'workspaceIds') ui.spaces[props.value] = props
       if (type === 'input' && props.name === 'skillIds') ui.skills[props.value] = props
-      if (props?.className === 'mb-thread' && ui.thread) props.ref.current = ui.thread
+      if (props?.className === 'mb-thread' && ui.thread) {
+        props.ref.current = ui.thread
+        ui.scroll = () => props.onScroll({ currentTarget: ui.thread })
+      }
+      if (props?.className === 'mb-log' && ui.log) props.ref.current = ui.log
       if (type === 'textarea' && !props.name && ui.field) props.ref.current = ui.field
       if (props?.className === 'mb-crew-row') ui.rowIds.push(props['data-message-id'])
       if (type === 'article' && props['data-question']) ui.highlighted.push(props['data-message-id'])
@@ -1614,6 +1619,49 @@ test('A recoverable model error can retry exactly the failed message without sub
   assert.deepEqual(ui.calls, [{ op: 'crew', action: 'retry', room: 'qa', id: 3 }])
   ui.render()
   assert.equal(ui.fields.composer.value, 'future question')
+})
+
+test('opening a bot follows late Markdown layout until the reader scrolls up, and reopening returns to latest', t => {
+  const ui = panel('chat', 'qa')
+  const original = globalThis.ResizeObserver
+  t.after(() => { globalThis.ResizeObserver = original })
+  const observers = new Map()
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback }
+    observe(node) { observers.set(node, this.callback) }
+    disconnect() { for (const [node, fn] of observers) if (fn === this.callback) observers.delete(node) }
+  }
+  let top = 120
+  ui.thread = {
+    clientHeight: 400, scrollHeight: 2000,
+    get scrollTop() { return top },
+    set scrollTop(value) { top = Math.min(value, this.scrollHeight - this.clientHeight) },
+  }
+  ui.log = {}
+  ui.layouts = []
+  ui.render()
+  const cleanups = ui.layouts.map(effect => effect()).filter(Boolean)
+  ui.layouts = undefined
+  assert.equal(top, 1600)
+
+  ui.thread.scrollHeight += 240
+  ui.scroll() // The browser delivers the opening scroll after Markdown grew.
+  observers.get(ui.log)()
+  assert.equal(top, 1840)
+  assert.doesNotMatch(ui.render(), /chatLatest/)
+
+  ui.thread.scrollTop = 440
+  ui.scroll()
+  ui.thread.scrollHeight += 240
+  observers.get(ui.log)()
+  assert.equal(top, 440)
+  assert.match(ui.render(), /chatLatest/)
+
+  ui.takeTask = () => undefined
+  ui.render()
+  assert.equal(top, 2080)
+  for (const cleanup of cleanups) cleanup()
+  assert.equal(observers.size, 0)
 })
 
 test('room updates reveal only new reply text and replace a draft without duplicating chat history', t => {

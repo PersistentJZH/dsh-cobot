@@ -1253,7 +1253,10 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
     const selectTask = id => jumpToTask(id && { id })
     const [away, setAway] = useState(false)
     const thread = useRef(null)
-    const sticky = useRef(true)
+    const log = useRef(null)
+    const hasLog = !!(data.messages.length || data.running || data.queued?.length || jump && !jump.failed)
+    // null while reading history, otherwise the last position we followed.
+    const pinned = useRef(0)
     const group = !!room.members
     const members = group ? room.members.map(id => find(data.bots, id)).filter(Boolean) : [room]
     const { shell, wide, visible, setVisible, open, setOpen, toggleRow } = useSidebar(room.id, group, thread, follow)
@@ -1301,7 +1304,7 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
         // The panel may have gone back to its list since a prior alert for this task.
         visit(value => value + 1)
         showTasks(target)
-      }
+      } else latest()
     }, [takeTask])
     function currentQuestion(target) {
       if (!target?.replyId || data.readOnly) return
@@ -1367,11 +1370,11 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
       if (jump.replyId) {
         const task = currentQuestion(jump)
         if (!task) return seek({ failed: true })
-        sticky.current = false
+        pinned.current = null
         node.scrollIntoView({ block: 'center' })
         return applyReference(task, true)
       }
-      sticky.current = false
+      pinned.current = null
       node.tabIndex = -1
       node.addEventListener('blur', () => node.removeAttribute('tabindex'), { once: true })
       node.scrollIntoView({ block: 'center' })
@@ -1379,14 +1382,22 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
       seek()
     }
     function latest() {
-      sticky.current = true
+      const node = thread.current
+      if (!node) return
+      node.scrollTop = node.scrollHeight
+      pinned.current = node.scrollTop
       setAway(false)
-      if (thread.current) thread.current.scrollTop = thread.current.scrollHeight
     }
     function follow() {
-      if (sticky.current) latest()
+      if (pinned.current !== null) latest()
     }
-    useLayoutEffect(follow, [data.messages.at(-1)?.id, data.tasks, data.queued?.length, data.running, data.draft?.text, data.progress?.name])
+    // Host Markdown can finish rendering after the messages and viewport settle.
+    useLayoutEffect(() => {
+      if (!log.current) return
+      const observer = new ResizeObserver(follow)
+      observer.observe(log.current)
+      return () => observer.disconnect()
+    }, [hasLog])
     return h('div', { className: 'mb-crew-chat', ref: shell, 'data-narrow-detail': !wide && details || undefined,
       onKeyDown: e => {
         if (e.key === 'Escape' && details && !modal && !panel && !e.defaultPrevented && !e.nativeEvent.isComposing &&
@@ -1411,10 +1422,13 @@ export function createCrew({ ctx, React, h, t, date, mobile, Markdown, createRep
         h('div', { className: 'mb-thread', tabIndex: 0, ref: thread, 'data-away': away || undefined,
           onScroll: e => {
             const node = e.currentTarget
-            sticky.current = node.scrollHeight - node.clientHeight - node.scrollTop < 70
-            setAway(!sticky.current)
+            // A scroll event from latest() may arrive after the log grew again.
+            if (node.scrollTop === pinned.current) return
+            const nearEnd = node.scrollHeight - node.clientHeight - node.scrollTop < 70
+            pinned.current = nearEnd ? node.scrollTop : null
+            setAway(!nearEnd)
           } },
-          data.messages.length || data.running || data.queued?.length || jump && !jump.failed ? h('div', { className: 'mb-log', role: 'log', onLoadCapture: follow },
+          hasLog ? h('div', { className: 'mb-log', role: 'log', ref: log },
             h(History, { room: room.id, page: data, data, edit, render, showTasks: showTask, jump, locate, follow, reference, quote, question, reviewLinks,
               live: data.running && (data.draft || data.progress || { sender: room.id }) }),
             data.queued?.map(entry => h(Queued, { key: entry.id, entry, room: room.id, readOnly: data.readOnly, quote,
