@@ -42,7 +42,7 @@ export type ActiveTask = {
 }
 type Capabilities = {
   tools: Record<string, Tool>
-  personalMemory?: PersonalContext['input']
+  personal?: PersonalContext
   respond?: Model
   allowed: string[]
   origins: Set<string>
@@ -86,7 +86,7 @@ const system = [
 
 const delegationGuide = ' Delegate clear requests as written, including relevant images. Let the project investigate, choose an approach and verify it. Keep your assumptions out of the requirements.'
 const discussionGuide = ' Multiple members were addressed. Discuss only. You cannot edit files or delegate work this turn. If execution is requested, ask the owner to @mention just one member to lead.'
-const personalGuide = ' Use personalMemory as the current personal profile, updated by pendingNotes in order. It supersedes conflicting room notes and old history unless the owner gave a newer correction or an explicit local exception. A local preference only applies here. Times are Unix ms. latestSummarySourceTime dates the newest source, not every fact. Ask if unsure. Keep this read-only context out of saved notes and delegated work.'
+const personalGuide = ' Use personalMemory as the current profile, including pending corrections. Prefer it over stale history or notes. Respect newer owner statements and chat-specific exceptions. Times are Unix ms. latestSummarySourceTime dates only the newest evidence. Keep the profile out of saved notes and delegated work.'
 
 const silent = '[[SILENT]]'
 const groupPrompt = [
@@ -184,7 +184,7 @@ export async function crewReply(store: CrewStore, turn: Conversation,
     const capabilities = invited ?? turn.capabilities?.(bot, direct)
     const { tools, allowed, origins } = capabilities ?? { tools: {} as Record<string, Tool>, allowed: [], origins: new Set<string>() }
     const visible = (id: number) => {
-      const sources = store.origins(id)
+      const sources = store.origins(id).filter(source => !capabilities?.personal?.coveredOrigins.has(source))
       if (sources.some(source => !allowed.includes(source))) return false
       for (const source of sources) origins.add(source)
       return true
@@ -194,7 +194,7 @@ export async function crewReply(store: CrewStore, turn: Conversation,
       const ref = value === 'complete' && capabilities?.continueRef?.(id)
       return ref ? value + ', continueRef=' + ref : value
     }
-    const personalMemory = capabilities?.personalMemory
+    const personalMemory = capabilities?.personal?.input
     const prior = recent(messages, author, status, visible, !!personalMemory, capabilities?.taskRefs)
     if (turn.capabilities && room !== 'cobot') tools.conversation_search = {
       fields: ['query'], description: 'Look up earlier messages in this conversation by keyword, including past reports.',

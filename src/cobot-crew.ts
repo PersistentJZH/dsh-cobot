@@ -46,7 +46,6 @@ type Run = {
   controller: AbortController
   members: string[]
   remember: boolean
-  personal?: boolean
   done?: Promise<void>
   draft?: { sender: string; text: string }
   progress?: ModelProgress & { sender: string; requestId?: number }
@@ -359,7 +358,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
   // A turn keeps its initial grants. Additions apply to the next turn.
   // Check revocations separately, including changes made in another window.
   const identityOf = (team: ReturnType<typeof participants>) =>
-    JSON.stringify(team, (key, value) => ['tags', 'pinned', 'petMuted', 'workspaceIds', 'access', 'personalMemory'].includes(key) ? undefined : value)
+    JSON.stringify(team, (key, value) => ['tags', 'pinned', 'petMuted', 'workspaceIds', 'access'].includes(key) ? undefined : value)
 
   // Snapshot each speaker's own selection. Only the main assistant uses the
   // CoBot preference, including when it participates in a group.
@@ -406,7 +405,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     const snapshot = speakers(room, text, options)
     // Losing access may leave just the chat. Never switch to a different workspace.
     const payload = JSON.stringify({ ...options, recipient: recipient(snapshot),
-      personalMemory: !snapshot.group && snapshot.members[0].personalMemory,
+      personalMemory: !snapshot.group && memory.active('global'),
       chatOnly: snapshot.workspace && recipient({ ...snapshot, workspace: undefined }) })
     const result = db.prepare('INSERT INTO cobot_crew_outbox(room,text,payload) VALUES (?,?,?)')
       .run(room, content(text, 24000), payload)
@@ -493,7 +492,7 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
       const current = store.bots(members.some(b => b.id === 'cobot') ? memory.settings().workspaces : undefined)
       return members.every(bot => {
         const live = current.find(b => b.id === bot.id)
-        return !!live && (!run.personal || live.personalMemory === true) && files.every(file => botAllows(live, file.workspace)) &&
+        return !!live && files.every(file => botAllows(live, file.workspace)) &&
           (!speakersInTurn.includes(bot) || !bot.workspaceIds?.some(id => !botAllows(live, id)))
       })
     })
@@ -508,19 +507,15 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     function capabilities(bot: CrewBot, direct: boolean) {
       const access = apps.scoped(bot.id, destination)
       const version = access.accessVersion()
-      // A single @mention in a group also counts as direct. Only the owner's
-      // private conversation can use the grant, never a forwarded request.
-      const share = direct && destination === bot.id && bot.personalMemory === true &&
-        !parent && !options.forwarded && !options.assignedWorkspace && (!options.queued || options.queuedWithPersonalMemory)
-      const personal = share ? memory.personalContext() : undefined
+      // A single @mention in a group also counts as direct.
+      const privateChat = direct && destination === bot.id && !parent && !options.forwarded && !options.assignedWorkspace
+      const personal = privateChat && (!options.queued || options.queuedWithPersonalMemory)
+        ? memory.personalContext() : undefined
       const available = crewTools(memory, store, { room: destination, bot, request: { ...request, images }, direct, access, personal,
         groupDelegate: !!group && direct, forwarded: options.forwarded || !!options.assignedWorkspace,
         files, onMutation: () => { changed = true }, onSupplement: id => { supplemented = id },
         projects, signal, report: () => { refresh(run); return report() }, validate, automations })
-      if (personal) {
-        run.personal = true
-        checks.push(personal.valid)
-      }
+      if (personal) checks.push(personal.valid)
       for (const path of paths) available.origins.add(path)
       checks.push(() => {
         if (version !== access.accessVersion()) return false
@@ -1000,7 +995,6 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
     check(open(), 'read_only')
     if (action === 'saveBot' || action === 'saveGroup') {
       const data = (action === 'saveBot' ? args.bot : args.group) as Args
-      check(data?.personalMemory === undefined, 'invalid_input')
       const model = action === 'saveBot' && crewModel(data?.model)
       if (model) {
         await resolveExecution(memory.ctx, model, signal)
@@ -1013,14 +1007,6 @@ export function cobotCrew(memory: ProjectMemory, projects: ReturnType<typeof cre
       return { id: saved.id }
     }
     const room = field(args.room)
-    if (action === 'personalMemory') {
-      check(typeof args.enabled === 'boolean' && room !== 'cobot', 'invalid_input')
-      check(memory.writable(), 'read_only')
-      store.saveBot({ id: room, personalMemory: args.enabled })
-      const run = running.get(room)
-      if (!args.enabled && run?.personal) run.controller.abort()
-      return {}
-    }
     if (action === 'petAlerts') {
       check(typeof args.enabled === 'boolean', 'invalid_input')
       store.saveBot({ id: room, petMuted: !args.enabled })

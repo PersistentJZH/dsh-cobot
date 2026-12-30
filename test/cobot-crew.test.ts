@@ -110,7 +110,7 @@ test('crew RPC honors workspace grants, read-only mode, global access and the Co
   for (const action of reads) assert.equal((await crew(action, { room })).readOnly, true)
   assert.equal((await sidebar()).crew.count, 2)
   for (const action of ['send', 'cancel', 'saveBot', 'saveGroup', 'saveNote', 'remove', 'removeMessage', 'dispatch', 'finishTask',
-    'setConnector', 'setSkills', 'tags', 'pin', 'petAlerts', 'workspaces', 'personalMemory'])
+    'setConnector', 'setSkills', 'tags', 'pin', 'petAlerts', 'workspaces'])
     await assert.rejects(crew(action, { room }), { code: 'read_only' })
   access.owner = false
   for (const action of reads) await assert.rejects(crew(action, { room }), { code: 'unavailable' })
@@ -1133,7 +1133,7 @@ test('private messages run in order, with no future prompts in the model context
   assert.deepEqual(final.messages.map(m => m.text), ['First', 'First reply', 'Second', 'Second reply', 'Third', 'Third reply'])
 })
 
-test('granting personal memory preserves running and queued replies without expanding their access', async t => {
+test('enabling global memory does not expand access for running or queued replies', async t => {
   const first = deferred()
   const later: Request[] = []
   const { crew, add, memory } = fixture(t, async req => {
@@ -1143,9 +1143,10 @@ test('granting personal memory preserves running and queued replies without expa
   })
   const room = await add('Editor')
   memory.files.append('global', 'note', { sessionId: 'owner', time: 1, start: 1, end: 2, origin: 'user' }, 'PROFILE')
+  await memory.update({ enabled: false })
   await crew('send', { room, text: 'First' })
   await crew('send', { room, text: 'Queued before' })
-  await crew('personalMemory', { room, enabled: true })
+  await memory.update({ enabled: true })
   await crew('send', { room, text: 'Queued after' })
   first.result.resolve({ text: 'First reply' })
   await t.waitFor(() => assert.equal(later.length, 2), { interval: 1 })
@@ -2194,7 +2195,7 @@ test('file mentions recheck grants on send and only shared, selected files can b
   }
 })
 
-test('only a granted private chat sees the current personal profile and pending corrections', async t => {
+test('direct chats share the current profile and corrections while keeping their own notes', async t => {
   const turns: Request[] = []
   const { add, crew, memory } = fixture(t, async req => {
     turns.push(req)
@@ -2203,7 +2204,6 @@ test('only a granted private chat sees the current personal profile and pending 
   const room = await add('Editor')
   const other = await add('Reviewer')
   const { id: group } = await crew('saveGroup', { group: { name: 'Team', members: [room, other] } })
-  const share = (id: string, enabled: unknown) => crew('personalMemory', { room: id, enabled })
   const send = async (id = room, text = 'My name?', options = {}) => {
     await crew('send', { room: id, text, ...options })
     await setImmediate()
@@ -2212,15 +2212,11 @@ test('only a granted private chat sees the current personal profile and pending 
   const store = new CrewStore(memory.state)
   store.saveNote(room, 'Owner: Sky. In this chat use Captain.', store.note(room).version)
   const note = store.note(room)
+  assert.equal((await send()).personalMemory, undefined)
   const source = { sessionId: 'a', time: 100, start: 0, end: 2, origin: 'user' as const }
   memory.files.append('global', 'note', source, 'Owner: Sky')
   memory.files.publish(memory.files.view('global'), 'Owner: Sky')
   memory.files.append('global', 'note', { ...source, sessionId: 'b', time: 200 }, 'Correction: River')
-  assert.equal((await send()).personalMemory, undefined)
-  await assert.rejects(share(group, true), /invalid_input/)
-  await assert.rejects(share(room, 'true'), /invalid_input/)
-  await assert.rejects(crew('saveBot', { bot: { id: other, personalMemory: true } }), /invalid_input/)
-  await share(room, true)
   await crew('saveBot', { bot: { id: room, role: 'Editing' } })
   const pending = await send()
   assert.deepEqual(pending.personalMemory, { summary: 'Owner: Sky', latestSummarySourceTime: 100,
@@ -2230,7 +2226,9 @@ test('only a granted private chat sees the current personal profile and pending 
   assert.equal(turns.at(-1)!.tools?.memory_read, undefined)
   memory.files.publish(memory.files.view('global'), 'Owner: River')
   assert.deepEqual((await send()).personalMemory, { summary: 'Owner: River', latestSummarySourceTime: 200, pendingNotes: [] })
-  assert.equal((await send(other)).personalMemory, undefined)
+  const reviewer = await send(other)
+  assert.equal(reviewer.personalMemory.summary, 'Owner: River')
+  assert.doesNotMatch(JSON.stringify(reviewer), /Captain/)
   assert.equal((await send(group, '@Editor My name?')).personalMemory, undefined)
   assert.doesNotMatch(JSON.stringify(await send(room, 'Forwarded', { forwarded: true })), /River/)
   const team = cobotCrew(memory, { workspaces: () => [], tasks: () => [], read: assert.fail, dispatch: assert.fail },
@@ -2238,10 +2236,48 @@ test('only a granted private chat sees the current personal profile and pending 
   await team.ask({ name: 'Editor', question: 'Review' }, new AbortController().signal, assert.fail)
   assert.doesNotMatch(JSON.stringify(turns.at(-1)!.input), /River|Captain/)
   assert.ok(team.mobileTeam(new Map(), () => false, () => false).room(room).messages.some(m => m.text === 'Hello River'))
-  await share(room, false)
+  await memory.update({ enabled: false })
   assert.doesNotMatch(JSON.stringify(await send()), /River/)
   assert.deepEqual(turns.at(-1)!.tools!.conversation_search.run({ query: 'River' }), [])
   assert.equal(store.note(room).version, note.version)
+})
+
+test('appending and consolidating notes retain prior replies only while their sources remain accessible', async t => {
+  const turns: Request[] = []
+  const { crew, memory, add } = fixture(t, async req => {
+    turns.push(req)
+    return { text: turns.length === 1 ? 'Plan A for Sky' : 'Done' }
+  })
+  const room = await add('Editor')
+  const source = { sessionId: 'first', time: 1, start: 0, end: 2, origin: 'user' as const }
+  const send = async () => {
+    await crew('send', { room, text: 'Continue' })
+    await setImmediate()
+    const req = turns.at(-1)!
+    return { input: req.input as any, hits: await req.tools!.conversation_search.run({ query: 'Plan A' }) }
+  }
+  memory.files.append('global', 'note', source, 'Owner: Sky')
+  await send()
+  memory.files.append('global', 'note', { ...source, sessionId: 'second', time: 2 }, 'Correction: River')
+  const updated = await send()
+  assert.match(JSON.stringify(updated.input.history), /Plan A/)
+  assert.match(JSON.stringify(updated.hits), /Plan A/)
+  assert.match(JSON.stringify(updated.input.personalMemory), /River/)
+  for (let time = 3; time <= 12; time++) {
+    memory.files.append('global', 'note', { ...source, sessionId: 'other-' + time, time }, 'Note ' + time)
+  }
+  const later = await send()
+  assert.equal(later.input.personalMemory.pendingNotes.length, 10)
+  assert.match(JSON.stringify(later.input.history), /Plan A/)
+  memory.files.publish(memory.files.view('global'), 'Owner: River')
+  assert.match(JSON.stringify((await send()).input.history), /Plan A/)
+  memory.files.append('global', 'note', { ...source, sessionId: 'third', time: 13 }, 'Visible note')
+  const permits = memory.permits.bind(memory)
+  memory.permits = id => id !== 'first' && permits(id)
+  const restricted = await send()
+  assert.match(JSON.stringify(restricted.input.personalMemory), /Visible note/)
+  assert.doesNotMatch(JSON.stringify(restricted.input), /Plan A|Sky|River/)
+  assert.deepEqual(restricted.hits, [])
 })
 
 test('shared lookups page only the visible summary and recent notes, never session files or candidates', async t => {
@@ -2265,7 +2301,6 @@ test('shared lookups page only the visible summary and recent notes, never sessi
   const session = memory.files.append('global', 'session', source, 'SessionDetail')
   const candidate = memory.files.append('global', 'candidate', { ...source, project: 'private' }, 'PrivateDraft', true)
   memory.files.append('global', 'note', { ...source, taskId: 'no-authorization' }, 'Restricted')
-  await crew('personalMemory', { room, enabled: true })
   await crew('send', { room, text: 'Find the detail' })
   await setImmediate()
   assert.equal((await crew('chat', { room })).messages.at(-1).text, 'done')
@@ -2278,12 +2313,14 @@ test('revocation, disabled memory and erasure stop private replies and prevent r
     const room = await add('Editor')
     const source = { sessionId: 'private', time: 1, start: 1, end: 2, origin: 'user' as const }
     memory.files.append('global', 'note', source, 'SECRET-OWNER')
-    await crew('personalMemory', { room, enabled: true })
     await crew('send', { room, text: 'What is my name?' })
     const req = turn.pending[0]
     assert.match(JSON.stringify(req.input), /SECRET-OWNER/)
     req.update?.('Earlier reply with SECRET-OWNER')
-    if (change === 'revoke') await crew('personalMemory', { room, enabled: false })
+    if (change === 'revoke') {
+      const permits = memory.permits.bind(memory)
+      memory.permits = id => id !== source.sessionId && permits(id)
+    }
     if (change === 'disable') await memory.update({ enabled: false })
     if (change === 'forget') memory.files.forget('global', [source])
     turn.result.resolve({ text: 'Late reply with SECRET-OWNER' })
@@ -2318,10 +2355,9 @@ function memoryRoom(t: TestContext, summarize: Model = async () => ({ summary: '
 }
 
 test('automatic room learning never sends the shared profile or Bot replies to the organizer', async t => {
-  const { add, crew, memory, calls, send, idle, scan } = memoryRoom(t)
+  const { add, memory, calls, send, idle, scan } = memoryRoom(t)
   const room = await add('Reviewer')
   memory.files.append('global', 'note', { sessionId: 'a', start: 0, end: 1, time: 1, origin: 'user' }, 'private profile')
-  await crew('personalMemory', { room, enabled: true })
   await send(room, 'Use this nickname here only')
   idle()
   await scan()

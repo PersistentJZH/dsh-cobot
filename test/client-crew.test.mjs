@@ -598,36 +598,17 @@ test('room memory switches only change their own room and show a global pause', 
   }
 })
 
-test('personal memory is opt-in for one private Bot in both settings views', async () => {
+test('both Bot settings views explain personal memory and keep only room controls in the memory tab', () => {
   for (const [page, room] of [['chat', 'qa'], ['row-settings', 'edit']]) {
     const ui = panel(page, room)
     ui.data.autoMemory = { enabled: false }
     if (page === 'chat') ui.settings()
-    assert.match(ui.click('note'), /crew\.personalMemoryHint/)
-    const bot = ui.data.bots.find(b => b.id === room)
-    const toggle = enabled => ui.controls.personalMemory.onChange({ target: { checked: enabled } })
-    assert.equal(ui.controls.personalMemory.role, 'switch')
-    assert.equal(ui.controls.personalMemory.checked, false)
-    ui.fill('note', 'unsaved draft')
-    await toggle(true)
-    assert.deepEqual(ui.calls, [{ op: 'crew', action: 'personalMemory', room, enabled: true }])
-    bot.personalMemory = true
-    ui.render()
-    assert.equal(ui.controls.personalMemory.checked, true)
+    assert.match(ui.click('note'), /crew\.botPrivacy/)
+    assert.equal(ui.controls.personalMemory, undefined)
     assert.equal(ui.controls.autoMemory.checked, false)
-    assert.equal(ui.fields.note.value, 'unsaved draft')
-    await toggle(false)
-    assert.deepEqual(ui.calls.at(-1), { op: 'crew', action: 'personalMemory', room, enabled: false })
-    ui.data.readOnly = true
-    ui.render()
-    assert.equal(ui.controls.personalMemory.disabled, true)
-    await toggle(true)
-    assert.equal(ui.calls.length, 2)
+    assert.equal(ui.fields.note.value, ui.data.note.text)
+    assert.deepEqual(ui.calls, [])
   }
-  const group = panel('chat', 'team')
-  group.settings()
-  assert.equal(group.controls.personalMemory, undefined)
-  assert.equal(panel('chat', 'cobot').controls.personalMemory, undefined)
 })
 
 test('A private overview keeps four inline capabilities and both settings entries open the profile tab', () => {

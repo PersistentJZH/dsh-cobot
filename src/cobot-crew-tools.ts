@@ -193,10 +193,7 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
   const allowed = access.origins()
   const privateChat = room === bot.id
   const personal = turn.personal
-  if (personal) {
-    allowed.push(personal.origin)
-    origins.add(personal.origin)
-  }
+  if (personal) origins.add(personal.origin)
   function tool(name: string, description: string, fields: string[], properties: Record<string, object>,
     run: (args: Args) => unknown) {
     tools[name] = { description, fields, properties, async run(args) {
@@ -605,7 +602,7 @@ export function crewTools(memory: ProjectMemory, store: CrewStore, turn: Turn) {
         })
     }
   }
-  return { tools, allowed, origins, personalMemory: personal?.input, skills, assigned, skillScopes, activeTasks, taskRefs, currentModel, continueRef, linkReply(id: number) {
+  return { tools, allowed, origins, personal, skills, assigned, skillScopes, activeTasks, taskRefs, currentModel, continueRef, linkReply(id: number) {
     if (taskId) memory.state.set('cobotCrewReply:' + taskId, id)
     else if (reviewed && !bound) projects.linkReview(store, bot, reviewed, id)
   } }

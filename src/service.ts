@@ -327,12 +327,18 @@ export class ProjectMemory {
       const recent = notes.map(n => ({ path: n.path, text: redact(n.body), time: n.source.time }))
       const truncated = summary.nextOffset !== undefined || recent.some((n, i) => excerpts[i] !== n.text)
       const pages = [{ path: 'SUMMARY.md', text: fullSummary, time: undefined }, ...recent]
-      const sources = [...published, ...notes.map(n => n.source)]
+      // Track all visible sources, even when older notes leave the prompt.
+      // Appending or publishing keeps prior replies usable. Revoking a source
+      // breaks the prefix and erasure invalidates the entire chain.
+      const sources = [...published, ...view.notes.map(n => n.source)]
+      let origin = 'personal:' + version
+      const coveredOrigins = new Set([origin])
+      for (const source of sources.sort((a, b) => a.time - b.time)) {
+        origin = 'personal:' + digest(JSON.stringify([origin, source]))
+        coveredOrigins.add(origin)
+      }
       return {
-        input, pages: truncated ? pages : undefined,
-        // A reply may repeat a personal fact. Its history is reusable only
-        // under the same visible memory and erasure version.
-        origin: 'personal:' + digest(JSON.stringify([version, pages])),
+        input, pages: truncated ? pages : undefined, origin, coveredOrigins,
         valid: () => this.active('global') && !!this.files.readerVersion('global', version) &&
           this.readMemory(check => sources.every(check)),
       }
