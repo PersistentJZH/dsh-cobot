@@ -25,7 +25,7 @@ DSH CoBot 是一款为 [DeepSeek Harness](https://github.com/deepseek-ai/deepsee
 
 <p align="center">
   <a href="./docs/media/readme/zh-CN/cobot-overview.png">
-    <img src="./docs/media/readme/zh-CN/cobot-overview.png" width="960" alt="订单导出示例中，CoBot 在两个工作区并行开发前端、接口和测试。桌宠提醒任务完成，用户在手机上查看测试结果并索取一行 CSV 样例。">
+    <img src="./docs/media/readme/zh-CN/cobot-overview.png" width="960" alt="开发助手在两个工作区并行开发订单 CSV 导出功能，桌宠提示任务完成。手机会话列表与电脑侧栏一致，展示导出规则、开发进度、权限检查和文档更新。">
   </a>
 </p>
 

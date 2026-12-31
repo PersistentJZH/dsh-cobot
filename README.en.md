@@ -25,7 +25,7 @@ DSH CoBot is a **personal assistant plugin** for [DeepSeek Harness](https://gith
 
 <p align="center">
   <a href="./docs/media/readme/en/cobot-overview.png">
-    <img src="./docs/media/readme/en/cobot-overview.png" width="960" alt="In this example, CoBot builds CSV export for orders across two workspaces. The desktop pet signals completion. The user checks the test results on their phone and asks for a sample row.">
+    <img src="./docs/media/readme/en/cobot-overview.png" width="960" alt="Developer works on CSV export across two workspaces, and the desktop pet signals completion. The phone shows the same four chats as the desktop sidebar, with updates on export rules, development, permission checks and documentation.">
   </a>
 </p>
 
